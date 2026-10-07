@@ -14,7 +14,6 @@
 
 use itertools::Itertools as _;
 use testutils::TestResult;
-use testutils::git;
 
 use crate::common::CommandOutput;
 use crate::common::TestEnvironment;
@@ -23,7 +22,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_concurrent_operation_divergence() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "message 1"]).success();
@@ -36,17 +35,19 @@ fn test_concurrent_operation_divergence() -> TestResult {
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Error: The "@" expression resolved to more than one operation
-    Hint: Try specifying one of the operations by ID: ea7c53a69ce3, 4633795cf208
+    Hint: Try specifying one of the operations by ID: d065da98a3fd, a3ab09b5da48
     [EOF]
     [exit status: 1]
     "#);
 
     // "op log --at-op" should work without merging the head operations
-    let output = work_dir.run_jj(["op", "log", "--at-op=4633795cf208"]);
+    let output = work_dir
+        .run_jj(["op", "log", "--at-op=a3ab09b5da48"])
+        .success();
     insta::assert_snapshot!(output, @"
-    @  4633795cf208 test-username@host.example.com default@ 2001-02-03 04:05:09.000 +07:00 - 2001-02-03 04:05:09.000 +07:00
+    @  a3ab09b5da48 test-username@host.example.com default@ 2001-02-03 04:05:09.000 +07:00 - 2001-02-03 04:05:09.000 +07:00
     │  describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
-    │  args: jj describe -m 'message 2' --at-op @-
+    │  args: kk describe -m 'message 2' --at-op @-
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
     │  add workspace 'default'
     ○  000000000000 root()
@@ -71,7 +72,7 @@ fn test_concurrent_operation_divergence() -> TestResult {
 #[test]
 fn test_concurrent_operations_auto_rebase() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "contents");
@@ -98,7 +99,7 @@ fn test_concurrent_operations_auto_rebase() {
 #[test]
 fn test_concurrent_operations_wc_modified() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "contents\n");
@@ -154,14 +155,8 @@ fn test_concurrent_operations_wc_modified() {
 #[test]
 fn test_concurrent_snapshot_wc_reloadable() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let op_heads_dir = work_dir
-        .root()
-        .join(".jj")
-        .join("repo")
-        .join("op_heads")
-        .join("heads");
 
     work_dir.write_file("base", "");
     work_dir.run_jj(["commit", "-m", "initial"]).success();
@@ -173,18 +168,18 @@ fn test_concurrent_snapshot_wc_reloadable() -> TestResult {
     let template = r#"id.short() ++ "\n" ++ description ++ "\n" ++ attributes"#;
     let output = work_dir.run_jj(["op", "log", "-T", template]);
     insta::assert_snapshot!(output, @"
-    @  19e98b8a85da
+    @  8d64359470d1
     │  commit c91a0909a9d3f3d8392ba9fab88f4b40fc0810ee
-    │  args: jj commit -m 'new child1'
-    ○  55121d9434d0
+    │  args: kk commit -m 'new child1'
+    ○  c1c41f9c74e4
     │  snapshot working copy
-    │  args: jj commit -m 'new child1'
-    ○  9f9c49403b99
+    │  args: kk commit -m 'new child1'
+    ○  4f70f2c3f4d6
     │  commit 9af4c151edead0304de97ce3a0b414552921a425
-    │  args: jj commit -m initial
-    ○  42ddf0a4e4f1
+    │  args: kk commit -m initial
+    ○  03b4782a7cd2
     │  snapshot working copy
-    │  args: jj commit -m initial
+    │  args: kk commit -m initial
     ○  f63ee16f9553
     │  add workspace 'default'
     ○  000000000000
@@ -195,16 +190,37 @@ fn test_concurrent_snapshot_wc_reloadable() -> TestResult {
     let output = work_dir.run_jj(["op", "log", "--no-graph", "-T", template]);
     let [op_id_after_snapshot, _, op_id_before_snapshot] =
         output.stdout.raw().lines().next_array().unwrap();
-    insta::assert_snapshot!(op_id_after_snapshot[..12], @"19e98b8a85da");
-    insta::assert_snapshot!(op_id_before_snapshot[..12], @"9f9c49403b99");
+    insta::assert_snapshot!(op_id_after_snapshot[..12], @"8d64359470d1");
+    insta::assert_snapshot!(op_id_before_snapshot[..12], @"4f70f2c3f4d6");
 
     // Simulate a concurrent operation that began from the "initial" operation
     // (before the "child1" snapshot) but finished after the "child1"
     // snapshot and commit.
-    std::fs::rename(
-        op_heads_dir.join(op_id_after_snapshot),
-        op_heads_dir.join(op_id_before_snapshot),
-    )?;
+    {
+        use jj_lib::metadata::{MetadataStore, ROOT};
+        use jj_lib::object_id::ObjectId as _;
+        use jj_lib::op_store::OperationId;
+
+        let metadata = MetadataStore::load(&work_dir.root().join(".kk/repo/metadata.db"), true)?;
+        let owner = metadata.session()?;
+        owner.begin()?;
+        let scope = owner.scope(ROOT, ROOT);
+        scope.set_record(
+            "op-heads",
+            OperationId::try_from_hex(op_id_after_snapshot)
+                .unwrap()
+                .as_bytes(),
+            None,
+        )?;
+        scope.set_record(
+            "op-heads",
+            OperationId::try_from_hex(op_id_before_snapshot)
+                .unwrap()
+                .as_bytes(),
+            Some(Vec::new()),
+        )?;
+        owner.commit()?;
+    }
     work_dir.write_file("child2", "");
     let output = work_dir.run_jj(["describe", "-m", "new child2"]);
     insta::assert_snapshot!(output, @"
@@ -231,98 +247,9 @@ fn test_concurrent_snapshot_wc_reloadable() -> TestResult {
 }
 
 #[test]
-fn test_git_export_after_reconcile() -> TestResult {
+fn test_concurrent_snapshot_and_navigation() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "repo"])
-        .success();
-    let work_dir = test_env.work_dir("repo");
-    let git_repo = git::open(work_dir.root());
-
-    work_dir.run_jj(["commit", "-mold"]).success();
-    work_dir
-        .run_jj(["bookmark", "set", "-r@-", "book"])
-        .success();
-    work_dir
-        .run_jj(["describe", "--at-op=@-", "-r@-", "-mnew"])
-        .success();
-
-    insta::assert_snapshot!(
-        git_repo.find_reference("refs/heads/book")?.peel_to_id()?,
-        @"1ea04b9f537799e42deb2f9d4ce4f773cb1c8b9e");
-    let output = work_dir.run_jj(["bookmark", "list", "-a"]);
-    insta::assert_snapshot!(output, @"
-    book: qpvuntsm e2824131 (empty) new
-      @git: qpvuntsm e2824131 (empty) new
-    [EOF]
-    ------- stderr -------
-    Concurrent modification detected, resolving automatically.
-    [EOF]
-    ");
-    insta::assert_snapshot!(
-        git_repo.find_reference("refs/heads/book")?.peel_to_id()?,
-        @"e28241316d6d6409c94cec3574bb0fa39f78f486");
-    Ok(())
-}
-
-#[test]
-fn test_git_head_after_reconcile() -> TestResult {
-    let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "repo"])
-        .success();
-    let work_dir = test_env.work_dir("repo");
-    let git_repo = git::open(work_dir.root());
-
-    work_dir.run_jj(["commit", "-mA"]).success();
-    work_dir.run_jj(["commit", "-mB"]).success();
-    work_dir.run_jj(["commit", "-mC"]).success();
-    let op_id = work_dir.current_operation_id();
-    let output = work_dir.run_jj(["new", "--at-op", &op_id, "subject(A)"]);
-    insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["new", "--at-op", &op_id, "subject(B)"]);
-    insta::assert_snapshot!(output, @"");
-
-    insta::assert_compact_debug_snapshot!(
-        git_repo.head()?.try_into_peeled_id()?,
-        @"Some(Sha1(451b9ab0d2e158f25b758346375ad0b4ef213553))");
-    let output = work_dir.run_jj(["log"]);
-    insta::assert_snapshot!(output, @"
-    @  mzvwutvl test.user@example.com 2001-02-03 08:05:11 33bf3d91
-    │  (empty) (no description set)
-    │ ○  royxmykx test.user@example.com 2001-02-03 08:05:12 70546365
-    │ │  (empty) (no description set)
-    │ │ ○  kkmpptxz test.user@example.com 2001-02-03 08:05:10 451b9ab0
-    │ ├─╯  (empty) C
-    │ ○  rlvkpnrz test.user@example.com 2001-02-03 08:05:09 6a5c6978
-    ├─╯  (empty) B
-    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:08 8777db25
-    │  (empty) A
-    ◆  zzzzzzzz root() 00000000
-    [EOF]
-    ------- stderr -------
-    Concurrent modification detected, resolving automatically.
-    [EOF]
-    ");
-    insta::assert_compact_debug_snapshot!(
-        git_repo.head()?.try_into_peeled_id()?,
-        @"Some(Sha1(8777db25171cace71ad014598663d5ffc4fae6b1))");
-    Ok(())
-}
-
-#[test]
-fn test_git_head_race_condition() -> TestResult {
-    // Test for race condition where concurrent jj processes create divergent
-    // operations when importing/exporting Git HEAD. This test spawns two
-    // processes in parallel: one running `jj util snapshot` repeatedly
-    // (which imports Git HEAD) and another running `jj next/prev` repeatedly
-    // (which exports Git HEAD). Without the fix, this would create divergent
-    // operations.
-
-    let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "repo"])
-        .success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create a large initial working copy to make snapshotting slower
@@ -331,6 +258,7 @@ fn test_git_head_race_condition() -> TestResult {
         let content = format!("content for file {j}\n").repeat(100);
         work_dir.write_file(&filename, &content);
     }
+
     work_dir.run_jj(["commit", "-m", "initial"]).success();
 
     // Remember the initial commit for later verification
@@ -341,17 +269,28 @@ fn test_git_head_race_condition() -> TestResult {
         .into_raw();
     let initial_commit = initial_commit.trim().to_owned();
 
-    // Create additional commits to iterate through with jj next/prev
+    // Create additional commits to iterate through with kk next/prev.
     for i in 0..10 {
         for j in 0..50 {
             let filename = format!("file_{i}_{j}");
             let content = format!("content for commit {i} file {j}\n").repeat(100);
             work_dir.write_file(&filename, &content);
         }
+
         work_dir
             .run_jj(["commit", "-m", &format!("commit {i}")])
             .success();
     }
+
+    let history_args = [
+        "log",
+        "--no-graph",
+        "-r",
+        "ancestors(@-)",
+        "-T",
+        "commit_id",
+    ];
+    let history = work_dir.run_jj(history_args).success().stdout;
 
     // Extract environment from TestEnvironment to use in spawned processes
     let base_cmd = test_env.new_jj_cmd();
@@ -360,89 +299,89 @@ fn test_git_head_race_condition() -> TestResult {
         .get_envs()
         .filter_map(|(k, v)| v.map(|v| (k.to_owned(), v.to_owned())))
         // Filter out timestamp and randomness seed so each command gets different values
-        .filter(|(k, _)| k != "JJ_TIMESTAMP" && k != "JJ_OP_TIMESTAMP" && k != "JJ_RANDOMNESS_SEED")
+        .filter(|(k, _)| k != "KK_TIMESTAMP" && k != "KK_OP_TIMESTAMP" && k != "KK_RANDOMNESS_SEED")
         .collect();
 
     let repo_path = work_dir.root();
-    let duration = std::time::Duration::from_secs(5);
-    let start = std::time::Instant::now();
+    let barrier = std::sync::Barrier::new(2);
 
     std::thread::scope(|s| {
         s.spawn(|| {
-            while start.elapsed() < duration {
+            barrier.wait();
+            for _ in 0..40 {
                 // Snapshot repeatedly without delay
                 let mut cmd = std::process::Command::new(&jj_bin);
+                cmd.env_clear();
                 cmd.current_dir(repo_path);
                 cmd.args(["util", "snapshot"]);
                 for (key, value) in &base_env {
                     cmd.env(key, value);
                 }
-                let output = cmd.output().expect("Failed to spawn jj");
+
+                let output = cmd.output().expect("Failed to spawn kk");
                 assert!(
                     output.status.success(),
-                    "jj util snapshot failed:\n{output:?}"
+                    "kk util snapshot failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
                 );
             }
         });
 
         s.spawn(|| {
-            let mut count = 0;
-            while start.elapsed() < duration {
+            barrier.wait();
+            for count in 0..40 {
                 // Go through commit history back and forth
                 let direction = if count % 20 < 10 { "prev" } else { "next" };
                 let mut cmd = std::process::Command::new(&jj_bin);
+                cmd.env_clear();
                 cmd.current_dir(repo_path);
                 cmd.arg(direction);
                 for (key, value) in &base_env {
                     cmd.env(key, value);
                 }
-                let output = cmd.output().expect("Failed to spawn jj");
+
+                let output = cmd.output().expect("Failed to spawn kk");
                 assert!(
                     output.status.success(),
-                    "jj {direction} failed:\n{output:?}"
+                    "kk {direction} failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
                 );
-                count += 1;
             }
         });
     });
 
-    const IMPORT_GIT_HEAD: &str = "import git head";
-
-    // Check for concurrent operations
-    let output = work_dir.run_jj(["op", "log", "-T", "description", "--ignore-working-copy"]);
-    let concurrent_count = output
-        .stdout
-        .raw()
-        .lines()
-        .filter(|line| line.contains(IMPORT_GIT_HEAD))
-        .count();
-
-    if concurrent_count > 0 {
-        eprintln!("Found {concurrent_count} concurrent operations:");
-        eprintln!("{}", output.stdout.raw());
-        panic!("Race condition detected: {concurrent_count} concurrent operations found");
-    }
-
-    // Verify the operation description for importing Git HEAD hasn't changed
-    // First ensure we're not already on the initial commit (prev/next loop may have
-    // ended there)
-    work_dir.run_jj(["new"]).success();
-    // Use git to checkout the initial commit, then trigger import
-    std::process::Command::new("git")
-        .current_dir(work_dir.root())
-        .args(["checkout", "-q", &initial_commit])
-        .status()?;
-
-    let last_op = work_dir
-        .run_jj(["op", "log", "-T", "description", "--limit=1"])
-        .success()
-        .stdout
-        .into_raw();
-
+    // Read the heads before running a command that could reconcile divergence.
+    let operation = work_dir.current_operation_id();
+    let merged_operations = work_dir
+        .run_jj([
+            "op",
+            "log",
+            "--ignore-working-copy",
+            "--no-graph",
+            "-T",
+            "if(parents.len() > 1, id ++ '\n')",
+        ])
+        .success();
+    assert!(merged_operations.stdout.is_empty(), "{merged_operations}");
+    assert_eq!(work_dir.run_jj(history_args).success().stdout, history);
     assert!(
-        last_op.contains(IMPORT_GIT_HEAD),
-        "Expected last operation to contain '{IMPORT_GIT_HEAD}', got: {last_op:?}"
+        work_dir
+            .run_jj(["diff", "--summary"])
+            .success()
+            .stdout
+            .is_empty()
     );
+
+    // Internal Git HEAD must not drive the kk working copy or create operations.
+    let git_repo = gix::open(work_dir.git_dir())?;
+    testutils::git::set_head_to_id(
+        &git_repo,
+        gix::ObjectId::from_hex(initial_commit.as_bytes()).unwrap(),
+    );
+    work_dir.run_jj(["util", "snapshot"]).success();
+    assert_eq!(work_dir.current_operation_id(), operation);
+    assert_eq!(work_dir.run_jj(history_args).success().stdout, history);
+    assert!(!work_dir.root().join(".git").exists());
     Ok(())
 }
 

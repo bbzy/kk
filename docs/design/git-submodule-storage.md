@@ -1,146 +1,172 @@
-# Git submodule storage
+# Shared submodule storage
 
-## Objective
+A parent repository stores one complete kk child repository for each declaration
+name and resolved source URL. Its workspaces register independent working copies
+in that child repository. Different declarations and independent parent
+repositories do not share storage, even when their URLs are identical.
 
-Decide what approach(es) to Git submodule storage we should pursue.
-The decision will be recorded in [./git-submodules.md](./git-submodules.md).
+## Identity and layout
 
-## Use cases to consider
+The storage key hashes the declaration name and URL after the normal relative-URL
+resolution. Placement paths and parent workspace names are not repository
+identities. Changing the declaration name or source selects another repository;
+changing only its path reuses the repository and cached working copy.
 
-The submodule storage format should support the workflows specified in the
-[submodules roadmap](./git-submodules.md). It should be obvious how "Phase 1"
-requirements will be supported, and we should have an idea of how "Phases 2,3,X"
-might be supported.
+```text
+.kk/repo/submodules/
+  format                         # shared-v1
+  repositories/<key>/
+    identity.toml
+    repo/                        # complete kk repository, including store/git/lfs
+  workspaces/<stable-owner-id>/
+    bindings.toml                # placement paths -> child workspace identities
+    <key>/
+      state.toml                 # retained initialization and checkout state
+      working_copy/              # unloaded working files and metadata
+```
 
-Notable use cases and workflows are noted below.
+Loaded children contain a relative `.kk/repo` pointer. Git objects, default LFS
+storage, bookmarks, remotes, configuration and operation history are shared.
+Working files, workspace revisions, sparse patterns and parent observation state
+are independent. Native kk multi-workspace semantics apply: rewriting a change
+shared by two workspaces is visible to both. Use `kk new` for independent work.
+Nested submodules follow the same model under their immediate parent repository.
 
-### Fetching submodule commits
+Repository initialization and loading do not create or read `submodule_store`.
+That obsolete directory is not required, including its former `type` marker.
+After deliberately discarding old child storage and working copies,
+`kk submodule load` creates the current shared layout from the owner's recorded
+pins. No old storage is imported or migrated.
 
-Git's protocol is designed for communicating between copies of the same
-repository. Notably, a Git fetch calculates the list of required objects by
-performing reachability checks between the refs on the local and the remote
-side. We should expect that this will only work well if the submodule repository
-is stored as a local Git repository.
+## Working-copy snapshots
 
-Rolling our own Git fetch is too complex to be worth the effort.
+A parent snapshot also snapshots its loaded children within the parent's sparse
+patterns, recursively. File additions, edits, deletions and renames in a child
+are recorded using that child's snapshot settings. The parent records the
+resulting commit ID as its gitlink, including rewrites within the same change.
+This does not depend on whether the parent's ordinary files changed.
 
-### "jj op restore" and operation log format
+Unloaded and uninitialized children are not loaded or fetched by a snapshot.
+Commands that do not snapshot the parent, including `--ignore-working-copy`,
+also leave child files unsnapshotted.
 
-We want `jj op restore` to restore to an "expected" state in the submodule.
-There is a potential distinction between running `jj op restore` in the
-superproject vs in the submodule, and the expected behavior may be different in
-each case, e.g. in the superproject, it might be enough to restore the submodule
-working copy, but in the submodule, refs also need to be restored.
+Within one command, a child already snapshotted at the desired commit needs no
+second scan or checkout when the owner changes revision. Switching to a different
+child commit can reuse a still-valid file snapshot, while retaining the checks for
+blocking files and saving local work whenever that proof is unavailable.
 
-Currently, the operation log only references objects and refs in the
-superproject, so it is likely that proposed approaches will need to extend this
-format. It is also worth considering that submodules may be added, updated or
-removed in superproject commits, thus the list of submodules is likely to change
-over the repository's lifetime.
+With Watchman enabled, a previously completed leaf snapshot may be reused before
+loading the child's operation view and command helper. File-state proof is
+separate from checkout/operation metadata: a metadata-only rewrite loads the
+current operation view and verifies the same tree, then updates the cached commit
+mapping without another file snapshot. Commit IDs are values, not cache keys or
+file-proof dependencies. Configuration, external ignore rules and state files
+must still match, with a valid incremental query reporting no changed paths.
+Snapshots with pending or unknown LFS restoration, or nested workspace state,
+do not seed this cache. Uninitialized declarations alone need no child scan;
+loading them creates state and invalidates reuse. Missing cache data, fresh
+watches and uncertain inputs
+fall back to the full snapshot. Successful preflight queries are reused by that
+snapshot only while their source state and prior clock still match.
 
-### Nested submodules
+Preflight processes at most eight loaded workspaces at once. Eligible queries
+share a Watchman connection/runtime and redundant trigger setup for the same
+watch root is coalesced; each workspace retains its own clock and query scope.
+Only cache misses construct the complete command environment. Parent gitlink
+updates are applied independently of ordinary-file fast paths when conversion
+rules are unchanged, preserving ordinary file states and stable LFS directory IDs.
 
-Git submodules may contain submodules themselves, so our chosen storage schemes
-should support that.
+## Incremental workspace state
 
-We should consider limiting the recursion depth to avoid nasty edge cases (e.g.
-cyclical submodules.) that might surprise users.
+`working_copy/tree_state` is a versioned SQLite database. One metadata row holds
+the tree IDs, monitor clock, sparse rules and conversion state; file states are
+individual rows keyed by path. The file collection has a stable random identity,
+independent of Git tree IDs. A snapshot tracks changed/deleted paths and commits
+those rows with its metadata in one transaction. Changing only a gitlink updates
+metadata without serializing or writing all ordinary file rows. Recovery that
+replaces the complete file map still writes a complete collection.
 
-### Supporting future extensions
+Submodule placement state lives in `working_copy/submodules.db`. Each placement
+record has a stable random ID; checkout and recorded commit IDs are mutable
+values. Updating one child does not replace sibling records. Mutation guards
+track actual changes, including changes made while iterating placements, so a
+save visits only dirty paths. Git objects continue to store real commit IDs;
+their required ancestor changes remain separate from these mutable local records.
 
-There are certain extensions we may want to make in the future, but we don't
-have a timeline for them today. Proposed approaches should take these
-extensions into account (e.g. the approach should be theoretically extensible),
-but a full proposal for implementing them is not necessary.
+Legacy protobuf tree state and TOML submodule state remain readable and migrate
+on the next save. Initial tree-state conversion uses an atomic replacement;
+submodule conversion publishes its database by atomically replacing the legacy
+TOML with an explicit format marker. An interrupted unpublished import continues
+to read the legacy state and is retried on save. After publication a missing or
+invalid database is an error, never a reason to load stale TOML. Older binaries
+reject both new formats; downgrading requires a deliberate format conversion.
+Both databases use synchronous rollback-journal transactions. Derived file-state
+views remain optional and are bypassed while a rollback journal needs recovery.
 
-These extensions are:
+## Lifecycle
 
-- Non-git subrepos
-- Colocated Git workspace
-- The superproject using a non-git backend
+`load` restores its own cached workspace or creates its own registered workspace
+at the parent's exact pin. It uses existing shared objects before fetching. A
+successful branch fetch is committed even if subsequently fetching the requested
+pin fails. Downloads remain available for the next attempt. Initialization state
+belongs to a binding, never to the shared repository as a whole.
 
-## Proposed design
+Repository creation is staged before publication. Per-repository lifecycle locks
+serialize initialization and placement changes. Failed, unpublished checkouts
+are private to their binding and are recreated by repeating `load`; other
+workspaces and repository history are not rolled back.
 
-Git submodules will be stored as full jj repos. In the code, jj commands will
-only interact with the submodule's repo as an entire unit, e.g. it cannot query
-the submodule's commit backend directly. A well-abstracted submodule will extend
-well to non-git backends and non-git subrepos.
+### Selecting a replacement revision
 
-The main challenge with this approach is that the submodule repo can be in a
-state that is internally valid (when considering only the submodule's repo), but
-invalid when considering the superproject-submodule system. This will be managed
-by requiring all submodule interactions go through the superproject so that
-superproject-submodule coordination can occur. For example, jj will not allow
-the user to work on the submodule's repo without going through the superproject
-(unlike Git).
+`kk submodule load <path> --revision <revision>` loads a replacement version and
+updates the gitlink in the parent's current change. Exactly one direct submodule
+path is required. The revision can be a full Git commit ID, an `origin` branch,
+or an `origin` tag. Branches and tags are refreshed before resolving them; use
+`refs/heads/<name>` or `refs/tags/<name>` when their names overlap. A locally
+available commit ID can be selected offline. This is not a kk revset argument.
 
-The notable workflows could be addressed like so:
+The old pin need not be downloadable. An explicit revision overrides both the
+recorded pin and the retained checkout, including for loaded or cached children.
+Existing local work is saved in child history before switching; blocking files
+are not overwritten. Other workspaces keep their own checkouts. `.gitmodules`
+and the storage format are unchanged.
 
-### Fetching submodule commits
+With `--recursive`, only the selected child uses the supplied revision; its
+children load at the pins recorded by that revision. Without `--revision`, load
+continues to restore cached work and leave already loaded revisions alone.
+The normal pre-command snapshot can first record files in loaded children and
+accept their resulting revisions in the parent, as it does for ordinary files.
 
-The submodule would fetch using the equivalent of `jj git fetch`. It remains to
-be decided how a "recursive" fetch should work, especially if a newly fetched
-superproject commit references an unfetched submodule commit. A reasonable
-approximation would be to fetch all branches in the submodule, and then, if the
-submodule commit is still missing, gracefully handle it.
+Resolution or download failure does not replace the pin, and downloaded objects
+are retained. Checkout or recursive loading may fail after some work completes;
+the command reports failure and can be retried after resolving the cause. In
+particular, a nested load failure does not undo the selected child's new pin.
 
-### "jj op restore" and operation log format
+`unload` caches only the selected working copy. `remove` protects local files and
+unpublished work in the selected working copies, then removes their declarations,
+gitlinks and registrations. Shared repository storage is retained even after the
+last working copy is removed. Other workspaces' unpublished commits do not block
+this removal. Retained pins remain protected from Git object collection. This
+retention is reconciled by `kk util gc` against the owner's surviving Git objects.
 
-As full repos, each submodule will have its own operation log. We will continue
-to use the existing operation log format, where each operation log tracks their
-own repo's commits. As commands are run in the superproject, corresponding
-commands will be run in the submodule as necessary, e.g. checking out a
-superproject commit will cause a submodule commit to also be checked out.
+`kk util gc` recursively processes permanent repositories, including detached and
+unloaded children. Storage is removed immediately once retained owner declarations
+and available gitlinks no longer refer to it, no live or cached workspaces remain,
+and every retained nonempty or described child commit is published. Unpublished
+history and retained descendants protect the containing storage. GC removes stale
+bindings with collected repositories; a later load creates a fresh binding.
+Maintenance and lifecycle locks serialize collection with commands in parent and
+child repositories.
+Collected repositories are atomically moved to `submodules/gc/<key>` before
+recursive deletion. A later GC finishes any interrupted deletion from there.
 
-Since there is no association between a superproject operation and a submodule
-operation, `jj op restore` in the superproject will not restore the submodule to
-a previous operation. Instead, the appropriate submodule operation(s) will be
-created. This is sufficient to preserve the superproject-submodule relationship;
-it precludes "recursive" restore (e.g. restoring branches in the superproject
-and submodules) but it seems unlikely that we will need such a thing.
+Parent checkout preserves old placements when a declaration or source changes;
+it never repoints another workspace's repository. Loaded children with unchanged
+identity continue to follow parent pins; unloaded children stay unloaded.
 
-### Nested submodules
+## Format boundary
 
-Since submodules are full repos, they can contain submodules themselves. Nesting
-is unlikely to complicate any of the core features, since the top-level
-superproject/submodule relationship is almost identical to the submodule/nested
-submodule relationship.
-
-### Extending to colocated Git workspaces
-
-Git expects submodules to be in `.git/modules`, so it will not understand this
-storage format. To support colocated Git workspaces, we will have to change Git
-to allow a submodule's gitdir to be in an alternate location (e.g. we could add
-a new `submodule.<name>.gitdir` config option). This is a simple change, so it
-should be feasible.
-
-## Alternatives considered
-
-### Git repos in the main Git backend
-
-Since the Git backend contains a Git repository, an 'obvious' default would be
-to store them in the Git superproject the same way Git does, i.e. in
-`.git/modules`. Since Git submodules are full repositories that can have
-submodules, this storage scheme naturally extends to nested submodules.
-
-Most of the work in storing submodules and querying them would be well-isolated
-to the Git backend, which gives us a lot of flexibility to make changes without
-affecting the rest of jj. However, the operation log will need a significant
-rework since it isn't designed to reference submodules, and handling edge cases
-(e.g. a submodule being added/removed, nested submodules) will be tricky.
-
-This is rejected because handling that operation log complexity isn't worth it
-when very little of the work extends to non-Git backends.
-
-### Store Git submodules as alternate Git backends
-
-Teach jj to use multiple commit backends and store Git submodules as Git
-backends. Since submodules are separate from the 'main' backend, a repository
-can use whatever backend it wants as its 'main' one, while still having Git
-submodules in the 'alternate' Git backends.
-
-This approach extends fairly well to non-Git submodules (which would be stored
-in non-Git commit backends). However, this requires significantly reworking the
-operation log to account for multiple commit backends. It is also not clear how
-nested submodules will be supported since there isn't an obvious way to
-represent a nested submodule's relationship to its superproject.
+The former per-parent-workspace repository layout is unsupported. It is neither
+migrated nor automatically deleted. Submodule operations reject legacy and
+unknown storage formats without modifying their contents. `kk migrate` is not
+extended by this storage change. Git gitlinks and `.gitmodules` remain unchanged.

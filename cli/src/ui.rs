@@ -16,6 +16,7 @@ use std::env;
 use std::error;
 use std::fmt;
 use std::io;
+use std::io::BufWriter;
 use std::io::IsTerminal as _;
 use std::io::PipeWriter;
 use std::io::Stderr;
@@ -47,7 +48,49 @@ use crate::formatter::PlainTextFormatter;
 
 const BUILTIN_PAGER_NAME: &str = ":builtin";
 
+/// In-process command output. Writers only lock while appending, so a graph
+/// consumer can drain each completed node while the formatter is still alive.
+#[derive(Clone, Default)]
+pub struct OutputBuffer {
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    cancelled: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl OutputBuffer {
+    pub(crate) fn cancellable(cancelled: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            cancelled: Some(std::sync::Arc::new(cancelled)),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.bytes.lock().unwrap())
+    }
+}
+
+impl Write for OutputBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.cancelled.as_ref().is_some_and(|f| f()) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Output cancelled",
+            ));
+        }
+        self.bytes.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 enum UiOutput {
+    Buffered {
+        stdout: OutputBuffer,
+        stderr: OutputBuffer,
+    },
     Terminal {
         stdout: Stdout,
         stderr: Stderr,
@@ -154,31 +197,53 @@ impl UiOutput {
                     }
                 }
             }
-            Self::Null => {}
+            Self::Buffered { .. } | Self::Null => {}
         }
     }
 }
 
 pub enum UiStdout<'a> {
-    Terminal(StdoutLock<'static>),
+    Terminal(
+        StdoutLock<'static>,
+        Option<jj_lib::progress::TerminalSuspension>,
+    ),
     Paged(&'a ChildStdin),
     Builtin(&'a PipeWriter),
+    Buffered(OutputBuffer),
     Null(io::Sink),
+}
+
+impl UiStdout<'_> {
+    /// Whether the command's own stdout is redirected to a regular file.
+    pub(crate) fn is_regular_file(&self) -> bool {
+        let Self::Terminal(stdout, _) = self else {
+            return false;
+        };
+        #[cfg(unix)]
+        let handle = std::os::fd::AsFd::as_fd(stdout).try_clone_to_owned();
+        #[cfg(windows)]
+        let handle = std::os::windows::io::AsHandle::as_handle(stdout).try_clone_to_owned();
+        handle
+            .and_then(|handle| std::fs::File::from(handle).metadata())
+            .is_ok_and(|metadata| metadata.is_file())
+    }
 }
 
 pub enum UiStderr<'a> {
     Terminal(StderrLock<'static>),
     Paged(&'a ChildStdin),
     Builtin(&'a PipeWriter),
+    Buffered(OutputBuffer),
     Null(io::Sink),
 }
 
 macro_rules! for_outputs {
     ($ty:ident, $output:expr, $pat:pat => $expr:expr) => {
         match $output {
-            $ty::Terminal($pat) => $expr,
+            $ty::Terminal($pat, ..) => $expr,
             $ty::Paged($pat) => $expr,
             $ty::Builtin($pat) => $expr,
+            $ty::Buffered($pat) => $expr,
             $ty::Null($pat) => $expr,
         }
     };
@@ -213,6 +278,7 @@ impl Write for UiStderr<'_> {
 }
 
 pub struct Ui {
+    progress: crate::progress::Manager,
     quiet: bool,
     pager: PagerConfig,
     progress_indicator: bool,
@@ -343,6 +409,7 @@ impl PagerConfig {
 impl Ui {
     pub fn null() -> Self {
         Self {
+            progress: Default::default(),
             quiet: true,
             pager: PagerConfig::Disabled,
             progress_indicator: false,
@@ -351,9 +418,44 @@ impl Ui {
         }
     }
 
+    pub(crate) fn for_tui(
+        config: &StackedConfig,
+        stdout: OutputBuffer,
+        stderr: OutputBuffer,
+    ) -> Result<Self, CommandError> {
+        Ok(Self {
+            formatter_factory: FormatterFactory::color(config, false)?,
+            output: UiOutput::Buffered { stdout, stderr },
+            ..Self::null()
+        })
+    }
+
+    pub(crate) fn for_tui_write(
+        config: &StackedConfig,
+        color: Option<ColorChoice>,
+        stderr: OutputBuffer,
+    ) -> Result<Self, CommandError> {
+        // Command feedback defaults to forced color when captured for the TUI.
+        let formatter_factory = match color.unwrap_or(ColorChoice::Always) {
+            ColorChoice::Never | ColorChoice::Auto => FormatterFactory::plain_text(),
+            ColorChoice::Always => FormatterFactory::color(config, false)?,
+            ColorChoice::Debug => FormatterFactory::color(config, true)?,
+        };
+        Ok(Self {
+            quiet: config.get("ui.quiet")?,
+            formatter_factory,
+            output: UiOutput::Buffered {
+                stdout: Default::default(),
+                stderr,
+            },
+            ..Self::null()
+        })
+    }
+
     pub fn with_config(config: &StackedConfig) -> Result<Self, CommandError> {
         let formatter_factory = prepare_formatter_factory(config, &io::stdout())?;
         Ok(Self {
+            progress: Default::default(),
             quiet: config.get("ui.quiet")?,
             formatter_factory,
             pager: PagerConfig::from_config(config)?,
@@ -410,6 +512,7 @@ impl Ui {
             }
         };
         if let Some(output) = new_output {
+            self.progress.stop();
             self.output = output;
         }
     }
@@ -428,11 +531,36 @@ impl Ui {
     /// Locked stdout stream.
     pub fn stdout(&self) -> UiStdout<'_> {
         match &self.output {
-            UiOutput::Terminal { stdout, .. } => UiStdout::Terminal(stdout.lock()),
+            UiOutput::Terminal { stdout, .. } => {
+                // A redraw between clearing the line and flushing stdout
+                // could leave a suffix of the frame in the command's result.
+                let guard = (self.progress().is_enabled() && stdout.is_terminal())
+                    .then(|| self.progress().suspend_terminal());
+                UiStdout::Terminal(stdout.lock(), guard)
+            }
             UiOutput::Paged { child_stdin, .. } => UiStdout::Paged(child_stdin),
             UiOutput::BuiltinPaged { out_wr, .. } => UiStdout::Builtin(out_wr),
+            UiOutput::Buffered { stdout, .. } => UiStdout::Buffered(stdout.clone()),
             UiOutput::Null => UiStdout::Null(io::sink()),
         }
+    }
+
+    /// Buffers formatted output when stdout is redirected to a regular file.
+    pub(crate) async fn with_buffered_stdout_formatter(
+        &self,
+        render: impl AsyncFnOnce(&mut dyn Formatter) -> Result<(), CommandError>,
+    ) -> Result<(), CommandError> {
+        let stdout = self.stdout();
+        if stdout.is_regular_file() {
+            let mut output = BufWriter::with_capacity(64 * 1024, stdout);
+            let result = render(self.new_formatter(&mut output).as_mut()).await;
+            // Flush earlier output even if rendering a later entry failed.
+            output.flush()?;
+            result?;
+        } else {
+            render(self.new_formatter(stdout).as_mut()).await?;
+        }
+        Ok(())
     }
 
     /// Creates a formatter for the locked stdout stream.
@@ -440,15 +568,21 @@ impl Ui {
     /// Labels added to the returned formatter should be removed by caller.
     /// Otherwise the last color would persist.
     pub fn stdout_formatter(&self) -> Box<dyn Formatter + '_> {
-        for_outputs!(UiStdout, self.stdout(), w => self.new_formatter(w))
+        // Keep the terminal guard in the formatter for its whole lifetime.
+        self.new_formatter(self.stdout())
     }
 
     /// Locked stderr stream.
     pub fn stderr(&self) -> UiStderr<'_> {
         match &self.output {
-            UiOutput::Terminal { stderr, .. } => UiStderr::Terminal(stderr.lock()),
+            UiOutput::Terminal { stderr, .. } => {
+                let lock = stderr.lock();
+                self.progress.clear();
+                UiStderr::Terminal(lock)
+            }
             UiOutput::Paged { child_stdin, .. } => UiStderr::Paged(child_stdin),
             UiOutput::BuiltinPaged { err_wr, .. } => UiStderr::Builtin(err_wr),
+            UiOutput::Buffered { stderr, .. } => UiStderr::Buffered(stderr.clone()),
             UiOutput::Null => UiStderr::Null(io::sink()),
         }
     }
@@ -464,8 +598,30 @@ impl Ui {
             UiOutput::Terminal { .. } => Ok(Stdio::inherit()),
             UiOutput::Paged { child_stdin, .. } => Ok(duplicate_child_stdin(child_stdin)?.into()),
             UiOutput::BuiltinPaged { err_wr, .. } => Ok(err_wr.try_clone()?.into()),
-            UiOutput::Null => Ok(Stdio::null()),
+            UiOutput::Buffered { .. } | UiOutput::Null => Ok(Stdio::null()),
         }
+    }
+
+    pub(crate) fn start_progress(&mut self) {
+        if !self.quiet
+            && self.progress_indicator
+            && let UiOutput::Terminal { stderr, .. } = &self.output
+        {
+            self.progress = crate::progress::Manager::start(stderr.is_terminal());
+        }
+    }
+
+    pub(crate) fn progress(&self) -> &jj_lib::progress::Progress {
+        &self.progress.reporter
+    }
+
+    pub(crate) fn progress_suspender(&self) -> impl Fn() -> crate::progress::Suspension + use<> {
+        let manager = self.progress.clone();
+        move || manager.suspend()
+    }
+
+    pub(crate) fn suspend_progress(&self) -> crate::progress::Suspension {
+        self.progress.suspend()
     }
 
     /// Whether continuous feedback should be displayed for long-running
@@ -477,13 +633,22 @@ impl Ui {
             }
             UiOutput::Paged { .. } => false,
             UiOutput::BuiltinPaged { .. } => false,
-            UiOutput::Null => false,
+            UiOutput::Buffered { .. } | UiOutput::Null => false,
         }
     }
 
     pub fn progress_output(&self) -> Option<ProgressOutput<std::io::Stderr>> {
         self.use_progress_indicator()
             .then(ProgressOutput::for_stderr)
+    }
+
+    /// An existing one-shot phase announcement, separate from final results.
+    pub(crate) fn progress_status(&self) -> Box<dyn Write + '_> {
+        if self.progress().is_enabled() {
+            self.status()
+        } else {
+            Box::new(io::sink())
+        }
     }
 
     /// Writer to print an update that's not part of the command's main output.
@@ -562,7 +727,7 @@ impl Ui {
 
     pub fn can_prompt(&self) -> bool {
         matches!(&self.output, UiOutput::Terminal { stderr, .. } if stderr.is_terminal())
-            || env::var("JJ_INTERACTIVE")
+            || env::var("KK_INTERACTIVE")
                 .map(|v| v == "1")
                 .unwrap_or(false)
     }
@@ -574,6 +739,7 @@ impl Ui {
                 "Cannot prompt for input since the output is not connected to a terminal",
             ));
         }
+        let _suspended = self.suspend_progress();
         write!(self.stderr(), "{prompt}: ")?;
         self.stderr().flush()?;
         let mut buf = String::new();
@@ -686,6 +852,7 @@ impl Ui {
                 "Cannot prompt for input since the output is not connected to a terminal",
             ));
         }
+        let _suspended = self.suspend_progress();
         rpassword::prompt_password(format!("{prompt}: "))
     }
 
@@ -719,7 +886,7 @@ impl<W> ProgressOutput<W> {
 
     pub fn term_width(&self) -> Option<u16> {
         // Terminal can be resized while progress is displayed, so don't cache it.
-        self.term_width.or_else(term_width)
+        self.term_width.or_else(progress_term_width)
     }
 
     /// Construct a guard object which writes `text` when dropped. Useful for
@@ -771,8 +938,30 @@ fn format_error_with_sources(err: &dyn error::Error) -> impl fmt::Display {
     iter::successors(Some(err), |&err| err.source()).format(": ")
 }
 
+fn progress_term_width() -> Option<u16> {
+    // stdout may be piped or point at a different terminal. A progress
+    // frame must fit on one row of the actual stderr terminal.
+    #[cfg(unix)]
+    {
+        let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();
+        // SAFETY: TIOCGWINSZ initializes the supplied winsize on success.
+        if unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, size.as_mut_ptr()) } == 0 {
+            // SAFETY: the successful ioctl above populated the structure.
+            let width = unsafe { size.assume_init() }.ws_col;
+            if width > 0 {
+                return Some(configured_width().unwrap_or(width).min(width));
+            }
+        }
+    }
+    term_width()
+}
+
+fn configured_width() -> Option<u16> {
+    env::var("COLUMNS").ok().and_then(|s| s.parse().ok())
+}
+
 fn term_width() -> Option<u16> {
-    if let Some(cols) = env::var("COLUMNS").ok().and_then(|s| s.parse().ok()) {
+    if let Some(cols) = configured_width() {
         Some(cols)
     } else {
         crossterm::terminal::size().ok().map(|(cols, _)| cols)

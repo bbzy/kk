@@ -30,17 +30,17 @@ use crate::ui::Ui;
 
 /// Abandon operation history
 ///
-/// To discard old operation history, use `jj op abandon ..<operation ID>`. It
+/// To discard old operation history, use `kk op abandon ..<operation ID>`. It
 /// will abandon the specified operation and all its ancestors. The descendants
 /// will be reparented onto the root operation.
 ///
-/// To discard recent operations, use `jj op restore <operation ID>` followed
-/// by `jj op abandon <operation ID>..@-`.
+/// To discard recent operations, use `kk op restore <operation ID>` followed
+/// by `kk op abandon <operation ID>..@-`.
 ///
 /// Previous versions of a change (or predecessors) are also discarded if they
 /// become unreachable from the operation history. The abandoned operations,
 /// commits, and other unreachable objects can later be garbage collected by
-/// using `jj util gc` command.
+/// using `kk util gc` command.
 #[derive(clap::Args, Clone, Debug)]
 pub struct OperationAbandonArgs {
     /// The operation or operation range to abandon
@@ -99,7 +99,7 @@ pub async fn cmd_op_abandon(
             short_operation_hash(op.id())
         ));
         if current_head_ops.len() == 1 {
-            err.add_hint("Run `jj undo` to revert the current operation, then use `jj op abandon`");
+            err.add_hint("Run `kk undo` to revert the current operation, then use `kk op abandon`");
         }
         return Err(err);
     }

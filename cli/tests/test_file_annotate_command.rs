@@ -32,7 +32,7 @@ fn append_to_file(file_path: &Path, contents: &str) {
 #[test]
 fn test_annotate_linear() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file.txt", "line1\n");
@@ -57,7 +57,7 @@ fn test_annotate_linear() {
 #[test]
 fn test_annotate_non_file() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["file", "annotate", "non-existent.txt"]);
@@ -93,7 +93,7 @@ fn test_annotate_non_file() -> TestResult {
 #[test]
 fn test_annotate_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file.txt", "line1\n");
@@ -142,7 +142,7 @@ fn test_annotate_merge() {
 #[test]
 fn test_annotate_conflicted() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file.txt", "line1\n");
@@ -192,7 +192,7 @@ fn test_annotate_conflicted() {
 #[test]
 fn test_annotate_merge_one_sided_conflict_resolution() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file.txt", "line1\n");
@@ -237,7 +237,7 @@ fn test_annotate_merge_one_sided_conflict_resolution() {
 #[test]
 fn test_annotate_abandoned() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file.txt", "line1\n");
@@ -256,7 +256,7 @@ fn test_annotate_abandoned() {
 #[test]
 fn test_annotate_with_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file.txt", "initial 1\ninitial 2\ninitial 3\n");

@@ -110,6 +110,26 @@ pub struct CommandError {
 }
 
 impl CommandError {
+    pub(crate) fn into_anyhow(self) -> anyhow::Error {
+        let mut message = self.error.to_string();
+        let mut source = self.error.source();
+        while let Some(cause) = source {
+            message.push_str("\nCaused by: ");
+            message.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        for hint in self.hints {
+            message.push_str("\nHint: ");
+            match hint {
+                ErrorHint::PlainText(text) => message.push_str(&text),
+                ErrorHint::Formatted(recorded) => {
+                    message.push_str(String::from_utf8_lossy(recorded.data()).trim_end());
+                }
+            }
+        }
+        anyhow::anyhow!(message)
+    }
+
     pub fn new(
         kind: CommandErrorKind,
         err: impl Into<Box<dyn error::Error + Send + Sync>>,
@@ -262,8 +282,6 @@ impl From<WorkspaceEnvironmentError> for CommandError {
             WorkspaceEnvironmentError::Config(err) => err.into(),
             WorkspaceEnvironmentError::InvalidImmutableHeads(_)
             | WorkspaceEnvironmentError::InvalidShortPrefixes(_) => config_error(err),
-            #[cfg(feature = "git")]
-            WorkspaceEnvironmentError::GitRepoAtWorkdir(err) => err.into(),
         }
     }
 }
@@ -286,7 +304,6 @@ impl From<RunnerError> for CommandError {
             RunnerError::NothingCheckedOut | RunnerError::ConcurrentWorkingCopyOperation => {
                 user_error(err)
             }
-            RunnerError::GitImportExportLock(_) => user_error(err),
             RunnerError::InvalidImmutableHeads(_) => config_error(err),
             RunnerError::CheckOut { .. } => internal_error(err),
             RunnerError::StaleWorkingCopy(err) => match err {
@@ -295,7 +312,7 @@ impl From<RunnerError> for CommandError {
                     short_operation_hash(&wc_op_id)
                 ))
                 .hinted(
-                    "Run `jj workspace update-stale` to update it.
+                    "Run `kk workspace update-stale` to update it.
 See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
                      for more information.",
                 ),
@@ -309,13 +326,13 @@ See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
                     short_operation_hash(&wc_op_id)
                 ))
                 .hinted(format!(
-                    "Run `jj op integrate {}` to add the working copy's operation to the \
+                    "Run `kk op integrate {}` to add the working copy's operation to the \
                      operation log.",
                     short_operation_hash(&wc_op_id)
                 )),
                 StaleWorkingCopyError::OperationNotFound(_) => {
                     user_error("Could not read working copy's operation.").hinted(
-                        "Run `jj workspace update-stale` to recover.
+                        "Run `kk workspace update-stale` to recover.
 See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
                          for more information.",
                     )
@@ -334,10 +351,6 @@ See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
             RunnerError::TransactionCommit(err) => err.into(),
             #[cfg(feature = "git")]
             RunnerError::GitImport(err) => err.into(),
-            #[cfg(feature = "git")]
-            RunnerError::GitExport(err) => err.into(),
-            #[cfg(feature = "git")]
-            RunnerError::GitResetHead(err) => err.into(),
             RunnerError::EventHandling(err) => match err.downcast::<CliEventHandlerError>() {
                 Ok(err) => err.0,
                 Err(err) => internal_error(err),
@@ -394,6 +407,13 @@ impl From<io::Error> for CommandError {
             _ => CommandErrorKind::User,
         };
         Self::new(kind, err)
+    }
+}
+
+#[cfg(feature = "git")]
+impl From<jj_lib::submodule::SubmoduleError> for CommandError {
+    fn from(error: jj_lib::submodule::SubmoduleError) -> Self {
+        user_error(error.to_string())
     }
 }
 
@@ -500,6 +520,7 @@ impl From<WorkspaceStoreError> for CommandError {
 impl From<WorkspaceInitError> for CommandError {
     fn from(err: WorkspaceInitError) -> Self {
         match err {
+            WorkspaceInitError::GitWorkingDirectory => user_error(err),
             WorkspaceInitError::DestinationExists(_) => {
                 user_error("The target repo already exists")
             }
@@ -569,7 +590,10 @@ impl From<ResetError> for CommandError {
 
 impl From<TransactionCommitError> for CommandError {
     fn from(err: TransactionCommitError) -> Self {
-        internal_error(err)
+        match err {
+            TransactionCommitError::ConcurrentOperation => user_error(err),
+            _ => internal_error(err),
+        }
     }
 }
 
@@ -622,12 +646,12 @@ impl From<ConflictResolveError> for CommandError {
             _ => {
                 let hint = match &err {
                     ConflictResolveError::ConflictTooComplicated { .. } => Some(
-                        "Edit the conflict markers to resolve this, e.g. with `jj resolve --tool \
+                        "Edit the conflict markers to resolve this, e.g. with `kk resolve --tool \
                          :editor`."
                             .to_owned(),
                     ),
                     ConflictResolveError::ExecutableConflict { .. } => {
-                        Some("Use `jj file chmod` to update the executable bit.".to_owned())
+                        Some("Use `kk file chmod` to update the executable bit.".to_owned())
                     }
                     _ => None,
                 };
@@ -692,34 +716,29 @@ impl From<TrailerParseError> for CommandError {
 
 #[cfg(feature = "git")]
 mod git {
-    use jj_lib::git::GitCreateWorktreeError;
     use jj_lib::git::GitDefaultRefspecError;
-    use jj_lib::git::GitExportError;
     use jj_lib::git::GitFetchError;
     use jj_lib::git::GitImportError;
     use jj_lib::git::GitPushError;
     use jj_lib::git::GitRefExpansionError;
     use jj_lib::git::GitRemoteManagementError;
-    use jj_lib::git::GitResetHeadError;
     use jj_lib::git::UnexpectedGitBackendError;
-    use jj_lib::git_backend::GitRepoAtWorkdirError;
 
     use super::CommandError;
     use super::user_error;
     use super::user_error_with_message;
 
-    const OBJECT_FORMAT_MISMATCH_HINT: &str = "jj cannot convert between object formats. To use \
+    const OBJECT_FORMAT_MISMATCH_HINT: &str = "kk cannot convert between object formats. To use \
                                                this remote, clone it into a new repository with \
-                                               `jj git clone`.";
+                                               `kk clone`.";
 
     impl From<GitImportError> for CommandError {
         fn from(err: GitImportError) -> Self {
             let hint = match &err {
-                GitImportError::MissingHeadTarget { .. }
-                | GitImportError::MissingRefAncestor { .. } => Some(
+                GitImportError::MissingRefAncestor { .. } => Some(
                     "\
 Is this Git repository a partial clone (cloned with the --filter argument)?
-jj currently does not support partial clones. To use jj with this repository, try re-cloning with \
+kk currently does not support partial clones. To use kk with this repository, try re-cloning with \
                      the full repository contents."
                         .to_string(),
                 ),
@@ -727,7 +746,6 @@ jj currently does not support partial clones. To use jj with this repository, tr
                 GitImportError::Index(_) => None,
                 GitImportError::RevsetEvaluation(_) => None,
                 GitImportError::Git(_) => None,
-                GitImportError::GitRepoAtWorkdir(_) => None,
                 GitImportError::UnexpectedBackend(_) => None,
             };
             let mut cmd_err =
@@ -737,18 +755,12 @@ jj currently does not support partial clones. To use jj with this repository, tr
         }
     }
 
-    impl From<GitExportError> for CommandError {
-        fn from(err: GitExportError) -> Self {
-            user_error_with_message("Failed to export refs to underlying Git repo", err)
-        }
-    }
-
     impl From<GitFetchError> for CommandError {
         fn from(err: GitFetchError) -> Self {
             match err {
                 GitFetchError::NoSuchRemote(_) => user_error(err),
                 GitFetchError::RemoteName(_) => {
-                    user_error(err).hinted("Run `jj git remote rename` to give a different name.")
+                    user_error(err).hinted("Run `kk remote rename` to give a different name.")
                 }
                 GitFetchError::RefExpansion(err) => err.into(),
                 GitFetchError::Subprocess(_) if err.is_object_format_mismatch() => {
@@ -785,7 +797,7 @@ jj currently does not support partial clones. To use jj with this repository, tr
             match err {
                 GitPushError::NoSuchRemote(_) => user_error(err),
                 GitPushError::RemoteName(_) => {
-                    user_error(err).hinted("Run `jj git remote rename` to give a different name.")
+                    user_error(err).hinted("Run `kk remote rename` to give a different name.")
                 }
                 GitPushError::Subprocess(_) if err.is_object_format_mismatch() => {
                     user_error(err).hinted(OBJECT_FORMAT_MISMATCH_HINT)
@@ -802,29 +814,12 @@ jj currently does not support partial clones. To use jj with this repository, tr
         }
     }
 
-    impl From<GitCreateWorktreeError> for CommandError {
-        fn from(err: GitCreateWorktreeError) -> Self {
-            user_error(err)
-        }
-    }
-
-    impl From<GitResetHeadError> for CommandError {
-        fn from(err: GitResetHeadError) -> Self {
-            user_error_with_message("Failed to reset Git HEAD state", err)
-        }
-    }
-
     impl From<UnexpectedGitBackendError> for CommandError {
         fn from(err: UnexpectedGitBackendError) -> Self {
             user_error(err)
         }
     }
 
-    impl From<GitRepoAtWorkdirError> for CommandError {
-        fn from(err: GitRepoAtWorkdirError) -> Self {
-            user_error(err)
-        }
-    }
 }
 
 impl From<RevsetEvaluationError> for CommandError {
@@ -993,14 +988,14 @@ fn find_source_parse_error_hint(err: &dyn error::Error) -> Option<String> {
     }
 }
 
-const REVSET_SYMBOL_HINT: &str = "See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k \
+const REVSET_SYMBOL_HINT: &str = "See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k \
                                   revsets` for how to quote symbols.";
 
 fn bookmark_name_parse_error_hint(err: &BookmarkNameParseError) -> Option<String> {
     use revset::ExpressionKind;
     match revset::parse_program(&err.input).map(|node| node.kind) {
         Ok(ExpressionKind::RemoteSymbol(symbol)) => Some(format!(
-            "Looks like remote bookmark. Run `jj bookmark track {symbol}` to track it."
+            "Looks like remote bookmark. Run `kk bookmark track {symbol}` to track it."
         )),
         _ => Some(REVSET_SYMBOL_HINT.to_owned()),
     }
@@ -1018,7 +1013,7 @@ fn config_get_error_hint(err: &ConfigGetError) -> Option<String> {
 fn file_pattern_parse_error_hint(err: &FilePatternParseError) -> Option<String> {
     match err {
         FilePatternParseError::InvalidKind(_) => Some(String::from(
-            "See https://docs.jj-vcs.dev/latest/filesets/#file-patterns or `jj help -k filesets` \
+            "See https://docs.jj-vcs.dev/latest/filesets/#file-patterns or `kk help -k filesets` \
              for valid prefixes.",
         )),
         // Suggest root:"<path>" if input can be parsed as repo-relative path
@@ -1035,7 +1030,7 @@ fn file_pattern_parse_error_hint(err: &FilePatternParseError) -> Option<String> 
 fn fileset_parse_error_hint(err: &FilesetParseError) -> Option<String> {
     match err.kind() {
         FilesetParseErrorKind::SyntaxError => Some(String::from(
-            "See https://docs.jj-vcs.dev/latest/filesets/ or use `jj help -k filesets` for \
+            "See https://docs.jj-vcs.dev/latest/filesets/ or use `kk help -k filesets` for \
              filesets syntax and how to match file paths.",
         )),
         FilesetParseErrorKind::NoSuchFunction { name, candidates } => {
@@ -1071,7 +1066,7 @@ pub(crate) fn revset_parse_error_hint(err: &RevsetParseError) -> Option<String> 
     let bottom_err = iter::successors(Some(err), |e| e.origin()).last().unwrap();
     match bottom_err.kind() {
         RevsetParseErrorKind::SyntaxError => Some(
-            "See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for revsets \
+            "See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for revsets \
              syntax and how to quote symbols."
                 .into(),
         ),
@@ -1123,7 +1118,7 @@ fn revset_resolution_error_hints(err: &RevsetResolutionError) -> Vec<String> {
                     .join(", ")
             ),
             format!("Use `change_id({symbol})` to select all revisions"),
-            "To abandon unneeded revisions, run `jj abandon <commit_id>`".to_owned(),
+            "To abandon unneeded revisions, run `kk abandon <commit_id>`".to_owned(),
         ],
         RevsetResolutionError::ConflictedRef {
             kind: "bookmark",
@@ -1133,7 +1128,7 @@ fn revset_resolution_error_hints(err: &RevsetResolutionError) -> Vec<String> {
             multiple_targets_hint(targets),
             format!("Use `bookmarks({symbol})` to select all revisions"),
             format!(
-                "To set which revision the bookmark points to, run `jj bookmark set {symbol} -r \
+                "To set which revision the bookmark points to, run `kk bookmark set {symbol} -r \
                  <REVISION>`"
             ),
         ],
@@ -1212,7 +1207,7 @@ fn try_handle_command_result(ui: &mut Ui, result: Result<(), CommandError>) -> i
             print_error(ui, "Config error: ", err, hints)?;
             writeln!(
                 ui.stderr_formatter().labeled("hint"),
-                "For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`."
+                "For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`."
             )?;
             Ok(1)
         }

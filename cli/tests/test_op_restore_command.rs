@@ -17,7 +17,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_op_restore_warns_when_workspace_missing() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["op", "restore", "000000000000"]);
@@ -25,7 +25,7 @@ fn test_op_restore_warns_when_workspace_missing() {
     ------- stderr -------
     Restored to operation: 000000000000 root()
     Warning: The current workspace 'default' no longer exists after this operation. The working copy was left untouched.
-    Hint: Restore to an operation that contains the workspace (e.g. `jj undo` or `jj redo`).
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `kk undo` to undo the operation.
     [EOF]
     ");
 }
@@ -33,7 +33,7 @@ fn test_op_restore_warns_when_workspace_missing() {
 #[test]
 fn test_op_restore_to_valid_op_no_warning() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Restore to the current operation (@). This should not emit the

@@ -20,11 +20,12 @@ use jj_lib::merged_tree_builder::MergedTreeBuilder;
 use tracing::instrument;
 
 use crate::cli_util::CommandHelper;
-use crate::cli_util::export_working_copy_changes_to_git;
 use crate::cli_util::print_snapshot_stats;
 use crate::cli_util::print_unmatched_explicit_paths;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
+#[cfg(feature = "git")]
+use crate::command_error::user_error_with_message;
 use crate::complete;
 use crate::ui::Ui;
 
@@ -33,8 +34,7 @@ use crate::ui::Ui;
 pub(crate) struct FileUntrackArgs {
     /// Paths to untrack. They must already be ignored.
     ///
-    /// The paths could be ignored via a .gitignore or .git/info/exclude (in
-    /// colocated workspaces).
+    /// The paths can be ignored via .gitignore or the configured global ignore file.
     #[arg(required = true, value_name = "FILESETS", value_hint = clap::ValueHint::AnyPath)]
     #[arg(add = ArgValueCompleter::new(complete::all_revision_files))]
     paths: Vec<String>,
@@ -52,8 +52,7 @@ pub(crate) async fn cmd_file_untrack(
     let auto_tracking_matcher = workspace_command.env().auto_tracking_matcher(ui)?;
     let options =
         workspace_command.snapshot_options_with_start_tracking_matcher(&auto_tracking_matcher)?;
-
-    let working_copy_shared_with_git = workspace_command.working_copy_shared_with_git();
+    #[cfg(feature = "git")]
     let workspace_root = workspace_command.workspace_root().to_owned();
 
     let mut tx = workspace_command.start_transaction().into_inner();
@@ -62,10 +61,16 @@ pub(crate) async fn cmd_file_untrack(
     let mut tree_builder = MergedTreeBuilder::new(wc_commit.tree());
     let wc_tree = wc_commit.tree();
     let mut entries = wc_tree.entries_matching(matcher.as_ref());
+    let progress = ui.progress().start("Untracking files", "paths", None);
     while let Some((path, _value)) = entries.next().await {
         tree_builder.set_or_remove(path, None);
+        progress.advance(1);
     }
     let new_tree = tree_builder.write_tree().await?;
+    #[cfg(feature = "git")]
+    let new_tree = jj_local_working_copy::lfs::reconcile_manifest(&workspace_root, &new_tree)
+        .await
+        .map_err(|err| user_error_with_message("Failed to update .kklfs", err))?;
     let new_commit = tx
         .repo_mut()
         .rewrite_commit(&wc_commit)
@@ -106,19 +111,10 @@ Make sure they're ignored, then try again.",
             locked_ws.locked_wc().reset(&new_commit).await?;
         }
     }
+    drop(progress);
     let num_rebased = tx.repo_mut().rebase_descendants().await?;
     if num_rebased > 0 {
         writeln!(ui.status(), "Rebased {num_rebased} descendant commits.")?;
-    }
-    if working_copy_shared_with_git {
-        export_working_copy_changes_to_git(
-            ui,
-            tx.repo_mut(),
-            &workspace_root,
-            &wc_tree,
-            &new_commit.tree(),
-        )
-        .await?;
     }
     let repo = tx.commit("untrack paths").await?;
     locked_ws.finish(repo.op_id().clone()).await?;

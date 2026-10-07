@@ -168,6 +168,8 @@ pub(crate) async fn check_out_trees(
         let tree_state_settings = TreeStateSettings {
             conflict_marker_style,
             eol_conversion_mode: EolConversionMode::None,
+            checkout_eol: jj_lib::eol::CheckoutEol::Native,
+            max_new_file_size: None,
             exec_change_setting: ExecChangeSetting::Auto,
             fsmonitor_settings: FsmonitorSettings::None,
         };
@@ -197,7 +199,7 @@ pub(crate) struct DiffEditWorkingCopies {
 }
 
 impl DiffEditWorkingCopies {
-    /// Checks out the trees, populates JJ_INSTRUCTIONS, and makes appropriate
+    /// Checks out the trees, populates KK_INSTRUCTIONS, and makes appropriate
     /// sides readonly.
     pub async fn check_out(
         trees: Diff<&MergedTree>,
@@ -234,7 +236,7 @@ impl DiffEditWorkingCopies {
             ),
             None => (None, working_copies.right.working_copy_path()),
         };
-        let output_instructions_path = output_wc_path.join("JJ-INSTRUCTIONS");
+        let output_instructions_path = output_wc_path.join("KK-INSTRUCTIONS");
         // In the unlikely event that the file already exists, then the user will simply
         // not get any instructions.
         if output_instructions_path.exists() {
@@ -245,7 +247,7 @@ impl DiffEditWorkingCopies {
 
         // Write out our experimental three-way merge instructions first.
         if let Some(right_wc_path) = right_wc_path {
-            let mut right_instructions_file = File::create(right_wc_path.join("JJ-INSTRUCTIONS"))
+            let mut right_instructions_file = File::create(right_wc_path.join("KK-INSTRUCTIONS"))
                 .map_err(ExternalToolError::SetUpDir)?;
             right_instructions_file
                 .write_all(
@@ -298,6 +300,8 @@ diff editing in mind and be a little inaccurate.
         let mut output_tree_state = diff_wc.output.unwrap_or(diff_wc.right);
         output_tree_state
             .snapshot(&SnapshotOptions {
+                cancelled: None,
+                submodule_updates: &[],
                 base_ignores,
                 progress: None,
                 start_tracking_matcher: &EverythingMatcher,

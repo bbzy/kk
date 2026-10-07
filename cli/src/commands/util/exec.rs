@@ -18,9 +18,9 @@ use crate::command_error::user_error;
 use crate::command_error::user_error_with_message;
 use crate::ui::Ui;
 
-/// Execute an external command via jj
+/// Execute an external command via kk
 ///
-/// This command will have access to the environment variable JJ_WORKSPACE_ROOT.
+/// This command will have access to the environment variable KK_WORKSPACE_ROOT.
 ///
 /// This is useful for arbitrary aliases.
 ///
@@ -28,22 +28,22 @@ use crate::ui::Ui;
 ///
 /// The following technique just provides a convenient syntax for running
 /// arbitrary code on your system. Using it irresponsibly may cause damage
-/// ranging from breaking the behavior of `jj undo` to wiping your file system.
+/// ranging from breaking the behavior of `kk undo` to wiping your file system.
 /// Exercise the same amount of caution while writing these aliases as you would
 /// when typing commands into the terminal!
 ///
 /// This feature may be removed or replaced by an embedded scripting language in
 /// the future.
 ///
-/// Let's assume you have a script called "my-jj-script" in your $PATH and you
-/// would like to execute it as "jj my-script". You would add the following line
+/// Let's assume you have a script called "my-kk-script" in your $PATH and you
+/// would like to execute it as "kk my-script". You would add the following line
 /// to your configuration file to achieve that:
 ///
 /// ```toml
 /// [aliases]
-/// my-script = ["util", "exec", "--", "my-jj-script"]
+/// my-script = ["util", "exec", "--", "my-kk-script"]
 /// #                            ^^^^
-/// # This makes sure that flags are passed to your script instead of parsed by jj.
+/// # This makes sure that flags are passed to your script instead of parsed by kk.
 /// ```
 ///
 /// If you don't want to manage your script as a separate file, you can even
@@ -87,7 +87,7 @@ pub async fn cmd_util_exec(
     cmd.args(&args.args);
 
     if let Some(workspace_root) = workspace_root {
-        cmd.env("JJ_WORKSPACE_ROOT", workspace_root);
+        cmd.env("KK_WORKSPACE_ROOT", workspace_root);
     }
 
     let status = cmd.status().map_err(|err| {

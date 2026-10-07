@@ -17,13 +17,15 @@
 
 use std::fmt::Debug;
 use std::fmt::Display;
+use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
 use clru::CLruCache;
 use thiserror::Error;
 
 use crate::backend::CommitId;
-use crate::store::COMMIT_CACHE_CAPACITY;
+
+const VERIFICATION_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(100).unwrap();
 
 /// A status of the signature, part of the [Verification] type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +100,7 @@ pub trait SigningBackend: Debug + Send + Sync {
 
     /// Create a signature for arbitrary data.
     ///
-    /// The `key` parameter is what `jj sign` receives as key argument, or what
+    /// The `key` parameter is what `kk sign` receives as key argument, or what
     /// is configured in the `signing.key` config.
     fn sign(&self, data: &[u8], key: Option<&str>) -> SignResult<Vec<u8>>;
 
@@ -145,7 +147,7 @@ impl Signer {
         Self {
             main_backend,
             backends: other_backends,
-            cache: Mutex::new(CLruCache::new(COMMIT_CACHE_CAPACITY)),
+            cache: Mutex::new(CLruCache::new(VERIFICATION_CACHE_CAPACITY)),
         }
     }
 

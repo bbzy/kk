@@ -19,7 +19,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_edit() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file1", "0");
     work_dir.run_jj(["commit", "-m", "first"]).success();
@@ -33,7 +33,7 @@ fn test_edit() {
     error: the following required arguments were not provided:
       <REVSET|-r <REVSET>>
 
-    Usage: jj edit <REVSET|-r <REVSET>>
+    Usage: kk edit <REVSET|-r <REVSET>>
 
     For more information, try '--help'.
     [EOF]
@@ -46,7 +46,7 @@ fn test_edit() {
     ------- stderr -------
     error: the argument '[REVSET]' cannot be used with '-r <REVSET>'
 
-    Usage: jj edit <REVSET|-r <REVSET>>
+    Usage: kk edit <REVSET|-r <REVSET>>
 
     For more information, try '--help'.
     [EOF]
@@ -101,7 +101,7 @@ fn test_edit() {
 #[test]
 fn test_edit_current() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Editing the current revision is a no-op
@@ -131,7 +131,7 @@ fn test_edit_current_wc_commit_missing() {
     // commit is missing
 
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m", "first"]).success();
     work_dir.run_jj(["describe", "-m", "second"]).success();
@@ -149,7 +149,7 @@ fn test_edit_current_wc_commit_missing() {
         .into_raw();
     // Make the Git backend fail to read the current working copy commit
     let commit_object_path = PathBuf::from_iter([
-        ".jj",
+        ".kk",
         "repo",
         "store",
         "git",

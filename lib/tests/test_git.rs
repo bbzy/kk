@@ -22,6 +22,7 @@ use std::io::Write as _;
 use std::iter;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 use std::slice;
 use std::sync::Arc;
 use std::sync::Barrier;
@@ -62,7 +63,6 @@ use jj_lib::default_backend_factories::default_store_initializers;
 use jj_lib::default_backend_factories::default_working_copy_factory;
 use jj_lib::default_backend_factories::git_backend_initializer;
 use jj_lib::git;
-use jj_lib::git::FailedRefExportReason;
 use jj_lib::git::GitFetch;
 use jj_lib::git::GitFetchError;
 use jj_lib::git::GitFetchRefExpression;
@@ -75,7 +75,6 @@ use jj_lib::git::GitPushRefTargets;
 use jj_lib::git::GitPushStats;
 use jj_lib::git::GitRefKind;
 use jj_lib::git::GitRefUpdate;
-use jj_lib::git::GitResetHeadError;
 use jj_lib::git::GitSettings;
 use jj_lib::git::GitSidebandLineTerminator;
 use jj_lib::git::GitSubprocessCallback;
@@ -101,10 +100,7 @@ use testutils::TestResult;
 use testutils::TestWorkspace;
 use testutils::base_user_config;
 use testutils::commit_transactions;
-use testutils::commit_with_tree;
 use testutils::create_random_commit;
-use testutils::create_tree;
-use testutils::repo_path;
 use testutils::write_random_commit;
 use testutils::write_random_commit_with_parents;
 
@@ -137,6 +133,120 @@ impl GitSubprocessCallback for NullCallback {
     }
 }
 
+#[test]
+fn test_managed_module_remote_fetch_uses_owner_metadata() -> TestResult {
+    use jj_lib::metadata::MetadataStore;
+    use jj_lib::metadata::ROOT;
+    use jj_lib::submodule::managed::ManagedModules;
+    use jj_lib::submodule::managed_remote::ManagedModuleRemote;
+
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let settings = workspace.repo.settings();
+    let source = testutils::git::init_bare(workspace.env.root().join("source.git"));
+    let first = testutils::git::add_commit(
+        &source,
+        "refs/heads/main",
+        "file",
+        b"contents",
+        "initial",
+        &[],
+    )
+    .commit_id;
+    testutils::git::set_symbolic_reference(&source, "HEAD", "refs/heads/main");
+    source.reference(
+        "refs/tags/main",
+        first,
+        gix::refs::transaction::PreviousValue::Any,
+        "tag fixture",
+    )?;
+    let file = tempfile::NamedTempFile::new_in(workspace.env.root())?;
+    let metadata = MetadataStore::initialize(file.path())?;
+    let owner = Arc::new(metadata.session()?);
+    let registry = ManagedModules::new(workspace.env.root().to_owned(), [1; 16], owner.clone());
+    owner.begin()?;
+    let url = source.path().to_str().unwrap();
+    let id = registry.register(ROOT, "module", url)?.id;
+    let store = registry.initialize_store(id, settings, source.object_hash())?;
+    let options = git::GitSubprocessOptions::from_settings(settings)?;
+    let remote = ManagedModuleRemote::new(
+        store.clone(),
+        registry.repository_scope(id),
+        options.clone(),
+    );
+    remote.configure_origin(url)?;
+    let first_id = CommitId::from_bytes(first.as_bytes());
+    assert_eq!(
+        remote.fetch(&mut NullCallback).block_on()?,
+        Some(first_id.clone())
+    );
+    assert!(
+        metadata
+            .snapshot()?
+            .record(id, ROOT, "remote-heads", b"refs/heads/main")?
+            .is_none()
+    );
+    assert!(
+        remote
+            .resolve_revision("main", &mut NullCallback)
+            .block_on()
+            .is_err()
+    );
+    assert_eq!(
+        remote
+            .resolve_revision("refs/heads/main", &mut NullCallback)
+            .block_on()?,
+        first_id
+    );
+    assert_eq!(
+        remote
+            .resolve_revision("refs/tags/main", &mut NullCallback)
+            .block_on()?,
+        first_id
+    );
+    assert!(remote.is_published(&first_id).block_on()?);
+    let mut local = store.get_commit(&first_id)?.store_commit().as_ref().clone();
+    local.parents = vec![first_id.clone()];
+    local.description = "unpublished module work".to_owned();
+    local.change_id = ChangeId::from_bytes(&[9; 16]);
+    let (local_id, _) = store.backend().write_commit(local, None).block_on()?;
+    assert!(!remote.is_published(&local_id).block_on()?);
+    owner.commit()?;
+    assert_eq!(
+        metadata
+            .snapshot()?
+            .record(id, ROOT, "remote-heads", b"refs/heads/main")?,
+        Some(first_id.to_bytes())
+    );
+    owner.begin()?;
+    source.find_reference("refs/tags/main")?.delete()?;
+    remote.fetch(&mut NullCallback).block_on()?;
+    assert!(
+        registry
+            .repository_scope(id)
+            .record("remote-heads", b"refs/tags/main")?
+            .is_none()
+    );
+    assert!(
+        metadata
+            .snapshot()?
+            .record(id, ROOT, "remote-heads", b"refs/tags/main")?
+            .is_some()
+    );
+    owner.commit()?;
+    assert!(
+        metadata
+            .snapshot()?
+            .record(id, ROOT, "remote-heads", b"refs/tags/main")?
+            .is_none()
+    );
+    let foreign = ManagedModuleRemote::new(store, registry.scope(id), options);
+    assert!(foreign.configure_origin(url).is_err());
+    let path = registry.git_store_path(id)?;
+    assert!(!path.join("extra").exists());
+    assert!(!path.parent().unwrap().join("op_store").exists());
+    Ok(())
+}
+
 fn empty_git_commit(
     git_repo: &gix::Repository,
     ref_name: &str,
@@ -150,6 +260,50 @@ fn empty_git_commit(
         &format!("random commit {}", rand::random::<u32>()),
         parents,
     )
+}
+
+fn clone_internal_git_backend(
+    settings: &jj_git_backend::git_backend::GitBackendSettings,
+    store_path: &Path,
+    source: &Path,
+) -> Result<GitBackend, Box<jj_git_backend::git_backend::GitBackendInitError>> {
+    let object_hash = gix::open(source).unwrap().object_hash();
+    let backend = GitBackend::init_internal(
+        settings,
+        store_path,
+        object_hash,
+    )?;
+    let git_path = backend.git_repo_path().to_owned();
+    drop(backend);
+    fs::remove_dir_all(&git_path).unwrap();
+    let output = Command::new("git")
+        .args(["clone", "--bare", "--quiet"])
+        .arg(source)
+        .arg(&git_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&git_path)
+        .args([
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    testutils::git::fetch(&git_path, "origin");
+    Ok(GitBackend::load(
+        settings,
+        store_path,
+    )
+    .unwrap())
 }
 
 fn jj_id(id: gix::ObjectId) -> CommitId {
@@ -177,69 +331,6 @@ fn get_git_backend(repo: &Arc<ReadonlyRepo>) -> &GitBackend {
 
 fn get_git_repo(repo: &Arc<ReadonlyRepo>) -> gix::Repository {
     get_git_backend(repo).git_repo()
-}
-
-fn init_external_git_repo(test_repo: &TestRepo, name: &Path) -> TestResult<Arc<ReadonlyRepo>> {
-    let settings = test_repo.repo.settings();
-    let git_repo_path = get_git_backend(&test_repo.repo).git_repo_path();
-    let repo_dir = test_repo.env.root().join(name);
-    fs::create_dir(&repo_dir)?;
-    let store_initializers = StoreInitializers {
-        backend: &git_backend_initializer(|git_settings, store_path| {
-            GitBackend::init_external(git_settings, store_path, git_repo_path)
-        }),
-        ..default_store_initializers()
-    };
-    let repo = store_initializers
-        .init_repo(settings, &repo_dir, signer_from_settings(settings).unwrap())
-        .block_on()?;
-    Ok(repo)
-}
-
-fn find_unique_successor(repo: &ReadonlyRepo, old_id: &CommitId) -> Option<Commit> {
-    let op = repo.operation();
-    let predecessors = op.store_operation().commit_predecessors.as_ref()?;
-    let new_id = predecessors
-        .iter()
-        .filter(|(_, old_ids)| old_ids.contains(old_id))
-        .map(|(new_id, _)| new_id)
-        .exactly_one()
-        .ok()?;
-    Some(repo.store().get_commit(new_id).unwrap())
-}
-
-#[track_caller]
-fn rewrite_commit(repo: &mut MutableRepo, predecessor: &Commit, description: &str) -> Commit {
-    repo.rewrite_commit(predecessor)
-        .block_on()
-        .set_description(description)
-        .write()
-        .block_on()
-        .unwrap()
-}
-
-fn import_head(mut_repo: &mut MutableRepo, workspace: &Workspace) -> Result<(), GitImportError> {
-    let workspace_name = workspace.workspace_name();
-    let workspace_root = workspace.workspace_root();
-    git::import_head(mut_repo, workspace_name, workspace_root).block_on()
-}
-
-fn reset_head(
-    mut_repo: &mut MutableRepo,
-    workspace: &Workspace,
-    wc_commit: &Commit,
-) -> Result<(), GitResetHeadError> {
-    reset_head_from(mut_repo, workspace, (None, wc_commit))
-}
-
-fn reset_head_from(
-    mut_repo: &mut MutableRepo,
-    workspace: &Workspace,
-    diff_wc_commit: (Option<&Commit>, &Commit),
-) -> Result<(), GitResetHeadError> {
-    let workspace_name = workspace.workspace_name();
-    let workspace_root = workspace.workspace_root();
-    git::reset_head(mut_repo, workspace_name, workspace_root, diff_wc_commit).block_on()
 }
 
 /// Fetches and imports all refs with the default configuration.
@@ -287,412 +378,124 @@ fn push_status_rejected_references(push_stats: GitPushStats) -> Vec<GitRefNameBu
 
 #[test]
 fn test_import_refs() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
+    let test_workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
     let repo = &test_workspace.repo;
     let git_repo = get_git_repo(repo);
     let import_options = default_import_options();
+    let old_heads = repo.view().heads().clone();
 
-    let commit1 = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    git_ref(&git_repo, "refs/remotes/origin/main", commit1);
-    let commit2 = empty_git_commit(&git_repo, "refs/heads/main", &[commit1]);
-    let commit3 = empty_git_commit(&git_repo, "refs/heads/feature1", &[commit2]);
-    let commit4 = empty_git_commit(&git_repo, "refs/heads/feature2", &[commit2]);
-    let commit5 = empty_git_commit(&git_repo, "refs/tags/v1.0", &[commit1]);
-    let commit6 = empty_git_commit(&git_repo, "refs/remotes/origin/feature3", &[commit1]);
-    // Should not be imported
-    empty_git_commit(&git_repo, "refs/notes/x", &[commit2]);
-    empty_git_commit(&git_repo, "refs/remotes/origin/HEAD", &[commit2]);
+    let main = empty_git_commit(&git_repo, "refs/remotes/origin/main", &[]);
+    let feature = empty_git_commit(&git_repo, "refs/remotes/origin/feature", &[main]);
+    let tag = empty_git_commit(&git_repo, "refs/jj/remote-tags/origin/v1.0", &[main]);
+    let local = empty_git_commit(&git_repo, "refs/heads/local-only", &[]);
+    git_ref(&git_repo, "refs/tags/local-only", local);
+    git_ref(&git_repo, "refs/remotes/origin/HEAD", local);
+    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/local-only");
 
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/main");
-
-    let old_heads = repo.view().heads();
     let mut tx = repo.start_transaction();
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    let repo = tx.commit("test").block_on()?;
+    let stats = git::import_some_refs(tx.repo_mut(), &import_options, |_, _| true).block_on()?;
+    let repo = tx.commit("import remote refs").block_on()?;
     let view = repo.view();
-
+    assert!(stats.failed_ref_names.is_empty());
     assert!(stats.abandoned_commits.is_empty());
-    assert!(stats.rewritten_commit_ids.is_empty());
-    let expected_heads = HashSet::from_iter(itertools::chain(
-        old_heads.iter().cloned(),
-        [
-            jj_id(commit3),
-            jj_id(commit4),
-            jj_id(commit5),
-            jj_id(commit6),
-        ],
-    ));
-    assert_eq!(*view.heads(), expected_heads);
-
-    assert_eq!(view.bookmarks().count(), 4);
+    assert_eq!(view.bookmarks().count(), 2);
     assert_eq!(
         view.get_local_bookmark("main".as_ref()),
-        &RefTarget::normal(jj_id(commit2))
-    );
-    assert_eq!(
-        view.get_remote_bookmark(remote_symbol("main", "git")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit2)),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    assert_eq!(
-        view.get_remote_bookmark(remote_symbol("main", "origin")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit1)),
-            state: RemoteRefState::New,
-        },
-    );
-    assert_eq!(
-        view.get_local_bookmark("feature1".as_ref()),
-        &RefTarget::normal(jj_id(commit3))
-    );
-    assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature1", "git")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit3)),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature1", "origin")),
-        &RemoteRef::absent()
-    );
-    assert_eq!(
-        view.get_local_bookmark("feature2".as_ref()),
-        &RefTarget::normal(jj_id(commit4))
-    );
-    assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature2", "git")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit4)),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature2", "origin")),
-        &RemoteRef::absent()
-    );
-    assert_eq!(
-        view.get_local_bookmark("feature3".as_ref()),
         &RefTarget::absent()
     );
     assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature3", "git")),
-        &RemoteRef::absent()
+        view.get_remote_bookmark(remote_symbol("main", "origin"))
+            .target,
+        RefTarget::normal(jj_id(main))
     );
     assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature3", "origin")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit6)),
-            state: RemoteRefState::New,
-        },
+        view.get_remote_bookmark(remote_symbol("feature", "origin"))
+            .target,
+        RefTarget::normal(jj_id(feature))
     );
-
     assert_eq!(
         view.get_local_tag("v1.0".as_ref()),
-        &RefTarget::normal(jj_id(commit5))
+        &RefTarget::normal(jj_id(tag))
     );
-    assert_eq!(
-        view.get_remote_tag(remote_symbol("v1.0", "git")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit5)),
-            state: RemoteRefState::Tracked,
-        },
+    assert!(view.get_remote_view("git".as_ref()).is_none());
+    assert!(view.get_local_bookmark("local-only".as_ref()).is_absent());
+    assert!(view.get_local_tag("local-only".as_ref()).is_absent());
+    assert!(
+        view.get_git_ref("refs/heads/local-only".as_ref())
+            .is_absent()
     );
+    assert!(
+        view.get_git_ref("refs/tags/local-only".as_ref())
+            .is_absent()
+    );
+    assert_eq!(view.git_refs().len(), 2);
+    let expected_heads =
+        HashSet::from_iter(old_heads.into_iter().chain([jj_id(feature), jj_id(tag)]));
+    assert_eq!(*view.heads(), expected_heads);
+    assert!(!repo.index().has_id(&jj_id(local)).block_on()?);
 
-    assert_eq!(view.git_refs().len(), 6);
-    assert_eq!(
-        view.get_git_ref("refs/heads/main".as_ref()),
-        &RefTarget::normal(jj_id(commit2))
-    );
-    assert_eq!(
-        view.get_git_ref("refs/heads/feature1".as_ref()),
-        &RefTarget::normal(jj_id(commit3))
-    );
-    assert_eq!(
-        view.get_git_ref("refs/heads/feature2".as_ref()),
-        &RefTarget::normal(jj_id(commit4))
-    );
-    assert_eq!(
-        view.get_git_ref("refs/remotes/origin/main".as_ref()),
-        &RefTarget::normal(jj_id(commit1))
-    );
-    assert_eq!(
-        view.get_git_ref("refs/remotes/origin/feature3".as_ref()),
-        &RefTarget::normal(jj_id(commit6))
-    );
-    assert_eq!(
-        view.get_git_ref("refs/tags/v1.0".as_ref()),
-        &RefTarget::normal(jj_id(commit5))
-    );
-    assert_eq!(
-        view.git_head(WorkspaceName::DEFAULT),
-        &RefTarget::normal(jj_id(commit2))
-    );
     Ok(())
 }
 
 #[test]
 fn test_import_refs_reimport() -> TestResult {
-    let test_workspace = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-
-    let commit1 = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    git_ref(&git_repo, "refs/remotes/origin/main", commit1);
-    let commit2 = empty_git_commit(&git_repo, "refs/heads/main", &[commit1]);
-    let commit3 = empty_git_commit(&git_repo, "refs/heads/feature1", &[commit2]);
-    let commit4 = empty_git_commit(&git_repo, "refs/heads/feature2", &[commit2]);
-    let pgp_key_oid = git_repo.write_blob(b"my PGP key")?.detach();
-    git_repo.reference(
-        "refs/tags/my-gpg-key",
-        pgp_key_oid,
-        gix::refs::transaction::PreviousValue::MustNotExist,
-        "",
-    )?;
-
-    let mut tx = repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    let repo = tx.commit("test").block_on()?;
-
-    assert!(stats.abandoned_commits.is_empty());
-    assert!(stats.rewritten_commit_ids.is_empty());
-    let expected_heads = hashset! {
-            jj_id(commit3),
-            jj_id(commit4),
-    };
-    let view = repo.view();
-    assert_eq!(*view.heads(), expected_heads);
-
-    // Delete feature1 and rewrite feature2
-    delete_git_ref(&git_repo, "refs/heads/feature1");
-    delete_git_ref(&git_repo, "refs/heads/feature2");
-    let commit5 = empty_git_commit(&git_repo, "refs/heads/feature2", &[commit2]);
-
-    // Also modify feature2 on the jj side
-    let mut tx = repo.start_transaction();
-    let commit6 = create_random_commit(tx.repo_mut())
-        .set_parents(vec![jj_id(commit2)])
+    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let git_repo = get_git_repo(&test_repo.repo);
+    let import_options = auto_track_import_options();
+    let main = empty_git_commit(&git_repo, "refs/remotes/origin/main", &[]);
+    let feature = empty_git_commit(&git_repo, "refs/remotes/origin/feature", &[main]);
+    let mut tx = test_repo.repo.start_transaction();
+    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
+    let local = create_random_commit(tx.repo_mut())
+        .set_parents(vec![jj_id(feature)])
         .write_unwrap();
     tx.repo_mut()
-        .set_local_bookmark_target("feature2".as_ref(), RefTarget::normal(commit6.id().clone()));
-    let repo = tx.commit("test").block_on()?;
+        .set_local_bookmark_target("feature".as_ref(), RefTarget::normal(local.id().clone()));
+    let repo = tx.commit("local update").block_on()?;
+
+    let remote = empty_git_commit(&git_repo, "refs/remotes/origin/feature", &[feature]);
+    delete_git_ref(&git_repo, "refs/remotes/origin/main");
+    let mut tx = repo.start_transaction();
+    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
+    let repo = tx.commit("remote update").block_on()?;
+    assert!(repo.view().get_local_bookmark("main".as_ref()).is_absent());
+    assert_eq!(
+        repo.view().get_local_bookmark("feature".as_ref()),
+        &RefTarget::from_legacy_form([jj_id(feature)], [local.id().clone(), jj_id(remote)])
+    );
+    assert_eq!(
+        repo.view()
+            .get_remote_bookmark(remote_symbol("feature", "origin"))
+            .target,
+        RefTarget::normal(jj_id(remote))
+    );
 
     let mut tx = repo.start_transaction();
     let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    let repo = tx.commit("test").block_on()?;
-
-    assert_eq!(
-        // The order is unstable just because we import heads from Git repo.
-        HashSet::from_iter(stats.abandoned_commits.iter().map(Commit::id)),
-        HashSet::from([&jj_id(commit4), &jj_id(commit3)]),
-    );
+    assert!(stats.abandoned_commits.is_empty());
     assert!(stats.rewritten_commit_ids.is_empty());
-    let view = repo.view();
-    let expected_heads = hashset! {
-            jj_id(commit5),
-            commit6.id().clone(),
-    };
-    assert_eq!(*view.heads(), expected_heads);
-
-    assert_eq!(view.bookmarks().count(), 2);
-    let commit1_target = RefTarget::normal(jj_id(commit1));
-    let commit2_target = RefTarget::normal(jj_id(commit2));
-    assert_eq!(
-        view.get_local_bookmark("main".as_ref()),
-        &RefTarget::normal(jj_id(commit2))
-    );
-    assert_eq!(
-        view.get_remote_bookmark(remote_symbol("main", "git")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit2)),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    assert_eq!(
-        view.get_remote_bookmark(remote_symbol("main", "origin")),
-        &RemoteRef {
-            target: commit1_target.clone(),
-            state: RemoteRefState::New,
-        },
-    );
-    assert_eq!(
-        view.get_local_bookmark("feature2".as_ref()),
-        &RefTarget::from_legacy_form([jj_id(commit4)], [commit6.id().clone(), jj_id(commit5)])
-    );
-    assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature2", "git")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit5)),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature2", "origin")),
-        &RemoteRef::absent()
-    );
-
-    assert_eq!(view.local_tags().count(), 0);
-
-    assert_eq!(view.git_refs().len(), 3);
-    assert_eq!(
-        view.get_git_ref("refs/heads/main".as_ref()),
-        &commit2_target
-    );
-    assert_eq!(
-        view.get_git_ref("refs/remotes/origin/main".as_ref()),
-        &commit1_target
-    );
-    let commit5_target = RefTarget::normal(jj_id(commit5));
-    assert_eq!(
-        view.get_git_ref("refs/heads/feature2".as_ref()),
-        &commit5_target
-    );
+    assert!(!tx.repo().has_changes());
     Ok(())
 }
 
 #[test]
 fn test_import_refs_reimport_head_removed() -> TestResult {
-    // Test that re-importing refs doesn't cause a deleted head to come back
     let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let repo = &test_repo.repo;
-    let git_repo = get_git_repo(repo);
+    let git_repo = get_git_repo(&test_repo.repo);
     let import_options = default_import_options();
-
-    let commit = empty_git_commit(&git_repo, "refs/heads/main", &[]);
+    let remote = empty_git_commit(&git_repo, "refs/remotes/origin/main", &[]);
+    let local = empty_git_commit(&git_repo, "refs/heads/main", &[remote]);
+    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/main");
+    let mut tx = test_repo.repo.start_transaction();
+    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
+    let repo = tx.commit("import remote").block_on()?;
+    delete_git_ref(&git_repo, "refs/heads/main");
+    git_ref(&git_repo, "refs/tags/local", local);
     let mut tx = repo.start_transaction();
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    let commit_id = jj_id(commit);
-    // Test the setup
-    assert!(tx.repo().view().heads().contains(&commit_id));
-
-    // Remove the head and re-import
-    tx.repo_mut().remove_head(&commit_id);
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    assert!(!tx.repo().view().heads().contains(&commit_id));
-    Ok(())
-}
-
-#[test]
-fn test_import_refs_reimport_git_head_does_not_count() -> TestResult {
-    // Test that if a bookmark is removed, the corresponding commit is abandoned
-    // no matter if the Git HEAD points to the commit (or a descendant of it.)
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-
-    let commit = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    testutils::git::set_head_to_id(&git_repo, commit);
-
-    let mut tx = repo.start_transaction();
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-
-    // Delete the bookmark and re-import. The commit should still be there since
-    // HEAD points to it
-    git_repo.find_reference("refs/heads/main")?.delete()?;
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    assert!(!tx.repo().view().heads().contains(&jj_id(commit)));
-    Ok(())
-}
-
-#[test]
-fn test_import_refs_reimport_git_head_without_ref() -> TestResult {
-    // Simulate external `git checkout` in colocated workspace, from anonymous
-    // bookmark.
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-
-    // First, HEAD points to commit1.
-    let mut tx = repo.start_transaction();
-    let commit1 = write_random_commit(tx.repo_mut());
-    let commit2 = write_random_commit(tx.repo_mut());
-    testutils::git::set_head_to_id(&git_repo, git_id(&commit1));
-
-    // Import HEAD.
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    assert!(tx.repo().view().heads().contains(commit1.id()));
-    assert!(tx.repo().view().heads().contains(commit2.id()));
-
-    // Move HEAD to commit2 (by e.g. `git checkout` command)
-    testutils::git::set_head_to_id(&git_repo, git_id(&commit2));
-
-    // Reimport HEAD, which doesn't abandon the old HEAD branch because jj thinks it
-    // would be moved by `git checkout` command. This isn't always true because the
-    // detached HEAD commit could be rewritten by e.g. `git commit --amend` command,
-    // but it should be safer than abandoning old checkout branch.
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    assert!(tx.repo().view().heads().contains(commit1.id()));
-    assert!(tx.repo().view().heads().contains(commit2.id()));
-    Ok(())
-}
-
-#[test]
-fn test_import_refs_reimport_git_head_with_moved_ref() -> TestResult {
-    // Simulate external history rewriting in colocated workspace.
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-
-    // First, both HEAD and main point to commit1.
-    let mut tx = repo.start_transaction();
-    let commit1 = write_random_commit(tx.repo_mut());
-    let commit2 = write_random_commit(tx.repo_mut());
-    git_repo.reference(
-        "refs/heads/main",
-        git_id(&commit1),
-        gix::refs::transaction::PreviousValue::Any,
-        "test",
-    )?;
-    testutils::git::set_head_to_id(&git_repo, git_id(&commit1));
-
-    // Import HEAD and main.
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    assert!(tx.repo().view().heads().contains(commit1.id()));
-    assert!(tx.repo().view().heads().contains(commit2.id()));
-
-    // Move both HEAD and main to commit2 (by e.g. `git commit --amend` command)
-    git_repo.reference(
-        "refs/heads/main",
-        git_id(&commit2),
-        gix::refs::transaction::PreviousValue::Any,
-        "test",
-    )?;
-    testutils::git::set_head_to_id(&git_repo, git_id(&commit2));
-
-    // Reimport HEAD and main, which abandons the old main branch.
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    assert!(!tx.repo().view().heads().contains(commit1.id()));
-    assert!(tx.repo().view().heads().contains(commit2.id()));
-    // Reimport HEAD and main, which abandons the old main bookmark.
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    assert!(!tx.repo().view().heads().contains(commit1.id()));
-    assert!(tx.repo().view().heads().contains(commit2.id()));
+    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
+    assert!(stats.abandoned_commits.is_empty());
+    assert!(!tx.repo().has_changes());
+    assert!(repo.view().get_remote_view("git".as_ref()).is_none());
     Ok(())
 }
 
@@ -703,8 +506,8 @@ fn test_import_refs_reimport_with_deleted_remote_ref() -> TestResult {
     let git_repo = get_git_repo(repo);
     let import_options = auto_track_import_options();
 
-    let commit_base = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    let commit_main = empty_git_commit(&git_repo, "refs/heads/main", &[commit_base]);
+    let commit_base = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[]);
+    let commit_main = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[commit_base]);
     let commit_remote_only = empty_git_commit(
         &git_repo,
         "refs/remotes/origin/feature-remote-only",
@@ -717,7 +520,7 @@ fn test_import_refs_reimport_with_deleted_remote_ref() -> TestResult {
     );
     git_ref(
         &git_repo,
-        "refs/heads/feature-remote-and-local",
+        "refs/remotes/upstream/feature-remote-and-local",
         commit_remote_and_local,
     );
 
@@ -742,7 +545,7 @@ fn test_import_refs_reimport_with_deleted_remote_ref() -> TestResult {
         &RefTarget::normal(jj_id(commit_remote_only))
     );
     assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature-remote-only", "git")),
+        view.get_remote_bookmark(remote_symbol("feature-remote-only", "upstream")),
         &RemoteRef::absent()
     );
     assert_eq!(
@@ -757,7 +560,7 @@ fn test_import_refs_reimport_with_deleted_remote_ref() -> TestResult {
         &RefTarget::normal(jj_id(commit_remote_and_local))
     );
     assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature-remote-and-local", "git")),
+        view.get_remote_bookmark(remote_symbol("feature-remote-and-local", "upstream")),
         &RemoteRef {
             target: RefTarget::normal(jj_id(commit_remote_and_local)),
             state: RemoteRefState::Tracked,
@@ -800,7 +603,7 @@ fn test_import_refs_reimport_with_deleted_remote_ref() -> TestResult {
             .is_absent()
     );
     assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature-remote-and-local", "git")),
+        view.get_remote_bookmark(remote_symbol("feature-remote-and-local", "upstream")),
         &RemoteRef {
             target: RefTarget::normal(jj_id(commit_remote_and_local)),
             state: RemoteRefState::Tracked,
@@ -829,8 +632,8 @@ fn test_import_refs_reimport_with_moved_remote_ref() -> TestResult {
     let git_repo = get_git_repo(repo);
     let import_options = auto_track_import_options();
 
-    let commit_base = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    let commit_main = empty_git_commit(&git_repo, "refs/heads/main", &[commit_base]);
+    let commit_base = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[]);
+    let commit_main = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[commit_base]);
     let commit_remote_only = empty_git_commit(
         &git_repo,
         "refs/remotes/origin/feature-remote-only",
@@ -843,7 +646,7 @@ fn test_import_refs_reimport_with_moved_remote_ref() -> TestResult {
     );
     git_ref(
         &git_repo,
-        "refs/heads/feature-remote-and-local",
+        "refs/remotes/upstream/feature-remote-and-local",
         commit_remote_and_local,
     );
 
@@ -868,7 +671,7 @@ fn test_import_refs_reimport_with_moved_remote_ref() -> TestResult {
         &RefTarget::normal(jj_id(commit_remote_only))
     );
     assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature-remote-only", "git")),
+        view.get_remote_bookmark(remote_symbol("feature-remote-only", "upstream")),
         &RemoteRef::absent()
     );
     assert_eq!(
@@ -883,7 +686,7 @@ fn test_import_refs_reimport_with_moved_remote_ref() -> TestResult {
         &RefTarget::normal(jj_id(commit_remote_and_local))
     );
     assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature-remote-and-local", "git")),
+        view.get_remote_bookmark(remote_symbol("feature-remote-and-local", "upstream")),
         &RemoteRef {
             target: RefTarget::normal(jj_id(commit_remote_and_local)),
             state: RemoteRefState::Tracked,
@@ -927,7 +730,7 @@ fn test_import_refs_reimport_with_moved_remote_ref() -> TestResult {
         &RefTarget::normal(jj_id(new_commit_remote_only))
     );
     assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature-remote-only", "git")),
+        view.get_remote_bookmark(remote_symbol("feature-remote-only", "upstream")),
         &RemoteRef::absent()
     );
     assert_eq!(
@@ -942,7 +745,7 @@ fn test_import_refs_reimport_with_moved_remote_ref() -> TestResult {
         &RefTarget::normal(jj_id(new_commit_remote_and_local))
     );
     assert_eq!(
-        view.get_remote_bookmark(remote_symbol("feature-remote-and-local", "git")),
+        view.get_remote_bookmark(remote_symbol("feature-remote-and-local", "upstream")),
         &RemoteRef {
             target: RefTarget::normal(jj_id(commit_remote_and_local)),
             state: RemoteRefState::Tracked,
@@ -1234,7 +1037,7 @@ fn test_import_refs_reimport_absent_tracked_remote_tags() -> TestResult {
     let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
     let repo = &test_repo.repo;
     let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
+    let import_options = upstream_track_import_options();
     let absent_tracked_ref = RemoteRef {
         target: RefTarget::absent(),
         state: RemoteRefState::Tracked,
@@ -1250,35 +1053,41 @@ fn test_import_refs_reimport_absent_tracked_remote_tags() -> TestResult {
     tx.repo_mut()
         .set_local_tag_target("foo".as_ref(), RefTarget::normal(commit2.id().clone()));
     tx.repo_mut()
-        .set_remote_tag(remote_symbol("bar", "git"), absent_tracked_ref.clone());
+        .set_remote_tag(remote_symbol("bar", "upstream"), absent_tracked_ref.clone());
     tx.repo_mut()
-        .set_remote_tag(remote_symbol("foo", "git"), absent_tracked_ref.clone());
+        .set_remote_tag(remote_symbol("foo", "upstream"), absent_tracked_ref.clone());
     let repo = tx.commit("test").block_on()?;
 
     // Import with no change.
     let mut tx = repo.start_transaction();
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
+    git::import_some_refs(tx.repo_mut(), &import_options, |kind, symbol| {
+        kind == GitRefKind::Tag && symbol.remote == "upstream"
+    })
+    .block_on()?;
     let repo = tx.commit("test").block_on()?;
 
     // Absent tracked remote refs shouldn't be deleted.
     assert_eq!(
         repo.view().all_remote_tags().collect_vec(),
         vec![
-            (remote_symbol("bar", "git"), &absent_tracked_ref),
-            (remote_symbol("foo", "git"), &absent_tracked_ref),
+            (remote_symbol("bar", "upstream"), &absent_tracked_ref),
+            (remote_symbol("foo", "upstream"), &absent_tracked_ref),
         ]
     );
 
     // foo: commit2
-    // foo@git: absent -> commit3 (= sibling of commit4)
+    // foo@upstream: absent -> commit3 (= sibling of commit4)
     git_repo.reference(
-        "refs/tags/foo",
+        "refs/jj/remote-tags/upstream/foo",
         git_id(&commit3),
         gix::refs::transaction::PreviousValue::Any,
         "test",
     )?;
     let mut tx = repo.start_transaction();
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
+    git::import_some_refs(tx.repo_mut(), &import_options, |kind, symbol| {
+        kind == GitRefKind::Tag && symbol.remote == "upstream"
+    })
+    .block_on()?;
     let repo = tx.commit("test").block_on()?;
 
     // Tracked refs should be merged and their state should be preserved.
@@ -1291,11 +1100,11 @@ fn test_import_refs_reimport_absent_tracked_remote_tags() -> TestResult {
         ]),
     );
     assert_eq!(
-        repo.view().get_remote_tag(remote_symbol("bar", "git")),
+        repo.view().get_remote_tag(remote_symbol("bar", "upstream")),
         &absent_tracked_ref
     );
     assert_eq!(
-        repo.view().get_remote_tag(remote_symbol("foo", "git")),
+        repo.view().get_remote_tag(remote_symbol("foo", "upstream")),
         &RemoteRef {
             target: RefTarget::normal(commit3.id().clone()),
             state: RemoteRefState::Tracked,
@@ -1327,20 +1136,17 @@ fn test_import_refs_reimport_remote_tags_deleted() -> TestResult {
     tx.repo_mut()
         .set_git_ref_target("refs/tags/tag1".as_ref(), target1.clone());
     let repo = tx.commit("test").block_on()?;
+    let repo = repo.reload_at_head(None).block_on()?;
 
     // Import "deleted" tags from Git repo.
     let mut tx = repo.start_transaction();
     let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
     tx.repo_mut().rebase_descendants().block_on()?;
     let repo = tx.commit("test").block_on()?;
-    assert_eq!(stats.changed_remote_tags.len(), 1);
-    assert_eq!(
-        stats.changed_remote_tags[0].symbol,
-        remote_symbol("tag1", "git")
-    );
+    assert!(stats.changed_remote_tags.is_empty());
 
-    // Deleted local and @git tags should be imported.
-    assert!(repo.view().get_local_tag("tag1".as_ref()).is_absent());
+    // The synthetic remote is ignored; real remote tags change only through fetch.
+    assert_eq!(repo.view().get_local_tag("tag1".as_ref()), &target1);
     assert_eq!(
         repo.view().get_remote_tag(remote_symbol("tag1", "git")),
         &RemoteRef::absent()
@@ -1355,54 +1161,15 @@ fn test_import_refs_reimport_remote_tags_deleted() -> TestResult {
 }
 
 #[test]
-fn test_import_refs_reimport_git_head_with_fixed_ref() -> TestResult {
-    // Simulate external `git checkout` in colocated workspace, from named bookmark.
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-
-    // First, both HEAD and main point to commit1.
-    let mut tx = repo.start_transaction();
-    let commit1 = write_random_commit(tx.repo_mut());
-    let commit2 = write_random_commit(tx.repo_mut());
-    git_repo.reference(
-        "refs/heads/main",
-        git_id(&commit1),
-        gix::refs::transaction::PreviousValue::Any,
-        "test",
-    )?;
-    testutils::git::set_head_to_id(&git_repo, git_id(&commit1));
-
-    // Import HEAD and main.
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    assert!(tx.repo().view().heads().contains(commit1.id()));
-    assert!(tx.repo().view().heads().contains(commit2.id()));
-
-    // Move only HEAD to commit2 (by e.g. `git checkout` command)
-    testutils::git::set_head_to_id(&git_repo, git_id(&commit2));
-
-    // Reimport HEAD, which shouldn't abandon the old HEAD branch.
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    assert!(tx.repo().view().heads().contains(commit1.id()));
-    assert!(tx.repo().view().heads().contains(commit2.id()));
-    Ok(())
-}
-
-#[test]
 fn test_import_refs_reimport_all_from_root_removed() -> TestResult {
     // Test that if a chain of commits all the way from the root gets unreferenced,
     // we abandon the whole stack, but not including the root commit.
     let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
     let repo = &test_repo.repo;
     let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
+    let import_options = upstream_track_import_options();
 
-    let commit = empty_git_commit(&git_repo, "refs/heads/main", &[]);
+    let commit = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[]);
     let mut tx = repo.start_transaction();
     git::import_refs(tx.repo_mut(), &import_options).block_on()?;
     tx.repo_mut().rebase_descendants().block_on()?;
@@ -1410,7 +1177,9 @@ fn test_import_refs_reimport_all_from_root_removed() -> TestResult {
     assert!(tx.repo().view().heads().contains(&jj_id(commit)));
 
     // Remove all git refs and re-import
-    git_repo.find_reference("refs/heads/main")?.delete()?;
+    git_repo
+        .find_reference("refs/remotes/upstream/main")?
+        .delete()?;
     git::import_refs(tx.repo_mut(), &import_options).block_on()?;
     tx.repo_mut().rebase_descendants().block_on()?;
     assert!(!tx.repo().view().heads().contains(&jj_id(commit)));
@@ -1425,11 +1194,11 @@ fn test_import_refs_reimport_abandoning_disabled() -> TestResult {
     let git_repo = get_git_repo(repo);
     let import_options = GitImportOptions {
         abandon_unreachable_commits: false,
-        ..default_import_options()
+        ..upstream_track_import_options()
     };
 
-    let commit1 = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    let commit2 = empty_git_commit(&git_repo, "refs/heads/delete-me", &[commit1]);
+    let commit1 = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[]);
+    let commit2 = empty_git_commit(&git_repo, "refs/remotes/upstream/delete-me", &[commit1]);
     let mut tx = repo.start_transaction();
     git::import_refs(tx.repo_mut(), &import_options).block_on()?;
     tx.repo_mut().rebase_descendants().block_on()?;
@@ -1437,7 +1206,9 @@ fn test_import_refs_reimport_abandoning_disabled() -> TestResult {
     assert!(tx.repo().view().heads().contains(&jj_id(commit2)));
 
     // Remove the `delete-me` bookmark and re-import
-    git_repo.find_reference("refs/heads/delete-me")?.delete()?;
+    git_repo
+        .find_reference("refs/remotes/upstream/delete-me")?
+        .delete()?;
     git::import_refs(tx.repo_mut(), &import_options).block_on()?;
     tx.repo_mut().rebase_descendants().block_on()?;
     assert!(tx.repo().view().heads().contains(&jj_id(commit2)));
@@ -1449,14 +1220,14 @@ fn test_import_refs_reimport_conflicted_remote_bookmark() -> TestResult {
     let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
     let repo = &test_repo.repo;
     let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
+    let import_options = upstream_track_import_options();
 
-    let commit1 = empty_git_commit(&git_repo, "refs/heads/commit1", &[]);
+    let commit1 = empty_git_commit(&git_repo, "refs/remotes/upstream/commit1", &[]);
     git_ref(&git_repo, "refs/remotes/origin/main", commit1);
     let mut tx1 = repo.start_transaction();
     git::import_refs(tx1.repo_mut(), &import_options).block_on()?;
 
-    let commit2 = empty_git_commit(&git_repo, "refs/heads/commit2", &[]);
+    let commit2 = empty_git_commit(&git_repo, "refs/remotes/upstream/commit2", &[]);
     git_ref(&git_repo, "refs/remotes/origin/main", commit2);
     let mut tx2 = repo.start_transaction();
     git::import_refs(tx2.repo_mut(), &import_options).block_on()?;
@@ -1479,6 +1250,7 @@ fn test_import_refs_reimport_conflicted_remote_bookmark() -> TestResult {
     // The conflict can be resolved by importing the current Git state
     let mut tx = repo.start_transaction();
     git::import_refs(tx.repo_mut(), &import_options).block_on()?;
+    tx.repo_mut().rebase_descendants().block_on()?;
     let repo = tx.commit("test").block_on()?;
     assert_eq!(
         repo.view().get_git_ref("refs/remotes/origin/main".as_ref()),
@@ -1492,709 +1264,6 @@ fn test_import_refs_reimport_conflicted_remote_bookmark() -> TestResult {
             state: RemoteRefState::New,
         },
     );
-    Ok(())
-}
-
-#[test_case(false; "without synthetic predecessors")]
-#[test_case(true; "with synthetic predecessors")]
-fn test_import_refs_synthetic_predecessors_simple(
-    record_synthetic_predecessors: bool,
-) -> TestResult {
-    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let main_repo = &test_repo.repo;
-    let ext_repo = init_external_git_repo(&test_repo, "ext-repo".as_ref())?;
-    let ext_store = ext_repo.store().clone();
-    let import_options = GitImportOptions {
-        record_synthetic_predecessors,
-        ..default_import_options()
-    };
-
-    // Main:
-    // 2A
-    //  |
-    // 1A*
-    let mut tx = main_repo.start_transaction();
-    let commit1a = write_random_commit(tx.repo_mut());
-    let commit2a = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    tx.repo_mut()
-        .set_local_bookmark_target("1A".as_ref(), RefTarget::normal(commit1a.id().clone()));
-    git::export_refs(tx.repo_mut())?;
-    let main_repo = tx.commit("test").block_on()?;
-
-    // Ext: Rewrite 1A* -> 1B*, Add 3B*
-    let mut tx = ext_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let commit1b = rewrite_commit(tx.repo_mut(), &ext_store.get_commit(commit1a.id())?, "1B");
-    let commit3b = write_random_commit_with_parents(tx.repo_mut(), &[&commit1b]);
-    tx.repo_mut()
-        .set_local_bookmark_target("3B".as_ref(), RefTarget::normal(commit3b.id().clone()));
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 0);
-    git::export_refs(tx.repo_mut())?;
-
-    // Main: Import changes
-    //
-    // (record_synthetic_predecessors = true)
-    // 2C  3B*
-    //  | /
-    // 1B*
-    //
-    // (record_synthetic_predecessors = false)
-    //     3B*
-    //      |
-    // 2C  1B*
-    let mut tx = main_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(
-        stats.abandoned_commits.len(),
-        if record_synthetic_predecessors { 0 } else { 1 }
-    );
-    assert_eq!(
-        stats.rewritten_commit_ids.len(),
-        if record_synthetic_predecessors { 1 } else { 0 }
-    );
-    assert_eq!(stats.changed_remote_bookmarks.len(), 2);
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 1);
-    let main_repo = tx.commit("test").block_on()?;
-    let commit2c = find_unique_successor(&main_repo, commit2a.id()).unwrap();
-
-    // Sanity check for the new graph
-    assert_eq!(
-        *main_repo.view().heads(),
-        HashSet::from([&commit2c, &commit3b].map(|c| c.id().clone()))
-    );
-
-    if record_synthetic_predecessors {
-        // Synthetic predecessors should be recorded
-        assert_eq!(
-            main_repo.operation().predecessors_for_commit(commit1b.id()),
-            Some(slice::from_ref(commit1a.id()))
-        );
-        assert_eq!(
-            main_repo.operation().predecessors_for_commit(commit3b.id()),
-            Some([].as_slice())
-        );
-        // Descendants should be rebased onto 1B
-        assert_eq!(commit2c.parent_ids(), slice::from_ref(commit1b.id()));
-    } else {
-        // Synthetic predecessors shouldn't be recorded
-        assert_eq!(
-            main_repo.operation().predecessors_for_commit(commit1b.id()),
-            None
-        );
-        assert_eq!(
-            main_repo.operation().predecessors_for_commit(commit3b.id()),
-            None
-        );
-        // Descendants should be rebased onto root
-        assert_eq!(
-            commit2c.parent_ids(),
-            slice::from_ref(main_repo.store().root_commit_id())
-        );
-    }
-
-    Ok(())
-}
-
-#[test]
-fn test_import_refs_synthetic_predecessors_multiple_descendants() -> TestResult {
-    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let main_repo = &test_repo.repo;
-    let ext_repo = init_external_git_repo(&test_repo, "ext-repo".as_ref())?;
-    let ext_store = ext_repo.store().clone();
-    let import_options = default_import_options();
-
-    // Main:
-    // 3A  5A
-    //  |   |
-    // 2A* 4A
-    //  | /
-    // 1A
-    let mut tx = main_repo.start_transaction();
-    let commit1a = write_random_commit(tx.repo_mut());
-    let commit2a = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    let commit3a = write_random_commit_with_parents(tx.repo_mut(), &[&commit2a]);
-    let commit4a = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    let commit5a = write_random_commit_with_parents(tx.repo_mut(), &[&commit4a]);
-    tx.repo_mut()
-        .set_local_bookmark_target("2A".as_ref(), RefTarget::normal(commit2a.id().clone()));
-    git::export_refs(tx.repo_mut())?;
-    let main_repo = tx.commit("test").block_on()?;
-
-    // Ext: Rewrite 1A -> 1B, 2A* -> 2B*
-    let mut tx = ext_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let commit1b = rewrite_commit(tx.repo_mut(), &ext_store.get_commit(commit1a.id())?, "1B");
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 1);
-    git::export_refs(tx.repo_mut())?;
-    let ext_repo = tx.commit("test").block_on()?;
-    let commit2b = find_unique_successor(&ext_repo, commit2a.id()).unwrap();
-
-    // Main: Import changes
-    // 3C  5C
-    //  |   |
-    // 2B* 4C
-    //  | /
-    // 1B
-    let mut tx = main_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.abandoned_commits.len(), 0);
-    assert_eq!(stats.rewritten_commit_ids.len(), 2);
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 3);
-    let main_repo = tx.commit("test").block_on()?;
-    let commit3c = find_unique_successor(&main_repo, commit3a.id()).unwrap();
-    let commit4c = find_unique_successor(&main_repo, commit4a.id()).unwrap();
-    let commit5c = find_unique_successor(&main_repo, commit5a.id()).unwrap();
-
-    // Sanity check for the new graph
-    assert_eq!(
-        *main_repo.view().heads(),
-        HashSet::from([&commit3c, &commit5c].map(|c| c.id().clone()))
-    );
-
-    // Synthetic predecessors should be recorded
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit1b.id()),
-        Some(slice::from_ref(commit1a.id()))
-    );
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit2b.id()),
-        Some(slice::from_ref(commit2a.id()))
-    );
-    // Descendants of 1A should be rebased onto 1B
-    assert_eq!(commit4c.parent_ids(), slice::from_ref(commit1b.id()));
-    assert_eq!(commit5c.parent_ids(), slice::from_ref(commit4c.id()));
-    // Descendants of 2A should be rebased onto 2B
-    assert_eq!(commit3c.parent_ids(), slice::from_ref(commit2b.id()));
-
-    Ok(())
-}
-
-#[test_case(true, false; "without synthetic predecessors")]
-#[test_case(false, true; "with synthetic predecessors but no rewriting")]
-#[test_case(true, true; "with synthetic predecessors")]
-fn test_import_refs_synthetic_predecessors_bookmarked_simple(
-    abandon_unreachable_commits: bool,
-    record_synthetic_predecessors: bool,
-) -> TestResult {
-    let synthetic_rewrite_commits = abandon_unreachable_commits && record_synthetic_predecessors;
-    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let main_repo = &test_repo.repo;
-    let ext_repo = init_external_git_repo(&test_repo, "ext-repo".as_ref())?;
-    let ext_store = ext_repo.store().clone();
-    let import_options = GitImportOptions {
-        abandon_unreachable_commits,
-        record_synthetic_predecessors,
-        ..default_import_options()
-    };
-
-    // Main:
-    // 2A
-    //  |
-    // 1A*
-    let mut tx = main_repo.start_transaction();
-    let commit1a = write_random_commit(tx.repo_mut());
-    let commit2a = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    tx.repo_mut()
-        .set_local_bookmark_target("1A".as_ref(), RefTarget::normal(commit1a.id().clone()));
-    git::export_refs(tx.repo_mut())?;
-    let main_repo = tx.commit("test").block_on()?;
-
-    // Ext: Rewrite 1A* -> 1B*
-    let mut tx = ext_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let commit1b = rewrite_commit(tx.repo_mut(), &ext_store.get_commit(commit1a.id())?, "1B");
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 0);
-    git::export_refs(tx.repo_mut())?;
-
-    // Main: Set bookmark 2A* (without importing)
-    let mut tx = main_repo.start_transaction();
-    tx.repo_mut()
-        .set_local_bookmark_target("2A".as_ref(), RefTarget::normal(commit2a.id().clone()));
-    git::export_refs(tx.repo_mut())?;
-
-    // Main: Import changes
-    //
-    // (synthetic_rewrite_commits = true)
-    // 2C*
-    //  |
-    // 1B*
-    //
-    // (synthetic_rewrite_commits = false)
-    // 2A
-    //  |
-    // 1A* 1B*
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.abandoned_commits.len(), 0);
-    assert_eq!(
-        stats.rewritten_commit_ids.len(),
-        if synthetic_rewrite_commits { 1 } else { 0 }
-    );
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, if synthetic_rewrite_commits { 1 } else { 0 });
-    let main_repo = tx.commit("test").block_on()?;
-
-    if synthetic_rewrite_commits {
-        let commit2c = find_unique_successor(&main_repo, commit2a.id()).unwrap();
-
-        // Sanity check for the new graph
-        assert_eq!(
-            *main_repo.view().heads(),
-            HashSet::from([&commit2c].map(|c| c.id().clone()))
-        );
-
-        // Synthetic predecessors should be recorded
-        assert_eq!(
-            main_repo.operation().predecessors_for_commit(commit1b.id()),
-            Some(slice::from_ref(commit1a.id()))
-        );
-        // Descendants should be rebased onto 1B
-        assert_eq!(commit2c.parent_ids(), slice::from_ref(commit1b.id()));
-    } else if record_synthetic_predecessors {
-        assert!(!abandon_unreachable_commits);
-        // Sanity check for the new graph
-        assert_eq!(
-            *main_repo.view().heads(),
-            HashSet::from([&commit2a, &commit1b].map(|c| c.id().clone()))
-        );
-
-        // Synthetic predecessors should be recorded
-        assert_eq!(
-            main_repo.operation().predecessors_for_commit(commit1b.id()),
-            Some(slice::from_ref(commit1a.id()))
-        );
-    } else {
-        // Sanity check for the new graph
-        assert_eq!(
-            *main_repo.view().heads(),
-            HashSet::from([&commit2a, &commit1b].map(|c| c.id().clone()))
-        );
-
-        // Synthetic predecessors shouldn't be recorded
-        assert_eq!(
-            main_repo.operation().predecessors_for_commit(commit1b.id()),
-            None
-        );
-    }
-
-    Ok(())
-}
-
-#[test]
-fn test_import_refs_synthetic_predecessors_some_bookmarked_descendants() -> TestResult {
-    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let main_repo = &test_repo.repo;
-    let ext_repo = init_external_git_repo(&test_repo, "ext-repo".as_ref())?;
-    let ext_store = ext_repo.store().clone();
-    let import_options = default_import_options();
-
-    // Main:
-    // 3A  5A
-    //  | /
-    // 2A* 4A
-    //  | /
-    // 1A
-    let mut tx = main_repo.start_transaction();
-    let commit1a = write_random_commit(tx.repo_mut());
-    let commit2a = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    let commit3a = write_random_commit_with_parents(tx.repo_mut(), &[&commit2a]);
-    let commit4a = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    let commit5a = write_random_commit_with_parents(tx.repo_mut(), &[&commit2a]);
-    tx.repo_mut()
-        .set_local_bookmark_target("2A".as_ref(), RefTarget::normal(commit2a.id().clone()));
-    git::export_refs(tx.repo_mut())?;
-    let main_repo = tx.commit("test").block_on()?;
-
-    // Ext: Rewrite 1A -> 1B, 2A* -> 2B*
-    let mut tx = ext_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let commit1b = rewrite_commit(tx.repo_mut(), &ext_store.get_commit(commit1a.id())?, "1B");
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 1);
-    git::export_refs(tx.repo_mut())?;
-    let ext_repo = tx.commit("test").block_on()?;
-    let commit2b = find_unique_successor(&ext_repo, commit2a.id()).unwrap();
-
-    // Main: Set bookmark 3A* (without importing)
-    let mut tx = main_repo.start_transaction();
-    tx.repo_mut()
-        .set_local_bookmark_target("3A".as_ref(), RefTarget::normal(commit3a.id().clone()));
-    git::export_refs(tx.repo_mut())?;
-
-    // Main: Import changes
-    // 3C* 5C
-    //  | /
-    // 2B* 4C
-    //  | /
-    // 1B
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.abandoned_commits.len(), 0);
-    assert_eq!(stats.rewritten_commit_ids.len(), 2);
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 3);
-    let main_repo = tx.commit("test").block_on()?;
-    let commit3c = find_unique_successor(&main_repo, commit3a.id()).unwrap();
-    let commit4c = find_unique_successor(&main_repo, commit4a.id()).unwrap();
-    let commit5c = find_unique_successor(&main_repo, commit5a.id()).unwrap();
-
-    // Sanity check for the new graph
-    assert_eq!(
-        *main_repo.view().heads(),
-        HashSet::from([&commit3c, &commit4c, &commit5c].map(|c| c.id().clone()))
-    );
-
-    // Synthetic predecessors should be recorded
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit1b.id()),
-        Some(slice::from_ref(commit1a.id()))
-    );
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit2b.id()),
-        Some(slice::from_ref(commit2a.id()))
-    );
-    // Descendants should be rebased onto 2B
-    assert_eq!(commit3c.parent_ids(), slice::from_ref(commit2b.id()));
-    assert_eq!(commit4c.parent_ids(), slice::from_ref(commit1b.id()));
-    assert_eq!(commit5c.parent_ids(), slice::from_ref(commit2b.id()));
-
-    Ok(())
-}
-
-#[test]
-fn test_import_refs_synthetic_predecessors_rewritten_bookmarked_descendants() -> TestResult {
-    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let main_repo = &test_repo.repo;
-    let ext_repo = init_external_git_repo(&test_repo, "ext-repo".as_ref())?;
-    let ext_store = ext_repo.store().clone();
-    let import_options = default_import_options();
-
-    // Main:
-    // 2A*
-    //  |
-    // 1A*
-    let mut tx = main_repo.start_transaction();
-    let commit1a = write_random_commit(tx.repo_mut());
-    let commit2a = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    tx.repo_mut()
-        .set_local_bookmark_target("1A".as_ref(), RefTarget::normal(commit1a.id().clone()));
-    tx.repo_mut()
-        .set_local_bookmark_target("2A".as_ref(), RefTarget::normal(commit2a.id().clone()));
-    git::export_refs(tx.repo_mut())?;
-    let main_repo = tx.commit("test").block_on()?;
-
-    // Ext: Rewrite 1A* -> 1B*, 2A* -> 2B*
-    let mut tx = ext_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.changed_remote_bookmarks.len(), 2);
-    let commit1b = rewrite_commit(tx.repo_mut(), &ext_store.get_commit(commit1a.id())?, "1B");
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 1);
-    git::export_refs(tx.repo_mut())?;
-    let ext_repo = tx.commit("test").block_on()?;
-    let commit2b = find_unique_successor(&ext_repo, commit2a.id()).unwrap();
-
-    // Main: Rewrite 2A* -> 2C*, Add 3C* (without importing)
-    // 2C* 3C*
-    //  | /
-    // 1A*
-    let mut tx = main_repo.start_transaction();
-    let commit2c = rewrite_commit(tx.repo_mut(), &commit2a, "2C");
-    let commit3c = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    tx.repo_mut()
-        .set_local_bookmark_target("2C".as_ref(), RefTarget::normal(commit2c.id().clone()));
-    tx.repo_mut()
-        .set_local_bookmark_target("3C".as_ref(), RefTarget::normal(commit3c.id().clone()));
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 0);
-
-    // Main: Import changes
-    // 2D* 3D* 2B*
-    //    \ | /
-    //     1B*
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.abandoned_commits.len(), 0);
-    assert_eq!(
-        stats.rewritten_commit_ids.len(),
-        1 // 2B/2C isn't included because it has already been rewritten locally
-    );
-    assert_eq!(stats.changed_remote_bookmarks.len(), 2);
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 2);
-    let main_repo = tx.commit("test").block_on()?;
-    let commit2d = find_unique_successor(&main_repo, commit2c.id()).unwrap();
-    let commit3d = find_unique_successor(&main_repo, commit3c.id()).unwrap();
-
-    // Sanity check for the new graph
-    assert_eq!(
-        *main_repo.view().heads(),
-        HashSet::from([&commit2d, &commit3d, &commit2b].map(|c| c.id().clone()))
-    );
-
-    // Synthetic predecessors should be recorded
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit1b.id()),
-        Some(slice::from_ref(commit1a.id()))
-    );
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit2b.id()),
-        Some(slice::from_ref(commit2a.id()))
-    );
-    // Descendants should be rebased onto 1B
-    assert_eq!(commit2d.parent_ids(), slice::from_ref(commit1b.id()));
-    assert_eq!(commit3d.parent_ids(), slice::from_ref(commit1b.id()));
-
-    Ok(())
-}
-
-#[test]
-fn test_import_refs_synthetic_predecessors_old_divergent() -> TestResult {
-    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let main_repo = &test_repo.repo;
-    let ext_repo = init_external_git_repo(&test_repo, "ext-repo".as_ref())?;
-    let ext_store = ext_repo.store().clone();
-    let import_options = default_import_options();
-
-    // Main:
-    // 2A  3B  4C  4D
-    //  |   |   |   |
-    // 1A  1B* 1C  1D*
-    let mut tx = main_repo.start_transaction();
-    let commit1a = write_random_commit(tx.repo_mut());
-    let commit1b = rewrite_commit(tx.repo_mut(), &commit1a, "1B");
-    let commit1c = rewrite_commit(tx.repo_mut(), &commit1a, "1C");
-    let commit1d = rewrite_commit(tx.repo_mut(), &commit1a, "1D");
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 0);
-    let commit2a = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    let commit3b = write_random_commit_with_parents(tx.repo_mut(), &[&commit1b]);
-    let commit4c = write_random_commit_with_parents(tx.repo_mut(), &[&commit1c]);
-    let commit4d = write_random_commit_with_parents(tx.repo_mut(), &[&commit1d]);
-    tx.repo_mut()
-        .set_local_bookmark_target("1B".as_ref(), RefTarget::normal(commit1b.id().clone()));
-    tx.repo_mut()
-        .set_local_bookmark_target("1D".as_ref(), RefTarget::normal(commit1d.id().clone()));
-    git::export_refs(tx.repo_mut())?;
-    let main_repo = tx.commit("test").block_on()?;
-
-    // Ext: Abandon 1B*, Rewrite 1D* -> 1E*
-    let mut tx = ext_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.changed_remote_bookmarks.len(), 2);
-    tx.repo_mut()
-        .record_abandoned_commit(&ext_store.get_commit(commit1b.id())?);
-    tx.repo_mut()
-        .set_local_bookmark_target("1B".as_ref(), RefTarget::absent());
-    let commit1e = rewrite_commit(tx.repo_mut(), &ext_store.get_commit(commit1d.id())?, "1E");
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 0);
-    git::export_refs(tx.repo_mut())?;
-
-    // Main: Import changes
-    // 2A      4C  3E  4F
-    //  |       |   | /
-    // 1A      1C  1E*
-    let mut tx = main_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.abandoned_commits.len(), 0);
-    assert_eq!(stats.rewritten_commit_ids.len(), 2);
-    assert_eq!(stats.changed_remote_bookmarks.len(), 2);
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 2);
-    let main_repo = tx.commit("test").block_on()?;
-    let commit3e = find_unique_successor(&main_repo, commit3b.id()).unwrap();
-    let commit4f = find_unique_successor(&main_repo, commit4d.id()).unwrap();
-
-    // Sanity check for the new graph
-    assert_eq!(
-        *main_repo.view().heads(),
-        HashSet::from([&commit2a, &commit4c, &commit3e, &commit4f].map(|c| c.id().clone()))
-    );
-
-    // Synthetic predecessors should be recorded as [1D], not [1B, 1D]
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit1e.id()),
-        Some(slice::from_ref(commit1d.id()))
-    );
-    // Both descendants should be rebased onto 1E
-    assert_eq!(commit3e.parent_ids(), slice::from_ref(commit1e.id()));
-    assert_eq!(commit4f.parent_ids(), slice::from_ref(commit1e.id()));
-
-    Ok(())
-}
-
-#[test]
-fn test_import_refs_synthetic_predecessors_new_divergent() -> TestResult {
-    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let main_repo = &test_repo.repo;
-    let ext_repo = init_external_git_repo(&test_repo, "ext-repo".as_ref())?;
-    let ext_store = ext_repo.store().clone();
-    let import_options = default_import_options();
-
-    // Main:
-    // 2A  4A
-    //  |   |
-    // 1A  3A*
-    let mut tx = main_repo.start_transaction();
-    let commit1a = write_random_commit(tx.repo_mut());
-    let commit2a = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    let commit3a = write_random_commit(tx.repo_mut());
-    let commit4a = write_random_commit_with_parents(tx.repo_mut(), &[&commit3a]);
-    tx.repo_mut()
-        .set_local_bookmark_target("3A".as_ref(), RefTarget::normal(commit3a.id().clone()));
-    git::export_refs(tx.repo_mut())?;
-    let main_repo = tx.commit("test").block_on()?;
-
-    // Ext: Rewrite 3A* -> 3B*, 3C*
-    let mut tx = ext_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let commit3b = rewrite_commit(tx.repo_mut(), &ext_store.get_commit(commit3a.id())?, "3B");
-    let commit3c = rewrite_commit(tx.repo_mut(), &ext_store.get_commit(commit3a.id())?, "3C");
-    tx.repo_mut()
-        .set_local_bookmark_target("3B".as_ref(), RefTarget::normal(commit3b.id().clone()));
-    tx.repo_mut()
-        .set_local_bookmark_target("3C".as_ref(), RefTarget::normal(commit3c.id().clone()));
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 0);
-    git::export_refs(tx.repo_mut())?;
-
-    // Main: Import changes
-    // 2A  4A
-    //  |   |
-    // 1A  3A  3B* 3C*
-    let mut tx = main_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.abandoned_commits.len(), 0);
-    assert_eq!(stats.rewritten_commit_ids.len(), 1);
-    assert_eq!(stats.changed_remote_bookmarks.len(), 3);
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 0);
-    let main_repo = tx.commit("test").block_on()?;
-
-    // Sanity check for the new graph
-    assert_eq!(
-        *main_repo.view().heads(),
-        HashSet::from([&commit2a, &commit4a, &commit3b, &commit3c].map(|c| c.id().clone()))
-    );
-
-    // Synthetic predecessors should be recorded
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit3b.id()),
-        Some(slice::from_ref(commit3a.id()))
-    );
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit3c.id()),
-        Some(slice::from_ref(commit3a.id()))
-    );
-
-    Ok(())
-}
-
-#[test]
-fn test_import_refs_synthetic_predecessors_reimport_same_commits() -> TestResult {
-    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let main_repo = &test_repo.repo;
-    let ext_repo = init_external_git_repo(&test_repo, "ext-repo".as_ref())?;
-    let ext_store = ext_repo.store().clone();
-    let import_options = default_import_options();
-
-    // Main:
-    // 2A
-    //  |
-    // 1A*
-    let mut tx = main_repo.start_transaction();
-    let commit1a = write_random_commit(tx.repo_mut());
-    let commit2a = write_random_commit_with_parents(tx.repo_mut(), &[&commit1a]);
-    tx.repo_mut()
-        .set_local_bookmark_target("1A".as_ref(), RefTarget::normal(commit1a.id().clone()));
-    git::export_refs(tx.repo_mut())?;
-    let main_repo = tx.commit("test").block_on()?;
-    let setup_view = main_repo.view().store_view().clone();
-
-    // Ext: Rewrite 1A* -> 1B*
-    let mut tx = ext_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let commit1b = rewrite_commit(tx.repo_mut(), &ext_store.get_commit(commit1a.id())?, "1B");
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 0);
-    git::export_refs(tx.repo_mut())?;
-
-    // Main: Import changes
-    // 2C
-    //  |
-    // 1B*
-    let mut tx = main_repo.start_transaction();
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.abandoned_commits.len(), 0);
-    assert_eq!(stats.rewritten_commit_ids.len(), 1);
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 1);
-    let main_repo = tx.commit("test").block_on()?;
-    let commit2c = find_unique_successor(&main_repo, commit2a.id()).unwrap();
-
-    // Sanity check for the new graph
-    assert_eq!(
-        *main_repo.view().heads(),
-        HashSet::from([&commit2c].map(|c| c.id().clone()))
-    );
-
-    // Synthetic predecessors should be recorded
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit1b.id()),
-        Some(slice::from_ref(commit1a.id()))
-    );
-    // Descendants should be rebased onto 1B
-    assert_eq!(commit2c.parent_ids(), slice::from_ref(commit1b.id()));
-
-    // Main: Revert the previous import
-    let mut tx = main_repo.start_transaction();
-    tx.repo_mut().set_view(setup_view);
-    let main_repo = tx.commit("test").block_on()?;
-
-    // Main: Import changes again
-    // 2E
-    //  |
-    // 1B*
-    let mut tx = main_repo.start_transaction();
-    // Update commit description of 2A so the rebased commit will have different
-    // hash than 2C. We can't rely on low-resolution committer timestamp here.
-    let commit2d = rewrite_commit(tx.repo_mut(), &ext_store.get_commit(commit2a.id())?, "2D");
-    let stats = git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert_eq!(stats.abandoned_commits.len(), 0);
-    assert_eq!(stats.rewritten_commit_ids.len(), 1);
-    assert_eq!(stats.changed_remote_bookmarks.len(), 1);
-    let num_rebased = tx.repo_mut().rebase_descendants().block_on()?;
-    assert_eq!(num_rebased, 1);
-    let main_repo = tx.commit("test").block_on()?;
-    let commit2e = find_unique_successor(&main_repo, commit2d.id()).unwrap();
-
-    // Sanity check for the new graph
-    assert_eq!(
-        *main_repo.view().heads(),
-        HashSet::from([&commit2e].map(|c| c.id().clone()))
-    );
-
-    // Synthetic predecessors should not be duplicated
-    assert_eq!(
-        main_repo.operation().predecessors_for_commit(commit1b.id()),
-        None
-    );
-    // Descendants should be rebased onto 1B again
-    assert_eq!(commit2e.parent_ids(), slice::from_ref(commit1b.id()));
-
     Ok(())
 }
 
@@ -2426,15 +1495,11 @@ impl GitRepoData {
         let temp_dir = testutils::new_temp_dir();
         let origin_repo_dir = temp_dir.path().join("source");
         let origin_repo = testutils::git::init_bare(&origin_repo_dir);
-        let git_repo_dir = temp_dir.path().join("git");
-        let git_repo =
-            testutils::git::clone(&git_repo_dir, origin_repo_dir.to_str().unwrap(), None);
         let jj_repo_dir = temp_dir.path().join("jj");
         std::fs::create_dir(&jj_repo_dir).unwrap();
-        let git_repo_path = git_repo.path().to_owned();
         let store_initializers = StoreInitializers {
             backend: &git_backend_initializer(|git_settings, store_path| {
-                GitBackend::init_external(git_settings, store_path, &git_repo_path)
+                clone_internal_git_backend(git_settings, store_path, &origin_repo_dir)
             }),
             ..default_store_initializers()
         };
@@ -2446,6 +1511,7 @@ impl GitRepoData {
             )
             .block_on()
             .unwrap();
+        let git_repo = get_git_repo(&repo);
         Self {
             _temp_dir: temp_dir,
             origin_repo,
@@ -2474,13 +1540,13 @@ fn test_import_refs_empty_git_repo() -> TestResult {
 
 #[test]
 fn test_import_refs_missing_git_commit() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
+    let test_workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
     let repo = &test_workspace.repo;
     let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
+    let import_options = upstream_track_import_options();
 
-    let commit1 = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    let commit2 = empty_git_commit(&git_repo, "refs/heads/main", &[commit1]);
+    let commit1 = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[]);
+    empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[commit1]);
     let shard = hex_util::encode_hex(&commit1.as_bytes()[..1]);
     let object_basename = hex_util::encode_hex(&commit1.as_bytes()[1..]);
     let object_store_path = git_repo.path().join("objects");
@@ -2489,7 +1555,7 @@ fn test_import_refs_missing_git_commit() -> TestResult {
     assert!(object_file.exists());
 
     // Missing commit is ancestor of ref
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/unborn");
+    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/remotes/upstream/unborn");
     fs::rename(&object_file, &backup_object_file)?;
     let mut tx = repo.start_transaction();
     let result = git::import_refs(tx.repo_mut(), &import_options).block_on();
@@ -2498,1861 +1564,23 @@ fn test_import_refs_missing_git_commit() -> TestResult {
         Err(GitImportError::MissingRefAncestor {
             symbol,
             err: BackendError::ObjectNotFound { .. }
-        }) if symbol == remote_symbol("main", "git")
-    );
-
-    // Missing commit is ancestor of HEAD
-    git_repo.find_reference("refs/heads/main")?.delete()?;
-    testutils::git::set_head_to_id(&git_repo, commit2);
-    let mut tx = repo.start_transaction();
-    let result = import_head(tx.repo_mut(), &test_workspace.workspace);
-    assert_matches!(
-        result,
-        Err(GitImportError::MissingHeadTarget {
-            id,
-            err: BackendError::ObjectNotFound { .. }
-        }) if id == jj_id(commit2)
+        }) if symbol == remote_symbol("main", "upstream")
     );
 
     // Missing commit is pointed to by ref: the ref is ignored as we don't know
     // if the missing object is a commit or not.
     fs::rename(&backup_object_file, &object_file)?;
     git_repo.reference(
-        "refs/heads/main",
+        "refs/remotes/upstream/main",
         commit1,
         gix::refs::transaction::PreviousValue::Any,
         "test",
     )?;
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/unborn");
+    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/remotes/upstream/unborn");
     fs::rename(&object_file, &backup_object_file)?;
     let mut tx = repo.start_transaction();
     let result = git::import_refs(tx.repo_mut(), &import_options).block_on();
     assert!(result.is_ok());
-
-    // Missing commit is pointed to by HEAD
-    fs::rename(&backup_object_file, &object_file)?;
-    git_repo.find_reference("refs/heads/main")?.delete()?;
-    testutils::git::set_head_to_id(&git_repo, commit1);
-    fs::rename(&object_file, &backup_object_file)?;
-    let mut tx = repo.start_transaction();
-    let result = import_head(tx.repo_mut(), &test_workspace.workspace);
-    assert_matches!(result, Err(GitImportError::Git(_)));
-    Ok(())
-}
-
-#[test]
-fn test_import_refs_detached_head() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-    let commit1 = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    // Delete the reference. Check that the detached HEAD commit still gets added to
-    // the set of heads
-    git_repo.find_reference("refs/heads/main")?.delete()?;
-    testutils::git::set_head_to_id(&git_repo, commit1);
-
-    let old_heads = repo.view().heads();
-    let mut tx = repo.start_transaction();
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    tx.repo_mut().rebase_descendants().block_on()?;
-    let repo = tx.commit("test").block_on()?;
-
-    let expected_heads = HashSet::from_iter(itertools::chain(
-        old_heads.iter().cloned(),
-        [jj_id(commit1)],
-    ));
-    assert_eq!(*repo.view().heads(), expected_heads);
-    assert_eq!(repo.view().git_refs().len(), 0);
-    assert_eq!(
-        repo.view().git_head(WorkspaceName::DEFAULT),
-        &RefTarget::normal(jj_id(commit1))
-    );
-    Ok(())
-}
-
-#[test]
-fn test_import_export_head_bare_and_worktree() -> TestResult {
-    // The main workspace is backed by a bare Git repository
-    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let repo = &test_repo.repo;
-    let git_repo = get_git_repo(repo);
-    let commit1_oid = empty_git_commit(&git_repo, "refs/heads/commit1", &[]);
-    assert!(git_repo.is_bare());
-    assert!(git_repo.head()?.is_unborn());
-
-    // Create a new colocated workspace
-    let workspace_root = test_repo.env.root().join("wt");
-    testutils::git::add_worktree(
-        git_repo.path(),
-        &workspace_root,
-        Some(&commit1_oid.to_string()),
-    );
-    let (workspace, repo) = Workspace::init_workspace_with_existing_repo(
-        &workspace_root,
-        test_repo.repo_path(),
-        repo,
-        &*default_working_copy_factory(),
-        "wt".into(),
-        None,
-    )
-    .block_on()?;
-    let work_git_repo = get_git_backend(&repo).open_git_repo_at_workdir(&workspace_root)?;
-
-    // Git HEAD shouldn't be imported yet
-    assert_eq!(
-        repo.view().git_head(workspace.workspace_name()),
-        &RefTarget::absent()
-    );
-
-    // Import Git HEAD from "wt"
-    let mut tx = repo.start_transaction();
-    import_head(tx.repo_mut(), &workspace)?;
-    assert_eq!(
-        tx.repo().view().git_head(workspace.workspace_name()),
-        &RefTarget::normal(jj_id(commit1_oid))
-    );
-
-    // Export Git HEAD, which should update the "wt" HEAD
-    let commit2 = write_random_commit(tx.repo_mut());
-    let wc_commit = tx
-        .repo_mut()
-        .check_out(workspace.workspace_name().to_owned(), &commit2)
-        .block_on()?;
-    reset_head(tx.repo_mut(), &workspace, &wc_commit)?;
-    assert!(git_repo.head()?.is_unborn());
-    assert_eq!(work_git_repo.head_id()?, git_id(&commit2));
-
-    Ok(())
-}
-
-#[test]
-fn test_export_refs_no_detach() -> TestResult {
-    // When exporting the bookmark that's current checked out, don't detach HEAD if
-    // the target already matches
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-    let commit1 = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/main");
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    import_head(mut_repo, &test_workspace.workspace)?;
-    git::import_refs(mut_repo, &import_options).block_on()?;
-    mut_repo.rebase_descendants().block_on()?;
-
-    // Do an initial export to make sure `main` is considered
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        mut_repo.get_git_ref("refs/heads/main".as_ref()),
-        &RefTarget::normal(jj_id(commit1))
-    );
-    assert_eq!(git_repo.head_name()?.unwrap().as_bstr(), b"refs/heads/main");
-    assert_eq!(
-        git_repo.find_reference("refs/heads/main")?.target().id(),
-        commit1
-    );
-    Ok(())
-}
-
-#[test]
-fn test_export_refs_bookmark_changed() -> TestResult {
-    // We can export a change to a bookmark
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-    let commit = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    git_repo.reference(
-        "refs/heads/feature",
-        commit,
-        gix::refs::transaction::PreviousValue::MustNotExist,
-        "test",
-    )?;
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/feature");
-
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    import_head(mut_repo, &test_workspace.workspace)?;
-    git::import_refs(mut_repo, &import_options).block_on()?;
-    mut_repo.rebase_descendants().block_on()?;
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-
-    let new_commit = create_random_commit(mut_repo)
-        .set_parents(vec![jj_id(commit)])
-        .write_unwrap();
-    mut_repo.set_local_bookmark_target("main".as_ref(), RefTarget::normal(new_commit.id().clone()));
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        mut_repo.get_git_ref("refs/heads/main".as_ref()),
-        &RefTarget::normal(new_commit.id().clone())
-    );
-    assert_eq!(
-        git_repo
-            .find_reference("refs/heads/main")?
-            .peel_to_commit()?
-            .id(),
-        git_id(&new_commit)
-    );
-    // HEAD should be unchanged since its target bookmark didn't change
-    assert_eq!(
-        git_repo.head_name()?.unwrap().as_bstr(),
-        b"refs/heads/feature"
-    );
-    Ok(())
-}
-
-#[test]
-fn test_export_refs_tag_changed() -> TestResult {
-    // We can export changes to lightweight and annotated tags. Since jj doesn't
-    // have a native support for tag objects, updated tags won't retain the
-    // original tag metadata.
-    let test_data = GitRepoData::create();
-    let import_options = default_import_options();
-    let git_repo = test_data.git_repo;
-
-    let commit = empty_git_commit(&git_repo, "refs/tags/lightweight-change", &[]);
-    let constraint = gix::refs::transaction::PreviousValue::MustNotExist;
-    git_repo.tag_reference("lightweight-delete", commit, constraint)?;
-    for name in ["annotated-change", "annotated-delete"] {
-        let kind = gix::object::Kind::Commit;
-        let constraint = gix::refs::transaction::PreviousValue::MustNotExist;
-        git_repo.tag(name, commit, kind, None, "", constraint)?;
-    }
-
-    let mut tx = test_data.repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    let stats = git::import_refs(mut_repo, &import_options).block_on()?;
-    assert_eq!(stats.changed_remote_tags.len(), 4);
-    mut_repo.rebase_descendants().block_on()?;
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-
-    let new_commit = create_random_commit(mut_repo)
-        .set_parents(vec![jj_id(commit)])
-        .write_unwrap();
-    let new_target = RefTarget::normal(new_commit.id().clone());
-    mut_repo.set_local_tag_target("lightweight-change".as_ref(), new_target.clone());
-    mut_repo.set_local_tag_target("lightweight-delete".as_ref(), RefTarget::absent());
-    mut_repo.set_local_tag_target("annotated-change".as_ref(), new_target.clone());
-    mut_repo.set_local_tag_target("annotated-delete".as_ref(), RefTarget::absent());
-    mut_repo.set_local_tag_target("new".as_ref(), new_target.clone());
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        mut_repo.get_git_ref("refs/tags/lightweight-change".as_ref()),
-        &new_target
-    );
-    assert_eq!(
-        mut_repo.get_git_ref("refs/tags/lightweight-delete".as_ref()),
-        &RefTarget::absent()
-    );
-    assert_eq!(
-        mut_repo.get_git_ref("refs/tags/annotated-change".as_ref()),
-        &new_target
-    );
-    assert_eq!(
-        mut_repo.get_git_ref("refs/tags/annotated-delete".as_ref()),
-        &RefTarget::absent()
-    );
-    assert_eq!(mut_repo.get_git_ref("refs/tags/new".as_ref()), &new_target);
-    assert_eq!(
-        git_repo
-            .find_reference("refs/tags/lightweight-change")?
-            .peel_to_commit()?
-            .id(),
-        git_id(&new_commit)
-    );
-    assert!(
-        git_repo
-            .try_find_reference("refs/tags/lightweight-delete")?
-            .is_none()
-    );
-    assert_eq!(
-        git_repo
-            .find_reference("refs/tags/annotated-change")?
-            .peel_to_commit()?
-            .id(),
-        git_id(&new_commit)
-    );
-    assert!(
-        git_repo
-            .try_find_reference("refs/tags/annotated-delete")?
-            .is_none()
-    );
-    assert_eq!(
-        git_repo
-            .find_reference("refs/tags/new")?
-            .peel_to_commit()?
-            .id(),
-        git_id(&new_commit)
-    );
-    Ok(())
-}
-
-#[test]
-fn test_export_refs_current_bookmark_changed() -> TestResult {
-    // If we update a bookmark that is checked out in the git repo, HEAD gets
-    // detached
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-    let commit1 = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/main");
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    import_head(mut_repo, &test_workspace.workspace)?;
-    git::import_refs(mut_repo, &import_options).block_on()?;
-    mut_repo.rebase_descendants().block_on()?;
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-
-    let new_commit = create_random_commit(mut_repo)
-        .set_parents(vec![jj_id(commit1)])
-        .write_unwrap();
-    mut_repo.set_local_bookmark_target("main".as_ref(), RefTarget::normal(new_commit.id().clone()));
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        mut_repo.get_git_ref("refs/heads/main".as_ref()),
-        &RefTarget::normal(new_commit.id().clone())
-    );
-    assert_eq!(
-        git_repo
-            .find_reference("refs/heads/main")?
-            .peel_to_commit()?
-            .id()
-            .detach(),
-        git_id(&new_commit)
-    );
-    assert!(git_repo.head()?.is_detached(), "HEAD is detached");
-    Ok(())
-}
-
-#[test]
-fn test_export_refs_worktree_head_changed() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-    let commit1 = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/main");
-
-    let worktree_dir = test_workspace.env.root().join("git-wt");
-    let git_workdir = git_repo.workdir().expect("git repo must have workdir");
-    testutils::git::add_worktree(git_workdir, &worktree_dir, Some("HEAD"));
-    let git_repo_wt = testutils::git::open(&worktree_dir);
-    git_repo_wt.reference(
-        "refs/heads/wt-branch",
-        commit1,
-        gix::refs::transaction::PreviousValue::MustNotExist,
-        "",
-    )?;
-    testutils::git::set_symbolic_reference(&git_repo_wt, "HEAD", "refs/heads/wt-branch");
-    assert!(!git_repo_wt.head()?.is_detached());
-
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    import_head(mut_repo, &test_workspace.workspace)?;
-    git::import_refs(mut_repo, &import_options).block_on()?;
-    mut_repo.rebase_descendants().block_on()?;
-
-    let new_commit = create_random_commit(mut_repo)
-        .set_parents(vec![jj_id(commit1)])
-        .write_unwrap();
-    mut_repo.set_local_bookmark_target(
-        "wt-branch".as_ref(),
-        RefTarget::normal(new_commit.id().clone()),
-    );
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-
-    assert!(git_repo_wt.head()?.is_detached());
-    Ok(())
-}
-
-#[test]
-fn test_export_refs_worktree_no_detach() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-    let commit1 = empty_git_commit(&git_repo, "refs/heads/main", &[]);
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/main");
-
-    let worktree_dir = test_workspace.env.root().join("git-wt");
-    let git_workdir = git_repo.workdir().expect("git repo must have workdir");
-    testutils::git::add_worktree(git_workdir, &worktree_dir, Some("HEAD"));
-    let git_repo_wt = testutils::git::open(&worktree_dir);
-    git_repo_wt.reference(
-        "refs/heads/wt-branch",
-        commit1,
-        gix::refs::transaction::PreviousValue::MustNotExist,
-        "",
-    )?;
-    testutils::git::set_symbolic_reference(&git_repo_wt, "HEAD", "refs/heads/wt-branch");
-    assert!(!git_repo_wt.head()?.is_detached());
-
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    import_head(mut_repo, &test_workspace.workspace)?;
-    git::import_refs(mut_repo, &import_options).block_on()?;
-    mut_repo.rebase_descendants().block_on()?;
-
-    let new_commit = create_random_commit(mut_repo)
-        .set_parents(vec![jj_id(commit1)])
-        .write_unwrap();
-    mut_repo.set_local_bookmark_target(
-        "other-branch".as_ref(),
-        RefTarget::normal(new_commit.id().clone()),
-    );
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-
-    assert!(!git_repo_wt.head()?.is_detached());
-    assert_eq!(
-        git_repo_wt.head_name()?.unwrap().as_bstr(),
-        b"refs/heads/wt-branch"
-    );
-    Ok(())
-}
-
-#[test]
-fn test_export_refs_current_tag_changed() -> TestResult {
-    // If we update a tag that is checked out in the git repo, HEAD gets
-    // detached
-    let test_data = GitRepoData::create();
-    let import_options = default_import_options();
-    let git_repo = test_data.git_repo;
-    let commit1 = empty_git_commit(&git_repo, "refs/tags/v1.0", &[]);
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/tags/v1.0");
-    let mut tx = test_data.repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    git::import_refs(mut_repo, &import_options).block_on()?;
-    mut_repo.rebase_descendants().block_on()?;
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-
-    let new_commit = create_random_commit(mut_repo)
-        .set_parents(vec![jj_id(commit1)])
-        .write_unwrap();
-    mut_repo.set_local_tag_target("v1.0".as_ref(), RefTarget::normal(new_commit.id().clone()));
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        mut_repo.get_git_ref("refs/tags/v1.0".as_ref()),
-        &RefTarget::normal(new_commit.id().clone())
-    );
-    assert_eq!(
-        git_repo
-            .find_reference("refs/tags/v1.0")?
-            .peel_to_commit()?
-            .id()
-            .detach(),
-        git_id(&new_commit)
-    );
-    assert!(git_repo.head()?.is_detached());
-    Ok(())
-}
-
-#[test_case(false; "without moved placeholder ref")]
-#[test_case(true; "with moved placeholder ref")]
-fn test_export_refs_unborn_git_bookmark(move_placeholder_ref: bool) -> TestResult {
-    // Can export to an empty Git repo (we can handle Git's "unborn bookmark" state)
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/main");
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    import_head(mut_repo, &test_workspace.workspace)?;
-    git::import_refs(mut_repo, &import_options).block_on()?;
-    mut_repo.rebase_descendants().block_on()?;
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert!(git_repo.head()?.is_unborn(), "HEAD is unborn");
-
-    let new_commit = write_random_commit(mut_repo);
-    mut_repo.set_local_bookmark_target("main".as_ref(), RefTarget::normal(new_commit.id().clone()));
-    if move_placeholder_ref {
-        git_repo.reference(
-            "refs/jj/root",
-            git_id(&new_commit),
-            gix::refs::transaction::PreviousValue::MustNotExist,
-            "",
-        )?;
-    }
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        mut_repo.get_git_ref("refs/heads/main".as_ref()),
-        &RefTarget::normal(new_commit.id().clone())
-    );
-    assert_eq!(
-        git_repo
-            .find_reference("refs/heads/main")?
-            .peel_to_commit()?
-            .id(),
-        git_id(&new_commit)
-    );
-    // HEAD should no longer point to refs/heads/main
-    assert!(git_repo.head()?.is_unborn(), "HEAD is unborn");
-    // The placeholder ref should be deleted if any
-    assert!(git_repo.find_reference("refs/jj/root").is_err());
-    Ok(())
-}
-
-#[test]
-fn test_export_import_sequence() -> TestResult {
-    // Import a bookmark pointing to A, modify it in jj to point to B, export it,
-    // modify it in git to point to C, then import it again. There should be no
-    // conflict.
-    let test_data = GitRepoData::create();
-    let import_options = default_import_options();
-    let git_repo = test_data.git_repo;
-    let mut tx = test_data.repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    let commit_a = write_random_commit(mut_repo);
-    let commit_b = write_random_commit(mut_repo);
-    let commit_c = write_random_commit(mut_repo);
-
-    // Import the bookmark pointing to A
-    git_repo.reference(
-        "refs/heads/main",
-        git_id(&commit_a),
-        gix::refs::transaction::PreviousValue::Any,
-        "test",
-    )?;
-    git::import_refs(mut_repo, &import_options).block_on()?;
-    assert_eq!(
-        mut_repo.get_git_ref("refs/heads/main".as_ref()),
-        &RefTarget::normal(commit_a.id().clone())
-    );
-
-    // Modify the bookmark in jj to point to B
-    mut_repo.set_local_bookmark_target("main".as_ref(), RefTarget::normal(commit_b.id().clone()));
-
-    // Export the bookmark to git
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        mut_repo.get_git_ref("refs/heads/main".as_ref()),
-        &RefTarget::normal(commit_b.id().clone())
-    );
-
-    // Modify the bookmark in git to point to C
-    git_repo.reference(
-        "refs/heads/main",
-        git_id(&commit_c),
-        gix::refs::transaction::PreviousValue::Any,
-        "test",
-    )?;
-
-    // Import from git
-    git::import_refs(mut_repo, &import_options).block_on()?;
-    assert_eq!(
-        mut_repo.get_git_ref("refs/heads/main".as_ref()),
-        &RefTarget::normal(commit_c.id().clone())
-    );
-    assert_eq!(
-        mut_repo.view().get_local_bookmark("main".as_ref()),
-        &RefTarget::normal(commit_c.id().clone())
-    );
-    Ok(())
-}
-
-#[test]
-fn test_import_export_non_tracking_bookmark() -> TestResult {
-    // Import a remote tracking bookmark and export it. We should not create a git
-    // bookmark.
-    let test_data = GitRepoData::create();
-    let git_repo = test_data.git_repo;
-    let commit_main_t0 = empty_git_commit(&git_repo, "refs/remotes/origin/main", &[]);
-
-    let mut tx = test_data.repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-
-    git::import_refs(mut_repo, &default_import_options()).block_on()?;
-
-    assert!(
-        mut_repo
-            .view()
-            .get_local_bookmark("main".as_ref())
-            .is_absent()
-    );
-    assert_eq!(
-        mut_repo
-            .view()
-            .get_remote_bookmark(remote_symbol("main", "origin")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit_main_t0)),
-            state: RemoteRefState::New,
-        },
-    );
-    assert_eq!(
-        mut_repo.get_git_ref("refs/remotes/origin/main".as_ref()),
-        &RefTarget::normal(jj_id(commit_main_t0))
-    );
-
-    // Export the bookmark to git
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        mut_repo.get_git_ref("refs/heads/main".as_ref()),
-        &RefTarget::absent()
-    );
-
-    // Reimport with auto-track-bookmarks on. Local bookmark shouldn't be created
-    // for the known bookmark "main".
-    let commit_main_t1 = empty_git_commit(&git_repo, "refs/remotes/origin/main", &[commit_main_t0]);
-    let commit_feat_t1 = empty_git_commit(&git_repo, "refs/remotes/origin/feat", &[]);
-    git::import_refs(mut_repo, &auto_track_import_options()).block_on()?;
-    assert!(
-        mut_repo
-            .view()
-            .get_local_bookmark("main".as_ref())
-            .is_absent()
-    );
-    assert_eq!(
-        mut_repo.view().get_local_bookmark("feat".as_ref()),
-        &RefTarget::normal(jj_id(commit_feat_t1))
-    );
-    assert_eq!(
-        mut_repo
-            .view()
-            .get_remote_bookmark(remote_symbol("main", "origin")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit_main_t1)),
-            state: RemoteRefState::New,
-        },
-    );
-    assert_eq!(
-        mut_repo
-            .view()
-            .get_remote_bookmark(remote_symbol("feat", "origin")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit_feat_t1)),
-            state: RemoteRefState::Tracked,
-        },
-    );
-
-    // Reimport with auto-track-bookmarks off. Tracking bookmark should be imported.
-    let commit_main_t2 = empty_git_commit(&git_repo, "refs/remotes/origin/main", &[commit_main_t1]);
-    let commit_feat_t2 = empty_git_commit(&git_repo, "refs/remotes/origin/feat", &[commit_feat_t1]);
-    git::import_refs(mut_repo, &default_import_options()).block_on()?;
-    assert!(
-        mut_repo
-            .view()
-            .get_local_bookmark("main".as_ref())
-            .is_absent()
-    );
-    assert_eq!(
-        mut_repo.view().get_local_bookmark("feat".as_ref()),
-        &RefTarget::normal(jj_id(commit_feat_t2))
-    );
-    assert_eq!(
-        mut_repo
-            .view()
-            .get_remote_bookmark(remote_symbol("main", "origin")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit_main_t2)),
-            state: RemoteRefState::New,
-        },
-    );
-    assert_eq!(
-        mut_repo
-            .view()
-            .get_remote_bookmark(remote_symbol("feat", "origin")),
-        &RemoteRef {
-            target: RefTarget::normal(jj_id(commit_feat_t2)),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    Ok(())
-}
-
-#[test]
-fn test_export_conflicts() -> TestResult {
-    // We skip export of conflicted bookmarks
-    let test_data = GitRepoData::create();
-    let git_repo = test_data.git_repo;
-    let mut tx = test_data.repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    let commit_a = write_random_commit(mut_repo);
-    let commit_b = write_random_commit(mut_repo);
-    let commit_c = write_random_commit(mut_repo);
-    mut_repo.set_local_bookmark_target("main".as_ref(), RefTarget::normal(commit_a.id().clone()));
-    mut_repo
-        .set_local_bookmark_target("feature".as_ref(), RefTarget::normal(commit_a.id().clone()));
-    mut_repo.set_local_tag_target("v1.0".as_ref(), RefTarget::normal(commit_a.id().clone()));
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-
-    // Create a conflict and export. It should not be exported, but other changes
-    // should be.
-    mut_repo.set_local_bookmark_target("main".as_ref(), RefTarget::normal(commit_b.id().clone()));
-    let conflict_target = RefTarget::from_legacy_form(
-        [commit_a.id().clone()],
-        [commit_b.id().clone(), commit_c.id().clone()],
-    );
-    mut_repo.set_local_bookmark_target("feature".as_ref(), conflict_target.clone());
-    mut_repo.set_local_tag_target("v1.0".as_ref(), conflict_target.clone());
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        git_repo.find_reference("refs/heads/feature")?.target().id(),
-        git_id(&commit_a)
-    );
-    assert_eq!(
-        git_repo.find_reference("refs/heads/main")?.target().id(),
-        git_id(&commit_b)
-    );
-    assert_eq!(
-        git_repo.find_reference("refs/tags/v1.0")?.target().id(),
-        git_id(&commit_a)
-    );
-
-    // Conflicted bookmarks shouldn't be copied to the "git" remote
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("feature", "git")),
-        &RemoteRef {
-            target: RefTarget::normal(commit_a.id().clone()),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("main", "git")),
-        &RemoteRef {
-            target: RefTarget::normal(commit_b.id().clone()),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    assert_eq!(
-        mut_repo.get_remote_tag(remote_symbol("v1.0", "git")),
-        &RemoteRef {
-            target: RefTarget::normal(commit_a.id().clone()),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    Ok(())
-}
-
-#[test]
-fn test_export_bookmark_on_root_commit() -> TestResult {
-    // We skip export of bookmarks pointing to the root commit
-    let test_data = GitRepoData::create();
-    let mut tx = test_data.repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    mut_repo.set_local_bookmark_target(
-        "on_root".as_ref(),
-        RefTarget::normal(mut_repo.store().root_commit_id().clone()),
-    );
-    let stats = git::export_refs(mut_repo)?;
-    assert_eq!(stats.failed_bookmarks.len(), 1);
-    assert_eq!(
-        stats.failed_bookmarks[0].0.as_ref(),
-        remote_symbol("on_root", "git")
-    );
-    assert_matches!(
-        stats.failed_bookmarks[0].1,
-        FailedRefExportReason::OnRootCommit
-    );
-    assert!(stats.failed_tags.is_empty());
-    Ok(())
-}
-
-#[test]
-fn test_export_partial_failure() -> TestResult {
-    // Check that we skip bookmarks that fail to export
-    let test_data = GitRepoData::create();
-    let git_repo = test_data.git_repo;
-    let mut tx = test_data.repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    let commit_a = write_random_commit(mut_repo);
-    let target = RefTarget::normal(commit_a.id().clone());
-    // Empty string is disallowed by Git
-    mut_repo.set_local_bookmark_target("".as_ref(), target.clone());
-    mut_repo.set_local_tag_target("".as_ref(), target.clone());
-    // Branch named HEAD is disallowed by Git CLI
-    mut_repo.set_local_bookmark_target("HEAD".as_ref(), target.clone());
-    mut_repo.set_local_bookmark_target("main".as_ref(), target.clone());
-    // `main/sub` will conflict with `main` in Git, at least when using loose ref
-    // storage
-    mut_repo.set_local_bookmark_target("main/sub".as_ref(), target.clone());
-    // Non-git remote tags are ignored since there are no remote tags in Git
-    mut_repo.set_remote_tag(
-        remote_symbol("v1.0", "origin"),
-        RemoteRef {
-            target: target.clone(),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    let stats = git::export_refs(mut_repo)?;
-    assert_eq!(stats.failed_bookmarks.len(), 3);
-    assert_eq!(
-        stats.failed_bookmarks[0].0.as_ref(),
-        remote_symbol("", "git")
-    );
-    assert_matches!(
-        stats.failed_bookmarks[0].1,
-        FailedRefExportReason::InvalidGitName
-    );
-    assert_eq!(
-        stats.failed_bookmarks[1].0.as_ref(),
-        remote_symbol("HEAD", "git")
-    );
-    assert_matches!(
-        stats.failed_bookmarks[1].1,
-        FailedRefExportReason::InvalidGitName
-    );
-    assert_eq!(
-        stats.failed_bookmarks[2].0.as_ref(),
-        remote_symbol("main/sub", "git")
-    );
-    assert_matches!(
-        stats.failed_bookmarks[2].1,
-        FailedRefExportReason::FailedToSet(_)
-    );
-    assert_eq!(stats.failed_tags.len(), 1);
-    assert_eq!(stats.failed_tags[0].0.as_ref(), remote_symbol("", "git"));
-    assert_matches!(
-        stats.failed_tags[0].1,
-        FailedRefExportReason::InvalidGitName
-    );
-
-    // The `main` bookmark should have succeeded but the other should have failed
-    assert!(git_repo.find_reference("refs/heads/").is_err());
-    assert!(git_repo.find_reference("refs/heads/HEAD").is_err());
-    assert_eq!(
-        git_repo.find_reference("refs/heads/main")?.target().id(),
-        git_id(&commit_a)
-    );
-    assert!(git_repo.find_reference("refs/heads/main/sub").is_err());
-    assert!(git_repo.find_reference("refs/tags/").is_err());
-
-    // Failed bookmarks/tags shouldn't be copied to the "git" remote
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("", "git")),
-        &RemoteRef::absent()
-    );
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("HEAD", "git")),
-        &RemoteRef::absent()
-    );
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("main", "git")),
-        &RemoteRef {
-            target: target.clone(),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("main/sub", "git")),
-        &RemoteRef::absent()
-    );
-    assert_eq!(
-        mut_repo.get_remote_tag(remote_symbol("", "git")),
-        &RemoteRef::absent()
-    );
-
-    // Now remove the `main` bookmark and make sure that the `main/sub` gets
-    // exported even though it didn't change
-    mut_repo.set_local_bookmark_target("main".as_ref(), RefTarget::absent());
-    let stats = git::export_refs(mut_repo)?;
-    assert_eq!(stats.failed_bookmarks.len(), 2);
-    assert_eq!(
-        stats.failed_bookmarks[0].0.as_ref(),
-        remote_symbol("", "git")
-    );
-    assert_matches!(
-        stats.failed_bookmarks[0].1,
-        FailedRefExportReason::InvalidGitName
-    );
-    assert_eq!(
-        stats.failed_bookmarks[1].0.as_ref(),
-        remote_symbol("HEAD", "git")
-    );
-    assert_matches!(
-        stats.failed_bookmarks[1].1,
-        FailedRefExportReason::InvalidGitName
-    );
-    assert_eq!(stats.failed_tags.len(), 1);
-    assert_eq!(stats.failed_tags[0].0.as_ref(), remote_symbol("", "git"));
-    assert_matches!(
-        stats.failed_tags[0].1,
-        FailedRefExportReason::InvalidGitName
-    );
-    assert!(git_repo.find_reference("refs/heads/").is_err());
-    assert!(git_repo.find_reference("refs/heads/HEAD").is_err());
-    assert!(git_repo.find_reference("refs/heads/main").is_err());
-    assert_eq!(
-        git_repo
-            .find_reference("refs/heads/main/sub")?
-            .target()
-            .id(),
-        git_id(&commit_a)
-    );
-    assert!(git_repo.find_reference("refs/tags/").is_err());
-
-    // Failed bookmarks/tags shouldn't be copied to the "git" remote
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("", "git")),
-        &RemoteRef::absent()
-    );
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("HEAD", "git")),
-        &RemoteRef::absent()
-    );
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("main", "git")),
-        &RemoteRef::absent()
-    );
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("main/sub", "git")),
-        &RemoteRef {
-            target: target.clone(),
-            state: RemoteRefState::Tracked,
-        },
-    );
-    assert_eq!(
-        mut_repo.get_remote_tag(remote_symbol("", "git")),
-        &RemoteRef::absent()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_export_deletions_with_locked_ref() -> TestResult {
-    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
-    let git_repo = get_git_repo(&test_repo.repo);
-    {
-        let config_path = git_repo.path().join("config");
-        let mut config = fs::read_to_string(&config_path)?;
-        config.push_str(
-            "
-        [core]
-            filesRefLockTimeout = 0
-        ",
-        );
-        fs::write(config_path, config)?;
-    }
-
-    // Write a commit and a few bookmarks pointing at it.
-    let repo = test_repo
-        .env
-        .load_repo_at_head(&testutils::user_settings(), test_repo.repo_path());
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    let commit = write_random_commit(mut_repo);
-    let target = RefTarget::normal(commit.id().clone());
-    for name in ["a", "b", "c"] {
-        mut_repo.set_local_bookmark_target(name.as_ref(), target.clone());
-    }
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-
-    // Lock the bookmark `b`.
-    let bookmark_b_lock_path = git_repo.path().join("refs/heads/b.lock");
-    fs::write(&bookmark_b_lock_path, "")?;
-
-    // Delete all the bookmarks; batch deletion will fail due to `b` being locked.
-    for name in ["a", "b", "c"] {
-        mut_repo.set_local_bookmark_target(name.as_ref(), RefTarget::absent());
-    }
-    let stats = git::export_refs(mut_repo)?;
-    assert_eq!(stats.failed_bookmarks.len(), 1);
-    assert_eq!(
-        stats.failed_bookmarks[0].0.as_ref(),
-        remote_symbol("b", "git")
-    );
-    assert_matches!(
-        stats.failed_bookmarks[0].1,
-        FailedRefExportReason::FailedToDelete(_)
-    );
-    assert!(stats.failed_tags.is_empty());
-
-    // But other bookmarks are successfully deleted.
-    for name in ["a", "c"] {
-        let git_ref_name = format!("refs/heads/{name}");
-        assert!(git_repo.try_find_reference(&git_ref_name)?.is_none());
-        assert!(
-            mut_repo
-                .get_git_ref(git_ref_name.as_str().as_ref())
-                .is_absent()
-        );
-        assert_eq!(
-            mut_repo.get_remote_bookmark(remote_symbol(name, "git")),
-            &RemoteRef::absent()
-        );
-    }
-    assert_eq!(
-        git_repo.find_reference("refs/heads/b")?.target().id(),
-        git_id(&commit)
-    );
-    assert_eq!(mut_repo.get_git_ref("refs/heads/b".as_ref()), &target);
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("b", "git")),
-        &RemoteRef {
-            target,
-            state: RemoteRefState::Tracked,
-        }
-    );
-
-    // Unlocking the bookmark lets us delete it on the next attempt.
-    fs::remove_file(bookmark_b_lock_path)?;
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert!(git_repo.try_find_reference("refs/heads/b")?.is_none());
-    assert!(mut_repo.get_git_ref("refs/heads/b".as_ref()).is_absent());
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("b", "git")),
-        &RemoteRef::absent()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_export_reexport_transitions() -> TestResult {
-    // Test exporting after making changes on the jj side, or the git side, or both
-    let test_data = GitRepoData::create();
-    let git_repo = test_data.git_repo;
-    let mut tx = test_data.repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-    let commit_a = write_random_commit(mut_repo);
-    let commit_b = write_random_commit(mut_repo);
-    let commit_c = write_random_commit(mut_repo);
-    // Create a few bookmarks whose names indicate how they change in jj in git. The
-    // first letter represents the bookmark's target in the last export. The second
-    // letter represents the bookmark's target in jj. The third letter represents
-    // the bookmark's target in git. "X" means that the bookmark doesn't exist.
-    // "A", "B", or "C" means that the bookmark points to that commit.
-    //
-    // AAB: Branch modified in git
-    // AAX: Branch deleted in git
-    // ABA: Branch modified in jj
-    // ABB: Branch modified in both jj and git, pointing to same target
-    // ABC: Branch modified in both jj and git, pointing to different targets
-    // ABX: Branch modified in jj, deleted in git
-    // AXA: Branch deleted in jj
-    // AXB: Branch deleted in jj, modified in git
-    // AXX: Branch deleted in both jj and git
-    // XAA: Branch added in both jj and git, pointing to same target
-    // XAB: Branch added in both jj and git, pointing to different targets
-    // XAX: Branch added in jj
-    // XXA: Branch added in git
-
-    // Create initial state and export it
-    for bookmark in [
-        "AAB", "AAX", "ABA", "ABB", "ABC", "ABX", "AXA", "AXB", "AXX",
-    ] {
-        mut_repo
-            .set_local_bookmark_target(bookmark.as_ref(), RefTarget::normal(commit_a.id().clone()));
-    }
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-
-    // Make changes on the jj side
-    for bookmark in ["AXA", "AXB", "AXX"] {
-        mut_repo.set_local_bookmark_target(bookmark.as_ref(), RefTarget::absent());
-    }
-    for bookmark in ["XAA", "XAB", "XAX"] {
-        mut_repo
-            .set_local_bookmark_target(bookmark.as_ref(), RefTarget::normal(commit_a.id().clone()));
-    }
-    for bookmark in ["ABA", "ABB", "ABC", "ABX"] {
-        mut_repo
-            .set_local_bookmark_target(bookmark.as_ref(), RefTarget::normal(commit_b.id().clone()));
-    }
-
-    // Make changes on the git side
-    for bookmark in ["AAX", "ABX", "AXX"] {
-        git_repo
-            .find_reference(&format!("refs/heads/{bookmark}"))?
-            .delete()?;
-    }
-    for bookmark in ["XAA", "XXA"] {
-        git_repo.reference(
-            format!("refs/heads/{bookmark}"),
-            git_id(&commit_a),
-            gix::refs::transaction::PreviousValue::Any,
-            "",
-        )?;
-    }
-    for bookmark in ["AAB", "ABB", "AXB", "XAB"] {
-        git_repo.reference(
-            format!("refs/heads/{bookmark}"),
-            git_id(&commit_b),
-            gix::refs::transaction::PreviousValue::Any,
-            "",
-        )?;
-    }
-    let bookmark = "ABC";
-    git_repo.reference(
-        format!("refs/heads/{bookmark}"),
-        git_id(&commit_c),
-        gix::refs::transaction::PreviousValue::Any,
-        "",
-    )?;
-
-    // TODO: The bookmarks that we made conflicting changes to should have failed to
-    // export. They should have been unchanged in git and in
-    // mut_repo.view().git_refs().
-    let stats = git::export_refs(mut_repo)?;
-    assert_eq!(
-        stats
-            .failed_bookmarks
-            .into_iter()
-            .map(|(symbol, _)| symbol)
-            .collect_vec(),
-        vec!["ABC", "ABX", "AXB", "XAB"]
-            .into_iter()
-            .map(|s| remote_symbol(s, "git").to_owned())
-            .collect_vec()
-    );
-    for bookmark in ["AAX", "ABX", "AXA", "AXX"] {
-        assert!(
-            git_repo
-                .find_reference(&format!("refs/heads/{bookmark}"))
-                .is_err(),
-            "{bookmark} should not exist"
-        );
-    }
-    for bookmark in ["XAA", "XAX", "XXA"] {
-        assert_eq!(
-            git_repo
-                .find_reference(&format!("refs/heads/{bookmark}"))?
-                .target()
-                .id(),
-            git_id(&commit_a),
-            "{bookmark} should point to commit A"
-        );
-    }
-    for bookmark in ["AAB", "ABA", "AAB", "ABB", "AXB", "XAB"] {
-        assert_eq!(
-            git_repo
-                .find_reference(&format!("refs/heads/{bookmark}"))?
-                .target()
-                .id(),
-            git_id(&commit_b),
-            "{bookmark} should point to commit B"
-        );
-    }
-    let bookmark = "ABC";
-    assert_eq!(
-        git_repo
-            .find_reference(&format!("refs/heads/{bookmark}"))?
-            .target()
-            .id(),
-        git_id(&commit_c),
-        "{bookmark} should point to commit C"
-    );
-    assert_eq!(
-        *mut_repo.view().git_refs(),
-        btreemap! {
-            "refs/heads/AAX".into() => RefTarget::normal(commit_a.id().clone()),
-            "refs/heads/AAB".into() => RefTarget::normal(commit_a.id().clone()),
-            "refs/heads/ABA".into() => RefTarget::normal(commit_b.id().clone()),
-            "refs/heads/ABB".into() => RefTarget::normal(commit_b.id().clone()),
-            "refs/heads/ABC".into() => RefTarget::normal(commit_a.id().clone()),
-            "refs/heads/ABX".into() => RefTarget::normal(commit_a.id().clone()),
-            "refs/heads/AXB".into() => RefTarget::normal(commit_a.id().clone()),
-            "refs/heads/XAA".into() => RefTarget::normal(commit_a.id().clone()),
-            "refs/heads/XAX".into() => RefTarget::normal(commit_a.id().clone()),
-        }
-    );
-    Ok(())
-}
-
-#[test]
-fn test_export_undo_reexport() -> TestResult {
-    let test_data = GitRepoData::create();
-    let git_repo = test_data.git_repo;
-    let mut tx = test_data.repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-
-    // Initial export
-    let commit_a = write_random_commit(mut_repo);
-    let target_a = RefTarget::normal(commit_a.id().clone());
-    let remote_ref_a = RemoteRef {
-        target: target_a.clone(),
-        state: RemoteRefState::Tracked,
-    };
-    mut_repo.set_local_bookmark_target("main".as_ref(), target_a.clone());
-    mut_repo.set_local_tag_target("v1.0".as_ref(), target_a.clone());
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        git_repo.find_reference("refs/heads/main")?.target().id(),
-        git_id(&commit_a)
-    );
-    assert_eq!(
-        git_repo.find_reference("refs/tags/v1.0")?.target().id(),
-        git_id(&commit_a)
-    );
-    assert_eq!(mut_repo.get_git_ref("refs/heads/main".as_ref()), &target_a);
-    assert_eq!(mut_repo.get_git_ref("refs/tags/v1.0".as_ref()), &target_a);
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("main", "git")),
-        &remote_ref_a
-    );
-    assert_eq!(
-        mut_repo.get_remote_tag(remote_symbol("v1.0", "git")),
-        &remote_ref_a
-    );
-
-    // Undo remote changes only
-    mut_repo.set_remote_bookmark(remote_symbol("main", "git"), RemoteRef::absent());
-    mut_repo.set_remote_tag(remote_symbol("v1.0", "git"), RemoteRef::absent());
-
-    // Reexport should update the Git-tracking bookmark/tag
-    let stats = git::export_refs(mut_repo)?;
-    assert!(stats.failed_bookmarks.is_empty());
-    assert!(stats.failed_tags.is_empty());
-    assert_eq!(
-        git_repo.find_reference("refs/heads/main")?.target().id(),
-        git_id(&commit_a)
-    );
-    assert_eq!(
-        git_repo.find_reference("refs/tags/v1.0")?.target().id(),
-        git_id(&commit_a)
-    );
-    assert_eq!(mut_repo.get_git_ref("refs/heads/main".as_ref()), &target_a);
-    assert_eq!(mut_repo.get_git_ref("refs/tags/v1.0".as_ref()), &target_a);
-    assert_eq!(
-        mut_repo.get_remote_bookmark(remote_symbol("main", "git")),
-        &remote_ref_a
-    );
-    assert_eq!(
-        mut_repo.get_remote_tag(remote_symbol("v1.0", "git")),
-        &remote_ref_a
-    );
-    Ok(())
-}
-
-#[test]
-fn test_reset_head_to_root() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-
-    let root_commit_id = repo.store().root_commit_id();
-    let tree = repo.store().empty_merged_tree();
-    let commit1 = mut_repo
-        .new_commit(vec![root_commit_id.clone()], tree.clone())
-        .write_unwrap();
-    let commit2 = mut_repo
-        .new_commit(vec![commit1.id().clone()], tree.clone())
-        .write_unwrap();
-
-    // Set Git HEAD to commit2's parent (i.e. commit1)
-    reset_head(tx.repo_mut(), &test_workspace.workspace, &commit2)?;
-    assert!(git_repo.head()?.is_detached(), "HEAD is detached");
-    assert_eq!(
-        tx.repo().git_head(WorkspaceName::DEFAULT),
-        &RefTarget::normal(commit1.id().clone())
-    );
-
-    // Set Git HEAD back to root
-    reset_head(tx.repo_mut(), &test_workspace.workspace, &commit1)?;
-    assert!(git_repo.head()?.is_unborn(), "HEAD is unborn");
-    assert!(tx.repo().git_head(WorkspaceName::DEFAULT).is_absent());
-
-    // Move placeholder ref as if new commit were created by git
-    git_repo.reference(
-        "refs/jj/root",
-        git_id(&commit1),
-        gix::refs::transaction::PreviousValue::MustNotExist,
-        "",
-    )?;
-    reset_head(tx.repo_mut(), &test_workspace.workspace, &commit2)?;
-    assert!(git_repo.head_id().is_ok());
-    assert_eq!(
-        tx.repo().git_head(WorkspaceName::DEFAULT),
-        &RefTarget::normal(commit1.id().clone())
-    );
-    assert!(git_repo.find_reference("refs/jj/root").is_ok());
-
-    // Set Git HEAD back to root
-    reset_head(tx.repo_mut(), &test_workspace.workspace, &commit1)?;
-    assert!(git_repo.head()?.is_unborn(), "HEAD is unborn");
-    assert!(tx.repo().git_head(WorkspaceName::DEFAULT).is_absent());
-    // The placeholder ref should be deleted
-    assert!(git_repo.find_reference("refs/jj/root").is_err());
-    Ok(())
-}
-
-#[test]
-fn test_reset_head_detached_out_of_sync() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-
-    let mut tx = repo.start_transaction();
-
-    //   4
-    //   |
-    // 2 3
-    // |/
-    // 1 5
-    // |/
-    // root
-    let commit1 = write_random_commit(tx.repo_mut());
-    let commit2 = write_random_commit_with_parents(tx.repo_mut(), &[&commit1]);
-    let commit3 = write_random_commit_with_parents(tx.repo_mut(), &[&commit1]);
-    let commit4 = write_random_commit_with_parents(tx.repo_mut(), &[&commit3]);
-    let commit5 = write_random_commit(tx.repo_mut());
-
-    // unborn -> commit1 (= commit2's parent)
-    reset_head(tx.repo_mut(), &test_workspace.workspace, &commit2)?;
-    assert_eq!(
-        tx.repo().git_head(WorkspaceName::DEFAULT),
-        &RefTarget::normal(commit1.id().clone())
-    );
-
-    // External process updates HEAD to point to commit5
-    testutils::git::set_head_to_id(&git_repo, git_id(&commit5));
-
-    // {expected: commit1, actual: commit5} -> commit1 (= commit3's parent):
-    // works because the expected HEAD is unchanged.
-    reset_head(tx.repo_mut(), &test_workspace.workspace, &commit3)?;
-    assert_eq!(
-        tx.repo().git_head(WorkspaceName::DEFAULT),
-        &RefTarget::normal(commit1.id().clone())
-    );
-
-    // {expected: commit1, actual: commit5} -> commit3 (= commit4's parent)
-    assert_matches!(
-        reset_head(tx.repo_mut(), &test_workspace.workspace, &commit4),
-        Err(GitResetHeadError::UpdateHeadRef(_))
-    );
-    assert_eq!(
-        tx.repo().git_head(WorkspaceName::DEFAULT),
-        &RefTarget::normal(commit1.id().clone()),
-        "view shouldn't be updated on failed export"
-    );
-
-    // Import the HEAD moved by external process
-    import_head(tx.repo_mut(), &test_workspace.workspace)?;
-    assert_eq!(
-        tx.repo().git_head(WorkspaceName::DEFAULT),
-        &RefTarget::normal(commit5.id().clone())
-    );
-
-    // commit5 -> commit3 (= commit4's parent)
-    reset_head(tx.repo_mut(), &test_workspace.workspace, &commit4)?;
-    assert_eq!(
-        tx.repo().git_head(WorkspaceName::DEFAULT),
-        &RefTarget::normal(commit3.id().clone())
-    );
-    Ok(())
-}
-
-fn get_index_state(workspace_root: &Path) -> String {
-    let git_repo = gix::open(workspace_root).unwrap();
-    let index = git_repo.index().unwrap();
-    index
-        .entries()
-        .iter()
-        .map(|entry| {
-            format!(
-                "{:?} {} {:?}\n",
-                entry.flags.stage(),
-                entry.path_in(index.path_backing()),
-                entry.mode
-            )
-        })
-        .join("")
-}
-
-#[test]
-fn test_reset_head_with_index() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let workspace_root = test_workspace.workspace.workspace_root();
-
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-
-    let root_commit_id = repo.store().root_commit_id();
-    let tree = repo.store().empty_merged_tree();
-    let commit1 = mut_repo
-        .new_commit(vec![root_commit_id.clone()], tree.clone())
-        .write_unwrap();
-    let commit2 = mut_repo
-        .new_commit(vec![commit1.id().clone()], tree.clone())
-        .write_unwrap();
-
-    // Set Git HEAD to commit2's parent (i.e. commit1)
-    reset_head(tx.repo_mut(), &test_workspace.workspace, &commit2)?;
-    insta::assert_snapshot!(get_index_state(workspace_root), @"");
-
-    // Add "staged changes" to the Git index
-    {
-        let mut index_manager = testutils::git::IndexManager::new(&git_repo);
-        index_manager.add_file("file.txt", b"i am a file\n");
-        index_manager.sync_index();
-    }
-    insta::assert_snapshot!(get_index_state(workspace_root), @"Unconflicted file.txt Mode(FILE)");
-
-    // A rewrite of the same working-copy change preserves the Git index.
-    let rewritten = rewrite_commit(tx.repo_mut(), &commit2, "rewritten");
-    reset_head_from(
-        tx.repo_mut(),
-        &test_workspace.workspace,
-        (Some(&commit2), &rewritten),
-    )?;
-    insta::assert_snapshot!(get_index_state(workspace_root), @"Unconflicted file.txt Mode(FILE)");
-
-    // Switching working-copy changes resets the index even with the same parent.
-    let other_wc = tx
-        .repo_mut()
-        .new_commit(vec![commit1.id().clone()], tree)
-        .write_unwrap();
-    reset_head_from(
-        tx.repo_mut(),
-        &test_workspace.workspace,
-        (Some(&rewritten), &other_wc),
-    )?;
-    insta::assert_snapshot!(get_index_state(workspace_root), @"");
-
-    // Rewriting the working-copy tree preserves staged changes and adds new files.
-    {
-        let mut index_manager = testutils::git::IndexManager::new(&git_repo);
-        index_manager.add_file("file.txt", b"staged\n");
-        index_manager.sync_index();
-    }
-    let changed_tree = create_tree(repo, &[(repo_path("new.txt"), "new\n")]);
-    let changed_wc = tx
-        .repo_mut()
-        .rewrite_commit(&other_wc)
-        .block_on()
-        .set_tree(changed_tree)
-        .write_unwrap();
-    reset_head_from(
-        tx.repo_mut(),
-        &test_workspace.workspace,
-        (Some(&other_wc), &changed_wc),
-    )?;
-    insta::assert_snapshot!(get_index_state(workspace_root), @"
-    Unconflicted file.txt Mode(FILE)
-    Unconflicted new.txt Mode(FILE)
-    ");
-
-    // Removing the file removes its intent-to-add entry, but preserves staging.
-    reset_head_from(
-        tx.repo_mut(),
-        &test_workspace.workspace,
-        (Some(&changed_wc), &other_wc),
-    )?;
-    insta::assert_snapshot!(get_index_state(workspace_root), @"Unconflicted file.txt Mode(FILE)");
-
-    // A changed secondary parent also resets the index, even if HEAD is unchanged.
-    let second_parent = commit_with_tree(repo.store(), repo.store().empty_merged_tree());
-    let merge_wc = tx
-        .repo_mut()
-        .rewrite_commit(&other_wc)
-        .block_on()
-        .set_parents(vec![commit1.id().clone(), second_parent.id().clone()])
-        .write_unwrap();
-    reset_head_from(
-        tx.repo_mut(),
-        &test_workspace.workspace,
-        (Some(&other_wc), &merge_wc),
-    )?;
-    insta::assert_snapshot!(get_index_state(workspace_root), @"");
-    Ok(())
-}
-
-#[test]
-fn test_reset_head_waits_for_index_lock() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let git_repo = get_git_repo(repo);
-    let workspace_root = test_workspace.workspace.workspace_root();
-    let lock_path = git_repo.path().join("index.lock");
-
-    let mut tx = repo.start_transaction();
-    let tree = repo.store().empty_merged_tree();
-    let wc_commit = tx
-        .repo_mut()
-        .new_commit(vec![repo.store().root_commit_id().clone()], tree)
-        .write_unwrap();
-    reset_head(tx.repo_mut(), &test_workspace.workspace, &wc_commit)?;
-
-    // A lock released shortly by another process is waited for.
-    let changed_tree = create_tree(repo, &[(repo_path("new.txt"), "new\n")]);
-    let changed_wc = tx
-        .repo_mut()
-        .rewrite_commit(&wc_commit)
-        .block_on()
-        .set_tree(changed_tree)
-        .write_unwrap();
-    std::fs::write(&lock_path, b"")?;
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            std::fs::remove_file(&lock_path).unwrap();
-        });
-        reset_head_from(
-            tx.repo_mut(),
-            &test_workspace.workspace,
-            (Some(&wc_commit), &changed_wc),
-        )
-    })?;
-    insta::assert_snapshot!(get_index_state(workspace_root), @"Unconflicted new.txt Mode(FILE)");
-
-    // A lock that isn't released makes the update fail without touching the
-    // index.
-    std::fs::write(&lock_path, b"")?;
-    let result = reset_head_from(
-        tx.repo_mut(),
-        &test_workspace.workspace,
-        (Some(&changed_wc), &wc_commit),
-    );
-    assert!(result.is_err());
-    insta::assert_snapshot!(get_index_state(workspace_root), @"Unconflicted new.txt Mode(FILE)");
-    assert!(lock_path.exists());
-    Ok(())
-}
-
-#[test]
-fn test_reset_head_with_index_no_conflict() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let workspace_root = test_workspace.workspace.workspace_root();
-
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-
-    // Build tree containing every mode of file
-    let tree = testutils::create_tree_with(repo, |builder| {
-        builder
-            .file(repo_path("some/dir/normal-file"), "file\n")
-            .executable(false);
-        builder
-            .file(repo_path("some/dir/executable-file"), "file\n")
-            .executable(true);
-        builder.symlink(repo_path("some/dir/symlink"), "./normal-file");
-        builder.submodule(
-            repo_path("some/dir/commit"),
-            testutils::write_random_commit(mut_repo).id().clone(),
-        );
-    });
-
-    let parent_commit = mut_repo
-        .new_commit(vec![repo.store().root_commit_id().clone()], tree.clone())
-        .write_unwrap();
-
-    let wc_commit = mut_repo
-        .new_commit(vec![parent_commit.id().clone()], tree.clone())
-        .write_unwrap();
-
-    // Reset head to working copy commit
-    reset_head(mut_repo, &test_workspace.workspace, &wc_commit)?;
-
-    // Git index should contain all files from the tree.
-    // `Mode(DIR | SYMLINK)` actually means `MODE(COMMIT)`, as in a git submodule.
-    insta::assert_snapshot!(get_index_state(workspace_root), @"
-    Unconflicted some/dir/commit Mode(DIR | SYMLINK)
-    Unconflicted some/dir/executable-file Mode(FILE | FILE_EXECUTABLE)
-    Unconflicted some/dir/normal-file Mode(FILE)
-    Unconflicted some/dir/symlink Mode(SYMLINK)
-    ");
-    Ok(())
-}
-
-#[test]
-fn test_reset_head_with_index_merge_conflict() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let workspace_root = test_workspace.workspace.workspace_root();
-
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-
-    // Build conflict trees containing every mode of file
-    let base_tree = testutils::create_tree_with(repo, |builder| {
-        builder
-            .file(repo_path("some/dir/normal-file"), "base\n")
-            .executable(false);
-        builder
-            .file(repo_path("some/dir/executable-file"), "base\n")
-            .executable(true);
-        builder.symlink(repo_path("some/dir/symlink"), "./normal-file");
-        builder.submodule(
-            repo_path("some/dir/commit"),
-            testutils::write_random_commit(mut_repo).id().clone(),
-        );
-    });
-
-    let left_tree = testutils::create_tree_with(repo, |builder| {
-        builder
-            .file(repo_path("some/dir/normal-file"), "left\n")
-            .executable(false);
-        builder
-            .file(repo_path("some/dir/executable-file"), "left\n")
-            .executable(true);
-        builder.symlink(repo_path("some/dir/symlink"), "./executable-file");
-        builder.submodule(
-            repo_path("some/dir/commit"),
-            testutils::write_random_commit(mut_repo).id().clone(),
-        );
-    });
-
-    let right_tree = testutils::create_tree_with(repo, |builder| {
-        builder
-            .file(repo_path("some/dir/normal-file"), "right\n")
-            .executable(false);
-        builder
-            .file(repo_path("some/dir/executable-file"), "right\n")
-            .executable(true);
-        builder.symlink(repo_path("some/dir/symlink"), "./commit");
-        builder.submodule(
-            repo_path("some/dir/commit"),
-            testutils::write_random_commit(mut_repo).id().clone(),
-        );
-    });
-
-    let base_commit = mut_repo
-        .new_commit(
-            vec![repo.store().root_commit_id().clone()],
-            base_tree.clone(),
-        )
-        .write_unwrap();
-    let left_commit = mut_repo
-        .new_commit(vec![base_commit.id().clone()], left_tree.clone())
-        .write_unwrap();
-    let right_commit = mut_repo
-        .new_commit(vec![base_commit.id().clone()], right_tree.clone())
-        .write_unwrap();
-
-    // Create working copy commit with resolution of conflict by taking the right
-    // tree. This shouldn't affect the index, since the index is based on the parent
-    // commit.
-    let wc_commit = mut_repo
-        .new_commit(
-            vec![left_commit.id().clone(), right_commit.id().clone()],
-            right_tree.clone(),
-        )
-        .write_unwrap();
-
-    // Reset head to working copy commit with merge conflict
-    reset_head(mut_repo, &test_workspace.workspace, &wc_commit)?;
-
-    // Index should contain conflicted files from merge of parent commits.
-    // `Mode(DIR | SYMLINK)` actually means `MODE(COMMIT)`, as in a git submodule.
-    insta::assert_snapshot!(get_index_state(workspace_root), @"
-    Base some/dir/commit Mode(DIR | SYMLINK)
-    Ours some/dir/commit Mode(DIR | SYMLINK)
-    Theirs some/dir/commit Mode(DIR | SYMLINK)
-    Base some/dir/executable-file Mode(FILE | FILE_EXECUTABLE)
-    Ours some/dir/executable-file Mode(FILE | FILE_EXECUTABLE)
-    Theirs some/dir/executable-file Mode(FILE | FILE_EXECUTABLE)
-    Base some/dir/normal-file Mode(FILE)
-    Ours some/dir/normal-file Mode(FILE)
-    Theirs some/dir/normal-file Mode(FILE)
-    Base some/dir/symlink Mode(SYMLINK)
-    Ours some/dir/symlink Mode(SYMLINK)
-    Theirs some/dir/symlink Mode(SYMLINK)
-    ");
-    Ok(())
-}
-
-#[test]
-fn test_reset_head_with_index_file_directory_conflict() -> TestResult {
-    let test_workspace = TestWorkspace::init_colocated_git();
-    let repo = &test_workspace.repo;
-    let workspace_root = test_workspace.workspace.workspace_root();
-
-    let mut tx = repo.start_transaction();
-    let mut_repo = tx.repo_mut();
-
-    // Build conflict trees containing file-directory conflict
-    let left_tree = testutils::create_tree_with(repo, |builder| {
-        builder.file(repo_path("test/dir/file"), "dir\n");
-    });
-    let right_tree = testutils::create_tree_with(repo, |builder| {
-        builder.file(repo_path("test"), "file\n");
-    });
-
-    let left_commit = mut_repo
-        .new_commit(
-            vec![repo.store().root_commit_id().clone()],
-            left_tree.clone(),
-        )
-        .write_unwrap();
-    let right_commit = mut_repo
-        .new_commit(
-            vec![repo.store().root_commit_id().clone()],
-            right_tree.clone(),
-        )
-        .write_unwrap();
-
-    let wc_commit = mut_repo
-        .new_commit(
-            vec![left_commit.id().clone(), right_commit.id().clone()],
-            repo.store().empty_merged_tree().clone(),
-        )
-        .write_unwrap();
-
-    // Reset head to working copy commit with file-directory conflict
-    reset_head(mut_repo, &test_workspace.workspace, &wc_commit)?;
-
-    // Only the file should be added to the index (the tree should be skipped).
-    insta::assert_snapshot!(get_index_state(workspace_root), @"Theirs test Mode(FILE)");
-    Ok(())
-}
-
-/// Run `git <args>` in `dir`, asserting success and returning combined
-/// stdout+stderr.
-fn run_git(dir: &Path, args: &[&str]) -> String {
-    let (output, success) = run_git_allow_failure(dir, args);
-    assert!(success, "git {args:?} failed:\n{output}");
-    output
-}
-
-/// Like `run_git`, but reports the exit status instead of asserting it, for
-/// `git fsck`, which exits non-zero when it finds the corruption under test.
-fn run_git_allow_failure(dir: &Path, args: &[&str]) -> (String, bool) {
-    let output = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to spawn git {args:?}: {e}"));
-    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
-    combined.push_str(&String::from_utf8_lossy(&output.stderr));
-    (combined, output.status.success())
-}
-
-/// Whether `.git/index` currently carries a cache-tree (TREE) extension.
-fn index_has_cache_tree(workspace_root: &Path) -> bool {
-    testutils::git::open(workspace_root)
-        .index()
-        .unwrap()
-        .tree()
-        .is_some()
-}
-
-/// Regression test for colocated cache-tree corruption (#9711, one cause of
-/// #8884): `update_intent_to_add` mutates entries in an index that git wrote,
-/// whose cache-tree (TREE) extension stays loaded and valid-looking, so writing
-/// it back leaves stale subtree counts that a later external `git add` turns
-/// into a doubled subtree entry (`git fsck: duplicateEntries`).
-#[test]
-fn test_update_intent_to_add_drops_stale_cache_tree() -> TestResult {
-    let settings = testutils::user_settings();
-    let temp_dir = testutils::new_temp_dir();
-    let workspace_root = temp_dir.path().join("repo");
-    testutils::git::init(&workspace_root);
-    let (_workspace, repo) = Workspace::init_external_git(
-        &settings,
-        &workspace_root,
-        WorkspaceName::DEFAULT,
-        &workspace_root.join(".git"),
-    )
-    .block_on()?;
-
-    // A nested subtree d/e/f/ plus an unrelated sibling tree sib/.
-    let old_files = [
-        ("d/e/f/w0.txt", "0\n"),
-        ("d/e/y.txt", "y\n"),
-        ("sib/seed.txt", "s\n"),
-    ];
-    let old_tree = create_tree(
-        &repo,
-        &old_files.map(|(path, content)| (repo_path(path), content)),
-    );
-    // new_tree adds a new file inside the existing nested subtree d/e/f/.
-    let new_tree = create_tree(
-        &repo,
-        &[
-            (repo_path("d/e/f/w0.txt"), "0\n"),
-            (repo_path("d/e/f/w1.txt"), "1\n"),
-            (repo_path("d/e/y.txt"), "y\n"),
-            (repo_path("sib/seed.txt"), "s\n"),
-        ],
-    );
-
-    // Materialize old_tree in the workdir and bake a valid, fully-populated
-    // cache-tree into .git/index using the real git binary. jj's own index
-    // writes use tree:None and would not produce one.
-    for (path, content) in old_files {
-        let p = workspace_root.join(path);
-        fs::create_dir_all(p.parent().unwrap())?;
-        fs::write(p, content)?;
-    }
-    run_git(
-        &workspace_root,
-        &["add", "d/e/f/w0.txt", "d/e/y.txt", "sib/seed.txt"],
-    );
-    run_git(&workspace_root, &["write-tree"]);
-    assert!(
-        index_has_cache_tree(&workspace_root),
-        "setup did not bake a cache-tree into .git/index, so the corruption this test checks for \
-         could never be produced",
-    );
-
-    // The jj snapshot path under test: add the new file into d/e/f as
-    // intent-to-add.
-    fs::write(workspace_root.join("d/e/f/w1.txt"), "1\n")?;
-    git::update_intent_to_add(repo.as_ref(), &workspace_root, &old_tree, &new_tree).block_on()?;
-    assert!(
-        !index_has_cache_tree(&workspace_root),
-        "update_intent_to_add wrote back a cache-tree that its own entry mutations had already \
-         invalidated",
-    );
-
-    // An external git op touching an unrelated sibling invalidates only the
-    // root, leaving any stale d/ subtree node in place. (A `git add` of a file
-    // under d/, or `git add -A`, would invalidate d/ too and force a correct
-    // recompute, so it has to be a sibling.)
-    fs::write(workspace_root.join("sib/g1.txt"), "g\n")?;
-    run_git(&workspace_root, &["add", "sib/g1.txt"]);
-
-    // Force the cache-tree rebuild and materialize the tree objects in the ODB.
-    let root_tree = run_git(&workspace_root, &["write-tree"]);
-
-    // End-to-end backstop: the resulting tree must be fsck-clean.
-    let (fsck, _) =
-        run_git_allow_failure(&workspace_root, &["fsck", "--no-dangling", "--no-reflogs"]);
-    assert!(
-        !fsck.contains("duplicateEntries"),
-        "colocated snapshot left a stale cache-tree that git turned into a corrupt \
-         (doubled-subtree) root tree {root}:\n{fsck}",
-        root = root_tree.trim(),
-    );
 
     Ok(())
 }
@@ -4368,7 +1596,7 @@ fn test_init() -> TestResult {
     std::fs::create_dir(&jj_repo_dir)?;
     let store_initializers = StoreInitializers {
         backend: &git_backend_initializer(|git_settings, store_path| {
-            GitBackend::init_external(git_settings, store_path, git_repo.path())
+            clone_internal_git_backend(git_settings, store_path, git_repo.path())
         }),
         ..default_store_initializers()
     };
@@ -4426,7 +1654,6 @@ fn test_fetch_initial_commit_head_is_not_set() -> TestResult {
         target: initial_commit_target.clone(),
         state: RemoteRefState::New,
     };
-    assert!(view.git_refs().is_empty());
     assert_eq!(
         view.bookmarks().collect::<BTreeMap<_, _>>(),
         btreemap! {
@@ -4436,17 +1663,6 @@ fn test_fetch_initial_commit_head_is_not_set() -> TestResult {
                     ("origin".as_ref(), &initial_commit_remote_ref),
                 ],
             },
-        }
-    );
-
-    // The fetched refs can be exported.
-    let mut tx = repo.start_transaction();
-    git::export_refs(tx.repo_mut())?;
-    let view = tx.repo().view();
-    assert_eq!(
-        *view.git_refs(),
-        btreemap! {
-            "refs/remotes/origin/main".into() => initial_commit_target.clone(),
         }
     );
 
@@ -4528,7 +1744,6 @@ fn test_fetch_success() -> TestResult {
         target: new_commit_target.clone(),
         state: RemoteRefState::Tracked,
     };
-    assert!(view.git_refs().is_empty());
     assert_eq!(
         view.bookmarks().collect::<BTreeMap<_, _>>(),
         btreemap! {
@@ -4547,19 +1762,6 @@ fn test_fetch_success() -> TestResult {
     assert_eq!(
         view.all_remote_tags().collect_vec(),
         vec![(remote_symbol("v1.0", "origin"), &new_commit_remote_ref)]
-    );
-
-    // The fetched refs can be exported.
-    let mut tx = repo.start_transaction();
-    git::export_refs(tx.repo_mut())?;
-    let view = tx.repo().view();
-    assert_eq!(
-        *view.git_refs(),
-        btreemap! {
-            "refs/heads/main".into() => new_commit_target.clone(),
-            "refs/remotes/origin/main".into() => new_commit_target.clone(),
-            "refs/tags/v1.0".into() => new_commit_target.clone(),
-        }
     );
 
     Ok(())
@@ -4963,7 +2165,7 @@ fn test_fetch_prune_deleted_refs_with_explicit_patterns() -> TestResult {
     assert!(
         test_data
             .git_repo
-            .try_find_reference("refs/jj/remote-bookmarks/origin/main")?
+            .try_find_reference("refs/remotes/origin/main")?
             .is_some(),
     );
     assert!(
@@ -4991,7 +2193,7 @@ fn test_fetch_prune_deleted_refs_with_explicit_patterns() -> TestResult {
     assert!(
         test_data
             .git_repo
-            .try_find_reference("refs/jj/remote-bookmarks/origin/main")?
+            .try_find_reference("refs/remotes/origin/main")?
             .is_none(),
     );
     assert!(
@@ -5025,7 +2227,7 @@ fn test_fetch_prune_renamed_bookmark_with_path_conflict(
     assert!(
         test_data
             .git_repo
-            .try_find_reference(&format!("refs/jj/remote-bookmarks/origin/{old_name}"))?
+            .try_find_reference(&format!("refs/remotes/origin/{old_name}"))?
             .is_some()
     );
 
@@ -5047,7 +2249,7 @@ fn test_fetch_prune_renamed_bookmark_with_path_conflict(
     assert!(
         test_data
             .git_repo
-            .try_find_reference(&format!("refs/jj/remote-bookmarks/origin/{new_name}"))?
+            .try_find_reference(&format!("refs/remotes/origin/{new_name}"))?
             .is_some()
     );
 
@@ -5293,7 +2495,7 @@ fn test_fetch_with_explicit_tag_patterns() -> TestResult {
 }
 
 #[test]
-fn test_fetch_export_annotated_tags() -> TestResult {
+fn test_fetch_annotated_tags_without_local_mirrors() -> TestResult {
     let test_data = GitRepoData::create();
     let subprocess_options = GitSubprocessOptions::from_settings(test_data.repo.settings())?;
     let import_options = default_import_options();
@@ -5341,38 +2543,21 @@ fn test_fetch_export_annotated_tags() -> TestResult {
     fetch_import(tx.repo_mut());
     let commit4 = write_random_commit(tx.repo_mut());
     let target4 = RefTarget::normal(commit4.id().clone());
-    let remote_ref4 = RemoteRef {
-        target: target4.clone(),
-        state: RemoteRefState::Tracked,
-    };
     tx.repo_mut()
         .set_local_tag_target("tag3.4".as_ref(), target4.clone());
-    git::export_refs(tx.repo_mut())?;
     let repo = tx.commit("test").block_on()?;
 
     assert_eq!(repo.view().get_local_tag("tag1".as_ref()), &target1);
-    assert_eq!(
-        repo.view().get_remote_tag(remote_symbol("tag1", "git")),
-        &remote_ref1
-    );
     assert_eq!(
         repo.view().get_remote_tag(remote_symbol("tag1", "origin")),
         &remote_ref1
     );
     assert_eq!(repo.view().get_local_tag("tag2".as_ref()), &target2);
     assert_eq!(
-        repo.view().get_remote_tag(remote_symbol("tag2", "git")),
-        &remote_ref2
-    );
-    assert_eq!(
         repo.view().get_remote_tag(remote_symbol("tag2", "origin")),
         &remote_ref2
     );
     assert_eq!(repo.view().get_local_tag("tag3.4".as_ref()), &target4);
-    assert_eq!(
-        repo.view().get_remote_tag(remote_symbol("tag3.4", "git")),
-        &remote_ref4
-    );
     assert_eq!(
         repo.view()
             .get_remote_tag(remote_symbol("tag3.4", "origin")),
@@ -5380,19 +2565,35 @@ fn test_fetch_export_annotated_tags() -> TestResult {
     );
 
     assert_eq!(
-        test_data.git_repo.find_reference("refs/tags/tag1")?.id(),
+        test_data
+            .git_repo
+            .find_reference("refs/jj/remote-tags/origin/tag1")?
+            .id(),
         commit1
     );
-    // Exported local tag should point to the original annotated tag
+    // The remote cache preserves the original annotated tag object.
     assert_eq!(
-        test_data.git_repo.find_reference("refs/tags/tag2")?.id(),
+        test_data
+            .git_repo
+            .find_reference("refs/jj/remote-tags/origin/tag2")?
+            .id(),
         tag2_oid
     );
-    // Locally-moved tag shouldn't point to the original remote tag target
+    // Moving a local tag leaves the fetched remote tag unchanged.
     assert_eq!(
-        test_data.git_repo.find_reference("refs/tags/tag3.4")?.id(),
-        git_id(&commit4)
+        test_data
+            .git_repo
+            .find_reference("refs/jj/remote-tags/origin/tag3.4")?
+            .id(),
+        commit3
     );
+    assert!(
+        test_data
+            .git_repo
+            .try_find_reference("refs/tags/tag2")?
+            .is_none()
+    );
+    assert!(repo.view().get_remote_view("git".as_ref()).is_none());
     Ok(())
 }
 
@@ -5467,7 +2668,6 @@ struct PushTestSetup {
 /// ~    root
 fn set_up_push_repos(settings: &UserSettings, temp_dir: &TempDir) -> PushTestSetup {
     let source_repo_dir = temp_dir.path().join("source");
-    let clone_repo_dir = temp_dir.path().join("clone");
     let jj_repo_dir = temp_dir.path().join("jj");
     let source_repo = testutils::git::init_bare(&source_repo_dir);
     let parent_of_initial_git_commit = empty_git_commit(&source_repo, "refs/heads/main", &[]);
@@ -5476,12 +2676,10 @@ fn set_up_push_repos(settings: &UserSettings, temp_dir: &TempDir) -> PushTestSet
         "refs/heads/main",
         &[parent_of_initial_git_commit],
     );
-    let clone_repo =
-        testutils::git::clone(&clone_repo_dir, source_repo_dir.to_str().unwrap(), None);
     std::fs::create_dir(&jj_repo_dir).unwrap();
     let store_initializers = StoreInitializers {
         backend: &git_backend_initializer(|git_settings, store_path| {
-            GitBackend::init_external(git_settings, store_path, clone_repo.path())
+            clone_internal_git_backend(git_settings, store_path, &source_repo_dir)
         }),
         ..default_store_initializers()
     };
@@ -5522,7 +2720,7 @@ fn set_up_push_repos(settings: &UserSettings, temp_dir: &TempDir) -> PushTestSet
     );
     let jj_repo = tx.commit("test").block_on().unwrap();
     PushTestSetup {
-        source_repo_dir,
+        source_repo_dir: source_repo_dir.clone(),
         jj_repo,
         main_commit,
         child_of_main_commit,
@@ -5535,11 +2733,10 @@ fn set_up_push_repos(settings: &UserSettings, temp_dir: &TempDir) -> PushTestSet
 fn test_push_bookmarks_success() -> TestResult {
     let settings = testutils::user_settings();
     let temp_dir = testutils::new_temp_dir();
-    let mut setup = set_up_push_repos(&settings, &temp_dir);
+    let setup = set_up_push_repos(&settings, &temp_dir);
     let clone_repo = get_git_repo(&setup.jj_repo);
     let mut tx = setup.jj_repo.start_transaction();
     let subprocess_options = GitSubprocessOptions::from_settings(&settings)?;
-    let import_options = default_import_options();
 
     let targets = GitPushRefTargets {
         bookmarks: vec![(
@@ -5577,15 +2774,15 @@ fn test_push_bookmarks_success() -> TestResult {
     let new_oid = git_id(&setup.child_of_main_commit);
     assert_eq!(new_target.target().id(), new_oid);
 
-    // Check that the local remote-tracking ref is unchanged
+    // Successful push updates the real remote-tracking ref
     let local_target = clone_repo.find_reference("refs/remotes/origin/main")?;
-    assert_eq!(local_target.target().id(), git_id(&setup.main_commit));
+    assert_eq!(local_target.target().id(), new_oid);
 
     // Check that the repo view got updated
     let view = tx.repo().view();
     assert_eq!(
         *view.get_git_ref("refs/remotes/origin/main".as_ref()),
-        RefTarget::normal(setup.main_commit.id().clone()),
+        RefTarget::normal(setup.child_of_main_commit.id().clone()),
     );
     assert_eq!(
         *view.get_remote_bookmark(remote_symbol("main", "origin")),
@@ -5595,21 +2792,50 @@ fn test_push_bookmarks_success() -> TestResult {
         },
     );
 
-    // The pushed refs can be exported
-    git::export_refs(tx.repo_mut())?;
-    let view = tx.repo().view();
-    let new_target = clone_repo.find_reference("refs/remotes/origin/main")?;
-    assert_eq!(new_target.target().id(), new_oid);
-    assert_eq!(
-        *view.get_git_ref("refs/remotes/origin/main".as_ref()),
-        RefTarget::normal(setup.child_of_main_commit.id().clone()),
-    );
+    Ok(())
+}
 
-    // Check that the repo view reflects the changes in the Git repo
-    setup.jj_repo = tx.commit("test").block_on()?;
+#[test]
+fn test_query_remote_branch_deletions_race() -> TestResult {
+    let settings = testutils::user_settings();
+    let temp_dir = testutils::new_temp_dir();
+    let setup = set_up_push_repos(&settings, &temp_dir);
+    let source = testutils::git::open(&setup.source_repo_dir);
+    empty_git_commit(&source, "refs/heads/other", &[]);
+    let options = GitSubprocessOptions::from_settings(&settings)?;
+    let targets = git::query_remote_branch_deletions(
+        setup.jj_repo.as_ref(),
+        options.clone(),
+        "origin".as_ref(),
+        &["main".to_owned(), "other".to_owned()],
+        &mut NullCallback,
+    )?;
+    assert_eq!(
+        targets.bookmarks[0].1.before.as_ref(),
+        Some(setup.main_commit.id())
+    );
+    let moved = empty_git_commit(&source, "refs/heads/main", &[git_id(&setup.main_commit)]);
     let mut tx = setup.jj_repo.start_transaction();
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert!(!tx.repo().has_changes());
+    let stats = git::push_refs(
+        tx.repo_mut(),
+        options,
+        "origin".as_ref(),
+        &targets,
+        &mut NullCallback,
+        &GitPushOptions::default(),
+    )?;
+    assert!(!stats.all_ok());
+    assert!(!stats.pushed.is_empty());
+    assert!(source.find_reference("refs/heads/other").is_err());
+    assert_eq!(source.find_reference("refs/heads/main")?.id(), moved);
+    assert_eq!(
+        tx.repo()
+            .view()
+            .get_remote_bookmark(remote_symbol("main", "origin"))
+            .target
+            .as_normal(),
+        Some(setup.main_commit.id())
+    );
     Ok(())
 }
 
@@ -5617,11 +2843,9 @@ fn test_push_bookmarks_success() -> TestResult {
 fn test_push_bookmarks_deletion() -> TestResult {
     let settings = testutils::user_settings();
     let temp_dir = testutils::new_temp_dir();
-    let mut setup = set_up_push_repos(&settings, &temp_dir);
-    let clone_repo = get_git_repo(&setup.jj_repo);
+    let setup = set_up_push_repos(&settings, &temp_dir);
     let mut tx = setup.jj_repo.start_transaction();
     let subprocess_options = GitSubprocessOptions::from_settings(&settings)?;
-    let import_options = default_import_options();
 
     let source_repo = testutils::git::open(&setup.source_repo_dir);
     // Test the setup
@@ -5661,33 +2885,13 @@ fn test_push_bookmarks_deletion() -> TestResult {
     let view = tx.repo().view();
     assert!(
         view.get_git_ref("refs/remotes/origin/main".as_ref())
-            .is_present()
+            .is_absent()
     );
     assert_eq!(
         view.get_remote_bookmark(remote_symbol("main", "origin")),
         &RemoteRef::absent()
     );
 
-    // The pushed refs can be exported
-    git::export_refs(tx.repo_mut())?;
-    let view = tx.repo().view();
-
-    // Check that the ref got deleted in the cloned repo.
-    assert!(
-        clone_repo
-            .try_find_reference("refs/remotes/origin/main")?
-            .is_none()
-    );
-    assert!(
-        view.get_git_ref("refs/remotes/origin/main".as_ref())
-            .is_absent()
-    );
-
-    // Check that the repo view reflects the changes in the Git repo
-    setup.jj_repo = tx.commit("test").block_on()?;
-    let mut tx = setup.jj_repo.start_transaction();
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert!(!tx.repo().has_changes());
     Ok(())
 }
 
@@ -5695,10 +2899,9 @@ fn test_push_bookmarks_deletion() -> TestResult {
 fn test_push_bookmarks_mixed_deletion_and_addition() -> TestResult {
     let settings = testutils::user_settings();
     let temp_dir = testutils::new_temp_dir();
-    let mut setup = set_up_push_repos(&settings, &temp_dir);
+    let setup = set_up_push_repos(&settings, &temp_dir);
     let mut tx = setup.jj_repo.start_transaction();
     let subprocess_options = GitSubprocessOptions::from_settings(&settings)?;
-    let import_options = default_import_options();
 
     let targets = GitPushRefTargets {
         bookmarks: vec![
@@ -5751,7 +2954,7 @@ fn test_push_bookmarks_mixed_deletion_and_addition() -> TestResult {
     let view = tx.repo().view();
     assert!(
         view.get_git_ref("refs/remotes/origin/main".as_ref())
-            .is_present()
+            .is_absent()
     );
     assert_eq!(
         view.get_remote_bookmark(remote_symbol("main", "origin")),
@@ -5759,7 +2962,7 @@ fn test_push_bookmarks_mixed_deletion_and_addition() -> TestResult {
     );
     assert!(
         view.get_git_ref("refs/remotes/origin/topic".as_ref())
-            .is_absent(),
+            .is_present(),
     );
     assert_eq!(
         *view.get_remote_bookmark(remote_symbol("topic", "origin")),
@@ -5769,23 +2972,6 @@ fn test_push_bookmarks_mixed_deletion_and_addition() -> TestResult {
         },
     );
 
-    // The pushed refs can be exported
-    git::export_refs(tx.repo_mut())?;
-    let view = tx.repo().view();
-    assert!(
-        view.get_git_ref("refs/remotes/origin/main".as_ref())
-            .is_absent()
-    );
-    assert_eq!(
-        *view.get_git_ref("refs/remotes/origin/topic".as_ref()),
-        RefTarget::normal(setup.child_of_main_commit.id().clone()),
-    );
-
-    // Check that the repo view reflects the changes in the Git repo
-    setup.jj_repo = tx.commit("test").block_on()?;
-    let mut tx = setup.jj_repo.start_transaction();
-    git::import_refs(tx.repo_mut(), &import_options).block_on()?;
-    assert!(!tx.repo().has_changes());
     Ok(())
 }
 
@@ -5894,7 +3080,7 @@ fn test_push_bookmarks_partial_success() -> TestResult {
     let view = tx.repo().view();
     assert_eq!(
         *view.get_git_ref("refs/remotes/origin/main".as_ref()),
-        RefTarget::normal(setup.main_commit.id().clone())
+        RefTarget::normal(setup.child_of_main_commit.id().clone())
     );
     assert_eq!(
         *view.get_remote_bookmark(remote_symbol("main", "origin")),
@@ -5910,18 +3096,6 @@ fn test_push_bookmarks_partial_success() -> TestResult {
     assert_eq!(
         view.get_remote_bookmark(remote_symbol("other", "origin")),
         &RemoteRef::absent()
-    );
-
-    // The pushed refs can be exported
-    git::export_refs(tx.repo_mut())?;
-    let view = tx.repo().view();
-    assert_eq!(
-        *view.get_git_ref("refs/remotes/origin/main".as_ref()),
-        RefTarget::normal(setup.child_of_main_commit.id().clone())
-    );
-    assert_eq!(
-        view.get_git_ref("refs/remotes/origin/other".as_ref()),
-        &RefTarget::absent()
     );
 
     Ok(())
@@ -5998,59 +3172,6 @@ fn test_push_bookmarks_unmapped_refs() -> TestResult {
     }
     "#);
 
-    // The pushed refs can be exported
-    let stats = git::export_refs(tx.repo_mut())?;
-    insta::assert_debug_snapshot!(stats, @r#"
-    GitExportStats {
-        failed_bookmarks: [
-            (
-                RemoteRefSymbolBuf {
-                    name: RefNameBuf(
-                        "bookmark2",
-                    ),
-                    remote: RemoteNameBuf(
-                        "origin",
-                    ),
-                },
-                AddedInJjAddedInGit,
-            ),
-        ],
-        failed_tags: [],
-    }
-    "#);
-
-    // Check that the remote refs are exported to Git
-    assert_eq!(
-        git_repo
-            .find_reference("refs/remotes/origin/bookmark1")?
-            .into_fully_peeled_id()?,
-        git_id(&commit1)
-    );
-
-    // Check that the repo view got updated
-    let view = tx.repo().view();
-    assert_eq!(
-        *view.get_git_ref("refs/remotes/origin/bookmark1".as_ref()),
-        RefTarget::normal(commit1.id().clone())
-    );
-    assert_eq!(
-        *view.get_remote_bookmark(remote_symbol("bookmark1", "origin")),
-        RemoteRef {
-            target: RefTarget::normal(commit1.id().clone()),
-            state: RemoteRefState::Tracked,
-        }
-    );
-    assert_eq!(
-        view.get_git_ref("refs/remotes/origin/bookmark2".as_ref()),
-        &RefTarget::absent()
-    );
-    assert_eq!(
-        *view.get_remote_bookmark(remote_symbol("bookmark2", "origin")),
-        RemoteRef {
-            target: RefTarget::normal(commit2b.id().clone()),
-            state: RemoteRefState::Tracked,
-        }
-    );
     Ok(())
 }
 
@@ -6085,7 +3206,7 @@ fn test_push_bookmarks_unexported_refs() -> TestResult {
     assert!(
         git_repo
             .try_find_reference("refs/remotes/origin/feature")?
-            .is_none()
+            .is_some()
     );
 
     // Push bookmark change
@@ -6260,7 +3381,7 @@ fn test_push_deleted_tags() -> TestResult {
         .set_local_tag_target("lightweight".as_ref(), RefTarget::absent());
     tx.repo_mut()
         .set_local_tag_target("annotated".as_ref(), RefTarget::absent());
-    git::export_refs(tx.repo_mut()).unwrap();
+    testutils::git::publish_refs(tx.repo());
     // Remote tags should still exist locally.
     let view = tx.repo().view();
     assert_eq!(
@@ -6470,7 +3591,7 @@ fn test_push_deleted_tags_without_fetching() -> TestResult {
         .set_local_tag_target("lightweight".as_ref(), RefTarget::absent());
     tx.repo_mut()
         .set_local_tag_target("annotated".as_ref(), RefTarget::absent());
-    git::export_refs(tx.repo_mut()).unwrap();
+    testutils::git::publish_refs(tx.repo());
 
     // Push deleted tags
     let update = Diff::new(Some(jj_id(commit1_oid)), None);
@@ -6764,7 +3885,7 @@ fn test_push_updates_success() -> TestResult {
     let new_oid = git_id(&setup.child_of_main_commit);
     assert_eq!(new_target.target().id(), new_oid);
 
-    // Check that the local remote-tracking ref is unchanged
+    // Successful push updates the real remote-tracking ref
     let new_target = clone_repo.find_reference("refs/remotes/origin/main")?;
     assert_eq!(new_target.target().id(), git_id(&setup.main_commit));
     Ok(())
@@ -6876,7 +3997,7 @@ fn test_bulk_update_extra_on_import_refs() -> TestResult {
     let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
     let repo = &test_repo.repo;
     let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
+    let import_options = upstream_track_import_options();
 
     let count_extra_tables = || {
         let extra_dir = test_repo.repo_path().join("store").join("extra");
@@ -6897,9 +4018,9 @@ fn test_bulk_update_extra_on_import_refs() -> TestResult {
 
     // Extra metadata table shouldn't be created per read_commit() call. The number
     // of the table files should be way smaller than the number of the heads.
-    let mut commit = empty_git_commit(&git_repo, "refs/heads/main", &[]);
+    let mut commit = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[]);
     for _ in 1..10 {
-        commit = empty_git_commit(&git_repo, "refs/heads/main", &[commit]);
+        commit = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[commit]);
     }
     let repo = import_refs(repo);
     assert_eq!(count_extra_tables(), 2); // empty + imported_heads == 2
@@ -6910,7 +4031,7 @@ fn test_bulk_update_extra_on_import_refs() -> TestResult {
 
     // Importing new head should add exactly one table file.
     for _ in 0..10 {
-        commit = empty_git_commit(&git_repo, "refs/heads/main", &[commit]);
+        commit = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[commit]);
     }
     let repo = import_refs(&repo);
     assert_eq!(count_extra_tables(), 3);
@@ -6927,10 +4048,10 @@ fn test_rewrite_imported_commit() -> TestResult {
     );
     let repo = &test_repo.repo;
     let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
+    let import_options = upstream_track_import_options();
 
     // Import git commit, which generates change id from the commit id.
-    let git_commit = empty_git_commit(&git_repo, "refs/heads/main", &[]);
+    let git_commit = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[]);
     let mut tx = repo.start_transaction();
     git::import_refs(tx.repo_mut(), &import_options).block_on()?;
     tx.repo_mut().rebase_descendants().block_on()?;
@@ -7202,7 +4323,7 @@ fn test_shallow_commits_lack_parents() -> TestResult {
     let test_env = &test_repo.env;
     let repo = &test_repo.repo;
     let git_repo = get_git_repo(repo);
-    let import_options = default_import_options();
+    let import_options = upstream_track_import_options();
 
     // D   E (`main`)
     // |   |
@@ -7211,17 +4332,17 @@ fn test_shallow_commits_lack_parents() -> TestResult {
     // A
     // |
     // git_root
-    let git_root = empty_git_commit(&git_repo, "refs/heads/main", &[]);
+    let git_root = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[]);
 
-    let a = empty_git_commit(&git_repo, "refs/heads/main", &[git_root]);
+    let a = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[git_root]);
 
-    let b = empty_git_commit(&git_repo, "refs/heads/feature", &[a]);
-    let c = empty_git_commit(&git_repo, "refs/heads/main", &[a]);
+    let b = empty_git_commit(&git_repo, "refs/remotes/upstream/feature", &[a]);
+    let c = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[a]);
 
-    let d = empty_git_commit(&git_repo, "refs/heads/feature", &[b]);
-    let e = empty_git_commit(&git_repo, "refs/heads/main", &[c]);
+    let d = empty_git_commit(&git_repo, "refs/remotes/upstream/feature", &[b]);
+    let e = empty_git_commit(&git_repo, "refs/remotes/upstream/main", &[c]);
 
-    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/main");
+    testutils::git::set_symbolic_reference(&git_repo, "HEAD", "refs/remotes/upstream/main");
 
     let make_shallow = |repo, mut shallow_commits: Vec<_>| {
         let shallow_file = get_git_backend(repo).git_repo().shallow_file();
@@ -7231,6 +4352,13 @@ fn test_shallow_commits_lack_parents() -> TestResult {
             writeln!(buf, "{commit}").unwrap();
         }
         fs::write(shallow_file.unwrap(), buf).unwrap();
+        // Changing parent links invalidates existing index segments, even when
+        // none of the imported refs move. This is also required by unshallow.
+        repo.index_store()
+            .downcast_ref::<jj_lib::default_index::DefaultIndexStore>()
+            .unwrap()
+            .reinit()
+            .unwrap();
         // Reload the repo to invalidate mtime-based in-memory cache
         test_env.load_repo_at_head(&settings, test_repo.repo_path())
     };
@@ -7288,8 +4416,7 @@ fn test_shallow_commits_lack_parents() -> TestResult {
         vec![jj_id(a)],
         "unshallowed commits have correct parents"
     );
-    // FIXME: new ancestors should be indexed
-    assert!(!repo.index().has_id(&jj_id(a)).block_on()?);
+    assert!(repo.index().has_id(&jj_id(a)).block_on()?);
     Ok(())
 }
 
@@ -7309,9 +4436,6 @@ fn test_remote_remove_refs() -> TestResult {
     empty_git_commit(&git_repo, "refs/remotes/foo/a", &[]);
     empty_git_commit(&git_repo, "refs/remotes/foo/x/y", &[]);
     let commit_foobar_a = empty_git_commit(&git_repo, "refs/remotes/foobar/a", &[]);
-    empty_git_commit(&git_repo, "refs/jj/remote-bookmarks/foo/x/y", &[]);
-    let commit_bookmark_foobar_a =
-        empty_git_commit(&git_repo, "refs/jj/remote-bookmarks/foobar/a", &[]);
     empty_git_commit(&git_repo, "refs/jj/remote-tags/foo/x/y", &[]);
     let commit_tag_foobar_a = empty_git_commit(&git_repo, "refs/jj/remote-tags/foobar/a", &[]);
 
@@ -7320,7 +4444,7 @@ fn test_remote_remove_refs() -> TestResult {
     let repo = &tx.commit("remove").block_on()?;
 
     let git_repo = get_git_repo(repo);
-    // exported remote bookmarks
+    // remote bookmarks
     assert!(git_repo.try_find_reference("refs/remotes/foo/a")?.is_none());
     assert!(
         git_repo
@@ -7330,19 +4454,6 @@ fn test_remote_remove_refs() -> TestResult {
     assert_eq!(
         git_repo.find_reference("refs/remotes/foobar/a")?.id(),
         commit_foobar_a,
-    );
-
-    // fetched remote bookmarks
-    assert!(
-        git_repo
-            .try_find_reference("refs/jj/remote-bookmarks/foo/x/y")?
-            .is_none()
-    );
-    assert_eq!(
-        git_repo
-            .find_reference("refs/jj/remote-bookmarks/foobar/a")?
-            .id(),
-        commit_bookmark_foobar_a,
     );
 
     // remote tags
@@ -7376,10 +4487,6 @@ fn test_remote_rename_refs() -> TestResult {
     let commit_foo_a = empty_git_commit(&git_repo, "refs/remotes/foo/a", &[]);
     let commit_foo_x_y = empty_git_commit(&git_repo, "refs/remotes/foo/x/y", &[]);
     let commit_foobar_a = empty_git_commit(&git_repo, "refs/remotes/foobar/a", &[]);
-    let commit_bookmark_foo_x_y =
-        empty_git_commit(&git_repo, "refs/jj/remote-bookmarks/foo/x/y", &[]);
-    let commit_bookmark_foobar_a =
-        empty_git_commit(&git_repo, "refs/jj/remote-bookmarks/foobar/a", &[]);
     let commit_tag_foo_x_y = empty_git_commit(&git_repo, "refs/jj/remote-tags/foo/x/y", &[]);
     let commit_tag_foobar_a = empty_git_commit(&git_repo, "refs/jj/remote-tags/foobar/a", &[]);
 
@@ -7408,7 +4515,7 @@ fn test_remote_rename_refs() -> TestResult {
     let repo = &tx.commit("rename").block_on()?;
 
     let git_repo = get_git_repo(repo);
-    // exported remote bookmarks
+    // remote bookmarks
     assert!(git_repo.try_find_reference("refs/remotes/foo/a")?.is_none());
     assert!(
         git_repo
@@ -7426,25 +4533,6 @@ fn test_remote_rename_refs() -> TestResult {
     assert_eq!(
         git_repo.find_reference("refs/remotes/foobar/a")?.id(),
         commit_foobar_a,
-    );
-
-    // fetched remote bookmarks
-    assert!(
-        git_repo
-            .try_find_reference("refs/jj/remote-bookmarks/foo/x/y")?
-            .is_none()
-    );
-    assert_eq!(
-        git_repo
-            .find_reference("refs/jj/remote-bookmarks/bar/x/y")?
-            .id(),
-        commit_bookmark_foo_x_y,
-    );
-    assert_eq!(
-        git_repo
-            .find_reference("refs/jj/remote-bookmarks/foobar/a")?
-            .id(),
-        commit_bookmark_foobar_a,
     );
 
     // remote tags
@@ -7574,6 +4662,13 @@ fn test_push_updates_with_options() -> TestResult {
     assert!(captured_string.contains("Push-Option: merge_request.create"));
     assert!(captured_string.contains("Push-Option: merge_request.draft"));
     Ok(())
+}
+
+fn upstream_track_import_options() -> GitImportOptions {
+    GitImportOptions {
+        remote_auto_track_bookmarks: HashMap::from([("upstream".into(), StringMatcher::all())]),
+        ..default_import_options()
+    }
 }
 
 fn auto_track_import_options() -> GitImportOptions {
@@ -7766,7 +4861,7 @@ fn test_remote_name_validation() -> TestResult {
     assert_matches!(
         try_add_remote("git"),
         Err(git::GitRemoteManagementError::RemoteName(
-            git::GitRemoteNameError::ReservedForLocalGitRepo
+            git::GitRemoteNameError::ReservedName
         ))
     );
 

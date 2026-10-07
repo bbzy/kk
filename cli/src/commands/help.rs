@@ -117,37 +117,37 @@ const KEYWORDS: &[Keyword] = &[
     Keyword {
         name: "bookmarks",
         description: "Named pointers to revisions (similar to Git's branches)",
-        content: include_str!(concat!("../../", env!("JJ_DOCS_DIR"), "bookmarks.md")),
+        content: include_str!(concat!("../../", env!("KK_DOCS_DIR"), "bookmarks.md")),
     },
     Keyword {
         name: "config",
         description: "How and where to set configuration options",
-        content: include_str!(concat!("../../", env!("JJ_DOCS_DIR"), "config.md")),
+        content: include_str!(concat!("../../", env!("KK_DOCS_DIR"), "config.md")),
     },
     Keyword {
         name: "filesets",
         description: "A functional language for selecting a set of files",
-        content: include_str!(concat!("../../", env!("JJ_DOCS_DIR"), "filesets.md")),
+        content: include_str!(concat!("../../", env!("KK_DOCS_DIR"), "filesets.md")),
     },
     Keyword {
         name: "glossary",
         description: "Definitions of various terms",
-        content: include_str!(concat!("../../", env!("JJ_DOCS_DIR"), "glossary.md")),
+        content: include_str!(concat!("../../", env!("KK_DOCS_DIR"), "glossary.md")),
     },
     Keyword {
         name: "revsets",
         description: "A functional language for selecting a set of revision",
-        content: include_str!(concat!("../../", env!("JJ_DOCS_DIR"), "revsets.md")),
+        content: include_str!(concat!("../../", env!("KK_DOCS_DIR"), "revsets.md")),
     },
     Keyword {
         name: "templates",
         description: "A functional language to customize command output",
-        content: include_str!(concat!("../../", env!("JJ_DOCS_DIR"), "templates.md")),
+        content: include_str!(concat!("../../", env!("KK_DOCS_DIR"), "templates.md")),
     },
     Keyword {
         name: "tutorial",
-        description: "Show a tutorial to get started with jj",
-        content: include_str!(concat!("../../", env!("JJ_DOCS_DIR"), "tutorial.md")),
+        description: "Show a tutorial to get started with kk",
+        content: include_str!(concat!("../../", env!("KK_DOCS_DIR"), "tutorial.md")),
     },
 ];
 
@@ -160,8 +160,8 @@ pub fn show_keyword_hint_after_help() -> StyledStr {
     writeln!(
         ret,
         "{} lists available keywords. Use {} to show help for one of these keywords.",
-        "'jj help --help'".bold(),
-        "'jj help -k'".bold(),
+        "'kk help --help'".bold(),
+        "'kk help -k'".bold(),
     )
     .unwrap();
     ret

@@ -42,6 +42,12 @@ use crate::repo::RepoLoaderError;
 #[derive(Debug, Error)]
 #[error("Failed to commit new operation")]
 pub enum TransactionCommitError {
+    /// The operation being edited is no longer the current repository state.
+    #[error(
+        "The repository changed while preparing the operation; select the updated changes and \
+         retry"
+    )]
+    ConcurrentOperation,
     /// Error from the index.
     Index(#[from] IndexError),
     /// Error from the index store.
@@ -182,6 +188,10 @@ impl Transaction {
         };
 
         let index = base_repo.index_store().write_index(mut_index, &operation)?;
+        #[cfg(feature = "git")]
+        if let Ok(backend) = crate::git::get_git_backend(base_repo.store()) {
+            crate::lfs::state::flush(backend);
+        }
         let unpublished = UnpublishedOperation::new(base_repo.loader(), operation, view, index);
         Ok(unpublished)
     }
@@ -249,6 +259,23 @@ impl UnpublishedOperation {
     /// repo loaded at the operation.
     pub async fn publish(self) -> Result<Arc<ReadonlyRepo>, TransactionCommitError> {
         let _lock = self.op_heads_store.lock().await?;
+        self.op_heads_store
+            .update_op_heads(self.operation().parent_ids(), self.operation().id())
+            .await?;
+        Ok(self.repo)
+    }
+
+    /// Publish only if this operation's sole parent is still the unique head.
+    /// Checking and updating heads share the same publication lock.
+    pub async fn publish_if_current(self) -> Result<Arc<ReadonlyRepo>, TransactionCommitError> {
+        let _lock = self.op_heads_store.lock().await?;
+        let heads = self.op_heads_store.get_op_heads().await?;
+        if self.operation().parent_ids().len() != 1
+            || heads.as_slice() != self.operation().parent_ids()
+        {
+            return Err(TransactionCommitError::ConcurrentOperation);
+        }
+
         self.op_heads_store
             .update_op_heads(self.operation().parent_ids(), self.operation().id())
             .await?;

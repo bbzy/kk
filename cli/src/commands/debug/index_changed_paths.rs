@@ -12,14 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use jj_lib::backend::BackendError;
 use jj_lib::default_index::DefaultIndexStore;
+use jj_lib::default_index::DefaultIndexStoreError;
 use jj_lib::repo::Repo as _;
 
 use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
 use crate::command_error::internal_error;
 use crate::command_error::user_error;
-use crate::progress::ProgressWriter;
 use crate::ui::Ui;
 
 /// Build changed-path index
@@ -46,15 +47,20 @@ pub async fn cmd_debug_index_changed_paths(
         )));
     };
     let index = {
-        let mut progress_writer = ProgressWriter::new(ui, "Indexing commits");
+        let indexing = ui.progress().stage("Indexing changed paths");
         default_index_store
             .build_changed_path_index_at_operation(repo.op_id(), repo.store(), args.limit, |p| {
-                if let Some(writer) = &mut progress_writer {
-                    writer.display(&format!("{}/{}", p.current, p.total)).ok();
-                }
+                indexing.set_counter("commits", Some(u64::from(p.total)));
+                indexing.set(u64::from(p.current));
             })
             .await
-            .map_err(internal_error)?
+            .map_err(|err| match err {
+                DefaultIndexStoreError::IndexCommits {
+                    source: BackendError::MissingParentHistory { .. },
+                    ..
+                } => user_error(err),
+                _ => internal_error(err),
+            })?
     };
     let stats = index.stats();
     writeln!(

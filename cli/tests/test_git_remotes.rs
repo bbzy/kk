@@ -24,7 +24,7 @@ use testutils::git;
 use crate::common::TestEnvironment;
 
 fn read_git_config(repo_path: &Path) -> String {
-    let git_config = fs::read_to_string(repo_path.join(".jj/repo/store/git/config"))
+    let git_config = fs::read_to_string(repo_path.join(".kk/repo/store/git/config"))
         .or_else(|_| fs::read_to_string(repo_path.join(".git/config")))
         .unwrap();
     git_config
@@ -47,17 +47,16 @@ fn read_git_config(repo_path: &Path) -> String {
 fn test_git_remotes() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "remote", "add", "foo", "http://example.com/repo/foo"]);
+    let output = work_dir.run_jj(["remote", "add", "foo", "http://example.com/repo/foo"]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "remote", "add", "bar", "http://example.com/repo/bar"]);
+    let output = work_dir.run_jj(["remote", "add", "bar", "http://example.com/repo/bar"]);
     insta::assert_snapshot!(output, @"");
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "add",
         "baz",
@@ -66,51 +65,51 @@ fn test_git_remotes() {
         "git@example.com:repo/baz",
     ]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     bar http://example.com/repo/bar
     baz http://example.com/repo/baz (push: git@example.com:repo/baz)
     foo http://example.com/repo/foo
     [EOF]
     ");
-    let output = work_dir.run_jj(["git", "remote", "remove", "foo"]);
+    let output = work_dir.run_jj(["remote", "remove", "foo"]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     bar http://example.com/repo/bar
     baz http://example.com/repo/baz (push: git@example.com:repo/baz)
     [EOF]
     ");
-    let output = work_dir.run_jj(["git", "remote", "remove", "nonexistent"]);
+    let output = work_dir.run_jj(["remote", "remove", "nonexistent"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: No git remote named 'nonexistent'
     [EOF]
     [exit status: 1]
     ");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "bar"]
-    	url = http://example.com/repo/bar
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    [remote "baz"]
-    	url = http://example.com/repo/baz
-    	pushurl = git@example.com:repo/baz
-    	fetch = +refs/heads/*:refs/remotes/baz/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"bar\"]
+    \turl = http://example.com/repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    [remote \"baz\"]
+    \turl = http://example.com/repo/baz
+    \tpushurl = git@example.com:repo/baz
+    \tfetch = +refs/heads/*:refs/remotes/baz/*
+    ");
 
     // named remote that cannot be parsed
     work_dir.write_file(
-        ".jj/repo/store/git/config",
+        ".kk/repo/store/git/config",
         indoc! {r#"
             [remote "foo"]
                 url = https://
         "#},
     );
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Error: Unexpected Git error when managing remotes
@@ -128,32 +127,26 @@ fn test_git_remotes() {
 fn test_git_remote_add() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
-        .run_jj(["git", "remote", "add", "foo", "http://example.com/repo/foo"])
+        .run_jj(["remote", "add", "foo", "http://example.com/repo/foo"])
         .success();
-    let output = work_dir.run_jj([
-        "git",
-        "remote",
-        "add",
-        "foo",
-        "http://example.com/repo/foo2",
-    ]);
+    let output = work_dir.run_jj(["remote", "add", "foo", "http://example.com/repo/foo2"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Git remote named 'foo' already exists
     [EOF]
     [exit status: 1]
     ");
-    let output = work_dir.run_jj(["git", "remote", "add", "git", "http://example.com/repo/git"]);
+    let output = work_dir.run_jj(["remote", "add", "git", "http://example.com/repo/git"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Git remote named 'git' is reserved for local Git repository
+    Error: Git remote name 'git' is reserved
     [EOF]
     [exit status: 1]
     ");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     foo http://example.com/repo/foo
     [EOF]
@@ -164,19 +157,19 @@ fn test_git_remote_add() {
 fn test_git_remote_add_duplicate_url_warning() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
-        .run_jj(["git", "remote", "add", "foo", "http://example.com/repo/foo"])
+        .run_jj(["remote", "add", "foo", "http://example.com/repo/foo"])
         .success();
-    let output = work_dir.run_jj(["git", "remote", "add", "bar", "http://example.com/repo/foo"]);
+    let output = work_dir.run_jj(["remote", "add", "bar", "http://example.com/repo/foo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Remote foo already uses the same URL.
-    Hint: If this was a mistake, run `jj git remote remove bar`.
+    Hint: If this was a mistake, run `kk remote remove bar`.
     [EOF]
     ");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     bar http://example.com/repo/foo
     foo http://example.com/repo/foo
@@ -188,11 +181,11 @@ fn test_git_remote_add_duplicate_url_warning() {
 fn test_git_remote_add_duplicate_url_warning_with_url_rewrite() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let mut config_file = fs::OpenOptions::new()
         .append(true)
-        .open(work_dir.root().join(".jj/repo/store/git/config"))
+        .open(work_dir.root().join(".kk/repo/store/git/config"))
         .unwrap();
     // The warning is about exact configured URL strings. Git rewrite rules can
     // make different strings resolve to the same URL, so they should not affect
@@ -206,22 +199,16 @@ fn test_git_remote_add_duplicate_url_warning_with_url_rewrite() {
     drop(config_file);
 
     work_dir
-        .run_jj(["git", "remote", "add", "foo", "gh:org/repo"])
+        .run_jj(["remote", "add", "foo", "gh:org/repo"])
         .success();
-    let output = work_dir.run_jj(["git", "remote", "add", "bar", "gh:org/repo"]);
+    let output = work_dir.run_jj(["remote", "add", "bar", "gh:org/repo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Remote foo already uses the same URL.
-    Hint: If this was a mistake, run `jj git remote remove bar`.
+    Hint: If this was a mistake, run `kk remote remove bar`.
     [EOF]
     ");
-    let output = work_dir.run_jj([
-        "git",
-        "remote",
-        "add",
-        "baz",
-        "https://example.com/org/repo",
-    ]);
+    let output = work_dir.run_jj(["remote", "add", "baz", "https://example.com/org/repo"]);
     insta::assert_snapshot!(output, @"");
 }
 
@@ -229,13 +216,12 @@ fn test_git_remote_add_duplicate_url_warning_with_url_rewrite() {
 fn test_git_remote_add_duplicate_url_warning_omits_url() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     // Remote URLs can contain embedded credentials. The warning should identify
     // the duplicate remote without echoing secrets into stderr or logs.
     work_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             "foo",
@@ -243,7 +229,6 @@ fn test_git_remote_add_duplicate_url_warning_omits_url() {
         ])
         .success();
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "add",
         "bar",
@@ -252,7 +237,7 @@ fn test_git_remote_add_duplicate_url_warning_omits_url() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Remote foo already uses the same URL.
-    Hint: If this was a mistake, run `jj git remote remove bar`.
+    Hint: If this was a mistake, run `kk remote remove bar`.
     [EOF]
     ");
 }
@@ -261,11 +246,10 @@ fn test_git_remote_add_duplicate_url_warning_omits_url() {
 fn test_git_remote_add_duplicate_url_warning_cross_direction() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             "foo",
@@ -276,7 +260,6 @@ fn test_git_remote_add_duplicate_url_warning_cross_direction() {
         .success();
 
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "add",
         "bar",
@@ -287,11 +270,10 @@ fn test_git_remote_add_duplicate_url_warning_cross_direction() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Remote foo already uses the same URL.
-    Hint: If this was a mistake, run `jj git remote remove bar`.
+    Hint: If this was a mistake, run `kk remote remove bar`.
     [EOF]
     ");
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "add",
         "baz",
@@ -302,7 +284,7 @@ fn test_git_remote_add_duplicate_url_warning_cross_direction() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Remote foo already uses the same URL.
-    Hint: If this was a mistake, run `jj git remote remove baz`.
+    Hint: If this was a mistake, run `kk remote remove baz`.
     [EOF]
     ");
 }
@@ -311,62 +293,43 @@ fn test_git_remote_add_duplicate_url_warning_cross_direction() {
 fn test_git_remote_set_url() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
-        .run_jj(["git", "remote", "add", "foo", "http://example.com/repo/foo"])
+        .run_jj(["remote", "add", "foo", "http://example.com/repo/foo"])
         .success();
-    let output = work_dir.run_jj([
-        "git",
-        "remote",
-        "set-url",
-        "bar",
-        "http://example.com/repo/bar",
-    ]);
+    let output = work_dir.run_jj(["remote", "set-url", "bar", "http://example.com/repo/bar"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: No git remote named 'bar'
     [EOF]
     [exit status: 1]
     ");
-    let output = work_dir.run_jj([
-        "git",
-        "remote",
-        "set-url",
-        "git",
-        "http://example.com/repo/git",
-    ]);
+    let output = work_dir.run_jj(["remote", "set-url", "git", "http://example.com/repo/git"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Git remote named 'git' is reserved for local Git repository
+    Error: Git remote name 'git' is reserved
     [EOF]
     [exit status: 1]
     ");
-    let output = work_dir.run_jj([
-        "git",
-        "remote",
-        "set-url",
-        "foo",
-        "http://example.com/repo/bar",
-    ]);
+    let output = work_dir.run_jj(["remote", "set-url", "foo", "http://example.com/repo/bar"]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     foo http://example.com/repo/bar
     [EOF]
     ");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = http://example.com/repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = http://example.com/repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     // explicitly set the push url to the same value as fetch works.
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "set-url",
         "foo",
@@ -374,18 +337,17 @@ fn test_git_remote_set_url() {
         "https://example.com/repo/bar",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = http://example.com/repo/bar
-    	pushurl = https://example.com/repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = http://example.com/repo/bar
+    \tpushurl = https://example.com/repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "set-url",
         "foo",
@@ -393,18 +355,17 @@ fn test_git_remote_set_url() {
         "git@example.com:repo/bar",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = http://example.com/repo/bar
-    	pushurl = git@example.com:repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = http://example.com/repo/bar
+    \tpushurl = git@example.com:repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "set-url",
         "foo",
@@ -412,36 +373,29 @@ fn test_git_remote_set_url() {
         "http://example.com/repo/bar2",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = http://example.com/repo/bar2
-    	pushurl = git@example.com:repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
-    let output = work_dir.run_jj([
-        "git",
-        "remote",
-        "set-url",
-        "foo",
-        "http://example.com/repo/bar",
-    ]);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = http://example.com/repo/bar2
+    \tpushurl = git@example.com:repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
+    let output = work_dir.run_jj(["remote", "set-url", "foo", "http://example.com/repo/bar"]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = http://example.com/repo/bar
-    	pushurl = git@example.com:repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = http://example.com/repo/bar
+    \tpushurl = git@example.com:repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "set-url",
         "foo",
@@ -453,14 +407,13 @@ fn test_git_remote_set_url() {
     ------- stderr -------
     error: the argument '[URL]' cannot be used with '--fetch <FETCH>'
 
-    Usage: jj git remote set-url <REMOTE> <URL|--push <PUSH>|--fetch <FETCH>>
+    Usage: kk remote set-url <REMOTE> <URL|--push <PUSH>|--fetch <FETCH>>
 
     For more information, try '--help'.
     [EOF]
     [exit status: 2]
     ");
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "set-url",
         "foo",
@@ -469,18 +422,17 @@ fn test_git_remote_set_url() {
         "git@example.com:/repo/baz",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = https://example.com/repo/baz
-    	pushurl = git@example.com:/repo/baz
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = https://example.com/repo/baz
+    \tpushurl = git@example.com:/repo/baz
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "set-url",
         "foo",
@@ -490,25 +442,25 @@ fn test_git_remote_set_url() {
         "git@example.com:/repo/bar",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = https://example.com/repo/bar
-    	pushurl = git@example.com:/repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = https://example.com/repo/bar
+    \tpushurl = git@example.com:/repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
 
     // Without URL arguments
-    let output = work_dir.run_jj(["git", "remote", "set-url", "foo"]);
+    let output = work_dir.run_jj(["remote", "set-url", "foo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     error: the following required arguments were not provided:
       <URL|--push <PUSH>|--fetch <FETCH>>
 
-    Usage: jj git remote set-url <REMOTE> <URL|--push <PUSH>|--fetch <FETCH>>
+    Usage: kk remote set-url <REMOTE> <URL|--push <PUSH>|--fetch <FETCH>>
 
     For more information, try '--help'.
     [EOF]
@@ -519,15 +471,15 @@ fn test_git_remote_set_url() {
 #[test]
 fn test_git_remote_relative_path() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Relative path using OS-native separator
     let path = PathBuf::from_iter(["..", "native", "sep"]);
     work_dir
-        .run_jj(["git", "remote", "add", "foo", path.to_str().unwrap()])
+        .run_jj(["remote", "add", "foo", path.to_str().unwrap()])
         .success();
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     foo $TEST_ENV/native/sep
     [EOF]
@@ -535,12 +487,9 @@ fn test_git_remote_relative_path() {
 
     // Relative path using UNIX separator
     test_env
-        .run_jj_in(
-            ".",
-            ["-Rrepo", "git", "remote", "set-url", "foo", "unix/sep"],
-        )
+        .run_jj_in(".", ["-Rrepo", "remote", "set-url", "foo", "unix/sep"])
         .success();
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     foo $TEST_ENV/unix/sep
     [EOF]
@@ -551,55 +500,55 @@ fn test_git_remote_relative_path() {
 fn test_git_remote_rename() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
-        .run_jj(["git", "remote", "add", "foo", "http://example.com/repo/foo"])
+        .run_jj(["remote", "add", "foo", "http://example.com/repo/foo"])
         .success();
     work_dir
-        .run_jj(["git", "remote", "add", "baz", "http://example.com/repo/baz"])
+        .run_jj(["remote", "add", "baz", "http://example.com/repo/baz"])
         .success();
-    let output = work_dir.run_jj(["git", "remote", "rename", "bar", "foo"]);
+    let output = work_dir.run_jj(["remote", "rename", "bar", "foo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: No git remote named 'bar'
     [EOF]
     [exit status: 1]
     ");
-    let output = work_dir.run_jj(["git", "remote", "rename", "foo", "baz"]);
+    let output = work_dir.run_jj(["remote", "rename", "foo", "baz"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Git remote named 'baz' already exists
     [EOF]
     [exit status: 1]
     ");
-    let output = work_dir.run_jj(["git", "remote", "rename", "foo", "git"]);
+    let output = work_dir.run_jj(["remote", "rename", "foo", "git"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Git remote named 'git' is reserved for local Git repository
+    Error: Git remote name 'git' is reserved
     [EOF]
     [exit status: 1]
     ");
-    let output = work_dir.run_jj(["git", "remote", "rename", "foo", "bar"]);
+    let output = work_dir.run_jj(["remote", "rename", "foo", "bar"]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     bar http://example.com/repo/foo
     baz http://example.com/repo/baz
     [EOF]
     ");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "baz"]
-    	url = http://example.com/repo/baz
-    	fetch = +refs/heads/*:refs/remotes/baz/*
-    [remote "bar"]
-    	url = http://example.com/repo/foo
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"baz\"]
+    \turl = http://example.com/repo/baz
+    \tfetch = +refs/heads/*:refs/remotes/baz/*
+    [remote \"bar\"]
+    \turl = http://example.com/repo/foo
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    ");
 }
 
 #[test]
@@ -611,11 +560,11 @@ fn test_git_remote_rename_updates_trunk() {
     git::add_commit(&remote_repo, "refs/heads/main", "file", b"", "init", &[]);
     git::set_symbolic_reference(&remote_repo, "HEAD", "refs/heads/main");
     test_env
-        .run_jj_in(".", ["git", "clone", "--branch=main", "remote", "local"])
+        .run_jj_in(".", ["clone", "--branch=main", "remote", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
 
-    let output = local_dir.run_jj(["git", "remote", "rename", "origin", "upstream"]);
+    let output = local_dir.run_jj(["remote", "rename", "origin", "upstream"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Updating the revset alias `trunk()` to `main@upstream`.
@@ -652,19 +601,12 @@ fn test_git_remote_with_preset_config() {
     test_env
         .run_jj_in(
             ".",
-            [
-                "git",
-                "clone",
-                "--branch=main",
-                "--tag=~*",
-                "remote",
-                "local",
-            ],
+            ["clone", "--branch=main", "--tag=~*", "remote", "local"],
         )
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir
-        .run_jj(["git", "remote", "add", "bar", "../remote"])
+        .run_jj(["remote", "add", "bar", "../remote"])
         .success();
     local_dir
         .run_jj([
@@ -694,7 +636,7 @@ fn test_git_remote_with_preset_config() {
     "#);
 
     // Preset repo-level config should be updated automatically
-    let output = local_dir.run_jj(["git", "remote", "rename", "origin", "foo"]);
+    let output = local_dir.run_jj(["remote", "rename", "origin", "foo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Updating the revset alias `trunk()` to `main@foo`.
@@ -716,7 +658,7 @@ fn test_git_remote_with_preset_config() {
 
     // Preset repo-level config should be removed automatically
     // TODO: suppress warning about unresolvable trunk()
-    let output = local_dir.run_jj(["git", "remote", "remove", "foo"]);
+    let output = local_dir.run_jj(["remote", "remove", "foo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resetting the revset alias `trunk()` to default value.
@@ -745,12 +687,12 @@ fn test_git_remote_with_preset_config() {
             "main@custom-remote",
         ])
         .success();
-    let output = local_dir.run_jj(["git", "remote", "rename", "bar", "foo"]);
+    let output = local_dir.run_jj(["remote", "rename", "bar", "foo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Failed to resolve `revset-aliases.trunk()`: Revision `main@custom-remote` doesn't exist
     The `trunk()` alias is temporarily set to `root()`.
-    Hint: Use `jj config edit --repo` to adjust the `trunk()` alias.
+    Hint: Use `kk config edit --repo` to adjust the `trunk()` alias.
     [EOF]
     ");
     insta::assert_snapshot!(list_remotes_config(), @r#"
@@ -765,12 +707,12 @@ fn test_git_remote_with_preset_config() {
     [EOF]
     "#);
 
-    let output = local_dir.run_jj(["git", "remote", "remove", "foo"]);
+    let output = local_dir.run_jj(["remote", "remove", "foo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Failed to resolve `revset-aliases.trunk()`: Revision `main@custom-remote` doesn't exist
     The `trunk()` alias is temporarily set to `root()`.
-    Hint: Use `jj config edit --repo` to adjust the `trunk()` alias.
+    Hint: Use `kk config edit --repo` to adjust the `trunk()` alias.
     [EOF]
     ");
     insta::assert_snapshot!(list_remotes_config(), @r#"
@@ -793,81 +735,81 @@ fn test_git_remote_named_git() {
     let work_dir = test_env.work_dir("repo");
     git::init(work_dir.root());
     git::add_remote(work_dir.root(), "git", "http://example.com/repo/repo");
-    work_dir.run_jj(["git", "init", "--git-repo=."]).success();
+    work_dir.init_git_fixture().success();
     work_dir
         .run_jj(["bookmark", "create", "-r@", "main"])
         .success();
 
     // The remote can be renamed.
-    let output = work_dir.run_jj(["git", "remote", "rename", "git", "bar"]);
+    let output = work_dir.run_jj(["remote", "rename", "git", "bar"]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     bar http://example.com/repo/repo
     [EOF]
-    ------- stderr -------
-    Done importing changes from the underlying Git repo.
-    [EOF]
     ");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = false
-    	logallrefupdates = true
-    	repositoryformatversion = 0
-    [remote "bar"]
-    	url = http://example.com/repo/repo
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    "#);
-    // @git bookmark shouldn't be renamed.
+    \tbare = true
+    \tlogallrefupdates = true
+    \trepositoryformatversion = 0
+    [remote \"bar\"]
+    \turl = http://example.com/repo/repo
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    ");
+    // Renaming a real remote never creates a synthetic @git bookmark.
     let output = work_dir.run_jj(["log", "-rmain@git", "-Tbookmarks"]);
     insta::assert_snapshot!(output, @"
-    @  main
-    │
-    ~
+    ------- stderr -------
+    Error: Revision `main@git` doesn't exist
+    Hint: Did you mean `main`?
     [EOF]
+    [exit status: 1]
     ");
 
     // The remote cannot be renamed back by jj.
-    let output = work_dir.run_jj(["git", "remote", "rename", "bar", "git"]);
+    let output = work_dir.run_jj(["remote", "rename", "bar", "git"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Git remote named 'git' is reserved for local Git repository
+    Error: Git remote name 'git' is reserved
     [EOF]
     [exit status: 1]
     ");
 
     // Reinitialize the repo with remote named 'git'.
-    work_dir.remove_dir_all(".jj");
-    git::rename_remote(work_dir.root(), "bar", "git");
-    work_dir.run_jj(["git", "init", "--git-repo=."]).success();
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    work_dir.export_git_refs();
+    git::rename_remote(work_dir.git_dir(), "bar", "git");
+    work_dir.import_git_refs();
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = false
-    	logallrefupdates = true
-    	repositoryformatversion = 0
-    [remote "git"]
-    	url = http://example.com/repo/repo
-    	fetch = +refs/heads/*:refs/remotes/git/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = true
+    \trepositoryformatversion = 0
+    [remote \"git\"]
+    \turl = http://example.com/repo/repo
+    \tfetch = +refs/heads/*:refs/remotes/git/*
+    ");
 
     // The remote can also be removed.
-    let output = work_dir.run_jj(["git", "remote", "remove", "git"]);
+    let output = work_dir.run_jj(["remote", "remove", "git"]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"");
     insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = false
+    \tbare = true
     	logallrefupdates = true
     	repositoryformatversion = 0
     ");
+    work_dir.export_git_refs();
     // @git bookmark shouldn't be removed.
     let output = work_dir.run_jj(["log", "-rmain@git", "-Tbookmarks"]);
     insta::assert_snapshot!(output, @"
-    ○  main
-    │
-    ~
+    ------- stderr -------
+    Error: Revision `main@git` doesn't exist
+    Hint: Did you mean `main`?
     [EOF]
+    [exit status: 1]
     ");
 }
 
@@ -883,14 +825,13 @@ fn test_git_remote_with_slashes() {
         "slash/origin",
         "http://example.com/repo/repo",
     );
-    work_dir.run_jj(["git", "init", "--git-repo=."]).success();
+    work_dir.init_git_fixture().success();
     work_dir
         .run_jj(["bookmark", "create", "-r@", "main"])
         .success();
 
     // Cannot add remote with a slash via `jj`
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "add",
         "another/origin",
@@ -898,51 +839,53 @@ fn test_git_remote_with_slashes() {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Git remotes with slashes are incompatible with jj: another/origin
+    Error: Git remotes with slashes are incompatible with kk: another/origin
     [EOF]
     [exit status: 1]
     ");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     slash/origin http://example.com/repo/repo
     [EOF]
     ");
 
     // The remote can be renamed.
-    let output = work_dir.run_jj(["git", "remote", "rename", "slash/origin", "origin"]);
+    let output = work_dir.run_jj(["remote", "rename", "slash/origin", "origin"]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     origin http://example.com/repo/repo
     [EOF]
     ");
 
     // The remote cannot be renamed back by jj.
-    let output = work_dir.run_jj(["git", "remote", "rename", "origin", "slash/origin"]);
+    let output = work_dir.run_jj(["remote", "rename", "origin", "slash/origin"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Git remotes with slashes are incompatible with jj: slash/origin
+    Error: Git remotes with slashes are incompatible with kk: slash/origin
     [EOF]
     [exit status: 1]
     ");
 
     // Reinitialize the repo with remote with slashes
-    work_dir.remove_dir_all(".jj");
-    git::rename_remote(work_dir.root(), "origin", "slash/origin");
-    work_dir.run_jj(["git", "init", "--git-repo=."]).success();
+    work_dir.export_git_refs();
+    git::rename_remote(work_dir.git_dir(), "origin", "slash/origin");
+    work_dir.import_git_refs();
 
     // The remote can also be removed.
-    let output = work_dir.run_jj(["git", "remote", "remove", "slash/origin"]);
+    let output = work_dir.run_jj(["remote", "remove", "slash/origin"]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"");
+    work_dir.export_git_refs();
     // @git bookmark shouldn't be removed.
     let output = work_dir.run_jj(["log", "-rmain@git", "-Tbookmarks"]);
     insta::assert_snapshot!(output, @"
-    ○  main
-    │
-    ~
+    ------- stderr -------
+    Error: Revision `main@git` doesn't exist
+    Hint: Did you mean `main`?
     [EOF]
+    [exit status: 1]
     ");
 }
 
@@ -950,15 +893,15 @@ fn test_git_remote_with_slashes() {
 fn test_git_remote_with_branch_config() -> TestResult {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
-    let output = work_dir.run_jj(["git", "remote", "add", "foo", "http://example.com/repo"]);
+    let output = work_dir.run_jj(["remote", "add", "foo", "http://example.com/repo"]);
     insta::assert_snapshot!(output, @"");
 
     let mut config_file = fs::OpenOptions::new()
         .append(true)
-        .open(work_dir.root().join(".jj/repo/store/git/config"))?;
+        .open(work_dir.root().join(".kk/repo/store/git/config"))?;
     // `git clone` adds branch configuration like this.
     let eol = if cfg!(windows) { "\r\n" } else { "\n" };
     write!(config_file, "[branch \"test\"]{eol}")?;
@@ -966,21 +909,21 @@ fn test_git_remote_with_branch_config() -> TestResult {
     write!(config_file, "\tmerge = refs/heads/test{eol}")?;
     drop(config_file);
 
-    let output = work_dir.run_jj(["git", "remote", "rename", "foo", "bar"]);
+    let output = work_dir.run_jj(["remote", "rename", "foo", "bar"]);
     insta::assert_snapshot!(output, @"");
 
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [branch "test"]
-    	remote = bar
-    	merge = refs/heads/test
-    [remote "bar"]
-    	url = http://example.com/repo
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [branch \"test\"]
+    \tremote = bar
+    \tmerge = refs/heads/test
+    [remote \"bar\"]
+    \turl = http://example.com/repo
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    ");
     Ok(())
 }
 
@@ -999,10 +942,10 @@ fn test_git_remote_with_global_git_remote_config() {
     );
     test_env.add_env_var("GIT_CONFIG_GLOBAL", test_env.env_root().join("git-config"));
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     // Complete remotes from the global configuration are listed.
     //
     // `git remote -v` lists all remotes from the global configuration,
@@ -1014,29 +957,29 @@ fn test_git_remote_with_global_git_remote_config() {
     [EOF]
     ");
 
-    let output = work_dir.run_jj(["git", "remote", "rename", "foo", "bar"]);
+    let output = work_dir.run_jj(["remote", "rename", "foo", "bar"]);
     // Divergence from Git: we read the remote from the global
     // configuration and write it back out. Git will use the global
     // configuration for commands like `git remote -v`, `git fetch`,
     // and `git push`, but `git remote rename`, `git remote remove`,
     // `git remote set-url`, etc., will ignore it.
     //
-    // This behavior applies to `jj git remote remove` and
-    // `jj git remote set-url` as well. It would be hard to change due
+    // This behavior applies to `kk remote remove` and
+    // `kk remote set-url` as well. It would be hard to change due
     // to gitoxide’s model, but hopefully it’s relatively harmless.
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "bar"]
-    	url = htps://example.com/repo/foo
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"bar\"]
+    \turl = htps://example.com/repo/foo
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    ");
     // This has the unfortunate consequence that the original remote
     // still exists after renaming.
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     bar htps://example.com/repo/foo
     foo htps://example.com/repo/foo
@@ -1044,7 +987,6 @@ fn test_git_remote_with_global_git_remote_config() {
     ");
 
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "add",
         "origin",
@@ -1053,7 +995,6 @@ fn test_git_remote_with_global_git_remote_config() {
     insta::assert_snapshot!(output, @"");
 
     let output = work_dir.run_jj([
-        "git",
         "remote",
         "set-url",
         "origin",
@@ -1061,41 +1002,35 @@ fn test_git_remote_with_global_git_remote_config() {
     ]);
     insta::assert_snapshot!(output, @"");
 
-    let output = work_dir.run_jj(["git", "remote", "list"]);
+    let output = work_dir.run_jj(["remote", "list"]);
     insta::assert_snapshot!(output, @"
     bar htps://example.com/repo/foo
     foo htps://example.com/repo/foo
     origin https://example.com/repo/origin/2
     [EOF]
     ");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "bar"]
-    	url = htps://example.com/repo/foo
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    [remote "origin"]
-    	url = https://example.com/repo/origin/2
-    	fetch = +refs/heads/*:refs/remotes/origin/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"bar\"]
+    \turl = htps://example.com/repo/foo
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    [remote \"origin\"]
+    \turl = https://example.com/repo/origin/2
+    \tfetch = +refs/heads/*:refs/remotes/origin/*
+    ");
 }
 
 #[test]
 fn test_git_remote_name_validation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Invalid remote name is rejected (detailed validation tested in jj-lib)
-    let output = work_dir.run_jj([
-        "git",
-        "remote",
-        "add",
-        "my remote",
-        "http://example.com/repo",
-    ]);
+    let output = work_dir.run_jj(["remote", "add", "my remote", "http://example.com/repo"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Error: Invalid Git remote name

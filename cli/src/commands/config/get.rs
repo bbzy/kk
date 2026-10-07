@@ -26,12 +26,12 @@ use crate::ui::Ui;
 
 /// Get the value of a given config option.
 ///
-/// Unlike `jj config list`, the result of `jj config get` is printed without
+/// Unlike `kk config list`, the result of `kk config get` is printed without
 /// extra formatting and therefore is usable in scripting. For example:
 ///
-/// $ jj config list user.name
+/// $ kk config list user.name
 /// user.name="Martin von Zweigbergk"
-/// $ jj config get user.name
+/// $ kk config get user.name
 /// Martin von Zweigbergk
 #[derive(clap::Args, Clone, Debug)]
 #[command(verbatim_doc_comment)]

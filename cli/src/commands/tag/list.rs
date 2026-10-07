@@ -17,7 +17,6 @@ use std::rc::Rc;
 
 use clap_complete::ArgValueCandidates;
 use futures::TryStreamExt as _;
-use jj_frontend::revset_util::default_ignored_remote_name;
 use jj_lib::repo::Repo as _;
 use jj_lib::revset::RevsetExpression;
 use jj_lib::str_util::StringExpression;
@@ -45,10 +44,10 @@ use crate::ui::Ui;
 /// The `-r` flag combined with revset expressions can be used for filtering.
 /// For example:
 ///
-/// * `jj tag list -r 'REV::'` shows tags whose targets are descendants of REV
+/// * `kk tag list -r 'REV::'` shows tags whose targets are descendants of REV
 ///   (similar to `git tag --contains REV`).
 ///
-/// * `jj tag list -r '::REV'` shows tags whose targets are ancestors of REV
+/// * `kk tag list -r '::REV'` shows tags whose targets are ancestors of REV
 ///   (similar to `git tag --merged REV`).
 #[derive(clap::Args, Clone, Debug)]
 pub struct TagListArgs {
@@ -102,7 +101,7 @@ pub struct TagListArgs {
     ///
     /// All 0-argument methods of the [`CommitRef` type][CommitRef] are
     /// available as keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// The default template can be set by the `templates.tag_list` setting.
     ///
@@ -134,14 +133,14 @@ pub async fn cmd_tag_list(
     let repo = workspace_command.repo();
     let view = repo.view();
 
-    // Like cmd_git_push(), names and revisions are OR-ed.
+    // Like cmd_push(), names and revisions are OR-ed.
     let name_expr = match (&args.names, &args.revisions) {
         (Some(texts), _) => parse_union_name_patterns(ui, texts)?,
         (None, Some(_)) => StringExpression::none(),
         (None, None) => StringExpression::all(),
     };
     let matched_local_targets: HashSet<_> = if let Some(revisions) = &args.revisions {
-        // Match against local targets only, which is consistent with "jj git push".
+        // Match against local targets only, which is consistent with "kk push".
         let mut expression = workspace_command.parse_union_revsets(ui, revisions)?;
         // Intersects with the set of local tag targets to minimize the lookup
         // space.
@@ -154,15 +153,9 @@ pub async fn cmd_tag_list(
     } else {
         HashSet::new()
     };
-    let ignored_tracked_remote = default_ignored_remote_name(repo.store());
-    // --tracked implies --remote=~git by default
-    let remote_expr = match (
-        &args.remotes,
-        args.tracked.then_some(ignored_tracked_remote).flatten(),
-    ) {
-        (Some(texts), _) => parse_union_name_patterns(ui, texts)?,
-        (None, Some(ignored)) => StringExpression::exact(ignored).negated(),
-        (None, None) => StringExpression::all(),
+    let remote_expr = match &args.remotes {
+        Some(texts) => parse_union_name_patterns(ui, texts)?,
+        None => StringExpression::all(),
     };
     let template: TemplateRenderer<Rc<CommitRef>> = {
         let language = workspace_command.commit_template_language();

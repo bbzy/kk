@@ -165,7 +165,7 @@ fn test_bad_locking_interrupted(backend: TestRepoBackend) -> TestResult {
     let repo = tx.commit("test").block_on()?;
 
     // Simulate a crash that resulted in the old op-head left in place. We simulate
-    // it somewhat hackily by copying the .jj/op_heads/ directory before the
+    // it somewhat hackily by copying the .kk/op_heads/ directory before the
     // operation and then copying that back afterwards, leaving the existing
     // op-head(s) in place.
     let op_heads_dir = test_workspace.repo_path().join("op_heads");
@@ -179,7 +179,7 @@ fn test_bad_locking_interrupted(backend: TestRepoBackend) -> TestResult {
     // Reload the repo and check that only the new head is present.
     let reloaded_repo = test_env.load_repo_at_head(&settings, test_workspace.repo_path());
     assert_eq!(reloaded_repo.op_id(), &op_id);
-    // Reload once more to make sure that the .jj/op_heads/ directory was updated
+    // Reload once more to make sure that the .kk/op_heads/ directory was updated
     // correctly.
     let reloaded_repo = test_env.load_repo_at_head(&settings, test_workspace.repo_path());
     assert_eq!(reloaded_repo.op_id(), &op_id);

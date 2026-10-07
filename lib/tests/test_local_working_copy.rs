@@ -42,15 +42,19 @@ use jj_core::merge::Merge;
 use jj_core::merge::SameChange;
 use jj_core::merged_tree::MergedTree;
 use jj_core::merged_tree_builder::MergedTreeBuilder;
+use jj_core::object_id::ObjectId as _;
 use jj_core::op_store::OperationId;
 use jj_core::ref_name::WorkspaceName;
 use jj_core::repo_path::RepoPath;
 use jj_core::repo_path::RepoPathBuf;
 use jj_git_backend::secret_backend::SecretBackend;
+use jj_config::config::ConfigLayer;
+use jj_config::config::ConfigSource;
 use jj_lib::git::get_git_backend;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::rewrite::merge_commit_trees;
+use jj_config::settings::UserSettings;
 use jj_local_util::file_util;
 use jj_local_util::file_util::check_symlink_support;
 use jj_local_util::file_util::symlink_dir;
@@ -123,6 +127,241 @@ fn to_owned_path_vec(paths: &[&RepoPath]) -> Vec<RepoPathBuf> {
     paths.iter().map(|&path| path.to_owned()).collect()
 }
 
+#[test_case("none", false)]
+#[test_case("none", true)]
+#[test_case("empty", false)]
+#[test_case("empty", true)]
+#[test_case("nested", false)]
+#[test_case("nested", true)]
+fn test_gitlink_updates_preserve_ordinary_snapshot_paths(mode: &str, edit: bool) -> TestResult {
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &workspace.repo;
+    let root = workspace.workspace.workspace_root().to_owned();
+    let state_path = workspace.env.root().join("gitlink-state");
+    std::fs::create_dir(&state_path)?;
+    let settings = TreeStateSettings::try_from_user_settings(repo.settings())?;
+    let mut tx = repo.start_transaction();
+    let before = write_random_commit(tx.repo_mut()).id().clone();
+    let after = write_random_commit(tx.repo_mut()).id().clone();
+    let ordinary = repo_path("ordinary.txt");
+    let module = repo_path_buf("module");
+    let base = create_tree(repo, &[(ordinary, "unchanged\n")]);
+    let mut builder = MergedTreeBuilder::new(base);
+    builder.set_or_remove(module.clone(), Some(TreeValue::GitSubmodule(before)));
+    let tree = builder.write_tree().block_on()?;
+    let mut state = TreeState::init(
+        repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    state.check_out(&tree).block_on()?;
+    std::fs::create_dir(root.join("assets"))?;
+    std::fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n")?;
+    std::fs::write(
+        root.join("assets/payload.bin"),
+        "already materialized parent payload\n",
+    )?;
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    state.save()?;
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    state.save()?;
+    let manifest = std::fs::read(root.join(".kklfs")).ok();
+    let payload_value = state
+        .current_tree()
+        .path_value(repo_path("assets/payload.bin"))
+        .block_on()?;
+    let Some(TreeValue::File { id, .. }) = payload_value.as_normal() else {
+        panic!("parent LFS file lost");
+    };
+    assert!(
+        jj_lib::lfs::Pointer::parse(&testutils::read_file(
+            repo.store(),
+            repo_path("assets/payload.bin"),
+            id
+        ))
+        .is_some()
+    );
+    let cache_store = jj_core::derived_data::DerivedDataStore::new_lfs(
+        workspace.workspace.repo_path().to_owned(),
+    );
+    let cache = cache_store.lfs_cache().unwrap().clone();
+    let scope = state_path.as_os_str().as_encoded_bytes().to_vec();
+    let (index, valid) = jj_core::lfs_directory::DirectoryIndex::load(
+        cache.clone(),
+        scope.clone(),
+        state
+            .current_tree()
+            .tree_ids()
+            .as_resolved()
+            .unwrap()
+            .as_bytes(),
+    )?;
+    assert!(
+        valid,
+        "initial snapshot must publish its directory identity"
+    );
+    let stable_root = index.root;
+    let stable_assets = index.entry(index.root, "assets")?;
+    assert!(
+        stable_assets.is_some(),
+        "materialized LFS subtree must be indexed"
+    );
+    let ordinary_state = state.file_states().get(ordinary).unwrap();
+    let mut observed_settings = settings;
+    if mode != "none" {
+        let mut paths = Vec::new();
+        if mode == "nested" {
+            paths.push(PathBuf::from("module/file"));
+        }
+        if edit {
+            paths.push(PathBuf::from("ordinary.txt"));
+        }
+        observed_settings.fsmonitor_settings = FsmonitorSettings::Test {
+            changed_files: paths,
+        };
+    }
+    let mut state = TreeState::load(
+        repo.store().clone(),
+        root.clone(),
+        state_path,
+        &observed_settings,
+    )?;
+    std::fs::create_dir_all(root.join("module"))?;
+    std::fs::write(root.join("module/file"), "belongs to child\n")?;
+    if edit {
+        std::fs::write(root.join("ordinary.txt"), "ordinary edit\n")?;
+    }
+    let updates = [(module.clone(), after.clone())];
+    let options = SnapshotOptions {
+        submodule_updates: &updates,
+        ..empty_snapshot_options()
+    };
+    assert!(state.snapshot(&options).block_on()?.0);
+    let (index, valid) = jj_core::lfs_directory::DirectoryIndex::load(
+        cache,
+        scope,
+        state
+            .current_tree()
+            .tree_ids()
+            .as_resolved()
+            .unwrap()
+            .as_bytes(),
+    )?;
+    assert!(valid, "new tree must update the existing directory mapping");
+    assert_eq!(
+        index.root, stable_root,
+        "Git OID changes must not replace the stable directory identity"
+    );
+    assert_eq!(index.entry(index.root, "assets")?, stable_assets);
+    assert_eq!(
+        std::fs::read(root.join("assets/payload.bin"))?,
+        b"already materialized parent payload\n"
+    );
+    assert_eq!(std::fs::read(root.join(".kklfs")).ok(), manifest);
+    assert_eq!(
+        state
+            .current_tree()
+            .path_value(&module)
+            .block_on()?
+            .as_normal(),
+        Some(&TreeValue::GitSubmodule(after))
+    );
+    assert!(state.file_states().get(repo_path("module/file")).is_none());
+    if edit {
+        let value = state.current_tree().path_value(ordinary).block_on()?;
+        let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+            panic!("ordinary file lost");
+        };
+        assert_eq!(
+            testutils::read_file(repo.store(), ordinary, id),
+            b"ordinary edit\n"
+        );
+    } else {
+        assert_eq!(state.file_states().get(ordinary).unwrap(), ordinary_state);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_sparse_observation_reloads_full_state_under_mutation_lock() -> TestResult {
+    let mut workspace = TestWorkspace::init();
+    let repo = workspace.repo.clone();
+    let root = workspace.workspace.workspace_root().to_owned();
+    let current: &LocalWorkingCopy = workspace.workspace.working_copy().downcast_ref().unwrap();
+    let observer = LocalWorkingCopy::load(
+        repo.store().clone(),
+        root,
+        current.state_path().to_owned(),
+        repo.settings(),
+    )?;
+    assert_eq!(observer.sparse_patterns()?, [RepoPathBuf::root()]);
+    let patterns = vec![repo_path_buf("selected")];
+    let mut locked = workspace
+        .workspace
+        .start_working_copy_mutation()
+        .block_on()?;
+    locked
+        .locked_wc()
+        .set_sparse_patterns(patterns.clone())
+        .block_on()?;
+    locked.finish(repo.op_id().clone()).block_on()?;
+    assert_eq!(observer.sparse_patterns()?, [RepoPathBuf::root()]);
+    let locked = observer.start_mutation().block_on()?;
+    assert_eq!(locked.sparse_patterns()?, patterns);
+    Ok(())
+}
+
+#[test_case(1; "owned states")]
+#[test_case(4128; "cached states")]
+fn test_save_failure_preserves_file_states_for_retry(file_count: usize) -> TestResult {
+    let mut workspace = TestWorkspace::init();
+    let root = workspace.workspace.workspace_root().to_owned();
+    for index in 0..file_count {
+        std::fs::write(root.join(format!("file-{index:05}")), "contents")?;
+    }
+    workspace.snapshot()?;
+    let wc: &LocalWorkingCopy = workspace.workspace.working_copy().downcast_ref().unwrap();
+    let state_path = wc.state_path().to_owned();
+    let settings = TreeStateSettings::try_from_user_settings(workspace.repo.settings())?;
+    let mut state = TreeState::load(
+        workspace.repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    let before = state
+        .file_states()
+        .iter()
+        .map(|(path, state)| (path.to_owned(), state))
+        .collect_vec();
+    let source = state_path.join("tree_state");
+    std::fs::remove_file(&source)?;
+    std::fs::create_dir(&source)?;
+    assert!(state.save().is_err());
+    assert_eq!(
+        state
+            .file_states()
+            .iter()
+            .map(|(path, state)| (path.to_owned(), state))
+            .collect_vec(),
+        before
+    );
+
+    std::fs::remove_dir(&source)?;
+    state.save()?;
+    let reloaded = TreeState::load(workspace.repo.store().clone(), root, state_path, &settings)?;
+    assert_eq!(
+        reloaded
+            .file_states()
+            .iter()
+            .map(|(path, state)| (path.to_owned(), state))
+            .collect_vec(),
+        before
+    );
+    Ok(())
+}
+
 #[test]
 fn test_root() -> TestResult {
     // Test that the working copy is clean and empty after init.
@@ -139,6 +378,894 @@ fn test_root() -> TestResult {
     let wc_commit = repo.store().get_commit(wc_commit_id)?;
     assert_tree_eq!(new_tree, wc_commit.tree());
     assert_tree_eq!(new_tree, repo.store().empty_merged_tree());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_managed_working_copy_publishes_only_with_owner() -> TestResult {
+    use jj_local_util::metadata::MetadataStore;
+    use jj_local_util::metadata::ROOT;
+
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &workspace.repo;
+    let root = workspace.workspace.workspace_root().to_owned();
+    let cache = workspace.env.root().join("owner-working-copy-cache");
+    std::fs::create_dir(&cache)?;
+    let file = tempfile::NamedTempFile::new_in(workspace.env.root())?;
+    let metadata = MetadataStore::initialize(file.path())?;
+    let owner = metadata.session()?;
+    let scope = owner.scope(ROOT, [1; 16]);
+    owner.begin()?;
+    let wc = LocalWorkingCopy::init_managed(
+        repo.store().clone(),
+        root.clone(),
+        cache.clone(),
+        repo.op_id().clone(),
+        WorkspaceName::DEFAULT.to_owned(),
+        repo.settings(),
+        scope.clone(),
+    )?;
+    owner.commit()?;
+    assert!(!cache.join("checkout").exists());
+    assert!(!cache.join("tree_state").exists());
+    std::fs::write(root.join("file"), "managed content")?;
+    for index in 0..1100 {
+        std::fs::write(root.join(format!("cached-{index:04}")), "content")?;
+    }
+    owner.begin()?;
+    let mut locked = wc.start_mutation().block_on()?;
+    let (pending_tree, _) = locked.snapshot(&empty_snapshot_options()).block_on()?;
+    let provisional = locked.finish(repo.op_id().clone()).block_on()?;
+    let aborted_token = scope.record("file-cache-token", b"")?;
+    assert!(cache.join("tree_state.cache").is_file());
+    assert!(
+        metadata
+            .snapshot()?
+            .record(ROOT, [1; 16], "file-states", b"file")?
+            .is_none()
+    );
+    owner.abort();
+    drop(provisional);
+    let restored = LocalWorkingCopy::load_managed(
+        repo.store().clone(),
+        root.clone(),
+        cache.clone(),
+        repo.settings(),
+        scope.clone(),
+    )?;
+    assert_ne!(restored.tree()?.tree_ids(), pending_tree.tree_ids());
+    owner.begin()?;
+    let mut locked = restored.start_mutation().block_on()?;
+    let (retry_tree, _) = locked.snapshot(&empty_snapshot_options()).block_on()?;
+    locked.finish(repo.op_id().clone()).block_on()?;
+    owner.commit()?;
+    assert_ne!(scope.record("file-cache-token", b"")?, aborted_token);
+    let committed = LocalWorkingCopy::load_managed(
+        repo.store().clone(),
+        root,
+        cache.clone(),
+        repo.settings(),
+        scope,
+    )?;
+    assert_tree_eq!(committed.tree()?.clone(), retry_tree);
+    assert!(!cache.join("checkout").exists());
+    assert!(!cache.join("tree_state").exists());
+    Ok(())
+}
+
+#[test]
+fn test_cancelled_directory_scan_can_be_retried() -> TestResult {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    use jj_lib::working_copy::SnapshotError;
+
+    let test = TestWorkspace::init();
+    let wc = test.workspace.working_copy();
+    let old = wc.tree()?;
+    for index in 0..32 {
+        std::fs::write(
+            test.workspace
+                .workspace_root()
+                .join(format!("file-{index}")),
+            "contents",
+        )?;
+    }
+    let checks = AtomicUsize::new(0);
+    let cancelled = || checks.fetch_add(1, Ordering::Relaxed) >= 5;
+    let mut locked = wc.start_mutation().block_on()?;
+    let options = SnapshotOptions {
+        cancelled: Some(&cancelled),
+        ..empty_snapshot_options()
+    };
+    assert!(matches!(
+        locked.snapshot(&options).block_on(),
+        Err(SnapshotError::Cancelled)
+    ));
+    drop(locked);
+    assert_eq!(wc.tree()?.tree_ids(), old.tree_ids());
+    let mut retry = wc.start_mutation().block_on()?;
+    let (tree, _) = retry.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_ne!(tree.tree_ids(), old.tree_ids());
+    Ok(())
+}
+
+#[test]
+fn test_managed_working_copy_owner_bootstrap_and_snapshot_publication() -> TestResult {
+    use jj_lib::default_backend_factories::default_backend_factories;
+    use jj_lib::default_backend_factories::default_working_copy_factories;
+    use jj_lib::metadata::ROOT;
+    use jj_lib::workspace::DefaultWorkspaceLoaderFactory;
+    use jj_lib::workspace::Workspace;
+    use jj_lib::workspace::WorkspaceLoaderFactory as _;
+
+    let template = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = template.env.root().join("managed-owner");
+    std::fs::create_dir(&root)?;
+    let factories = default_backend_factories();
+    let (workspace, repo) = Workspace::init_owned_internal_git(
+        template.repo.settings(),
+        &root,
+        WorkspaceName::DEFAULT,
+        gix::hash::Kind::Sha1,
+        &factories,
+    )
+    .block_on()?;
+    let owner = repo.loader().owner_metadata().unwrap();
+    assert!(Arc::ptr_eq(
+        owner,
+        &factories.owner_session(workspace.repo_path())?
+    ));
+    let scope = owner.scope(ROOT, ROOT);
+    let database = scope.database_path()?;
+    let metadata = jj_lib::metadata::MetadataStore::load(&database, false)?;
+    assert_eq!(metadata.snapshot()?.generation(), 1);
+    std::fs::write(root.join("file"), "owner contents")?;
+    let mut locked = workspace.working_copy().start_mutation().block_on()?;
+    let (tree, _) = locked.snapshot(&empty_snapshot_options()).block_on()?;
+    let old = repo.store().get_commit(
+        repo.view()
+            .get_wc_commit_id(WorkspaceName::DEFAULT)
+            .unwrap(),
+    )?;
+    let mut transaction = repo.start_transaction();
+    let commit = transaction
+        .repo_mut()
+        .rewrite_commit(&old).block_on()
+        .set_tree(tree.clone())
+        .write()
+        .block_on()?;
+    transaction
+        .repo_mut()
+        .set_wc_commit(WorkspaceName::DEFAULT.to_owned(), commit.id().clone())?;
+    transaction.repo_mut().rebase_descendants().block_on()?;
+    let updated = transaction.commit("snapshot owner").block_on()?;
+    locked.finish(updated.op_id().clone()).block_on()?;
+    let workspace_id = jj_lib::managed_workspace_store::ManagedWorkspaceStore::new(
+        workspace.repo_path().to_owned(),
+        scope,
+    )
+    .workspace_id(WorkspaceName::DEFAULT)?
+    .unwrap();
+    assert!(
+        metadata
+            .snapshot()?
+            .record(ROOT, workspace_id, "file-states", b"file")?
+            .is_none()
+    );
+    assert_eq!(metadata.snapshot()?.generation(), 1);
+    factories.finish_owner_metadata(true)?;
+    assert_eq!(metadata.snapshot()?.generation(), 2);
+
+    let fresh_factories = default_backend_factories();
+    let loaded = DefaultWorkspaceLoaderFactory.create(&root)?.load(
+        template.repo.settings(),
+        &fresh_factories,
+        &default_working_copy_factories(),
+    )?;
+    assert_eq!(loaded.working_copy().operation_id(), updated.op_id());
+    assert_tree_eq!(loaded.working_copy().tree()?.clone(), tree);
+    for relative in [
+        "working_copy/checkout",
+        "working_copy/tree_state",
+        "repo/store/extra",
+    ] {
+        assert!(!root.join(".kk").join(relative).exists());
+    }
+    Ok(())
+}
+
+#[test_case::test_case(false, false; "loaded")]
+#[test_case::test_case(true, false; "cached")]
+#[test_case::test_case(false, true; "loaded under cached ancestor")]
+#[test_case::test_case(true, true; "cached under cached ancestor")]
+fn test_managed_module_update_recovers_without_replaying_files(
+    cached_update: bool,
+    cached_ancestor: bool,
+) -> TestResult {
+    use jj_lib::backend::ChangeId;
+    use jj_lib::metadata::MetadataStore;
+    use jj_lib::metadata::ROOT;
+    use jj_lib::submodule::managed::ManagedModules;
+    use jj_lib::submodule::managed_update::ManagedModuleUpdate;
+    use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
+
+    let fixture = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = fixture.env.root().join("owner");
+    std::fs::create_dir(&root)?;
+    std::fs::File::create(root.join("metadata.db"))?;
+    let database = MetadataStore::initialize(&root.join("metadata.db"))?;
+    let owner = Arc::new(database.session()?);
+    owner.begin()?;
+    let registry = ManagedModules::new(root.clone(), [1; 16], owner.clone());
+    let settings = TreeStateSettings::try_from_user_settings(fixture.repo.settings())?;
+    let (ancestor, directory) = if cached_ancestor {
+        let ancestor = registry.register(ROOT, "outer", "outer-source")?.id;
+        registry.place(ROOT, repo_path("outer"), ancestor)?;
+        let store =
+            registry.initialize_store(ancestor, fixture.repo.settings(), gix::hash::Kind::Sha1)?;
+        let directory = root.join("outer");
+        let derived = root
+            .join(".kk/managed-cache")
+            .join(jj_lib::hex_util::encode_hex(&ancestor));
+        std::fs::create_dir(&directory)?;
+        std::fs::create_dir_all(&derived)?;
+        let (module, _) = ManagedModuleWorkingCopy::initialize(
+            store.clone(),
+            directory.clone(),
+            derived,
+            &settings,
+            registry.scope(ancestor),
+            store.root_commit_id(),
+        )
+        .block_on()?;
+        drop(module);
+        ManagedModuleWorkingCopy::set_loaded(&registry.scope(ancestor), false)?;
+        let cached = root
+            .join(".kk/managed-cache/unloaded")
+            .join(jj_lib::hex_util::encode_hex(&ancestor));
+        std::fs::create_dir_all(cached.parent().unwrap())?;
+        std::fs::rename(directory, &cached)?;
+        (ancestor, cached)
+    } else {
+        (ROOT, root.clone())
+    };
+    let id = registry.register(ancestor, "child", "source")?.id;
+    registry.place(ancestor, repo_path("child"), id)?;
+    let store = registry.initialize_store(id, fixture.repo.settings(), gix::hash::Kind::Sha1)?;
+    let original_disk = directory.join("child");
+    let mut disk = original_disk.clone();
+    let cache = root
+        .join(".kk/managed-cache")
+        .join(jj_lib::hex_util::encode_hex(&id));
+    std::fs::create_dir(&disk)?;
+    std::fs::create_dir_all(&cache)?;
+    let (mut module, _) = ManagedModuleWorkingCopy::initialize(
+        store.clone(),
+        disk.clone(),
+        cache,
+        &settings,
+        registry.scope(id),
+        store.root_commit_id(),
+    )
+    .block_on()?;
+    std::fs::write(disk.join("file"), "initial contents")?;
+    std::fs::write(disk.join("untouched"), "stable contents")?;
+    let unchanged_identity =
+        file_util::FileIdentity::from_symlink_path(disk.join("untouched"))?.persistent_id()?;
+    let (first, _) = module
+        .snapshot(
+            &ChangeId::new(vec![1; store.change_id_length()]),
+            fixture.repo.settings(),
+            &empty_snapshot_options(),
+        )
+        .block_on()?;
+    owner.commit()?;
+    drop(module);
+    let cached_relative =
+        PathBuf::from(".kk/managed-cache/unloaded").join(jj_lib::hex_util::encode_hex(&id));
+    let cached = root.join(&cached_relative);
+    std::fs::create_dir_all(cached.parent().unwrap())?;
+    if cached_update {
+        owner.begin()?;
+        ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)?;
+        owner.commit()?;
+        std::fs::rename(&disk, &cached)?;
+        disk = cached.clone();
+    }
+    owner.begin()?;
+    let mut builder = testutils::TestTreeBuilder::new(store.clone());
+    builder.file(repo_path("file"), "target contents");
+    builder.file(repo_path("untouched"), "stable contents");
+    let mut target = first.store_commit().as_ref().clone();
+    target.root_tree = builder.write_merged_tree().into_tree_ids_and_labels().0;
+    target.parents = vec![first.id().clone()];
+    let target = store.write_commit(target, None).block_on()?;
+    ManagedModuleWorkingCopy::prepare_pin(&registry.scope(id), target.id())?;
+    let before = database.snapshot()?.generation();
+    let mut update = ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], owner.clone())?;
+    update
+        .prepare(&[(id, target.id().clone())], fixture.repo.settings())
+        .block_on()?;
+    assert_eq!(database.snapshot()?.generation(), before);
+    update.apply(fixture.repo.settings()).block_on()?;
+    assert_eq!(
+        std::fs::read_to_string(disk.join("file"))?,
+        "target contents"
+    );
+    assert_eq!(
+        file_util::FileIdentity::from_symlink_path(disk.join("untouched"))?.persistent_id()?,
+        unchanged_identity
+    );
+    assert_eq!(update.publish()?, before + 1);
+    assert_eq!(
+        ManagedModuleWorkingCopy::checkout_state(&registry.scope(id))?,
+        Some((target.id().clone(), !cached_update))
+    );
+
+    owner.begin()?;
+    ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)?;
+    owner.commit()?;
+    if !cached_update {
+        std::fs::rename(&disk, &cached)?;
+    }
+    disk = original_disk.clone();
+    owner.begin()?;
+    ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), true)?;
+    let before_restore = database.snapshot()?.generation();
+    let mut restore = ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], owner.clone())?;
+    restore.stage_moves(&[(
+        cached_relative,
+        original_disk.strip_prefix(&root)?.to_owned(),
+    )])?;
+    restore
+        .prepare(&[(id, first.id().clone())], fixture.repo.settings())
+        .block_on()?;
+    restore.apply(fixture.repo.settings()).block_on()?;
+    assert_eq!(
+        std::fs::read_to_string(disk.join("file"))?,
+        "initial contents"
+    );
+    assert_eq!(
+        file_util::FileIdentity::from_symlink_path(disk.join("untouched"))?.persistent_id()?,
+        unchanged_identity
+    );
+    assert_eq!(database.snapshot()?.generation(), before_restore);
+    assert_eq!(restore.publish()?, before_restore + 1);
+    if cached_update {
+        owner.begin()?;
+        ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)?;
+        owner.commit()?;
+        std::fs::rename(&disk, &cached)?;
+        disk = cached;
+    }
+    let before_recovery = database.snapshot()?.generation();
+    owner.begin()?;
+    owner.scope(ROOT, [1; 16]).set_record(
+        "test-owner-checkout",
+        b"",
+        Some(b"intended root operation".to_vec()),
+    )?;
+    let mut interrupted = ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], owner.clone())?;
+    interrupted
+        .prepare(&[(id, target.id().clone())], fixture.repo.settings())
+        .block_on()?;
+    std::fs::write(disk.join("file"), "user edit after interrupted update")?;
+    owner.abort();
+    drop(interrupted);
+    let resumed_owner = Arc::new(database.session()?);
+    let mut resumed =
+        ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], resumed_owner.clone())?;
+    assert!(resumed.resume()?);
+    resumed.recover(fixture.repo.settings()).block_on()?;
+    assert_eq!(
+        std::fs::read_to_string(disk.join("file"))?,
+        "user edit after interrupted update"
+    );
+    assert_eq!(database.snapshot()?.generation(), before_recovery);
+    assert_eq!(resumed.publish()?, before_recovery + 1);
+    let registry = ManagedModules::new(root.clone(), [1; 16], resumed_owner.clone());
+    assert_eq!(
+        ManagedModuleWorkingCopy::checkout_state(&registry.scope(id))?,
+        Some((target.id().clone(), !cached_update))
+    );
+    assert_eq!(
+        database
+            .snapshot()?
+            .record(ROOT, [1; 16], "test-owner-checkout", b"")?,
+        Some(b"intended root operation".to_vec())
+    );
+    assert!(resumed_owner.pending_preparation()?.is_none());
+
+    resumed_owner.begin()?;
+    let mut interrupted =
+        ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], resumed_owner.clone())?;
+    interrupted
+        .prepare(&[(id, first.id().clone())], fixture.repo.settings())
+        .block_on()?;
+    std::fs::rename(&disk, root.join("saved-child"))?;
+    std::fs::create_dir(&disk)?;
+    std::fs::write(disk.join("local"), "replacement directory contents")?;
+    resumed_owner.abort();
+    drop(interrupted);
+    let final_owner = Arc::new(database.session()?);
+    let mut resumed = ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], final_owner.clone())?;
+    assert!(resumed.resume()?);
+    assert!(resumed.recover(fixture.repo.settings()).block_on().is_err());
+    assert!(resumed.publish().is_err());
+    assert_eq!(
+        std::fs::read_to_string(disk.join("local"))?,
+        "replacement directory contents"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("saved-child/file"))?,
+        "user edit after interrupted update"
+    );
+    assert_eq!(database.snapshot()?.generation(), before_recovery + 1);
+    assert!(final_owner.pending_preparation()?.is_some());
+    Ok(())
+}
+
+#[test_case::test_case(true, false; "legacy loaded")]
+#[test_case::test_case(false, false; "legacy cached")]
+#[test_case::test_case(true, true; "managed loaded")]
+#[test_case::test_case(false, true; "managed cached")]
+fn test_managed_module_import_preserves_dirty_files(loaded: bool, managed: bool) -> TestResult {
+    use jj_lib::backend::ChangeId;
+    use jj_lib::submodule::managed::ManagedModules;
+    use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
+    use jj_local_util::metadata::MetadataStore;
+    use jj_local_util::metadata::ROOT;
+
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let settings = workspace.repo.settings();
+    let root = workspace.env.root().join("imported-module");
+    let legacy = workspace.env.root().join("legacy-tree-state");
+    let cache = workspace.env.root().join("imported-tree-cache");
+    for path in [&root, &legacy, &cache] {
+        std::fs::create_dir(path)?;
+    }
+    let file = tempfile::NamedTempFile::new_in(workspace.env.root())?;
+    let metadata = MetadataStore::initialize(file.path())?;
+    let owner = Arc::new(metadata.session()?);
+    let modules = ManagedModules::new(workspace.env.root().to_owned(), [1; 16], owner.clone());
+    owner.begin()?;
+    let identity = modules.register(ROOT, "module", "source")?.id;
+    let scope = modules.scope(identity);
+    let store = modules.initialize_store(identity, settings, gix::hash::Kind::Sha1)?;
+    let tree_settings = TreeStateSettings::try_from_user_settings(settings)?;
+    let source_scope = owner.scope(ROOT, [2; 16]);
+    let mut tree = if managed {
+        TreeState::init_managed(
+            store.clone(),
+            root.clone(),
+            legacy.clone(),
+            &tree_settings,
+            source_scope.clone(),
+        )?
+    } else {
+        TreeState::init(store.clone(), root.clone(), legacy.clone(), &tree_settings)?
+    };
+    std::fs::write(root.join("file"), "recorded content")?;
+    tree.snapshot(&empty_snapshot_options()).block_on()?;
+    let root_commit = store.get_commit(store.root_commit_id())?;
+    let mut data = root_commit.store_commit().as_ref().clone();
+    data.parents = vec![root_commit.id().clone()];
+    data.change_id = ChangeId::new(vec![2; store.change_id_length()]);
+    data.root_tree = tree.current_tree().clone().into_tree_ids_and_labels().0;
+    let original = store.write_commit(data, None).block_on()?;
+    tree.save()?;
+    drop(tree);
+    owner.commit()?;
+    let source = if managed {
+        owner.begin()?;
+        source_scope.set_record("future-workspace-state", b"opaque", Some(vec![0, 255]))?;
+        owner.commit()?;
+        None
+    } else {
+        Some(std::fs::read(legacy.join("tree_state"))?)
+    };
+    let source_records: Vec<_> = metadata
+        .snapshot()?
+        .export()?
+        .records
+        .into_iter()
+        .filter(|record| record.module == ROOT && record.workspace == [2; 16])
+        .collect();
+    std::fs::write(root.join("file"), "unrecorded dirty content")?;
+    let change = ChangeId::new(vec![3; store.change_id_length()]);
+
+    for publish in [false, true] {
+        owner.begin()?;
+        if managed {
+            assert!(
+                ManagedModuleWorkingCopy::stage_managed(
+                    &store,
+                    &scope,
+                    original.id(),
+                    Some(&change),
+                    loaded,
+                )
+                .block_on()
+                .is_err()
+            );
+            assert!(scope.record("module-checkout", b"")?.is_none());
+        }
+        if managed {
+            for record in &source_records {
+                scope.set_record(&record.kind, &record.key, Some(record.value.clone()))?;
+            }
+        }
+        for _ in 0..2 {
+            if managed {
+                ManagedModuleWorkingCopy::stage_managed(
+                    &store,
+                    &scope,
+                    original.id(),
+                    Some(&change),
+                    loaded,
+                )
+                .block_on()?;
+            } else {
+                ManagedModuleWorkingCopy::stage_legacy(
+                    &store,
+                    &legacy,
+                    &scope,
+                    original.id(),
+                    Some(&change),
+                    loaded,
+                )
+                .block_on()?;
+            }
+        }
+        if managed {
+            let checkout = scope.record("module-checkout", b"")?;
+            assert!(
+                ManagedModuleWorkingCopy::stage_managed(
+                    &store,
+                    &scope,
+                    original.id(),
+                    Some(&change),
+                    !loaded,
+                )
+                .block_on()
+                .is_err()
+            );
+            assert_eq!(scope.record("module-checkout", b"")?, checkout);
+        }
+        assert!(
+            metadata
+                .snapshot()?
+                .record(identity, [1; 16], "module-checkout", b"")?
+                .is_none()
+        );
+        if let Some(source) = &source {
+            assert_eq!(&std::fs::read(legacy.join("tree_state"))?, source);
+        } else {
+            let unchanged: Vec<_> = metadata
+                .snapshot()?
+                .export()?
+                .records
+                .into_iter()
+                .filter(|record| record.module == ROOT && record.workspace == [2; 16])
+                .collect();
+            assert_eq!(unchanged, source_records);
+            assert_eq!(
+                scope.record("future-workspace-state", b"opaque")?,
+                Some(vec![0, 255])
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("file"))?,
+            "unrecorded dirty content"
+        );
+        if publish {
+            owner.commit()?;
+        } else {
+            owner.abort();
+            assert!(scope.record("module-checkout", b"")?.is_none());
+        }
+    }
+    assert_eq!(
+        ManagedModuleWorkingCopy::loaded_commit(&scope)?,
+        loaded.then(|| original.id().clone())
+    );
+    let mut imported = ManagedModuleWorkingCopy::load(
+        store.clone(),
+        root.clone(),
+        cache,
+        &tree_settings,
+        scope.clone(),
+    )?;
+    assert_eq!(imported.commit_id(), *original.id());
+    owner.begin()?;
+    if loaded {
+        let (updated, _) = imported
+            .snapshot(&change, settings, &empty_snapshot_options())
+            .block_on()?;
+        assert_ne!(updated.id(), original.id());
+        assert_eq!(updated.change_id(), original.change_id());
+        assert_eq!(updated.parent_ids(), original.parent_ids());
+    } else {
+        assert!(
+            imported
+                .snapshot(&change, settings, &empty_snapshot_options())
+                .block_on()
+                .is_err()
+        );
+    }
+    owner.abort();
+    assert!(!root.join(".kk").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("file"))?,
+        "unrecorded dirty content"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_managed_module_snapshot_has_no_independent_repository() -> TestResult {
+    use jj_lib::backend::ChangeId;
+    use jj_lib::submodule::managed::ManagedModules;
+    use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
+    use jj_local_util::metadata::MetadataStore;
+    use jj_local_util::metadata::ROOT;
+
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &workspace.repo;
+    let root = workspace.env.root().join("managed-module");
+    let cache = workspace.env.root().join("module-cache");
+    for path in [&root, &cache] {
+        std::fs::create_dir(path)?;
+    }
+    let file = tempfile::NamedTempFile::new_in(workspace.env.root())?;
+    let metadata = MetadataStore::initialize(file.path())?;
+    let owner = Arc::new(metadata.session()?);
+    let modules = ManagedModules::new(workspace.env.root().to_owned(), [1; 16], owner.clone());
+    owner.begin()?;
+    let identity = modules.register(ROOT, "module", "source")?.id;
+    let scope = modules.scope(identity);
+    let git_store = modules.git_store_path(identity)?;
+    let store = modules.initialize_store(identity, repo.settings(), gix::hash::Kind::Sha1)?;
+    let initial = store.root_commit_id().clone();
+    let settings = TreeStateSettings::try_from_user_settings(repo.settings())?;
+    let (mut module, _) = ManagedModuleWorkingCopy::initialize(
+        store.clone(),
+        root.clone(),
+        cache.clone(),
+        &settings,
+        scope.clone(),
+        &initial,
+    )
+    .block_on()?;
+    owner.commit()?;
+    let first_change = ChangeId::new(vec![1; store.change_id_length()]);
+    let second_change = ChangeId::new(vec![2; store.change_id_length()]);
+    std::fs::write(root.join("file"), "first edit")?;
+    owner.begin()?;
+    let (first, _) = module
+        .snapshot(&first_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(first.parent_ids(), &[initial.clone()]);
+    assert!(
+        metadata
+            .snapshot()?
+            .record(identity, [1; 16], "file-states", b"file")?
+            .is_none()
+    );
+    owner.commit()?;
+    std::fs::write(root.join("file"), "second edit in same owner change")?;
+    owner.begin()?;
+    let (rewritten, _) = module
+        .snapshot(&first_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_ne!(rewritten.id(), first.id());
+    assert_eq!(rewritten.change_id(), first.change_id());
+    assert_eq!(rewritten.parent_ids(), first.parent_ids());
+    owner.commit()?;
+
+    owner.begin()?;
+    ManagedModuleWorkingCopy::prepare_pin(&scope, first.id())?;
+    module.check_out(first.id()).block_on()?;
+    owner.commit()?;
+    assert_eq!(std::fs::read_to_string(root.join("file"))?, "first edit");
+    std::fs::write(root.join("file"), "edit after historical checkout")?;
+    owner.begin()?;
+    let (rewritten, _) = module
+        .snapshot(&first_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(rewritten.change_id(), first.change_id());
+    assert_eq!(rewritten.parent_ids(), first.parent_ids());
+    owner.commit()?;
+
+    owner.begin()?;
+    let (unchanged, _) = module
+        .snapshot(&second_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(unchanged.id(), rewritten.id());
+    owner.commit()?;
+    std::fs::write(root.join("file"), "edit after owner new")?;
+    owner.begin()?;
+    let (next, _) = module
+        .snapshot(&second_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_ne!(next.change_id(), rewritten.change_id());
+    assert_eq!(next.parent_ids(), &[rewritten.id().clone()]);
+    owner.abort();
+    drop(module);
+    drop(store);
+    let store = modules.load_store(identity, repo.settings())?;
+    let module = ManagedModuleWorkingCopy::load(
+        store.clone(),
+        root.clone(),
+        cache.clone(),
+        &settings,
+        scope.clone(),
+    )?;
+    assert_eq!(module.commit_id(), rewritten.id().clone());
+    drop(module);
+
+    owner.begin()?;
+    let mut proto = working_copy_proto::TreeState::decode(
+        scope.record("tree-metadata", b"")?.unwrap().as_slice(),
+    )?;
+    proto.watchman_clock = Some(working_copy_proto::WatchmanClock {
+        watchman_clock: Some(
+            working_copy_proto::watchman_clock::WatchmanClock::StringClock("c:stale".into()),
+        ),
+    });
+    scope.set_record("tree-metadata", b"", Some(proto.encode_to_vec()))?;
+    scope.set_record("snapshot-proof", b"", Some(b"stale proof".to_vec()))?;
+    let mut module = ManagedModuleWorkingCopy::load(
+        store.clone(),
+        root.clone(),
+        cache.clone(),
+        &settings,
+        scope.clone(),
+    )?;
+    module.recover(first.id()).block_on()?;
+    assert_eq!(
+        std::fs::read_to_string(root.join("file"))?,
+        "edit after owner new"
+    );
+    let recovered = working_copy_proto::TreeState::decode(
+        scope.record("tree-metadata", b"")?.unwrap().as_slice(),
+    )?;
+    assert_eq!(recovered.watchman_clock, None);
+    assert!(scope.record("snapshot-proof", b"")?.is_none());
+    owner.commit()?;
+    owner.begin()?;
+    let (captured, _) = module
+        .snapshot(&second_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(captured.parent_ids(), &[first.id().clone()]);
+    let value = captured.tree().path_value(repo_path("file")).block_on()?;
+    let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+        panic!("missing recovered local file")
+    };
+    assert_eq!(
+        testutils::read_file(&store, repo_path("file"), id),
+        b"edit after owner new"
+    );
+    owner.commit()?;
+    owner.begin()?;
+    ManagedModuleWorkingCopy::set_loaded(&scope, false)?;
+    let rebuilt = workspace.env.root().join("rebuilt-module");
+    std::fs::create_dir(&rebuilt)?;
+    let (mut recreated, _) = ManagedModuleWorkingCopy::recreate_missing(
+        store.clone(),
+        rebuilt.clone(),
+        cache.clone(),
+        &settings,
+        scope.clone(),
+        captured.id(),
+    )
+    .block_on()?;
+    assert_eq!(
+        std::fs::read_to_string(rebuilt.join("file"))?,
+        "edit after owner new"
+    );
+    std::fs::write(rebuilt.join("file"), "edit after cache recreation")?;
+    let (edited, _) = recreated
+        .snapshot(&second_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(edited.change_id(), captured.change_id());
+    assert_eq!(edited.parent_ids(), captured.parent_ids());
+    assert_eq!(
+        std::fs::read_to_string(root.join("file"))?,
+        "edit after owner new"
+    );
+    owner.commit()?;
+    for path in [
+        root.join(".kk"),
+        cache.join("checkout"),
+        cache.join("tree_state"),
+        git_store.join("extra"),
+    ] {
+        assert!(!path.exists(), "Unexpected independent metadata: {path:?}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_file_state_cache_snapshot_changes_and_recovery() -> TestResult {
+    let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = workspace.workspace.workspace_root().to_owned();
+    for index in 0..4128 {
+        std::fs::write(root.join(format!("file-{index:05}")), "original")?;
+    }
+    std::fs::create_dir(root.join("nested"))?;
+    std::fs::write(root.join("nested/tracked"), "original")?;
+    std::fs::write(root.join("nested/untouched"), "original")?;
+    let initial = workspace.snapshot()?;
+    let wc: &LocalWorkingCopy = workspace.workspace.working_copy().downcast_ref().unwrap();
+    let cache = wc.state_path().join("tree_state.cache");
+    assert!(cache.is_file());
+    assert_tree_eq!(initial, workspace.snapshot()?);
+    std::fs::write(root.join("nested/tracked"), "nested modification")?;
+    let edited = workspace.snapshot()?;
+    let value = edited.path_value(repo_path("nested/tracked")).block_on()?;
+    let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+        panic!("expected nested file");
+    };
+    assert_eq!(
+        testutils::read_file(workspace.repo.store(), repo_path("nested/tracked"), id),
+        b"nested modification"
+    );
+    assert_tree_eq!(edited, workspace.snapshot()?);
+
+    // A newly nested repository removes tracked paths even though their files
+    // remain present. Such probe deletions require the directory traversal.
+    std::fs::create_dir(root.join("nested/.kk"))?;
+    let nested = workspace.snapshot()?;
+    for name in ["nested/tracked", "nested/untouched"] {
+        assert!(nested.path_value(repo_path(name)).block_on()?.is_absent());
+    }
+    std::fs::remove_dir(root.join("nested/.kk"))?;
+    assert_tree_eq!(edited, workspace.snapshot()?);
+
+    std::fs::write(root.join("file-00000"), "modified contents")?;
+    std::fs::remove_file(root.join("file-00001"))?;
+    std::fs::rename(root.join("file-00002"), root.join("renamed"))?;
+    std::fs::set_permissions(
+        root.join("file-00003"),
+        std::fs::Permissions::from_mode(0o755),
+    )?;
+    let changed = workspace.snapshot()?;
+    let value = changed.path_value(repo_path("file-00000")).block_on()?;
+    let Some(TreeValue::File { id, .. }) = value.as_resolved().unwrap() else {
+        panic!("expected file");
+    };
+    assert_eq!(
+        testutils::read_file(workspace.repo.store(), repo_path("file-00000"), id),
+        b"modified contents"
+    );
+    for name in ["file-00001", "file-00002"] {
+        assert!(changed.path_value(repo_path(name)).block_on()?.is_absent());
+    }
+    assert!(
+        !changed
+            .path_value(repo_path("renamed"))
+            .block_on()?
+            .is_absent()
+    );
+    assert_matches!(
+        changed
+            .path_value(repo_path("file-00003"))
+            .block_on()?
+            .as_resolved(),
+        Some(Some(TreeValue::File {
+            executable: true,
+            ..
+        }))
+    );
+    let mut bytes = std::fs::read(&cache)?;
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&cache, bytes)?;
+    assert_tree_eq!(changed, workspace.snapshot()?);
+    assert_tree_eq!(changed, workspace.snapshot()?);
     Ok(())
 }
 
@@ -433,6 +1560,164 @@ fn test_checkout_no_op() -> TestResult {
     let wc: &LocalWorkingCopy = ws.working_copy().downcast_ref().unwrap();
     assert!(wc.file_states()?.contains_path(file_path));
     assert_eq!(*wc.operation_id(), new_op_id);
+    Ok(())
+}
+
+#[test_case("0", u64::MAX; "unlimited")]
+#[test_case("128", 128; "bytes")]
+#[test_case("\"1KiB\"", 1024; "human size")]
+fn test_checkout_initializes_conversion_fingerprint(configured: &str, limit: u64) -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &work.repo;
+    let root = work.workspace.workspace_root().to_owned();
+    let state_path = work.env.root().join("checkout-state");
+    std::fs::create_dir(&state_path)?;
+    let mut config = testutils::base_user_config();
+    config.add_layer(ConfigLayer::parse(
+        ConfigSource::Repo,
+        &format!("[snapshot]\nmax-new-file-size = {configured}\n"),
+    )?);
+    let user_settings = UserSettings::from_config_and_home_dir(config, None)?;
+    let settings = TreeStateSettings {
+        eol_conversion_mode: jj_lib::eol::EolConversionMode::None,
+        fsmonitor_settings: FsmonitorSettings::Test {
+            changed_files: Vec::new(),
+        },
+        ..TreeStateSettings::try_from_user_settings(&user_settings)?
+    };
+    assert_eq!(settings.max_new_file_size, Some(limit));
+    let tree = create_tree(repo, &[(repo_path("file"), "a\r\n")]);
+    let mut state = TreeState::init(
+        repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    assert_eq!(state.check_out(&tree).block_on()?.skipped_files, 0);
+    state.save()?;
+    let saved = working_copy_proto::TreeState::decode(
+        crate::read_tree_state(state_path.join("tree_state"))?.as_slice(),
+    )?;
+    assert!(saved.conversion_fingerprint.is_some());
+
+    let mut state = TreeState::load(
+        repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    let options = SnapshotOptions {
+        max_new_file_size: limit,
+        ..empty_snapshot_options()
+    };
+    // A quiet monitor must not cause a state save just to initialize settings.
+    assert!(!state.snapshot(&options).block_on()?.0);
+    assert_tree_eq!(state.current_tree(), tree);
+
+    let changed_limit = SnapshotOptions {
+        max_new_file_size: limit - 1,
+        ..empty_snapshot_options()
+    };
+    assert!(state.snapshot(&changed_limit).block_on()?.0);
+
+    // Changing settings must still recheck tracked files without monitor events.
+    let settings = TreeStateSettings {
+        eol_conversion_mode: jj_lib::eol::EolConversionMode::Input,
+        ..settings
+    };
+    let mut state = TreeState::load(repo.store().clone(), root, state_path, &settings)?;
+    assert!(state.snapshot(&options).block_on()?.0);
+    let value = state
+        .current_tree()
+        .path_value(repo_path("file"))
+        .block_on()?;
+    let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+        panic!("expected a regular file");
+    };
+    assert_eq!(
+        testutils::read_file(repo.store(), repo_path("file"), id),
+        b"a\n"
+    );
+    Ok(())
+}
+
+#[test_case("sparse")]
+#[test_case("skipped")]
+#[test_case("existing")]
+#[test_case("monitored")]
+#[test_case("unconfigured")]
+fn test_checkout_preserves_unknown_conversion_fingerprint(case: &str) -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &work.repo;
+    let root = work.workspace.workspace_root().to_owned();
+    let state_path = work.env.root().join("checkout-state");
+    std::fs::create_dir(&state_path)?;
+    let settings = TreeStateSettings {
+        max_new_file_size: (case != "unconfigured").then_some(1024),
+        fsmonitor_settings: FsmonitorSettings::Test {
+            changed_files: Vec::new(),
+        },
+        ..TreeStateSettings::try_from_user_settings(repo.settings())?
+    };
+    let tree = create_tree(repo, &[(repo_path("dir/file"), "contents")]);
+    let mut state = TreeState::init(
+        repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    match case {
+        "sparse" => {
+            state
+                .set_sparse_patterns(vec![repo_path("dir").to_owned()])
+                .block_on()?;
+        }
+        "skipped" => {
+            std::fs::create_dir(root.join("dir"))?;
+            std::fs::write(root.join("dir/file"), "user contents")?;
+        }
+        "existing" | "monitored" => {
+            if case == "existing" {
+                state.check_out(&tree).block_on()?;
+                state.save()?;
+            }
+            let path = state_path.join("tree_state");
+            let mut saved =
+                working_copy_proto::TreeState::decode(crate::read_tree_state(&path)?.as_slice())?;
+            saved.conversion_fingerprint = None;
+            if case == "monitored" {
+                saved.watchman_clock = Some(working_copy_proto::WatchmanClock {
+                    watchman_clock: Some(
+                        working_copy_proto::watchman_clock::WatchmanClock::StringClock(
+                            "c:1:1".to_owned(),
+                        ),
+                    ),
+                });
+            }
+            std::fs::write(path, saved.encode_to_vec())?;
+            state = TreeState::load(
+                repo.store().clone(),
+                root.clone(),
+                state_path.clone(),
+                &settings,
+            )?;
+        }
+        _ => {}
+    }
+    assert_eq!(
+        state.check_out(&tree).block_on()?.skipped_files,
+        u32::from(case == "skipped")
+    );
+    state.save()?;
+    let saved = working_copy_proto::TreeState::decode(
+        crate::read_tree_state(state_path.join("tree_state"))?.as_slice(),
+    )?;
+    assert_eq!(saved.conversion_fingerprint, None);
+    let options = SnapshotOptions {
+        max_new_file_size: 1024,
+        ..empty_snapshot_options()
+    };
+    assert!(state.snapshot(&options).block_on()?.0);
     Ok(())
 }
 
@@ -1764,8 +3049,12 @@ fn test_gitignores_ignored_directory_already_tracked() -> TestResult {
     let unchanged_symlink_path = repo_path("ignored/unchanged_symlink");
     let modified_symlink_path = repo_path("ignored/modified_symlink");
     let deleted_symlink_path = repo_path("ignored/deleted_symlink");
+    let first_nested_path = repo_path("ignored/a/shared");
+    let second_nested_path = repo_path("ignored/b/shared");
     let tree = create_tree_with(&repo, |builder| {
         builder.file(gitignore_path, "/ignored/\n");
+        builder.file(first_nested_path, "first");
+        builder.file(second_nested_path, "second");
         builder.file(unchanged_normal_path, "contents");
         builder.file(modified_normal_path, "contents");
         builder.file(deleted_normal_path, "contents");
@@ -1810,9 +3099,31 @@ fn test_gitignores_ignored_directory_already_tracked() -> TestResult {
         std::fs::write(fs_path, "modified")?;
     }
     std::fs::remove_file(deleted_symlink_path.to_fs_path_unchecked(&workspace_root))?;
-    let new_tree = test_workspace.snapshot()?;
+    std::fs::write(
+        first_nested_path.to_fs_path_unchecked(&workspace_root),
+        "updated",
+    )?;
+    std::fs::write(
+        second_nested_path.to_fs_path_unchecked(&workspace_root),
+        "first",
+    )?;
+    let visited = std::sync::Mutex::new(Vec::new());
+    let record = |path: &RepoPath| visited.lock().unwrap().push(path.to_owned());
+    let (new_tree, _) = test_workspace.snapshot_with_options(&SnapshotOptions {
+        progress: Some(&record),
+        ..empty_snapshot_options()
+    })?;
+    let paths = visited.into_inner().unwrap();
+    for tracked in [first_nested_path, second_nested_path, modified_normal_path] {
+        assert_eq!(
+            paths.iter().filter(|path| path.as_ref() == tracked).count(),
+            1
+        );
+    }
     let expected_tree = create_tree_with(&repo, |builder| {
         builder.file(gitignore_path, "/ignored/\n");
+        builder.file(first_nested_path, "updated");
+        builder.file(second_nested_path, "first");
         builder.file(unchanged_normal_path, "contents");
         builder.file(modified_normal_path, "modified");
         builder
@@ -1866,6 +3177,8 @@ fn test_dotgit_ignored() -> TestResult {
 
 #[test_case(".GIT", ".git"; "git")]
 #[test_case(".JJ", ".jj"; "jj")]
+#[test_case(".KK", ".kk"; "kk")]
+#[test_case(".KK", ".kk"; "kk unicode alias")]
 fn test_nested_repo_ignored_icase_fs(marker: &str, reserved: &str) -> TestResult {
     let mut test_workspace = TestWorkspace::init();
     let workspace_root = test_workspace.workspace.workspace_root().to_owned();
@@ -1882,6 +3195,30 @@ fn test_nested_repo_ignored_icase_fs(marker: &str, reserved: &str) -> TestResult
             test_workspace.repo.store().empty_merged_tree_id()
         );
     }
+    Ok(())
+}
+
+#[test_case(".git"; "git")]
+#[test_case(".kk"; "kk")]
+#[test_case(".jj"; "jj")]
+fn test_tracked_directory_becoming_nested_repository_is_removed(marker: &str) -> TestResult {
+    let mut workspace = TestWorkspace::init();
+    let root = workspace.workspace.workspace_root().to_owned();
+    std::fs::create_dir(root.join("nested"))?;
+    std::fs::write(root.join("nested/file"), "tracked contents")?;
+    assert!(
+        workspace
+            .snapshot()?
+            .path_value(repo_path("nested/file"))
+            .block_on()?
+            .is_present()
+    );
+
+    std::fs::create_dir(root.join("nested").join(marker))?;
+    // A nested repository's ignore rules must not be read by the outer scan.
+    std::fs::write(root.join("nested/.gitignore"), [0xff])?;
+    let tree = workspace.snapshot()?;
+    assert_tree_eq!(tree, workspace.repo.store().empty_merged_tree());
     Ok(())
 }
 
@@ -2083,6 +3420,85 @@ fn test_git_submodule(gitignore_content: &str) -> TestResult {
         file_in_submodule_path.metadata().is_ok(),
         "{file_in_submodule_path:?} should exist"
     );
+    Ok(())
+}
+
+#[test]
+fn test_check_out_grouped_removals_and_directory_replacement() -> TestResult {
+    let mut test_workspace = TestWorkspace::init();
+    let repo = &test_workspace.repo;
+    let workspace_root = test_workspace.workspace.workspace_root().to_owned();
+    let tree1 = create_tree(
+        repo,
+        &[
+            (repo_path("a/first"), "first"),
+            (repo_path("a/second"), "second"),
+            (repo_path("a/nested/file"), "nested"),
+            (repo_path("b/first"), "first"),
+            (repo_path("b/second"), "second"),
+            (repo_path("c/nested/first"), "first"),
+            (repo_path("c/nested/second"), "second"),
+            (repo_path("keep"), "keep"),
+        ],
+    );
+    let tree2 = create_tree(
+        repo,
+        &[(repo_path("a"), "replacement"), (repo_path("keep"), "keep")],
+    );
+    let commit1 = commit_with_tree(repo.store(), tree1);
+    let commit2 = commit_with_tree(repo.store(), tree2);
+    let ws = &mut test_workspace.workspace;
+    ws.check_out(repo.op_id().clone(), None, &commit1)
+        .block_on()?;
+    std::fs::write(workspace_root.join("b/untracked"), "leave me")?;
+
+    let stats = ws
+        .check_out(repo.op_id().clone(), None, &commit2)
+        .block_on()?;
+    assert_eq!(stats.skipped_files, 0);
+    assert_eq!(std::fs::read(workspace_root.join("a"))?, b"replacement");
+    assert_eq!(std::fs::read(workspace_root.join("keep"))?, b"keep");
+    assert_eq!(
+        std::fs::read(workspace_root.join("b/untracked"))?,
+        b"leave me"
+    );
+    assert!(!workspace_root.join("b/first").exists());
+    assert!(!workspace_root.join("b/second").exists());
+    assert!(!workspace_root.join("c").exists());
+    Ok(())
+}
+
+#[test]
+fn test_check_out_reserved_hard_link_after_removals() -> TestResult {
+    let mut test_workspace = TestWorkspace::init();
+    let repo = &test_workspace.repo;
+    let workspace_root = test_workspace.workspace.workspace_root().to_owned();
+    let tree1 = create_tree(
+        repo,
+        &[
+            (repo_path("a/first"), "first"),
+            (repo_path("a/second"), "second"),
+        ],
+    );
+    let tree2 = create_tree(repo, &[(repo_path("a/z_alias"), "replacement")]);
+    let commit1 = commit_with_tree(repo.store(), tree1);
+    let commit2 = commit_with_tree(repo.store(), tree2);
+    let ws = &mut test_workspace.workspace;
+    ws.check_out(repo.op_id().clone(), None, &commit1)
+        .block_on()?;
+    let reserved = workspace_root.join("a/.git");
+    let alias = workspace_root.join("a/z_alias");
+    std::fs::write(&reserved, "protected")?;
+    std::fs::hard_link(&reserved, &alias)?;
+
+    let result = ws
+        .check_out(repo.op_id().clone(), None, &commit2)
+        .block_on();
+    assert_matches!(result, Err(CheckoutError::ReservedPathComponent { .. }));
+    assert!(!workspace_root.join("a/first").exists());
+    assert!(!workspace_root.join("a/second").exists());
+    assert_eq!(std::fs::read(&reserved)?, b"protected");
+    assert_eq!(std::fs::read(&alias)?, b"protected");
     Ok(())
 }
 
@@ -2320,6 +3736,7 @@ fn test_check_out_file_removal_over_existing_directory_symlink() -> TestResult {
 
 #[test_case(".git"; "reserved .git dir")]
 #[test_case(".jj"; "reserved .jj dir")]
+#[test_case(".kk"; "reserved .kk dir")]
 #[test_case("symlink"; "looped")]
 #[test_case("unknown"; "dead")]
 #[cfg_attr(windows, ignore = "Windows impl follows symlink")] // FIXME
@@ -2417,12 +3834,16 @@ fn test_check_out_malformed_file_path_windows(file_path_str: &str) {
 
 #[test_case(".git"; "root .git file")]
 #[test_case(".jj"; "root .jj file")]
+#[test_case(".kk"; "root .kk file")]
 #[test_case(".git/pwned"; "root .git dir")]
 #[test_case(".jj/pwned"; "root .jj dir")]
+#[test_case(".kk/pwned"; "root .kk dir")]
 #[test_case("sub/.git"; "sub .git file")]
 #[test_case("sub/.jj"; "sub .jj file")]
+#[test_case("sub/.kk"; "sub .kk file")]
 #[test_case("sub/.git/pwned"; "sub .git dir")]
 #[test_case("sub/.jj/pwned"; "sub .jj dir")]
+#[test_case("sub/.kk/pwned"; "sub .kk dir")]
 fn test_check_out_reserved_file_path(file_path_str: &str) -> TestResult {
     let mut test_workspace = TestWorkspace::init();
     let repo = &test_workspace.repo;
@@ -2444,19 +3865,21 @@ fn test_check_out_reserved_file_path(file_path_str: &str) -> TestResult {
     assert_matches!(result, Err(CheckoutError::ReservedPathComponent { .. }));
 
     // Therefore, "pwned" file shouldn't be created.
-    if ![".git", ".jj"].contains(&file_path_str) {
+    if ![".git", ".kk"].contains(&file_path_str) {
         assert!(!disk_path.exists());
     }
     assert!(!workspace_root.join(".git").join("pwned").exists());
+    assert!(!workspace_root.join(".kk").join("pwned").exists());
     assert!(!workspace_root.join(".jj").join("pwned").exists());
     assert!(!workspace_root.join("sub").join(".git").exists());
+    assert!(!workspace_root.join("sub").join(".kk").exists());
     assert!(!workspace_root.join("sub").join(".jj").exists());
 
     // Pretend that the checkout somehow succeeded.
     let mut locked_ws = ws.start_working_copy_mutation().block_on()?;
     locked_ws.locked_wc().reset(&commit1).block_on()?;
     locked_ws.finish(repo.op_id().clone()).block_on()?;
-    if ![".git", ".jj"].contains(&file_path_str) {
+    if ![".git", ".kk"].contains(&file_path_str) {
         std::fs::create_dir_all(disk_path.parent().unwrap())?;
         std::fs::write(&disk_path, "")?;
     }
@@ -2474,10 +3897,13 @@ fn test_check_out_reserved_file_path(file_path_str: &str) -> TestResult {
 
 #[test_case(".Git/pwned"; "root .git dir")]
 #[test_case(".jJ/pwned"; "root .jj dir")]
+#[test_case(".kK/pwned"; "root .kk dir")]
 #[test_case("sub/.GIt"; "sub .git file")]
 #[test_case("sub/.JJ"; "sub .jj file")]
+#[test_case("sub/.KK"; "sub .kk file")]
 #[test_case("sub/.gIT/pwned"; "sub .git dir")]
 #[test_case("sub/.Jj/pwned"; "sub .jj dir")]
+#[test_case("sub/.Kk/pwned"; "sub .kk dir")]
 fn test_check_out_reserved_file_path_icase_fs(file_path_str: &str) -> TestResult {
     let mut test_workspace = TestWorkspace::init();
     let repo = &test_workspace.repo;
@@ -2508,8 +3934,10 @@ fn test_check_out_reserved_file_path_icase_fs(file_path_str: &str) -> TestResult
         assert!(!disk_path.exists());
     }
     assert!(!workspace_root.join(".git").join("pwned").exists());
+    assert!(!workspace_root.join(".kk").join("pwned").exists());
     assert!(!workspace_root.join(".jj").join("pwned").exists());
     assert!(!workspace_root.join("sub").join(".git").exists());
+    assert!(!workspace_root.join("sub").join(".kk").exists());
     assert!(!workspace_root.join("sub").join(".jj").exists());
 
     // Pretend that the checkout somehow succeeded.
@@ -2540,10 +3968,13 @@ fn test_check_out_reserved_file_path_icase_fs(file_path_str: &str) -> TestResult
 // isn't using deny list.
 #[test_case("\u{200c}.git/pwned"; "root .git dir")]
 #[test_case(".\u{200d}jj/pwned"; "root .jj dir")]
+#[test_case(".\u{200d}kk/pwned"; "root .kk dir")]
 #[test_case("sub/.g\u{200c}it"; "sub .git file")]
 #[test_case("sub/.jj\u{200d}"; "sub .jj file")]
+#[test_case("sub/.kk\u{200d}"; "sub .kk file")]
 #[test_case("sub/.gi\u{200e}t/pwned"; "sub .git dir")]
 #[test_case("sub/.jj\u{200f}/pwned"; "sub .jj dir")]
+#[test_case("sub/.kk\u{200f}/pwned"; "sub .kk dir")]
 fn test_check_out_reserved_file_path_hfs_plus(file_path_str: &str) -> TestResult {
     let mut test_workspace = TestWorkspace::init();
     let repo = &test_workspace.repo;
@@ -2574,8 +4005,10 @@ fn test_check_out_reserved_file_path_hfs_plus(file_path_str: &str) -> TestResult
         assert!(!disk_path.exists());
     }
     assert!(!workspace_root.join(".git").join("pwned").exists());
+    assert!(!workspace_root.join(".kk").join("pwned").exists());
     assert!(!workspace_root.join(".jj").join("pwned").exists());
     assert!(!workspace_root.join("sub").join(".git").exists());
+    assert!(!workspace_root.join("sub").join(".kk").exists());
     assert!(!workspace_root.join("sub").join(".jj").exists());
 
     // Pretend that the checkout somehow succeeded.
@@ -2604,10 +4037,13 @@ fn test_check_out_reserved_file_path_hfs_plus(file_path_str: &str) -> TestResult
 
 #[test_case(".git/pwned", &["GIT~1/pwned", "GI2837~1/pwned"]; "root .git dir short name")]
 #[test_case(".jj/pwned", &["JJ~1/pwned", "JJ2E09~1/pwned"]; "root .jj dir short name")]
+#[test_case(".kk/pwned", &["KK~1/pwned", "KK2E09~1/pwned"]; "root .kk dir short name")]
 #[test_case(".git/pwned", &[".GIT./pwned"]; "root .git dir trailing dots")]
 #[test_case(".jj/pwned", &[".JJ../pwned"]; "root .jj dir trailing dots")]
+#[test_case(".kk/pwned", &[".KK../pwned"]; "root .kk dir trailing dots")]
 #[test_case("sub/.git", &["sub/.GIT.."]; "sub .git file trailing dots")]
 #[test_case("sub/.jj", &["sub/.JJ."]; "sub .jj file trailing dots")]
+#[test_case("sub/.kk", &["sub/.KK."]; "sub .kk file trailing dots")]
 // TODO: Add more weird patterns?
 // - https://en.wikipedia.org/wiki/8.3_filename
 // - See is_ntfs_dotgit() of Git and pathauditor of Mercurial
@@ -2648,8 +4084,10 @@ fn test_check_out_reserved_file_path_vfat(
         assert!(!vfat_disk_path.exists());
     }
     assert!(!workspace_root.join(".git").join("pwned").exists());
+    assert!(!workspace_root.join(".kk").join("pwned").exists());
     assert!(!workspace_root.join(".jj").join("pwned").exists());
     assert!(!workspace_root.join("sub").join(".git").exists());
+    assert!(!workspace_root.join("sub").join(".kk").exists());
     assert!(!workspace_root.join("sub").join(".jj").exists());
 
     // Pretend that the checkout somehow succeeded.
@@ -2832,8 +4270,9 @@ fn test_fsmonitor() -> TestResult {
             working_copy_proto::watchman_clock::WatchmanClock::StringClock("c:1:1".to_string()),
         ),
     };
-    let mut proto =
-        working_copy_proto::TreeState::decode(std::fs::read(&tree_state_path)?.as_slice())?;
+    let mut proto = working_copy_proto::TreeState::decode(
+        crate::read_tree_state(&tree_state_path)?.as_slice(),
+    )?;
     proto.watchman_clock = Some(old_watchman_clock.clone());
     std::fs::write(&tree_state_path, proto.encode_to_vec())?;
 
@@ -2878,7 +4317,9 @@ fn test_fsmonitor() -> TestResult {
     assert_tree_eq!(*tree_state.current_tree(), repo.store().empty_merged_tree());
     // Saving explicitly verifies that the in-memory clock was retained.
     tree_state.save()?;
-    let proto = working_copy_proto::TreeState::decode(std::fs::read(&tree_state_path)?.as_slice())?;
+    let proto = working_copy_proto::TreeState::decode(
+        crate::read_tree_state(&tree_state_path)?.as_slice(),
+    )?;
     assert_eq!(proto.watchman_clock, Some(old_watchman_clock));
 
     let (_, tree_state) = snapshot(&[foo_path]);
@@ -2918,6 +4359,259 @@ fn test_fsmonitor() -> TestResult {
         file "path/to/nested" (6209060941cd770c8d46): "nested\n"
     "#);
     tree_state.save()?;
+
+    let neighbor_path = repo_path("path/to/neighbor");
+    testutils::write_working_copy_file(&workspace_root, neighbor_path, "recorded neighbor\n");
+    let (_, mut tree_state) = snapshot(&[neighbor_path]);
+    tree_state.save()?;
+
+    std::fs::remove_file(nested_path.to_fs_path_unchecked(&workspace_root))?;
+    std::fs::remove_file(neighbor_path.to_fs_path_unchecked(&workspace_root))?;
+    let (_, mut tree_state) = snapshot(&[nested_path]);
+    assert_tree_eq!(
+        *tree_state.current_tree(),
+        create_tree(
+            repo,
+            &[(bar_path, "bar\n"), (neighbor_path, "recorded neighbor\n")]
+        ),
+    );
+    tree_state.save()?;
+
+    let child_path = repo_path("path/to/neighbor/child");
+    testutils::write_working_copy_file(&workspace_root, child_path, "replacement child\n");
+    let (_, tree_state) = snapshot(&[neighbor_path, child_path]);
+    assert_tree_eq!(
+        *tree_state.current_tree(),
+        create_tree(
+            repo,
+            &[(bar_path, "bar\n"), (child_path, "replacement child\n")]
+        ),
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test_case("Foo.txt", "foo.txt", None; "full")]
+#[test_case("Foo.txt", "foo.txt", Some(&["Foo.txt"]); "old_name_event")]
+#[test_case("Foo.txt", "foo.txt", Some(&["foo.txt"]); "new_name_event")]
+#[test_case("Foo.txt", "foo.txt", Some(&["Foo.txt", "foo.txt"]); "both_events")]
+#[test_case("Å.txt", "å.txt", None; "unicode_full")]
+#[test_case("Å.txt", "å.txt", Some(&["å.txt"]); "unicode_new_name_event")]
+fn test_snapshot_macos_alias_of_tracked_file(
+    old_name: &str,
+    new_name: &str,
+    changed: Option<&[&str]>,
+) -> TestResult {
+    let test_repo = TestRepo::init();
+    let repo = &test_repo.repo;
+    let root = test_repo.env.root().join("workspace");
+    let state = test_repo.env.root().join("state");
+    std::fs::create_dir(&root)?;
+    std::fs::create_dir(&state)?;
+    let full_scan = TreeStateSettings {
+        fsmonitor_settings: FsmonitorSettings::None,
+        ..TreeStateSettings::try_from_user_settings(repo.settings())?
+    };
+    TreeState::init(repo.store().clone(), root.clone(), state.clone(), &full_scan)?;
+    let load = |settings| TreeState::load(repo.store().clone(), root.clone(), state.clone(), settings);
+    let old = repo_path(old_name);
+    let new = repo_path(new_name);
+    testutils::write_working_copy_file(&root, old, "original\n");
+    let mut original = load(&full_scan)?;
+    original.snapshot(&empty_snapshot_options()).block_on()?;
+    original.save()?;
+
+    if !root.join(new_name).exists() {
+        // A case-sensitive volume keeps both spellings when both exist.
+        testutils::write_working_copy_file(&root, new, "second file\n");
+        let mut snapshot = load(&full_scan)?;
+        snapshot.snapshot(&empty_snapshot_options()).block_on()?;
+        assert_tree_eq!(
+            *snapshot.current_tree(),
+            create_tree(repo, &[(old, "original\n"), (new, "second file\n")]),
+        );
+        return Ok(());
+    }
+
+    std::fs::rename(root.join(old_name), root.join("intermediate.txt"))?;
+    std::fs::rename(root.join("intermediate.txt"), root.join(new_name))?;
+    let scan = TreeStateSettings {
+        fsmonitor_settings: changed.map_or(FsmonitorSettings::None, |paths| {
+            FsmonitorSettings::Test {
+                changed_files: paths.iter().map(PathBuf::from).collect(),
+            }
+        }),
+        ..full_scan.clone()
+    };
+    let mut snapshot = load(&scan)?;
+    snapshot.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_tree_eq!(*snapshot.current_tree(), *original.current_tree());
+    assert!(snapshot.file_states().contains_path(old));
+    assert!(!snapshot.file_states().contains_path(new));
+    snapshot.save()?;
+
+    testutils::write_working_copy_file(&root, new, "different contents\n");
+    let mut snapshot = load(&scan)?;
+    snapshot.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_tree_eq!(
+        *snapshot.current_tree(),
+        create_tree(repo, &[(old, "different contents\n")]),
+    );
+    assert!(!snapshot.file_states().contains_path(new));
+    assert_eq!(std::fs::read_dir(&root)?.count(), 1);
+    assert_eq!(
+        std::fs::read_dir(&root)?.next().unwrap()?.file_name(),
+        new_name
+    );
+    Ok(())
+}
+
+#[test]
+fn test_checkout_case_only_parent_rename_with_blocked_addition() -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &work.repo;
+    let root = work.workspace.workspace_root().to_owned();
+    let state_path = work.env.root().join("checkout-alias-state");
+    std::fs::create_dir(&state_path)?;
+    let settings = TreeStateSettings::try_from_user_settings(repo.settings())?;
+    let mut state = TreeState::init(repo.store().clone(), root.clone(), state_path, &settings)?;
+    let old = repo_path("docs/Ecs/tracked");
+    let new = repo_path("Docs/Ecs/tracked");
+    let sibling = repo_path("docs/unchanged");
+    let occupied = repo_path("occupied");
+    let before = create_tree(repo, &[(old, "before"), (sibling, "keep")]);
+    let after = create_tree(
+        repo,
+        &[(new, "after"), (sibling, "keep"), (occupied, "incoming")],
+    );
+
+    state.check_out(&before).block_on()?;
+    std::fs::write(root.join("occupied"), "untracked")?;
+    let stats = state.check_out(&after).block_on()?;
+    assert_eq!(stats.skipped_files, 1);
+    assert_eq!(std::fs::read(root.join("Docs/Ecs/tracked"))?, b"after");
+    assert_eq!(std::fs::read(root.join("occupied"))?, b"untracked");
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    let expected = create_tree(
+        repo,
+        &[(new, "after"), (sibling, "keep"), (occupied, "untracked")],
+    );
+    assert_tree_eq!(*state.current_tree(), expected);
+
+    // An exact-path monitor from an older writer can record both spellings.
+    let duplicate = create_tree(repo, &[(old, "after"), (new, "after"), (sibling, "keep")]);
+    state.check_out(&duplicate).block_on()?;
+    let retained = create_tree(repo, &[(new, "after"), (sibling, "keep")]);
+    let stats = state.check_out(&retained).block_on()?;
+    assert_eq!(stats.skipped_files, 0);
+    assert_eq!(std::fs::read(root.join("Docs/Ecs/tracked"))?, b"after");
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_tree_eq!(*state.current_tree(), retained);
+    Ok(())
+}
+
+#[test_case(false, false; "full scan")]
+#[test_case(true, false; "monitor")]
+#[test_case(true, true; "sparse monitor")]
+fn test_snapshot_directory_spellings(monitor: bool, sparse: bool) -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &work.repo;
+    let root = work.workspace.workspace_root().to_owned();
+    let state_path = work.env.root().join("alias-state");
+    std::fs::create_dir(&state_path)?;
+    let settings = TreeStateSettings {
+        fsmonitor_settings: FsmonitorSettings::None,
+        ..TreeStateSettings::try_from_user_settings(repo.settings())?
+    };
+    let mut state = TreeState::init(
+        repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    let upper = repo_path("Docs/Ecs/upper");
+    let lower = repo_path("docs/nested/lower");
+    let removed = repo_path("docs/removed");
+    let tree = create_tree(
+        repo,
+        &[(upper, "upper"), (lower, "lower"), (removed, "remove")],
+    );
+    if sparse {
+        state
+            .set_sparse_patterns(vec![lower.to_owned()])
+            .block_on()?;
+    }
+    state.check_out(&tree).block_on()?;
+    state.save()?;
+
+    let disk = if root.join("DOCS/nested/lower").exists() {
+        // Force the physical spelling independently of checkout order.
+        std::fs::rename(root.join("docs"), root.join("intermediate"))?;
+        std::fs::rename(root.join("intermediate"), root.join("Docs"))?;
+        "Docs"
+    } else {
+        "docs"
+    };
+    let settings = TreeStateSettings {
+        fsmonitor_settings: if monitor {
+            FsmonitorSettings::Test {
+                changed_files: ["nested/lower", "removed", "new"]
+                    .map(|name| PathBuf::from(disk).join(name))
+                    .to_vec(),
+            }
+        } else {
+            FsmonitorSettings::None
+        },
+        ..settings
+    };
+    let load = || {
+        TreeState::load(
+            repo.store().clone(),
+            root.clone(),
+            state_path.clone(),
+            &settings,
+        )
+    };
+    let mut state = load()?;
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_tree_eq!(*state.current_tree(), tree);
+    state.save()?;
+
+    std::fs::write(root.join(disk).join("nested/lower"), "edited lower")?;
+    let mut expected = vec![(upper, "upper"), (lower, "edited lower")];
+    let new_name = format!("{disk}/new");
+    if sparse {
+        expected.push((removed, "remove"));
+    } else {
+        std::fs::remove_file(root.join(disk).join("removed"))?;
+        std::fs::write(root.join(disk).join("new"), "new")?;
+        expected.push((repo_path(&new_name), "new"));
+    }
+
+    let mut state = load()?;
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_tree_eq!(*state.current_tree(), create_tree(repo, &expected));
+    state.save()?;
+    if monitor && !sparse {
+        std::fs::remove_dir_all(root.join(disk))?;
+        let removed_dir = TreeStateSettings {
+            fsmonitor_settings: FsmonitorSettings::Test {
+                // Watchman reports deleted leaves using their last physical spelling.
+                changed_files: ["Ecs/upper", "nested/lower", "new"]
+                    .map(|name| PathBuf::from(disk).join(name))
+                    .to_vec(),
+            },
+            ..settings
+        };
+        let mut state = TreeState::load(repo.store().clone(), root, state_path, &removed_dir)?;
+        state.snapshot(&empty_snapshot_options()).block_on()?;
+        let remaining = if disk == "Docs" {
+            vec![]
+        } else {
+            vec![(upper, "upper")]
+        };
+        assert_tree_eq!(*state.current_tree(), create_tree(repo, &remaining));
+    }
     Ok(())
 }
 
@@ -3307,5 +5001,53 @@ fn test_always_store_empty_tree() -> TestResult {
         .expect("empty tree should be stored in the git repo");
     assert_eq!(empty_tree.kind, gix::objs::Kind::Tree);
     assert!(empty_tree.data.is_empty());
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+fn test_shared_watchman_query_rejects_stale_scope_without_another_rpc() -> TestResult {
+    use jj_lib::fsmonitor::WatchmanConfig;
+    use jj_lib::fsmonitor::watchman;
+
+    let workspace = TestWorkspace::init();
+    let local = workspace
+        .workspace
+        .working_copy()
+        .downcast_ref::<LocalWorkingCopy>()
+        .unwrap();
+    let config = WatchmanConfig {
+        register_trigger: false,
+    };
+    let clock = |value: &str| working_copy_proto::WatchmanClock {
+        watchman_clock: Some(
+            working_copy_proto::watchman_clock::WatchmanClock::StringClock(value.to_owned()),
+        ),
+    };
+    let anchor = clock("c:shared-anchor");
+    let result = || (watchman::Clock::from(anchor.clone()), Some(Vec::new()));
+
+    // A matching, unchanged scope may use the shared incremental response.
+    local.prepare_shared_watchman_query(None, config.clone(), result());
+    let reused = local.query_watchman(&config).block_on()?;
+    assert_eq!(working_copy_proto::WatchmanClock::from(reused.0), anchor);
+    assert_eq!(reused.1, Some(Vec::new()));
+
+    // A restored/changed scope clock must crawl, keeping the earlier root anchor.
+    local.prepare_shared_watchman_query(Some(clock("c:old-scope")), config.clone(), result());
+    let stale = local.query_watchman(&config).block_on()?;
+    assert_eq!(working_copy_proto::WatchmanClock::from(stale.0), anchor);
+    assert_eq!(stale.1, None);
+
+    // Concurrent state changes also force a crawl. No Watchman daemon is needed:
+    // an accidental second RPC would fail this test in a service-free environment.
+    local.prepare_shared_watchman_query(None, config.clone(), result());
+    std::fs::write(
+        local.state_path().join("tree_state.sparse"),
+        "changed after preflight",
+    )?;
+    let changed = local.query_watchman(&config).block_on()?;
+    assert_eq!(working_copy_proto::WatchmanClock::from(changed.0), anchor);
+    assert_eq!(changed.1, None);
     Ok(())
 }

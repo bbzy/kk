@@ -412,7 +412,7 @@ fn io_to_write_error(err: PathError, object_type: &'static str) -> OpStoreError 
 }
 
 #[derive(Debug, Error)]
-enum PostDecodeError {
+pub enum PostDecodeError {
     #[error("Invalid hash length (expected {expected} bytes, got {actual} bytes)")]
     InvalidHashLength { expected: usize, actual: usize },
     #[error("Invalid remote ref state value {0}")]
@@ -525,7 +525,9 @@ fn commit_predecessors_map_from_proto(
         .collect()
 }
 
-fn operation_to_proto(operation: &Operation) -> crate::protos::simple_op_store::Operation {
+pub fn operation_to_proto(
+    operation: &Operation,
+) -> crate::protos::simple_op_store::Operation {
     let (commit_predecessors, stores_commit_predecessors) = match &operation.commit_predecessors {
         Some(map) => (commit_predecessors_map_to_proto(map), true),
         None => (vec![], false),
@@ -540,7 +542,7 @@ fn operation_to_proto(operation: &Operation) -> crate::protos::simple_op_store::
     }
 }
 
-fn operation_from_proto(
+pub fn operation_from_proto(
     proto: crate::protos::simple_op_store::Operation,
 ) -> Result<Operation, PostDecodeError> {
     let parents = proto
@@ -561,7 +563,7 @@ fn operation_from_proto(
     })
 }
 
-fn view_to_proto(view: &View) -> crate::protos::simple_op_store::View {
+pub fn view_to_proto(view: &View) -> crate::protos::simple_op_store::View {
     let wc_commit_ids = view
         .wc_commit_ids
         .iter()
@@ -631,7 +633,9 @@ fn view_to_proto(view: &View) -> crate::protos::simple_op_store::View {
     }
 }
 
-fn view_from_proto(proto: crate::protos::simple_op_store::View) -> Result<View, PostDecodeError> {
+pub fn view_from_proto(
+    proto: crate::protos::simple_op_store::View,
+) -> Result<View, PostDecodeError> {
     // TODO: validate commit id length?
     // For compatibility with old repos before we had support for multiple working
     // copies
@@ -680,30 +684,9 @@ fn view_from_proto(proto: crate::protos::simple_op_store::View) -> Result<View, 
         remote_views = remote_views_from_proto(proto.remote_views)?;
     }
 
-    #[cfg(feature = "git")]
-    if !proto.has_git_refs_migrated_to_remote_tags {
-        tracing::info!("migrating Git-tracking tags");
-        let git_tags: BTreeMap<_, _> = git_refs
-            .iter()
-            .filter_map(|(full_name, target)| {
-                let name = full_name.as_str().strip_prefix("refs/tags/")?;
-                assert!(!name.is_empty());
-                let name: RefNameBuf = name.into();
-                let remote_ref = RemoteRef {
-                    target: target.clone(),
-                    state: RemoteRefState::Tracked,
-                };
-                Some((name, remote_ref))
-            })
-            .collect();
-        if !git_tags.is_empty() {
-            let git_view = remote_views
-                .entry(jj_core::ref_name::REMOTE_NAME_FOR_LOCAL_GIT_REPO.to_owned())
-                .or_default();
-            assert!(git_view.tags.is_empty());
-            git_view.tags = git_tags;
-        }
-    }
+    // Older views may contain the synthetic remote used to mirror local Git refs.
+    // Keep the operation format readable without treating it as a real remote.
+    remote_views.remove(jj_core::ref_name::RemoteName::new("git"));
 
     let mut git_heads: BTreeMap<WorkspaceNameBuf, RefTarget> = proto
         .git_heads
@@ -1236,64 +1219,29 @@ mod tests {
     }
 
     #[test]
-    fn test_migrate_git_refs_to_remote_tags() {
-        let tracked_remote_ref = |target: &RefTarget| RemoteRef {
-            target: target.clone(),
-            state: RemoteRefState::Tracked,
-        };
-        let git_ref_to_proto = |name: &str, ref_target| crate::protos::simple_op_store::GitRef {
-            name: name.to_owned(),
-            #[expect(deprecated)]
-            commit_id: Default::default(),
-            target: ref_target_to_proto(ref_target),
-        };
-        let v1_target = RefTarget::normal(CommitId::from_hex("111111"));
-        let main_target = RefTarget::normal(CommitId::from_hex("222222"));
-        let orig_remote_views = btreemap! {
-            "git".into() => RemoteView {
-                bookmarks: btreemap! {
-                    "main".into() => tracked_remote_ref(&main_target),
-                },
-                tags: btreemap! {},
-            },
-        };
-        let proto = crate::protos::simple_op_store::View {
-            remote_views: remote_views_to_proto(&orig_remote_views),
-            git_refs: vec![
-                git_ref_to_proto("refs/tags/v1.0", &v1_target),
-                git_ref_to_proto("refs/heads/main", &main_target),
-            ],
-            has_git_refs_migrated_to_remote_tags: false,
-            ..Default::default()
-        };
+    fn test_ignore_legacy_local_git_remote() {
+        let mut original = create_view();
+        let origin = original.remote_views[jj_core::ref_name::RemoteName::new("origin")].clone();
+        original.remote_views.insert("git".into(), origin.clone());
 
+        let mut proto = view_to_proto(&original);
+        proto.has_git_refs_migrated_to_remote_tags = false;
         let view = view_from_proto(proto).unwrap();
-        if cfg!(feature = "git") {
-            assert_eq!(
-                view.remote_views,
-                btreemap! {
-                    "git".into() => RemoteView {
-                        bookmarks: btreemap! {
-                            "main".into() => tracked_remote_ref(&main_target),
-                        },
-                        tags: btreemap! {
-                            "v1.0".into() => tracked_remote_ref(&v1_target),
-                        },
-                    },
-                }
-            );
-        } else {
-            assert_eq!(view.remote_views, orig_remote_views);
-        }
-
-        // Once migrated, "git" remote tags shouldn't be populated again.
-        let mut proto = view_to_proto(&view);
-        assert!(proto.has_git_refs_migrated_to_remote_tags);
-        for view_proto in &mut proto.remote_views {
-            view_proto.tags.clear();
-        }
-        let view = view_from_proto(proto).unwrap();
-        assert_eq!(view.remote_views, orig_remote_views);
+        assert!(
+            !view
+                .remote_views
+                .contains_key(jj_core::ref_name::RemoteName::new("git"))
+        );
+        assert_eq!(
+            view.remote_views[jj_core::ref_name::RemoteName::new("origin")],
+            origin
+        );
+        assert_eq!(view.local_bookmarks, original.local_bookmarks);
+        assert_eq!(view.local_tags, original.local_tags);
+        assert_eq!(view.git_refs, original.git_refs);
+        assert_eq!(view.git_heads, original.git_heads);
+        assert_eq!(view.head_ids, original.head_ids);
+        assert_eq!(view_from_proto(view_to_proto(&view)).unwrap(), view);
     }
 
     #[test]

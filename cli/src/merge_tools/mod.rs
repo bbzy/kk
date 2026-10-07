@@ -140,7 +140,7 @@ pub struct MergeToolPartialResolutionError {
 pub enum MergeToolConfigError {
     #[error(transparent)]
     Config(#[from] ConfigGetError),
-    #[error("The tool `{tool_name}` cannot be used as a merge tool with `jj resolve`")]
+    #[error("The tool `{tool_name}` cannot be used as a merge tool with `kk resolve`")]
     MergeArgsNotConfigured { tool_name: String },
     #[error("The tool `{tool_name}` cannot be used as a diff editor")]
     EditArgsNotConfigured { tool_name: String },
@@ -228,7 +228,7 @@ fn editor_args_from_settings(
         let default_editor = BUILTIN_EDITOR_NAME;
         writeln!(
             ui.hint_default(),
-            "Using default editor '{default_editor}'; run `jj config set --user {key} :builtin` \
+            "Using default editor '{default_editor}'; run `kk config set --user {key} :builtin` \
              to disable this message."
         )
         .ok();

@@ -31,16 +31,8 @@ use jj_lib::store::Store;
 
 const USER_IMMUTABLE_HEADS: &str = "immutable_heads";
 
-/// Returns the special remote name that should be ignored by default.
-#[cfg_attr(not(feature = "git"), expect(unused_variables))]
-pub fn default_ignored_remote_name(store: &Store) -> Option<&'static RemoteName> {
-    #[cfg(feature = "git")]
-    {
-        use jj_lib::git;
-        if git::get_git_backend(store).is_ok() {
-            return Some(git::REMOTE_NAME_FOR_LOCAL_GIT_REPO);
-        }
-    }
+/// Returns the remote name ignored by default. KK has no synthetic Git remote.
+pub fn default_ignored_remote_name(_store: &Store) -> Option<&'static RemoteName> {
     None
 }
 

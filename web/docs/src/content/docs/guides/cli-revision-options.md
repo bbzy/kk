@@ -114,7 +114,7 @@ The commands that allow omitting the `-r` are:
 
 ## Other special cases
 
-`jj git push --change REV` (`-c REV`) means (a) create a new bookmark with a
+`kk push --change REV` (`-c REV`) means (a) create a new bookmark with a
 generated name, and (b) immediately push it to the remote.
 
 `jj restore --changes-in REV` (`-c REV`) means, "remove any changes to the given

@@ -23,7 +23,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_commit_with_description_from_cli() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Description applies to the current working-copy (not the new one)
@@ -40,7 +40,7 @@ fn test_commit_with_description_from_cli() {
 fn test_commit_with_editor() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Check that the text file gets initialized with the current description and
@@ -55,13 +55,13 @@ fn test_commit_with_editor() -> TestResult {
     [EOF]
     ");
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r##"
     initial
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // Check that the editor content includes diff summary
     work_dir.write_file("file1", "foo\n");
@@ -70,16 +70,16 @@ fn test_commit_with_editor() -> TestResult {
     std::fs::write(&edit_script, "dump editor1")?;
     work_dir.run_jj(["commit"]).success();
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor1"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor1"))?, @r##"
     add files
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file1
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     Ok(())
 }
 
@@ -87,7 +87,7 @@ fn test_commit_with_editor() -> TestResult {
 fn test_commit_with_editor_avoids_unc() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     std::fs::write(edit_script, "dump-path path")?;
@@ -104,7 +104,7 @@ fn test_commit_with_editor_avoids_unc() -> TestResult {
 #[test]
 fn test_commit_with_empty_description_from_cli() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["commit", "-m="]).success();
@@ -126,7 +126,7 @@ fn test_commit_with_empty_description_from_cli() {
 fn test_commit_with_empty_description_from_editor() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Check that the text file gets initialized and leave it untouched.
@@ -140,18 +140,18 @@ fn test_commit_with_empty_description_from_editor() -> TestResult {
     ");
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor0"))?,
-        @r#"
+        @r##"
 
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Hint: The commit message was left empty.
-    If this was not intentional, run `jj undo` to restore the previous state.
-    Or run `jj desc @-` to add a description to the parent commit.
+    If this was not intentional, run `kk undo` to restore the previous state.
+    Or run `kk desc @-` to add a description to the parent commit.
     Working copy  (@) now at: rlvkpnrz 51b556e2 (empty) (no description set)
     Parent commit (@-)      : qpvuntsm cc8ff228 (empty) (no description set)
     [EOF]
@@ -164,7 +164,7 @@ fn test_commit_interactive() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -172,7 +172,7 @@ fn test_commit_interactive() -> TestResult {
     work_dir.run_jj(["describe", "-m=add files"]).success();
     std::fs::write(edit_script, ["dump editor"].join("\0"))?;
 
-    let diff_script = ["rm file2", "dump JJ-INSTRUCTIONS instrs"].join("\0");
+    let diff_script = ["rm file2", "dump KK-INSTRUCTIONS instrs"].join("\0");
     std::fs::write(diff_editor, diff_script)?;
     let setup_opid = work_dir.current_operation_id();
 
@@ -189,15 +189,15 @@ fn test_commit_interactive() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
     add files
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // Try again with --tool=<name>, which implies --interactive
     work_dir.run_jj(["op", "restore", &setup_opid]).success();
@@ -210,15 +210,15 @@ fn test_commit_interactive() -> TestResult {
         .success();
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
     add files
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     let output = work_dir.run_jj(["log", "--summary"]);
     insta::assert_snapshot!(output, @"
@@ -239,7 +239,7 @@ fn test_commit_interactive_with_paths() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file2", "");
@@ -252,7 +252,7 @@ fn test_commit_interactive_with_paths() -> TestResult {
     std::fs::write(edit_script, ["dump editor"].join("\0"))?;
     let diff_script = [
         "files-before file2",
-        "files-after JJ-INSTRUCTIONS file1 file2",
+        "files-after KK-INSTRUCTIONS file1 file2",
         "reset file2",
     ]
     .join("\0");
@@ -268,15 +268,15 @@ fn test_commit_interactive_with_paths() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
     edit
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: rlvkpnrz
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     let output = work_dir.run_jj(["log", "--summary"]);
     insta::assert_snapshot!(output, @"
@@ -301,7 +301,7 @@ fn test_commit_interactive_with_paths() -> TestResult {
 fn test_commit_with_default_description() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(r#"template-aliases.default_commit_description = '"\n\nTESTED=TODO\n"'"#);
     let work_dir = test_env.work_dir("repo");
 
@@ -317,18 +317,18 @@ fn test_commit_with_default_description() -> TestResult {
     [EOF]
     ");
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
 
 
     TESTED=TODO
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     Ok(())
 }
 
@@ -336,16 +336,16 @@ fn test_commit_with_default_description() -> TestResult {
 fn test_commit_with_description_template() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(
-        r#"
+        r##"
         [templates]
         draft_commit_description = '''
         concat(
           description,
           "\n",
           indent(
-            "JJ: ",
+            "# ",
             concat(
               "Author: " ++ format_detailed_signature(author) ++ "\n",
               "Committer: " ++ format_detailed_signature(committer)  ++ "\n",
@@ -355,7 +355,7 @@ fn test_commit_with_description_template() -> TestResult {
           ),
         )
         '''
-        "#,
+        "##,
     );
     let work_dir = test_env.work_dir("repo");
 
@@ -367,16 +367,16 @@ fn test_commit_with_description_template() -> TestResult {
     // Only file1 should be included in the diff
     work_dir.run_jj(["commit", "file1"]).success();
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
 
-    JJ: Author: Test User <test.user@example.com> (2001-02-03 08:05:08)
-    JJ: Committer: Test User <test.user@example.com> (2001-02-03 08:05:08)
+    # Author: Test User <test.user@example.com> (2001-02-03 08:05:08)
+    # Committer: Test User <test.user@example.com> (2001-02-03 08:05:08)
 
-    JJ: file1 | 1 +
-    JJ: 1 file changed, 1 insertion(+), 0 deletions(-)
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # file1 | 1 +
+    # 1 file changed, 1 insertion(+), 0 deletions(-)
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     Ok(())
 }
@@ -384,7 +384,7 @@ fn test_commit_with_description_template() -> TestResult {
 #[test]
 fn test_commit_without_working_copy() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["workspace", "forget"]).success();
@@ -400,7 +400,7 @@ fn test_commit_without_working_copy() {
 #[test]
 fn test_commit_paths() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -425,7 +425,7 @@ fn test_commit_paths() {
 #[test]
 fn test_commit_paths_warning() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -454,7 +454,7 @@ fn test_commit_paths_warning() {
 fn test_commit_trailers() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(
         r#"[templates]
@@ -507,17 +507,17 @@ fn test_commit_trailers() -> TestResult {
 
     let editor0 = std::fs::read_to_string(test_env.env_root().join("editor0"))?;
     insta::assert_snapshot!(
-        format!("-----\n{editor0}-----\n"), @r#"
+        format!("-----\n{editor0}-----\n"), @r##"
     -----
 
 
     Reviewed-by: foo@bar.org
 
-    JJ: Change ID: zsuskuln
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    # Change ID: zsuskuln
+    #
+    # Lines starting with "#" (like this one) will be removed.
     -----
-    "#);
+    "##);
 
     let output = work_dir.run_jj(["log", "--no-graph", "-r@-", "-Tdescription"]);
     insta::assert_snapshot!(output, @"
@@ -531,7 +531,7 @@ fn test_commit_trailers() -> TestResult {
 fn test_commit_with_editor_and_message_args() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -542,15 +542,15 @@ fn test_commit_with_editor_and_message_args() -> TestResult {
 
     // Verify editor was opened with the message from command line
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
     message from command line
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  c3a4bb8be8d7
     ○  f6acb1a163f2 message from command line
@@ -564,7 +564,7 @@ fn test_commit_with_editor_and_message_args() -> TestResult {
 fn test_commit_with_editor_and_empty_message() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -585,17 +585,17 @@ fn test_commit_with_editor_and_empty_message() -> TestResult {
 
     // Verify editor was opened with trailers added to the empty message
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
 
 
     Trailer: value
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     Ok(())
 }
 
@@ -603,7 +603,7 @@ fn test_commit_with_editor_and_empty_message() -> TestResult {
 fn test_commit_with_editor_without_message() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -614,15 +614,15 @@ fn test_commit_with_editor_without_message() -> TestResult {
 
     // Verify editor was opened
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
 
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  f5a89f0f6366
     ○  38f3e84bb6a9
@@ -632,8 +632,8 @@ fn test_commit_with_editor_without_message() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Hint: The commit message was left empty.
-    If this was not intentional, run `jj undo` to restore the previous state.
-    Or run `jj desc @-` to add a description to the parent commit.
+    If this was not intentional, run `kk undo` to restore the previous state.
+    Or run `kk desc @-` to add a description to the parent commit.
     Working copy  (@) now at: rlvkpnrz f5a89f0f (empty) (no description set)
     Parent commit (@-)      : qpvuntsm 38f3e84b (no description set)
     [EOF]

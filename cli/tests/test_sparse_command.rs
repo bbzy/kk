@@ -19,10 +19,71 @@ use testutils::TestResult;
 use crate::common::TestEnvironment;
 
 #[test]
+fn test_large_sparse_shrink_preserves_untracked_siblings() -> TestResult {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work = test_env.work_dir("repo");
+    work.write_file(".gitignore", "scratch.tmp\n");
+    work.write_file("kept/file", "keep");
+    work.write_file("root-extra", "tracked root contents");
+    for dir in ["a", "b", "c", "d"] {
+        let nested = work.root().join(dir).join("nested");
+        std::fs::create_dir_all(&nested)?;
+        for n in 0..1024 {
+            std::fs::write(nested.join(n.to_string()), b"tracked")?;
+        }
+    }
+    work.run_jj(["new"]).success();
+    work.write_file("a/nested/scratch.tmp", "untracked");
+
+    work.run_jj([
+        "sparse",
+        "set",
+        "--clear",
+        "--add",
+        "kept",
+        "--add",
+        ".gitignore",
+    ])
+    .success();
+    let disk = work.root();
+    assert_eq!(std::fs::read(disk.join("kept/file"))?, b"keep");
+    assert_eq!(
+        std::fs::read(disk.join("a/nested/scratch.tmp"))?,
+        b"untracked"
+    );
+    assert_eq!(std::fs::read_dir(disk.join("a/nested"))?.count(), 1);
+    for dir in ["b", "c", "d"] {
+        assert!(!disk.join(dir).exists());
+    }
+
+    // Expansion must preserve an existing untracked path even when the other
+    // additions are distributed among several directory workers.
+    assert!(!disk.join("root-extra").exists());
+    std::fs::write(disk.join("root-extra"), b"untracked root contents")?;
+    work.run_jj(["sparse", "reset"]).success();
+    assert_eq!(
+        std::fs::read(disk.join("root-extra"))?,
+        b"untracked root contents"
+    );
+    for dir in ["a", "b", "c", "d"] {
+        let nested = disk.join(dir).join("nested");
+        for n in 0..1024 {
+            assert_eq!(std::fs::read(nested.join(n.to_string()))?, b"tracked");
+        }
+    }
+    assert_eq!(
+        std::fs::read(disk.join("a/nested/scratch.tmp"))?,
+        b"untracked"
+    );
+    Ok(())
+}
+
+#[test]
 fn test_sparse_manage_patterns() {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Write some files to the working copy
@@ -201,7 +262,7 @@ fn test_sparse_editor_avoids_unc() -> TestResult {
 
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     std::fs::write(edit_script, "dump-path path")?;

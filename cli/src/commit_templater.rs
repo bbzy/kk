@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Template environment for `jj log`, `jj evolog` and similar.
+//! Template environment for `kk log`, `kk evolog` and similar.
 
 use std::any::Any;
 use std::cmp::max;
@@ -29,6 +29,7 @@ use futures::StreamExt as _;
 use futures::TryStreamExt as _;
 use futures::stream::BoxStream;
 use itertools::Itertools as _;
+use jj_lib::backend::BackendError;
 use jj_lib::backend::BackendResult;
 use jj_lib::backend::ChangeId;
 use jj_lib::backend::CommitId;
@@ -131,7 +132,13 @@ pub trait CommitTemplateLanguageExtension {
     fn build_cache_extensions(&self, extensions: &mut ExtensionsMap);
 }
 
-/// Template environment for `jj log` and `jj evolog`.
+enum ShortestPrefixSource<'repo> {
+    Context,
+    Shared(&'repo dyn Revset),
+    Validation,
+}
+
+/// Template environment for `kk log` and `kk evolog`.
 pub struct CommitTemplateLanguage<'repo> {
     repo: &'repo dyn Repo,
     path_converter: &'repo RepoPathUiConverter,
@@ -145,6 +152,7 @@ pub struct CommitTemplateLanguage<'repo> {
     // for example.
     revset_parse_context: RevsetParseContext<'repo>,
     id_prefix_context: &'repo IdPrefixContext,
+    shortest_prefix_source: ShortestPrefixSource<'repo>,
     immutable_expression: Arc<UserRevsetExpression>,
     conflict_marker_style: ConflictMarkerStyle,
     type_registry: Rc<TemplateTypeRegistry>,
@@ -187,6 +195,7 @@ impl<'repo> CommitTemplateLanguage<'repo> {
             workspace_name: workspace_name.to_owned(),
             revset_parse_context,
             id_prefix_context,
+            shortest_prefix_source: ShortestPrefixSource::Context,
             immutable_expression,
             conflict_marker_style,
             type_registry: Rc::new(type_registry),
@@ -194,6 +203,19 @@ impl<'repo> CommitTemplateLanguage<'repo> {
             keyword_cache: CommitKeywordCache::default(),
             cache_extensions,
         }
+    }
+
+    /// Shares an evaluated query with the same scope as the short-ID context.
+    pub(crate) fn with_id_prefix_revset(mut self, revset: &'repo dyn Revset) -> Self {
+        self.shortest_prefix_source = ShortestPrefixSource::Shared(revset);
+        self
+    }
+
+    /// Discarded summary renderers only need to type-check shortest(). Static
+    /// revsets in the same template must still resolve with the real context.
+    pub(crate) fn for_summary_validation(mut self) -> Self {
+        self.shortest_prefix_source = ShortestPrefixSource::Validation;
+        self
     }
 
     fn conflict_materialize_options(&self) -> ConflictMaterializeOptions {
@@ -754,7 +776,7 @@ fn register_commit_methods(table: &mut CommitTemplateSymbolTable<'_>) {
             function.expect_no_arguments()?;
             let repo = language.repo;
             let out_property = self_property.and_then(|commit| {
-                // The given commit could be hidden in e.g. `jj evolog`.
+                // The given commit could be hidden in e.g. `kk evolog`.
                 let maybe_targets = repo.resolve_change_id(commit.change_id()).block_on()?;
                 let divergent = maybe_targets.is_some_and(|targets| targets.is_divergent());
                 Ok(divergent)
@@ -781,7 +803,7 @@ fn register_commit_methods(table: &mut CommitTemplateSymbolTable<'_>) {
             function.expect_no_arguments()?;
             let repo = language.repo;
             let out_property = self_property.and_then(|commit| {
-                // The given commit could be hidden in e.g. `jj evolog`.
+                // The given commit could be hidden in e.g. `kk evolog`.
                 let maybe_targets = repo.resolve_change_id(commit.change_id()).block_on()?;
                 let offset = maybe_targets
                     .and_then(|targets| targets.find_offset(commit.id()))
@@ -1081,7 +1103,7 @@ pub struct CommitRef {
     // complex to generalize the name type as T: RefName|GitRefName.
     /// Local name.
     name: RefSymbolBuf,
-    /// Remote name if this is a remote or Git-tracking ref.
+    /// Remote name if this is a remote ref.
     #[serde(skip_serializing_if = "Option::is_none")] // local ref shouldn't have this field
     remote: Option<RefSymbolBuf>,
     /// Target commit ids.
@@ -1185,7 +1207,7 @@ impl CommitRef {
         self.name.as_ref()
     }
 
-    /// Remote name if this is a remote or Git-tracking ref.
+    /// Remote name if this is a remote ref.
     pub fn remote_name(&self) -> Option<&str> {
         self.remote.as_ref().map(AsRef::as_ref)
     }
@@ -1367,7 +1389,7 @@ fn register_workspace_ref_methods(table: &mut CommitTemplateSymbolTable<'_>) {
             let workspace_store = language.repo.base_repo().loader().workspace_store();
             // Workspaces created before jj 0.38.0 may not have a recorded path. List
             // templates should also keep rendering if a recorded path is stale or
-            // unavailable. Use `jj workspace root --name` for strict path diagnostics.
+            // unavailable. Use `kk workspace root --name` for strict path diagnostics.
             let out_property = self_property
                 .and_then(|ws_ref| Ok(workspace_store.get_workspace_path(&ws_ref.name)?));
             Ok(out_property.into_dyn_wrapped())
@@ -1668,13 +1690,23 @@ fn register_repo_path_methods(table: &mut CommitTemplateSymbolTable<'_>) {
     );
 }
 
-trait ShortestIdPrefixLen {
-    fn shortest_prefix_len(&self, repo: &dyn Repo, index: &IdPrefixIndex) -> IndexResult<usize>;
+trait FormatIdWithShortestPrefix {
+    fn format_with_shortest_prefix(
+        &self,
+        repo: &dyn Repo,
+        index: &IdPrefixIndex,
+    ) -> IndexResult<(String, usize)>;
 }
 
-impl ShortestIdPrefixLen for ChangeId {
-    fn shortest_prefix_len(&self, repo: &dyn Repo, index: &IdPrefixIndex) -> IndexResult<usize> {
-        index.shortest_change_prefix_len(repo, self).block_on()
+impl FormatIdWithShortestPrefix for ChangeId {
+    fn format_with_shortest_prefix(
+        &self,
+        repo: &dyn Repo,
+        index: &IdPrefixIndex,
+    ) -> IndexResult<(String, usize)> {
+        index
+            .format_change_id_with_prefix_len(repo, self)
+            .block_on()
     }
 }
 
@@ -1700,9 +1732,13 @@ fn register_change_id_methods(table: &mut CommitTemplateSymbolTable<'_>) {
     );
 }
 
-impl ShortestIdPrefixLen for CommitId {
-    fn shortest_prefix_len(&self, repo: &dyn Repo, index: &IdPrefixIndex) -> IndexResult<usize> {
-        index.shortest_commit_prefix_len(repo, self).block_on()
+impl FormatIdWithShortestPrefix for CommitId {
+    fn format_with_shortest_prefix(
+        &self,
+        repo: &dyn Repo,
+        index: &IdPrefixIndex,
+    ) -> IndexResult<(String, usize)> {
+        index.format_commit_id_with_prefix_len(repo, self).block_on()
     }
 }
 
@@ -1718,7 +1754,7 @@ fn register_commit_id_methods(table: &mut CommitTemplateSymbolTable<'_>) {
 
 fn register_commit_or_change_id_methods<'repo, O>(table: &mut CommitTemplateSymbolTable<'repo>)
 where
-    O: Display + ShortestIdPrefixLen + TemplateValue + 'repo,
+    O: Display + FormatIdWithShortestPrefix + TemplateValue + 'repo,
 {
     let mut methods = table.register_methods::<O>();
     methods.insert(
@@ -1758,8 +1794,25 @@ where
                 })
                 .transpose()?;
             let repo = language.repo;
-            let index = match language.id_prefix_context.populate(repo).block_on() {
+            let populated = match language.shortest_prefix_source {
+                ShortestPrefixSource::Validation => Ok(IdPrefixIndex::empty()),
+                ShortestPrefixSource::Shared(revset) => language
+                    .id_prefix_context
+                    .populate_with_revset(repo, revset)
+                    .block_on(),
+                ShortestPrefixSource::Context => {
+                    language.id_prefix_context.populate(repo).block_on()
+                }
+            };
+            let index = match populated {
                 Ok(index) => index,
+                Err(err @ jj_lib::id_prefix::IdPrefixIndexLoadError::Imported(_)) => {
+                    return Err(TemplateParseError::expression(
+                        "Failed to load module short-prefixes index",
+                        function.name_span,
+                    )
+                    .with_source(err));
+                }
                 Err(err) => {
                     // Not an error because we can still produce somewhat
                     // reasonable output.
@@ -1776,8 +1829,7 @@ where
             // The length of the id printed will be the maximum of the minimum
             // `len` and the length of the shortest unique prefix.
             let out_property = (self_property, len_property).and_then(move |(id, len)| {
-                let prefix_len = id.shortest_prefix_len(repo, &index)?;
-                let mut hex = id.to_string();
+                let (mut hex, prefix_len) = id.format_with_shortest_prefix(repo, &index)?;
                 hex.truncate(max(prefix_len, len.unwrap_or(0)));
                 let rest = hex.split_off(prefix_len);
                 Ok(ShortestIdPrefix { prefix: hex, rest })
@@ -1867,14 +1919,10 @@ impl TreeDiff {
         commit: &Commit,
         matcher: Rc<dyn Matcher>,
     ) -> BackendResult<Self> {
-        let mut copy_records = CopyRecords::default();
-        for parent in commit.parent_ids() {
-            let records =
-                diff_util::get_copy_records(repo.store(), parent, commit.id(), &*matcher).await?;
-            copy_records.add_records(records);
-        }
+        let (from_tree, copy_records) =
+            diff_util::commit_patch_inputs(repo, commit, &*matcher).await?;
         Ok(Self {
-            from_tree: commit.parent_tree(repo.index()).await?,
+            from_tree,
             to_tree: commit.tree(),
             matcher,
             copy_records: Rc::new(copy_records),
@@ -2550,10 +2598,10 @@ fn register_cryptographic_signature_methods(table: &mut CommitTemplateSymbolTabl
 
 #[derive(Debug, Clone)]
 pub struct AnnotationLine {
-    pub commit: Commit,
+    pub commit: Option<Commit>,
     pub content: BString,
     pub line_number: usize,
-    pub original_line_number: usize,
+    pub original_line_number: Option<usize>,
     pub first_line_in_hunk: bool,
     pub hunk_index: usize,
 }
@@ -2588,8 +2636,8 @@ fn register_annotation_line_methods(table: &mut CommitTemplateSymbolTable<'_>) {
         "original_line_number",
         |_language, _diagnostics, _build_ctx, self_property, function| {
             function.expect_no_arguments()?;
-            let out_property =
-                self_property.and_then(|line| Ok(i64::try_from(line.original_line_number)?));
+            let out_property = self_property
+                .and_then(|line| Ok(line.original_line_number.map(i64::try_from).transpose()?));
             Ok(out_property.into_dyn_wrapped())
         },
     );
@@ -2704,6 +2752,38 @@ mod tests {
         template_aliases_map: TemplateAliasesMap,
         immutable_expression: Arc<UserRevsetExpression>,
         extra_functions: HashMap<&'static str, BuildFunctionFn>,
+    }
+
+    #[test]
+    fn imported_prefix_history_is_loaded_only_for_shortest_and_errors_propagate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut env = CommitTemplateTestEnv::init();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let observed = loads.clone();
+        env.id_prefix_context = IdPrefixContext::from_commit_change_ids_loader(move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        });
+        assert!(
+            env.parse::<Commit>("commit_id.short(8) ++ change_id.short(8)")
+                .is_ok()
+        );
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+        assert!(
+            env.parse::<Commit>("commit_id.shortest(8) ++ change_id.shortest(8)")
+                .is_ok()
+        );
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert!(env.parse::<Commit>("commit_id.shortest(8)").is_ok());
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        env.id_prefix_context = IdPrefixContext::from_commit_change_ids_loader(|| {
+            Err(jj_lib::backend::BackendError::Other(
+                "damaged module metadata".into(),
+            ))
+        });
+        assert!(env.parse::<Commit>("commit_id.short(8)").is_ok());
+        assert!(env.parse::<Commit>("commit_id.shortest(8)").is_err());
     }
 
     impl CommitTemplateTestEnv {

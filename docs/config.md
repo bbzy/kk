@@ -1,28 +1,33 @@
 # Configuration
 
-These are the config settings available to jj/Jujutsu.
+These are the config settings available to kk.
+
+Configuration paths retain their upstream names,
+including `~/.config/jj/` and `~/.jjconfig.toml`. Environment variables use the
+`KK_*` prefix, including `KK_CONFIG`, `KK_USER`, `KK_EMAIL`, `KK_EDITOR`, and
+`KK_PAGER`. Upstream `JJ_*` environment variables do not configure kk.
 
 ## Config files and TOML
 
-`jj` loads several types of config settings:
+`kk` loads several types of config settings:
 
 - The built-in settings. These cannot be edited. They can be viewed in the
-  [`cli/src/config/`][config dir] directory in `jj`'s source repo.
+  [`cli/src/config/`][config dir] directory in `kk`'s source repo.
 
-- The user settings. These can be edited with `jj config edit --user`. User
+- The user settings. These can be edited with `kk config edit --user`. User
   settings are located in [the user config files], which can be found with
-  `jj config path --user`.
+  `kk config path --user`.
 
-- The repo settings. These can be edited with `jj config edit --repo`, or found
-  with `jj config path --repo`. For security reasons, they are not located
+- The repo settings. These can be edited with `kk config edit --repo`, or found
+  with `kk config path --repo`. For security reasons, they are not located
   inside the repo.
 
-- The workspace settings. These can be edited with `jj config edit --workspace`,
-  or found with `jj config path --workspace`. For security reasons, they are not
+- The workspace settings. These can be edited with `kk config edit --workspace`,
+  or found with `kk config path --workspace`. For security reasons, they are not
   located inside the workspace.
 
 - Settings from [environment variable overrides](#environment-variable-overrides)
-  (for example `$JJ_USER` / `$JJ_EMAIL`).
+  (for example `$KK_USER` / `$KK_EMAIL`).
 
 - Settings [specified on the command-line].
 
@@ -31,7 +36,7 @@ in the list are overridden by the settings from later items if they disagree.
 Every type of config except for the built-in settings is optional.
 
 Individual config files can also be targeted with
-`jj config {edit,set,unset} --file <PATH>`.
+`kk config {edit,set,unset} --file <PATH>`.
 
 You can enable JSON Schema validation in your editor by adding a `#:schema`
 reference at the top of your TOML config files. See [JSON Schema Support] for
@@ -90,8 +95,8 @@ or 3 single quotes to wrap a string makes it multi-line, and then you can use an
 unescaped double quote or single quote respectively without ending the string.
 
 A string in your config may be interpreted twice, first by the TOML parser and
-then by a Jujutsu parser. To avoid putting strings in your config that the TOML
-parser processes before it gets to the Jujutsu parser, you may want to use
+then by a kk parser. To avoid putting strings in your config that the TOML
+parser processes before it gets to the kk parser, you may want to use
 literal strings or literal multi-line strings in your `config.toml` files. For
 example:
 
@@ -109,7 +114,7 @@ literal_template = '"hello" ++ "\n"'
 ```
 
 because the TOML parser interprets the `\n` character as part of the string.
-This causes the Jujutsu parser to receive a different string than what you
+This causes the kk parser to receive a different string than what you
 literally see in the TOML file, which may result in seemingly confusing parse
 error messages (such as referencing a line that you think shouldn't exist).
 
@@ -121,7 +126,7 @@ On the other hand, `literal_template` is equivalent to:
 
 because the TOML parser does not escape anything in the literal string.
 
-The same rules of basic and literal strings apply to custom Jujutsu languages:
+The same rules of basic and literal strings apply to custom kk languages:
 double quotes (`"`) allow escapes whereas single quotes (`'`) do not. So
 `template-aliases.my_template = "'hello\\n'"` would probably not be what you
 want.
@@ -142,17 +147,30 @@ These can also be set with environment variables (handy with tools like
 [direnv](https://direnv.net/)):
 
 ```bash
-export JJ_USER="Your Name"
-export JJ_EMAIL="you@example.com"
+export KK_USER="Your Name"
+export KK_EMAIL="you@example.com"
 ```
 
-`$JJ_USER` overrides `user.name` and `$JJ_EMAIL` overrides `user.email`. They
+`$KK_USER` overrides `user.name` and `$KK_EMAIL` overrides `user.email`. They
 take precedence over values in config files (but not over `--config` /
 `--config-file`). See [Environment variable overrides](#environment-variable-overrides)
 for the full list. For directory-based switching without env vars, use
 [conditional variables](#conditional-variables).
 
 ## UI settings
+
+### Progress reporting
+
+Long operations report progress on stderr. A terminal shows one updating line.
+When stderr is redirected, kk writes plain text lines beginning with `[progress]`
+when the phase changes and every 10 seconds while work continues. Brief operations
+can finish before the first update. Progress never goes to stdout.
+
+Use `--no-progress` to hide progress for one command while keeping its result
+summary. The option works before or after the subcommand and takes precedence
+over command-line configuration. To turn off progress by default, set
+`ui.progress-indicator = false` in your configuration. The `--quiet` option also
+hides status summaries. Warnings and errors remain visible.
 
 ### Colorizing output
 
@@ -199,7 +217,7 @@ You can also use a 6-digit hex code for more control over the exact color used:
 change_id = "#ff1525"
 ```
 
-`jj` also supports colors from the [ANSI 256-color palette] as `ansi-color-<N>`,
+`kk` also supports colors from the [ANSI 256-color palette] as `ansi-color-<N>`,
 where `<N>` is a number between 0 and 255:
 
 ```toml
@@ -240,18 +258,15 @@ Which elements can be colored is not yet documented, but see the
 
 [colors.toml]: https://github.com/jj-vcs/jj/blob/main/cli/src/config/colors.toml
 
-### Default command
-
-When `jj` is run with no explicit subcommand, the value of the
-`ui.default-command` setting will be used instead. Possible values are any valid
-subcommand name, subcommand alias, or user-defined alias (defaults to `"log"`).
-
-```toml
-[ui]
-default-command = ["log", "--reversed"]
-```
-
 ### Default description
+
+Commit descriptions open as `COMMIT_EDITMSG`, using the editor's existing Git
+commit message highlighting. Lines starting with `#` are comments. The standard
+`# ------------------------ >8 ------------------------` scissors line excludes
+the remaining text from that description. In bulk editing, `# describe` lines
+separate commits and each scissors line applies only to its own description.
+Descriptions supplied directly with `--message` or `--stdin` retain literal
+`#` lines. Custom editor templates should use these markers instead of `KK:`.
 
 The editor content of a commit description can be populated by the
 `draft_commit_description` template. `self` is a [`Commit`
@@ -262,7 +277,7 @@ object](templates.md#commit-type).
 draft_commit_description = '''
 concat(
   builtin_draft_commit_description,
-  "\nJJ: ignore-rest\n",
+  "\n# ------------------------ >8 ------------------------\n",
   diff.git(),
 )
 '''
@@ -282,7 +297,7 @@ Closes #NNNN
 
 ### Duplicate commit description
 
-By default, `jj duplicate` copies the descriptions from the original commits.
+By default, `kk duplicate` copies the descriptions from the original commits.
 You can customize this behavior by specifying the `duplicate_description`
 template, which is given a [`Commit` object](templates.md#commit-type) of the
 original commit.
@@ -304,7 +319,7 @@ Note that `description` usually ends with a `\n` if it is not blank. Use
 
 ### New commit description
 
-When `jj new` creates a commit without an explicit `-m` message, it evaluates
+When `kk new` creates a commit without an explicit `-m` message, it evaluates
 the `new_description` template to populate the description. By default, this
 template is empty.
 
@@ -329,7 +344,7 @@ if(parents.len() > 1,
 
 ### Bookmark / tag listing order
 
-By default, `jj bookmark list` and `jj tag list` display bookmarks and tags
+By default, `kk bookmark list` and `kk tag list` display bookmarks and tags
 sorted alphabetically by name. You can customize this sorting behavior by
 specifying sort keys in your config file:
 
@@ -349,7 +364,7 @@ When the `--sort` option is used, the configuration is ignored.
 
 ### Bookmark advance default targets
 
-The `jj bookmark advance` command moves bookmarks forward in the graph. The
+The `kk bookmark advance` command moves bookmarks forward in the graph. The
 default values for what bookmarks to advance and where to advance them to are:
 
 ```toml
@@ -401,7 +416,7 @@ Some ready-to-use trailer templates are available for frequently used trailers:
 * `format_signed_off_by_trailer(commit)` creates a "Signed-off-by" trailer
   using the committer info.
 * `format_gerrit_change_id_trailer(commit)` creates a "Change-Id" trailer
-  suitable to be used with Gerrit. It is based on Jujutsu's change ID. See the
+  suitable to be used with Gerrit. It is based on KK's change ID. See the
   [Gerrit docs](gerrit.md#change-id-management).
 * `format_gerrit_link_trailer(commit)` creates a "Link" trailer suitable to be
   used with Gerrit. See the [Gerrit docs](gerrit.md#alternative-link-trailer).
@@ -511,7 +526,7 @@ show-path-prefix = true
 
 #### Diff stat options
 
-When using a subcommand that displays the diff stat menu like `jj show --stat`,
+When using a subcommand that displays the diff stat menu like `kk show --stat`,
 the bar portion that renders as `++--` can be limited to a maximum width in
 characters.
 
@@ -553,11 +568,11 @@ diff-args = ["--color=always", "$left", "$right"]
 
 - If `diff-args` is not specified, `["$left", "$right"]` will be used by default.
 
-- If `diff-args = []`, `jj` will refuse to use this tool for diff formatting.
+- If `diff-args = []`, `kk` will refuse to use this tool for diff formatting.
   This is a way to explicitly state that a certain tool (e.g. `mergiraf`) does
   not work for viewing diffs.
 
-By default `jj` will invoke external tools with a directory containing the left
+By default `kk` will invoke external tools with a directory containing the left
 and right sides. The `diff-invocation-mode` config can change this to file by file
 invocations as follows:
 
@@ -569,7 +584,7 @@ diff-formatter = "vimdiff"
 diff-invocation-mode = "file-by-file"
 ```
 
-By default `jj` will display a warning when the command exits with a non-success
+By default `kk` will display a warning when the command exits with a non-success
 error code. The `diff-expected-exit-codes` config can suppress this warning
 message for specific exit codes:
 
@@ -640,7 +655,7 @@ Immutable commits (other than the root commit) can be rewritten using the
 
     Using `--ignore-immutable` will allow you to rewrite any commit in the
     history, and all descendants, without warning. Use this power wisely, and
-    remember `jj undo`.
+    remember `kk undo`.
 
 ### Behavior of prev and next commands
 
@@ -664,10 +679,10 @@ needing the original behavior.
 
 You can configure the template used when no `-T` is specified.
 
-- `templates.config_list` for `jj config list`
-- `templates.workspace_list` for `jj workspace list`
+- `templates.config_list` for `kk config list`
+- `templates.workspace_list` for `kk workspace list`
 
-If you want to see the config variable origin (type and path) when you do `jj config list`
+If you want to see the config variable origin (type and path) when you do `kk config list`
 you can add this to your config:
 
 ```toml
@@ -679,7 +694,7 @@ config_list = "builtin_config_list_detailed"
 
 ### Default revisions
 
-You can configure the revisions `jj log` would show when neither `-r` nor any paths are specified.
+You can configure the revisions `kk log` would show when neither `-r` nor any paths are specified.
 
 ```toml
 [revsets]
@@ -701,8 +716,8 @@ The default value for `revsets.log` is `builtin_log()`, which is defined as
 ### Default revisions for operation diffs
 
 You can configure the set of revisions that are considered "interesting" when
-showing the difference between two operations (e.g. in `jj op show`,
-`jj op diff`, or `jj op log -p`). Revisions that are not in this set are
+showing the difference between two operations (e.g. in `kk op show`,
+`kk op diff`, or `kk op log -p`). Revisions that are not in this set are
 elided into a summary count.
 
 ```toml
@@ -717,7 +732,7 @@ The default value for `revsets.op-diff-changes-in` is
 ### Prioritize Revsets in the Log over @
 
 In some situations the default graph can be hard to read, for example when working with big merges.
-To improve this behavior you can configure which revset in the `jj log` graph is displayed on
+To improve this behavior you can configure which revset in the `kk log` graph is displayed on
 the left instead of `@`.
 
 The following example will prioritize the change with the description "megamerge" with a fallback
@@ -732,11 +747,11 @@ log-graph-prioritize = 'coalesce(description("megamerge\n"), trunk())'
 
 You can configure the template used when no `-T` is specified.
 
-- `templates.evolog` for `jj evolog`
-- `templates.log` for `jj log`
-- `templates.show` for `jj show`
-- `templates.op_log` for `jj op log`
-- `templates.op_show` for `jj op show`
+- `templates.evolog` for `kk evolog`
+- `templates.log` for `kk log`
+- `templates.show` for `kk show`
+- `templates.op_log` for `kk op log`
+- `templates.op_show` for `kk op show`
 
 ```toml
 [templates]
@@ -752,7 +767,7 @@ op_log = "builtin_op_log_compact"
 op_show = "builtin_op_log_compact"
 ```
 
-If you want to see the full description when you do `jj log` you can add this to
+If you want to see the full description when you do `kk log` you can add this to
 your config:
 
 ```toml
@@ -858,7 +873,7 @@ To customize these separately, use the `format_short_commit_id()` and
 
 ```toml
 [template-aliases]
-# Uppercase change ids. `jj` treats change and commit ids as case-insensitive.
+# Uppercase change ids. `kk` treats change and commit ids as case-insensitive.
 'format_short_change_id(id)' = 'format_short_id(id).upper()'
 ```
 
@@ -890,7 +905,7 @@ Can be customized by the `format_timestamp()` template alias.
 'format_timestamp(timestamp)' = 'timestamp.ago()'
 ```
 
-`jj op log` defaults to relative timestamps. To use absolute timestamps, you
+`kk op log` defaults to relative timestamps. To use absolute timestamps, you
 will need to modify the `format_time_range()` template alias.
 
 ```toml
@@ -915,7 +930,7 @@ Can be customized by the `format_short_signature()` template alias.
 ### Commit timestamp
 
 Commits have both an "author timestamp" and "committer timestamp". By default,
-jj displays the committer timestamp, but can be changed to show the author
+kk displays the committer timestamp, but can be changed to show the author
 timestamp instead.
 
 The function must return a timestamp because the return value will likely be
@@ -953,15 +968,15 @@ show-cryptographic-signatures = true
 
 ## Pager
 
-By default, jj will paginate output that would scroll off the screen. It does
+By default, kk will paginate output that would scroll off the screen. It does
 this by passing output through `less -FRXK` on most platforms (on Windows it uses
-[the pager](#builtin-pager) that is built-in to jj).
+[the pager](#builtin-pager) that is built-in to kk).
 
 Which pager to use can be customized by setting `ui.pager`. When choosing a
 pager, ensure that it either supports color codes or that you disable color (see
 [Colorizing output](#colorizing-output)).
 
-The `JJ_PAGER` environment variable overrides `ui.pager`, and is useful for
+The `KK_PAGER` environment variable overrides `ui.pager`, and is useful for
 tool-specific environments that should not affect other programs. The generic
 `PAGER` environment variable is ignored.
 
@@ -969,13 +984,13 @@ Examples:
 
 ```shell
 # Pipe output through `less -FRXK` (default on non-Windows platforms)
-$ jj config set --user ui.pager "less -FRXK"
+$ kk config set --user ui.pager "less -FRXK"
 
 # Use the built-in pager (default on Windows)
-$ jj config set --user ui.pager :builtin
+$ kk config set --user ui.pager :builtin
 
 # Use `$PAGER` environment variable if set (on non-Windows platforms)
-$ jj config set --user ui.pager '["sh", "-c", "exec ${PAGER:-less -FRXK}"]'
+$ kk config set --user ui.pager '["sh", "-c", "exec ${PAGER:-less -FRXK}"]'
 ```
 
 Additionally, paging behavior can be toggled via `ui.paginate` like so:
@@ -992,7 +1007,7 @@ paginate = "never"
 
 Our builtin pager is based on
 [`streampager`](https://github.com/markbt/streampager/) but is configured within
-`jj`'s config. It is configured via the `ui.streampager` table.
+`kk`'s config. It is configured via the `ui.streampager` table.
 
 #### Key bindings
 
@@ -1013,7 +1028,7 @@ The built-in pager does not support mouse input.
 #### Wrapping config
 
 Wrapping performed by the pager happens *in addition to* any
-wrapping that `jj` itself does.
+wrapping that `kk` itself does.
 
 ```toml
 [ui.streampager]
@@ -1080,7 +1095,7 @@ You can define aliases for commands, including their arguments. For example:
 
 ```toml
 [aliases]
-# `jj l` shows commits on the working-copy commit's (anonymous) bookmark
+# `kk l` shows commits on the working-copy commit's (anonymous) bookmark
 # compared to the `main` bookmark
 l = ["log", "-r", "(main..@):: | (main..@)-"]
 ```
@@ -1108,8 +1123,8 @@ l.doc = "Log pending changes"
 
 ### Alias arbitrary commands
 
-The alias syntax above can only run a single jj command. However, you may want
-to execute multiple jj commands with a single alias, or run arbitrary scripts
+The alias syntax above can only run a single kk command. However, you may want
+to execute multiple kk commands with a single alias, or run arbitrary scripts
 that complement your version control workflow. This can be done, but be aware of
 the danger:
 
@@ -1117,21 +1132,21 @@ the danger:
 
     The following technique just provides a convenient syntax for running
     arbitrary code on your system. Using it irresponsibly may cause damage
-    ranging from breaking the behavior of `jj undo` to wiping your file system.
+    ranging from breaking the behavior of `kk undo` to wiping your file system.
     Exercise the same amount of caution while writing these aliases as you would
     when typing commands into the terminal!
 
     This feature may be removed or replaced by an embedded scripting language in
     the future.
 
-The command `jj util exec` will simply run any command you pass to it as an
+The command `kk util exec` will simply run any command you pass to it as an
 argument. Additional arguments are passed through. Here are some examples:
 
 ```toml
 [aliases]
-my-script = ["util", "exec", "--", "my-jj-script"]
+my-script = ["util", "exec", "--", "my-kk-script"]
 #                            ^^^^
-# This makes sure that flags are passed to your script instead of parsed by jj.
+# This makes sure that flags are passed to your script instead of parsed by kk.
 my-inline-script = ["util", "exec", "--", "bash", "-c", """
 set -euo pipefail
 echo "Look Ma, everything in one file!"
@@ -1148,8 +1163,8 @@ echo "args: $@"
 ### Disabling aliases
 
 Sometimes you may want to disable an alias, such as a built-in alias that you
-prefer not to use (for example, `jj des<tab>` may result in `jj desc<cursor>`
-instead of `jj describe <cursor>` because there are two possible completions,
+prefer not to use (for example, `kk des<tab>` may result in `kk desc<cursor>`
+instead of `kk describe <cursor>` because there are two possible completions,
 `desc` and `describe`, with the same prefix) or an alias defined in an earlier
 config that you want to disable in a later layer (such as in a repo config or
 in a [conditional variables](#conditional-variables) scope). To do so, set
@@ -1161,7 +1176,7 @@ desc.enabled = false
 
 best-log = {
   enabled = false,  # WIP; don't enable yet
-  doc = "The best `jj log`",
+  doc = "The best `kk log`",
   definition = ["log", "-r", "the_perfect_revset()"]
 }
 ```
@@ -1177,7 +1192,7 @@ The default editor is set via `ui.editor`, though there are several places to
 set it. The priority is as follows (environment variables are marked with
 a `$`):
 
-`$JJ_EDITOR` > `ui.editor` > `$VISUAL` > `$EDITOR`
+`$KK_EDITOR` > `ui.editor` > `$VISUAL` > `$EDITOR`
 
 Nano is the default editor (Notepad on Windows) in the absence of any other
 setting, but you could set it explicitly too.
@@ -1218,13 +1233,13 @@ The following variables will be substituted:
 ## Editing diffs
 
 The `ui.diff-editor` setting affects the default tool used for editing diffs
-(e.g. `jj split`, `jj squash -i`). If it is not set, the special value
+(e.g. `kk split`, `kk squash -i`). If it is not set, the special value
 `:builtin` is used. It launches a built-in TUI tool (known as [scm-diff-editor])
 to edit the diff in your terminal.
 
 [scm-diff-editor]: https://github.com/arxanas/scm-record?tab=readme-ov-file#scm-diff-editor
 
-You can try a different tool temporarily by doing e.g. `jj split --tool meld` or
+You can try a different tool temporarily by doing e.g. `kk split --tool meld` or
 you can set the option to change the default. This requires that you have an
 appropriate tool installed, see for example [the instructions for using
 Meld](#using-meld-as-a-diff-editor).
@@ -1248,7 +1263,7 @@ program = "/path/to/meld" # May be necessary if `meld` is not in the PATH
 edit-args = ["--newtab", "$left", "$right"]
 ```
 
-`jj` makes the following substitutions:
+`kk` makes the following substitutions:
 
 - `$left` is a directory containing the original contents before any changes.
 
@@ -1257,7 +1272,7 @@ edit-args = ["--newtab", "$left", "$right"]
 
 - If no `edit-args` are specified, `["$left", "$right"]` are set by default.
 
-- If `edit-args = []`, `jj` will refuse to use this tool for diff editing. This is a way to explicitly state that a certain tool (e.g. `mergiraf`) does not work for diff editing.
+- If `edit-args = []`, `kk` will refuse to use this tool for diff editing. This is a way to explicitly state that a certain tool (e.g. `mergiraf`) does not work for diff editing.
 
 Like diff viewing, diff editors are invoked with a directory containing the left
 and right sides by default. The `edit-invocation-mode` config controls this
@@ -1345,18 +1360,18 @@ and an editing pane in the middle. This allow you to see both sides of the
 original diff while editing.
 
 If you use `ui.diff-editor = "meld-3"`, note that you can still get the 2-pane
-Meld view using `jj diff --tool meld`. `diffedit3` has a button you can use to
+Meld view using `kk diff --tool meld`. `diffedit3` has a button you can use to
 switch to a 2-pane view.
 
 To configure other diff editors in this way, you can include `$output` together
-with `$left` and `$right` in `merge-tools.TOOL.edit-args`. `jj` will replace
+with `$left` and `$right` in `merge-tools.TOOL.edit-args`. `kk` will replace
 `$output` with the directory where the diff editor will be expected to put the
 result of the user's edits. Initially, the contents of `$output` will be the
 same as the contents of `$right`.
 
-### `JJ-INSTRUCTIONS`
+### `KK-INSTRUCTIONS`
 
-When editing a diff, jj will include a synthetic file called `JJ-INSTRUCTIONS`
+When editing a diff, kk will include a synthetic file called `KK-INSTRUCTIONS`
 in the diff with instructions on how to edit the diff. Any changes you make to
 this file will be ignored. To suppress the creation of this file, set
 `ui.diff-instructions = false`.
@@ -1372,11 +1387,11 @@ obtained as follows:
 
 - **Mac OS:** Install Homebrew and run `brew install --cask meld`.
   This will install both an app in `/Applications/Meld.app` and the command-line
-  `meld` command that `jj` uses. You can read about [more details and other
+  `meld` command that `kk` uses. You can read about [more details and other
   options](https://gist.github.com/ilyagr/1b40f6061d8ad320cee4c12843df1a23) but,
   as of this writing, this is by far the easiest.
 
-`jj` has two diff editing configurations that use Meld: `meld` for a 2-pane view
+`kk` has two diff editing configurations that use Meld: `meld` for a 2-pane view
 and `meld-3` for a [three-pane view](#experimental-3-pane-diff-editing).
 
 There is also a `meld` [merge tool](#3-way-merge-tools-for-conflict-resolution)
@@ -1397,7 +1412,7 @@ experience, you can follow [instructions from the Wiki] to configure the
 ## 3-way merge tools for conflict resolution
 
 The `ui.merge-editor` key specifies the tool used for three-way merge tools
-by `jj resolve`. For example:
+by `kk resolve`. For example:
 
 ```toml
 [ui]
@@ -1427,7 +1442,7 @@ The following tools can be used out of the box, as long as they are installed:
 
 Using VS Code as a merge tool works well with VS Code's [Remote
 Development](https://code.visualstudio.com/docs/remote/remote-overview)
-functionality, as long as `jj` is called from VS Code's terminal.
+functionality, as long as `kk` is called from VS Code's terminal.
 
 ### Setting up a custom merge tool
 
@@ -1453,10 +1468,10 @@ program = "vim"
 merge-tool-edits-conflict-markers = true    # See below for an explanation
 ```
 
-`jj` makes the following substitutions:
+`kk` makes the following substitutions:
 
 - `$output` (REQUIRED) is replaced with the name of the file that the merge tool
-  should output. `jj` will read this file after the merge tool exits.
+  should output. `kk` will read this file after the merge tool exits.
 
 - `$left` and `$right` are replaced with the paths to two files containing the
   content of each side of the conflict.
@@ -1466,7 +1481,7 @@ merge-tool-edits-conflict-markers = true    # See below for an explanation
 
 - `$marker_length` is replaced with the length of the conflict markers which
   should be used for the file. This can be useful if the merge tool parses
-  and/or generates conflict markers. Usually, `jj` uses conflict markers of
+  and/or generates conflict markers. Usually, `kk` uses conflict markers of
   length 7, but they can be longer if necessary to make parsing unambiguous.
 
 - `$path` is replaced with the path in the repository at which the file
@@ -1481,8 +1496,8 @@ resolution.
 
 By default, the merge tool starts with an empty output file. If the tool puts
 anything into the output file and exits with the 0 exit code,
-`jj` assumes that the conflict is fully resolved, while if the tool exits with
-a non-zero exit code, `jj` assumes that the merge should be canceled.
+`kk` assumes that the conflict is fully resolved, while if the tool exits with
+a non-zero exit code, `kk` assumes that the merge should be canceled.
 This is appropriate for most graphical merge tools.
 
 For merge tools which try to automatically resolve conflicts without user input,
@@ -1490,20 +1505,20 @@ this behavior may not be desired. For instance, some automatic merge tools use
 an exit code of 1 to indicate that some conflicts were unable to be resolved and
 that the output file should contain conflict markers. In that case, you could
 set the config option `merge-tools.TOOL.merge-conflict-exit-codes = [1]` to tell
-`jj` to expect conflict markers in the output file if the exit code is 1. If a
-merge tool produces output using Git's "diff3" conflict style, `jj` should be
-able to parse it correctly, so many Git merge drivers should be usable with `jj`
+`kk` to expect conflict markers in the output file if the exit code is 1. If a
+merge tool produces output using Git's "diff3" conflict style, `kk` should be
+able to parse it correctly, so many Git merge drivers should be usable with `kk`
 as well.
 
 Some tools (e.g. `vimdiff`) can present a multi-way diff but don't resolve
-conflict themselves. When using such tools, `jj`
+conflict themselves. When using such tools, `kk`
 can help you by populating the output file with conflict markers before starting
 the merge tool (instead of leaving the output file empty and letting the merge
 tool fill it in). To do that, set the
 `merge-tools.vimdiff.merge-tool-edits-conflict-markers = true` option.
 
 With this option set, if the output file still contains conflict markers after
-the conflict is done, `jj` assumes that the conflict was only partially resolved
+the conflict is done, `kk` assumes that the conflict was only partially resolved
 and parses the conflict markers to get the new state of the conflict. The
 conflict is considered fully resolved when there are no conflict markers left.
 The conflict marker style can also be customized per tool using the
@@ -1512,7 +1527,7 @@ The conflict marker style can also be customized per tool using the
 
 ## Code formatting and other file content transformations
 
-The `jj fix` command allows you to efficiently rewrite files in complex commit
+The `kk fix` command allows you to efficiently rewrite files in complex commit
 graphs with no risk of introducing conflicts, using tools like `clang-format` or
 `prettier`. The tools run as subprocesses that take a file content on standard
 input and repeat it, with any desired changes, on standard output.
@@ -1532,11 +1547,11 @@ values have the following properties:
   to an executable file. Arguments can contain these variables that will be
   replaced:
   - `$root` will be replaced with the workspace root path (the directory
-    containing the .jj directory).
+    containing the .kk directory).
   - `$path` will be replaced with the repo-relative path of the file being
     fixed. It is useful to provide the path to tools that include the path in
     error messages, or behave differently based on the directory or file name.
-- `patterns`: List of filesets (see: `jj help -k filesets`), determining which
+- `patterns`: List of filesets (see: `kk help -k filesets`), determining which
   files the tool will affect based on their path. If this list is empty, no
   files will be affected by the tool. If there are multiple patterns, the tool
   is applied only once to each file in the union of the patterns.
@@ -1564,7 +1579,7 @@ values have the following properties:
   Setting this to `true` is useful if the tool should run regardless of diffs
   (e.g., to sort imports, or run with `--include-unchanged-files`).
 
-`jj fix` provides the file content anonymously on standard input, but the name
+`kk fix` provides the file content anonymously on standard input, but the name
 of the file being formatted may be important for include sorting or other output
 like error messages. To address this, you can use the `$root` and `$path` in
 your arguments.
@@ -1583,7 +1598,7 @@ patterns = ["glob:'**/*.c'",
 
 ### Sort and remove duplicate lines from a file
 
-`jj fix` can also be used with tools that are not considered code formatters.
+`kk fix` can also be used with tools that are not considered code formatters.
 
 Suppose you have a list of words in a text file in your repository, and you want
 to keep the file sorted alphabetically and remove any duplicate words.
@@ -1596,7 +1611,7 @@ patterns = ["word_list.txt"]
 
 ### Enforce code formatting on modified lines
 
-You can configure `jj fix` to run a formatter only on the modified lines of a
+You can configure `kk fix` to run a formatter only on the modified lines of a
 file, rather than formatting the entire file. This is particularly useful for
 avoiding unrelated formatting changes in untouched parts of a file.
 
@@ -1608,11 +1623,11 @@ these arguments repeated for each modified line range (e.g. `--lines=10-20
 Additionally, you can use `run-tool-if-zero-line-ranges` to control the
 behavior when a diff results in zero line ranges (which can happen when lines
 are only deleted or with `--include-unchanged-files`). If `false` (the default),
-`jj` will skip the tool entirely for that file. If `true`, `jj` will run the tool
+`kk` will skip the tool entirely for that file. If `true`, `kk` will run the tool
 even when there are zero line ranges calculated. This is useful for tools that
 perform file-wide operations, such as import sorting.
 
-Note that you can use the `--all-lines` CLI flag for `jj fix` to ignore these
+Note that you can use the `--all-lines` CLI flag for `kk fix` to ignore these
 line ranges and format the entire modified file instead.
 
 Example of `clang-format` with line ranges:
@@ -1682,18 +1697,18 @@ patterns = ["glob:'**/*.rs'"]
 Then to use the tool in a specific repository, set the `enabled` config:
 
 ```shell
-$ jj config set --repo fix.tools.rustfmt.enabled true
+$ kk config set --repo fix.tools.rustfmt.enabled true
 ```
 
 ## `run`: Running commands across revisions {: #run }
 
-The `jj run` command executes a command against each revision in a set,
+The `kk run` command executes a command against each revision in a set,
 checking out each one into an isolated working copy, running the command, and
 amending the revision with any resulting changes.
 
 ### `run.jobs`: Default parallelism {: #run.jobs }
 
-By default `jj run` processes one revision at a time. You can increase
+By default `kk run` processes one revision at a time. You can increase
 parallelism with the `run.jobs` setting:
 
 ```toml
@@ -1705,12 +1720,12 @@ The value must be a positive integer. The `--jobs` / `-j` CLI flag overrides
 this setting for a single invocation:
 
 ```shell
-jj run -j 4 -- cargo fmt
+kk run -j 4 -- cargo fmt
 ```
 
 ## Commit Signing
 
-`jj` can be configured to sign and verify the commits it creates using either
+`kk` can be configured to sign and verify the commits it creates using either
 GnuPG or SSH signing keys.
 
 To do this you need to configure a signing backend.
@@ -1818,12 +1833,12 @@ backends.ssh.revocation-list = "/path/to/revocation-list"
 
 ### Manually signing commits
 
-You can use [`jj sign`](./cli-reference.md#jj-sign)/[`jj unsign`](./cli-reference.md#jj-unsign)
+You can use [`kk sign`](./cli-reference.md#kk-sign)/[`kk unsign`](./cli-reference.md#kk-unsign)
 to sign/unsign commits manually.
 
 !!! warning
 
-    `jj sign` always signs commits, even if they are already signed by the
+    `kk sign` always signs commits, even if they are already signed by the
     user. While this is cumbersome for users signing via hardware devices, we
     cannot reliably check if a commit is already signed without creating a
     signature (see [this issue](https://github.com/jj-vcs/jj/issues/5786)).
@@ -1890,19 +1905,11 @@ signature details.
 
 ## Git settings
 
-### Default colocation
+### Repository layout
 
-When creating a Git-backed Jujutsu repository, they use "colocated" mode by
-default, which places the `.git` directory next to the `.jj` directory.
-Colocation allows some amount of two-way interoperability, but it can perform
-worse in large repos.
-
-The setting `git.colocate` is a boolean option that controls whether or not the
-`jj git init` and `jj git clone` commands should create colocated workspace by
-default. Set `git.colocate` to `false` to disable it.
-
-See [Colocated Jujutsu/Git workspaces](git-compatibility.md#colocated-jujutsugit-workspaces)
-for more information.
+kk stores Git data in an internal bare repository at `.kk/repo/store/git`.
+Colocation and external backing repositories are unsupported. The legacy
+`git.colocate` setting has no effect.
 
 ### Default object hash format
 
@@ -1922,10 +1929,9 @@ all code forges support SHA-256 repositories yet.
 [objects]: https://git-scm.com/book/en/v2/Git-Internals-Git-Objects
 [transition]: https://git-scm.com/docs/hash-function-transition
 
-### Default remotes for `jj git fetch` and `jj git push`
+### Default remotes for `kk fetch` and `kk push`
 
-By default, if a single remote exists it is used for `jj git fetch` and `jj git
-push`; however if multiple remotes exist, the default remote is assumed to be
+By default, if a single remote exists it is used for `kk fetch` and `kk push`; however if multiple remotes exist, the default remote is assumed to be
 named `"origin"`, just like in Git. Sometimes this is undesirable, e.g. when you
 want to fetch from a different remote than you push to, such as a GitHub fork.
 
@@ -1934,28 +1940,34 @@ configuration](#config-files-and-toml) variable `git.fetch`, which can be a
 single remote, or a list of remotes to fetch from multiple places:
 
 ```sh
-jj config set --repo git.fetch "upstream"
-jj config set --repo git.fetch '["origin", "upstream"]'
+kk config set --repo git.fetch "upstream"
+kk config set --repo git.fetch '["origin", "upstream"]'
 ```
 
 By default, the specified pattern matches remote names with glob syntax. You can
 also use other [string pattern syntax](revsets.md#string-patterns):
 
 ```sh
-jj config set --repo git.fetch "regex:'^(remote|upstream)'"
-jj config set --repo git.fetch '["remote*", "upstream*"]'
+kk config set --repo git.fetch "regex:'^(remote|upstream)'"
+kk config set --repo git.fetch '["remote*", "upstream*"]'
 ```
 
-Similarly, you can also set the variable `git.push` to cause `jj git push` to
+Similarly, you can also set the variable `git.push` to cause `kk push` to
 push to a different remote:
 
 ```sh
-jj config set --repo git.push "github"
-jj config set --repo git.push "regex:'^(remote|upstream)'"
-jj config set --repo git.push '["remote*", "upstream*"]'
+kk config set --repo git.push "github"
+kk config set --repo git.push "regex:'^(remote|upstream)'"
+kk config set --repo git.push '["remote*", "upstream*"]'
 ```
 
 ### Default bookmarks and tags to fetch
+
+In shallow mode, ordinary `kk fetch` defaults to tracked bookmarks and tags
+even when the patterns below match more refs. Use `-b` or `-t` to select other
+refs. Clone and explicit history restoration still use the configured patterns.
+For a depth clone, configuring just one of these patterns selects only that
+kind of ref, like passing just `-b` or just `-t` on the command line.
 
 You can configure which bookmarks and tags to fetch by default per remote, using
 the `remotes.<name>.fetch-bookmarks`/`fetch-tags` config. The value is a [string
@@ -2005,7 +2017,7 @@ reasons to restrict which bookmarks to track:
   That way, bookmarks pushed by other people (who probably use a different
   prefix or none at all) are not tracked automatically. At the same time, Alice
   can create bookmarks without the prefix for local-only use. You can also
-  configure Jujutsu to use your prefix for generated bookmark names; see the
+  configure kk to use your prefix for generated bookmark names; see the
   section
   ["Generated bookmark names on push"](#generated-bookmark-names-on-push).
 
@@ -2032,8 +2044,8 @@ reasons to restrict which bookmarks to track:
   auto-track-created-bookmarks = "*"
   ```
 
-  This pattern will only apply to bookmarks you create with `jj bookmark create`
-  and `jj bookmark set`. The disadvantage of this option is the fact that you
+  This pattern will only apply to bookmarks you create with `kk bookmark create`
+  and `kk bookmark set`. The disadvantage of this option is the fact that you
   will have to track your own bookmarks manually if you fetch them from the
   remote. This may happen regularly if you use multiple computers to work on the
   same project.
@@ -2055,10 +2067,11 @@ The `remote` symbol expands to the name of the remote (e.g. `"origin"`).
 git-push = 'remote_bookmarks(remote=exact:remote)..@'
 ```
 
-### Automatic local bookmark creation on `jj git clone`
+### Automatic local bookmark creation on `kk clone`
 
-When cloning a new Git repository, `jj` by default creates a local bookmark
-tracking the default remote bookmark (such as `main` for `main@origin`.) If you
+When cloning a new Git repository, `kk` by default creates a local bookmark
+tracking the default remote bookmark (such as `main` for `main@origin`). In a
+depth clone this also applies to the branch selected for checkout. If you
 aren't going to update the `main` bookmark locally, the tracking bookmark isn't
 necessary.
 
@@ -2071,7 +2084,7 @@ track-default-bookmark-on-clone = false
 
 ### Abandon commits that became unreachable in Git
 
-By default, when `jj` imports refs from Git, it will look for commits that used
+By default, when `kk` imports refs from Git, it will look for commits that used
 to be [reachable][reachable] but no longer are reachable. Those commits will
 then be abandoned, and any descendant commits will be rebased off of them (as
 usual when commits are abandoned). You can disable this behavior and instead
@@ -2086,7 +2099,7 @@ abandon-unreachable-commits = false
 
 ### Replicating evolution history for fetched or imported Git commits
 
-By default, when `jj` imports commits from Git, it attempts to reconstruct their
+By default, when `kk` imports commits from Git, it attempts to reconstruct their
 evolution history using change IDs. If you are importing a large number of
 commits, you can temporarily disable this behavior to improve performance:
 
@@ -2097,7 +2110,7 @@ record-synthetic-predecessors = false
 
 ### Generated bookmark names on push
 
-`jj git push --change` generates bookmark names with a prefix of "push-" by
+`kk push --change` generates bookmark names with a prefix of "push-" by
 default. You can pick a different prefix and formatting by setting the
 `templates.git_push_bookmark` template. For example:
 
@@ -2125,7 +2138,7 @@ confirm-before-push = 'on-multiple'
 ### Set of private commits
 
 You can configure the set of private commits by setting `git.private-commits` to
-a revset. The value is a revset of commits that Jujutsu will refuse to push. If
+a revset. The value is a revset of commits that kk will refuse to push. If
 unset, all commits are eligible to be pushed.
 
 ```toml
@@ -2157,7 +2170,7 @@ executable-path = "/path/to/git"
 
 ### Default remote
 
-To configure the default remote that `jj gerrit upload` will push to, set
+To configure the default remote that `kk gerrit upload` will push to, set
 `gerrit.default-remote`. This can be overridden with the `--remote` option.
 
 ```toml
@@ -2167,7 +2180,7 @@ default-remote = "gerrit"
 
 ### Default remote branch
 
-To configure the default branch that `jj gerrit upload` will push to, set
+To configure the default branch that `kk gerrit upload` will push to, set
 `gerrit.default-remote-branch`. This can be overridden with the
 `--remote-branch` option.
 
@@ -2180,7 +2193,7 @@ default-remote-branch = "main"
 
 Since version 3.3.1 Gerrit supports an alternative to the `Change-Id` trailer,
 using a [`Link` trailer][Gerrit Link trailer] in the format of
-`<review-url>/id/I<change-id>`. To have `jj gerrit upload` automatically add a
+`<review-url>/id/I<change-id>`. To have `kk gerrit upload` automatically add a
 `Link` trailer instead of a `Change-Id` trailer, set `gerrit.review-url` to the
 URL preview you'd like to use.
 
@@ -2190,7 +2203,7 @@ review-url = "https://review.gerrithub.io/your/project"
 ```
 
 Note that if a `Change-Id` or `Link` trailer already exists in a change, then
-`jj gerrit upload` will not add any trailer.
+`kk gerrit upload` will not add any trailer.
 
 [Gerrit Link trailer]: https://gerrit-documentation.storage.googleapis.com/Documentation/3.3.1/cmd-hook-commit-msg.html
 
@@ -2198,7 +2211,7 @@ Note that if a `Change-Id` or `Link` trailer already exists in a change, then
 
 ### Granularity of hunks
 
-`jj` by default resolves content conflicts by splitting text into line-level
+`kk` by default resolves content conflicts by splitting text into line-level
 hunks and merge them. This can be configured to split hunks further into
 word-level hunks.
 
@@ -2212,7 +2225,7 @@ hunk-level = "line"
 
 ### Resolution of same-change conflicts
 
-`jj` by default resolves conflicts if all sides made the same change. This
+`kk` by default resolves conflicts if all sides made the same change. This
 matches what Git and Mercurial do (in the 3-way case at least), but not what
 Darcs does. See the technical docs on the
 [same-change rule](technical/conflicts.md#same-change-rule) for background and
@@ -2230,11 +2243,11 @@ same-change = "accept"
 
 ## Converge settings
 
-The `jj converge` command attempts to resolve divergence by replacing two or
+The `kk converge` command attempts to resolve divergence by replacing two or
 more divergent commits with a single commit. The command accepts a
 `--revisions REVSET` argument, and looks for divergence within the commits that
 match that revset. The `--revisions` argument is optional. By default
-`jj converge` uses the `revsets.converge` revset:
+`kk converge` uses the `revsets.converge` revset:
 
 ```toml
 [revsets]
@@ -2244,7 +2257,7 @@ converge = "mutable() & divergent()"
 ## Filesystem monitor
 
 In large repositories, it may be beneficial to use a "filesystem monitor" to
-track changes to the working copy. This allows `jj` to take working copy
+track changes to the working copy. This allows `kk` to take working copy
 snapshots without having to rescan the entire working copy.
 
 This is governed by the `fsmonitor.backend` option. Currently, the valid values
@@ -2256,7 +2269,7 @@ To configure the Watchman filesystem monitor, set
 `fsmonitor.backend = "watchman"`. Ensure that you have [installed the Watchman
 executable on your system](https://facebook.github.io/watchman/docs/install).
 
-You can configure `jj` to use watchman triggers to automatically create
+You can configure `kk` to use watchman triggers to automatically create
 snapshots on filesystem changes by setting
 `fsmonitor.watchman.register-snapshot-trigger = true`.
 
@@ -2271,12 +2284,12 @@ register-snapshot-trigger = true
 ```
 
 You can check whether Watchman is enabled and whether it is installed correctly
-using `jj debug watchman status`.
+using `kk debug watchman status`.
 
 Note: `watchman` heavily uses `inotify` and sets up a user watch per-file. On
 large repositories, this may cause `watchman` to fail and commands like
-`jj status` to take longer than expected. If you experience this run
-`jj debug watchman status` and tune your `inotify` limits.
+`kk status` to take longer than expected. If you experience this run
+`kk debug watchman status` and tune your `inotify` limits.
 
 ## Snapshot settings
 
@@ -2289,40 +2302,65 @@ get automatically tracked when they're added to the working copy. See the
 [ignore files](working-copy.md#ignored-files) are never tracked automatically.
 
 If you set `snapshot.auto-track` to a non-default value, untracked files can be
-tracked with `jj file track`.
+tracked with `kk file track`.
 
-You can use `jj file untrack` to untrack a file while keeping it in the working
+You can use `kk file untrack` to untrack a file while keeping it in the working
 copy. However, first [ignore](working-copy.md#ignored-files) them or remove them
 from the `snapshot.auto-track` patterns; otherwise they will be immediately
 tracked again.
 
 ### Maximum size for new files
 
-By default, as an anti-footgun measure, `jj` will refuse to add new files to the
-snapshot that are larger than a certain size; the default is 1MiB. This can be
-changed by setting `snapshot.max-new-file-size` to a different value. For
-example:
+On Git-backed repositories, newly tracked ordinary files larger than the
+configured threshold are automatically stored as LFS pointers. The default
+threshold is 1MiB. Already tracked ordinary files keep their storage format,
+including when they grow beyond the threshold or the threshold is lowered.
+Only paths participating in the snapshot are considered; ignore, auto-track and
+sparse rules still apply.
 
 ```toml
 [snapshot]
 max-new-file-size = "10MiB"
-# the following is equivalent
+# The following is equivalent:
 max-new-file-size = 10485760
 ```
 
-The value can be specified using a human readable string with typical suffixes;
-`B`, `MiB`, `GB`, etc. By default, if no suffix is provided, or the value is a
-raw integer literal, the value is interpreted as if it were specified in bytes.
+The value accepts human-readable byte units or an integer byte count. Setting
+it to zero disables new size-based conversions; existing LFS files stay LFS.
+A file exactly at the threshold remains ordinary unless already marked as LFS.
 
-Files that already exist in the working copy are not subject to this limit.
+kk maintains a versioned, generated `.kklfs` file for paths without matching
+repository LFS attributes. Do not edit this file manually. Its records and file
+pointers are captured together. Deleted or untracked paths are removed, and an
+empty generated list is deleted. Files excluded by sparse checkout retain their
+records. Files that shrink remain LFS until an explicit non-LFS filter rule
+selects ordinary storage.
+Resolve outstanding file conflicts before explicitly disabling LFS. Converting
+an unavailable pointer to ordinary contents requires its cached LFS payload.
 
-Setting this value to zero will disable the limit entirely.
+The effective `filter` attribute takes precedence: `filter=lfs` selects LFS,
+while `-filter` or another explicit filter value selects ordinary storage even
+above the threshold. Attributes such as `text` and `eol` do not disable automatic
+LFS. Versioned `.gitattributes` rules replace duplicate `.kklfs` records. When a
+repository LFS rule is removed, existing pointers are retained through `.kklfs`.
+
+The generated list and policy files (`.gitattributes`, `.gitignore` and
+`.lfsconfig`) remain ordinary files. `.kklfs` is included with automatically
+converted pointers even if it matches an ignore or auto-track exclusion.
+Malformed or non-generated `.kklfs` files stop the snapshot instead of being
+overwritten. Existing history is not migrated.
+
+LFS uploads follow the selected Git reference updates. Push trusts the recorded
+remote history and uploads contents needed by newly published commits before
+publishing any references. An unchanged bookmark or tag does not trigger an LFS
+transfer, even when explicitly selected. Ordinary push does not audit or repair
+LFS contents subsequently lost by the remote.
 
 ### Automatic update of stale working copies
 
 When a working copy becomes stale (meaning the working copy's recorded commit is
-no longer the current commit for that workspace), `jj` will normally prompt you
-to update it with `jj workspace update-stale`. You can configure `jj` to
+no longer the current commit for that workspace), `kk` will normally prompt you
+to update it with `kk workspace update-stale`. You can configure `kk` to
 automatically update stale working copies by setting:
 
 ```toml
@@ -2340,38 +2378,98 @@ documentation](working-copy.md#stale-working-copy).
 
 ### EOL conversion setting
 
-This setting serves the same purpose as the [`core.autocrlf`][git-autocrlf] Git
-config.
-
-Regardless of this setting, the line endings conversion is skipped on binary
-files based on a [heuristic](#binary-file-detection). This is similar to Git.
+EOL policy belongs to kk and works independently of the storage backend.
+`working-copy.eol-conversion` selects which files are converted;
+`working-copy.checkout-eol` selects the default working-file endings for text.
 
 ```toml
 [working-copy]
-# No EOL conversion. Similar to `core.autocrlf = false`.
-eol-conversion = "none"
-# Apply CRLF-to-LF EOL conversion when we check files in to the backend store
-# from the local file system, but do not apply LF-to-CRLF EOL conversion when we
-# check out the code from the backend store to the local file system. Similar to
-# `core.autocrlf = input`.
-eol-conversion = "input"
-# Apply EOL conversion on both file check-in to and file check-out from the
-# backend store, so you have CRLF line endings in your working directory while
-# the repository has LF line endings. Similar to `core.autocrlf = true`.
-eol-conversion = "input-output"
+eol-conversion = "attributes"
+checkout-eol = "native"
 ```
 
-[git-autocrlf]: https://git-scm.com/book/en/v2/Customizing-Git-Git-Configuration#_core_autocrlf
+The default `attributes` mode preserves unmarked files. Repository
+`.gitattributes` rules such as `text`, `-text`, `text=auto`, `eol=lf`, and
+`eol=crlf` decide which files are text. Nested rules and root attribute macros
+are supported. Use `eol-conversion = "auto"` to detect text automatically for
+unmarked files too; explicit attributes still take precedence. Both modes
+normalize participating text to LF on snapshot. On checkout, `checkout-eol`
+accepts `native` (CRLF on Windows, LF elsewhere), `lf`, or `crlf`. A per-file
+`eol` attribute overrides this default. Changing the default alone does not
+make an unmarked file text in `attributes` mode.
+
+kk does not read Git `core.autocrlf`, `core.eol`, global/system attributes, or
+`info/attributes` for EOL policy. Clone and migration do not import these
+settings. The old `eol-conversion = "git"` spelling remains an alias for
+`attributes`; it no longer enables Git configuration inheritance.
+LFS also uses project attributes only, together with the generated `.kklfs`
+manifest. Git global/system attributes, `core.attributesFile`, and
+`info/attributes` do not affect LFS. Existing hidden files are not deleted or
+imported. Existing `.kklfs` records continue to preserve LFS storage.
+
+Explicit legacy modes retain their behavior and override EOL attributes and
+`checkout-eol`:
+
+```toml
+[working-copy]
+eol-conversion = "none"          # Preserve bytes.
+# eol-conversion = "input"       # Normalize CRLF to LF on snapshot only.
+# eol-conversion = "input-output" # Normalize on snapshot; checkout CRLF.
+```
+
+Automatic text conversion preserves existing recorded CRLF text, like ordinary
+`git add`. Explicit `text` forces normalization. Changes to kk settings or
+repository attributes re-evaluate affected tracked files at the next snapshot,
+even if contents and timestamps have not changed. Snapshots do not rewrite
+working files or existing history. Checkout uses attributes from the destination
+revision. Missing working attribute files (including sparse exclusions) fall
+back to the working copy's recorded attributes. When a tracked `.gitattributes`
+file is deleted, the fallback disappears after the deletion is snapshotted;
+the following snapshot re-evaluates affected files. Conflicted recorded attribute
+files use the first added side as fallback.
+Native LFS payloads retain their exact bytes under every EOL mode.
+`core.safecrlf`, `working-tree-encoding`, and additional Git filters are not
+implemented.
+
+#### Inspecting effective EOL policy
+
+```shell
+kk config get working-copy.eol-conversion
+kk config get working-copy.checkout-eol
+kk file list --eol
+kk file list --eol -r @- src/
+```
+
+`file list --eol` reports resolved kk settings and their sources, then each
+selected file's recorded and working endings, snapshot/checkout actions, and
+matching attribute locations. Endings are `lf`, `crlf`, `mixed`, `none` (no line
+ending), or `binary`; absent files and unresolved conflicts are identified
+separately. Symlinks and submodules are not applicable. LFS pointers are labelled
+as pointers; working content is inspected without downloading or populating the
+LFS cache.
+
+Snapshot policy uses current working attributes with the actual working copy's
+recorded-tree fallback. Checkout policy uses the selected revision's attributes.
+Thus `-r` can show different sources for the two actions. Only paths recorded in
+the selected revision are listed; new untracked paths are not included.
+
+Inspection never snapshots, checks out files, updates a stale workspace, or
+reconciles concurrent operation heads. With concurrent heads, select one using
+the existing `--at-operation` option. `--eol` cannot be combined with an explicit
+`--template`. Missing maintenance locks or missing/corrupt index caches are
+reported without creating or rebuilding them. Ordinary `file list` output is unchanged.
 
 #### Binary file detection
 
-To detect if a file is binary, Jujutsu currently checks if there is a NULL byte
-in the file, which is different from the algorithm of
-[`gitoxide`][gitoxide-is-binary] or [`Git`][git-is-binary]. Jujutsu doesn't plan
-to align the binary detection logic with Git.
+`attributes` and `auto` use Gitoxide's full-content detection for automatic text,
+including NUL bytes, lone carriage returns, and the proportion of non-printable
+bytes. A definitive binary prefix avoids buffering the rest of a binary file
+for conversion. Explicit `text` forces conversion; `-text` preserves bytes.
 
-[gitoxide-is-binary]: https://github.com/GitoxideLabs/gitoxide/blob/073487b38ed40bcd7eb45dc110ae1ce84f9275a9/gix-filter/src/eol/utils.rs#L98-L100
-[git-is-binary]: https://github.com/git/git/blob/f1ca98f609f9a730b9accf24e5558a10a0b41b6c/convert.c#L94-L103
+Legacy `input` and `input-output` retain their inherited probe of the first
+8 KiB for NUL bytes and lone carriage returns. Files with binary data beyond
+that prefix can be misclassified. Use `attributes` or `auto` for full-content
+detection and repository attributes.
 
 ### Respect or ignore executable bit permission changes
 
@@ -2384,47 +2482,47 @@ exec-bit-change = "respect" | "ignore" | "auto" (default)
 ```
 
 On Unix systems, files have a permission bit for whether they are executable as
-scripts or binary code. Jujutsu stores this state in the repository and will
+scripts or binary code. kk stores this state in the repository and will
 update it for files as you operate on a repository. If you set your working
-copy to a commit where a file is recorded as executable or not, `jj` will
+copy to a commit where a file is recorded as executable or not, `kk` will
 adjust the permission of that file. If you change a file's executable bit
-through the filesystem, `jj` will record that change when taking a snapshot.
+through the filesystem, `kk` will record that change when taking a snapshot.
 
-Setting this to `"ignore"` will make Jujutsu ignore the executable bit on the
-filesystem when updating the state for the repository. In addition, `jj` will
+Setting this to `"ignore"` will make kk ignore the executable bit on the
+filesystem when updating the state for the repository. In addition, `kk` will
 not attempt to modify a file's executable bit and will add new files as
 "not executable." This is already the behavior on Windows, and having the
 option to enable this behavior is useful for Unix users dual-booting Windows,
 Windows users accessing files from WSL, or anyone experimenting with other
 filesystem configurations.
 
-On Unix if `"auto"` is set (the default), `jj` will try to detect whether the
+On Unix if `"auto"` is set (the default), `kk` will try to detect whether the
 filesystem supports changing executable bits to choose between `"respect"` or
 `"ignore"`. On errors, we assume `"respect"`, except if permission was denied
 which will assume `"ignore"`.
 
 On Windows, files have no executable bit so this option is unused.
 
-You can always use `jj file chmod` to update the recorded executable bit for a
-file manually. If this option is `"respect"`, `jj` will also attempt to
+You can always use `kk file chmod` to update the recorded executable bit for a
+file manually. If this option is `"respect"`, `kk` will also attempt to
 propagate that change to the filesystem.
 
 Note that if you modify a file's executable bit before changing this setting
-from `"ignore"` or  `"auto"` to `"respect"`, `jj` may not update the stored
+from `"ignore"` or  `"auto"` to `"respect"`, `kk` may not update the stored
 executable bit until you modify the file's contents or update its modification
 time, e.g. with `touch`.
 
-## Ways to specify `jj` config: details
+## Ways to specify `kk` config: details
 
 ### User config files
 
 An easy way to find the user config file/directory is:
 
 ```bash
-jj config path --user
+kk config path --user
 ```
 
-On all platforms, the user's global `jj` configurations are by default loaded in
+On all platforms, the user's global `kk` configurations are by default loaded in
 the following precedence order (with later configs overriding earlier ones):
 
 - `$HOME/.jjconfig.toml`
@@ -2439,17 +2537,17 @@ recommended for better integration with platform services.
 The files in the `conf.d` directory are loaded in lexicographic order. This
 allows configs to be split across multiple files and combines well with
 [Conditional Variables](#conditional-variables). Modifying user configuration
-with `jj config {edit,set,unset} --user` targets the primary user config file
+with `kk config {edit,set,unset} --user` targets the primary user config file
 (or the first loaded file in `conf.d/`). Individual files in `conf.d/` can be
 targeted with `--file <PATH>`.
 
 | Platform        | Location of `<PLATFORM_SPECIFIC>` dir | Example config file location                              |
 | :-------------- | :------------------------------------ | :-------------------------------------------------------- |
 | Linux and macOS | `$XDG_CONFIG_HOME` or `$HOME/.config` | `/home/alice/.config/jj/config.toml`                      |
-| Windows         | `{FOLDERID_RoamingAppData}`           | `C:\Users\Alice\AppData\Roaming\jj\config.toml`           |
+| Windows         | `{FOLDERID_RoamingAppData}`           | `C:\Users\Alice\AppData\Roaming\kk\config.toml`           |
 
-The location of the `jj` user config files/directories can also be overridden
-with the `JJ_CONFIG` environment variable. If the environment variable is set
+The location of the `kk` user config files/directories can also be overridden
+with the `KK_CONFIG` environment variable. If the environment variable is set
 (even to an empty string), it will be used instead of any configuration files in
 the default locations. It can be a path to a TOML file or a directory of TOML
 files, which will be loaded in lexicographic order and merged. Multiple paths
@@ -2459,32 +2557,32 @@ user-level and system-level config files; repo and workspace configs are
 unaffected and will continue to be loaded from their respective locations.
 (There is no environment variable to disable repo or workspace configs.)
 
-For example, the following could be used to run `jj` without loading any user or
+For example, the following could be used to run `kk` without loading any user or
 system configs:
 
 ```bash
 # Ignores any settings specified in `{PLATFORM,/etc}/jj/{config.toml,conf.d/*.toml}`,
 # but still loads repo and workspace configs.
-JJ_CONFIG= jj log
+KK_CONFIG= kk log
 ```
 
 There are also the `--config-file <PATH>` and `--config <NAME=VALUE>`
 [global options](#specifying-config-on-the-command-line) which work with any
-`jj` command.
+`kk` command.
 
 ### System config files
 
-On Unix-like platforms, system-wide `jj` configurations are by default loaded in
+On Unix-like platforms, system-wide `kk` configurations are by default loaded in
 the following precedence order (with later configs overriding earlier ones).
 
 - `/etc/jj/config.toml`
 - `/etc/jj/conf.d/*.toml`
 
 These configs can be overridden by [the user config files], and will be disabled
-in favor of the `JJ_CONFIG` environment variable if it is set.
+in favor of the `KK_CONFIG` environment variable if it is set.
 
-Existing system config files loaded by `jj` can be edited using
-`jj config {edit,set,unset} --file <PATH>`.
+Existing system config files loaded by `kk` can be edited using
+`kk config {edit,set,unset} --file <PATH>`.
 
 ### JSON Schema Support
 
@@ -2523,19 +2621,19 @@ Here are some popular editors with TOML schema validation support:
 
 ### Environment variable overrides
 
-Besides `$JJ_CONFIG` (which controls [where user config files are loaded
+Besides `$KK_CONFIG` (which controls [where user config files are loaded
 from](#user-config-files)), these environment variables override individual
 config keys. They take precedence over config files and are themselves
 overridden by `--config` / `--config-file`.
 
 | Variable          | Config key          |
 | :---------------- | :------------------ |
-| `$JJ_USER`        | `user.name`         |
-| `$JJ_EMAIL`       | `user.email`        |
-| `$JJ_EDITOR`      | `ui.editor`         |
-| `$JJ_PAGER`       | `ui.pager`          |
-| `$JJ_OP_HOSTNAME` | `operation.hostname` |
-| `$JJ_OP_USERNAME` | `operation.username` |
+| `$KK_USER`        | `user.name`         |
+| `$KK_EMAIL`       | `user.email`        |
+| `$KK_EDITOR`      | `ui.editor`         |
+| `$KK_PAGER`       | `ui.pager`          |
+| `$KK_OP_HOSTNAME` | `operation.hostname` |
+| `$KK_OP_USERNAME` | `operation.username` |
 
 A few other variables act as fallbacks when no matching config is set (for
 example `$VISUAL` / `$EDITOR` for the editor, and `$NO_COLOR` for color), rather
@@ -2550,7 +2648,7 @@ config files or environment variables. For example,
 
 ```shell
 # Must not have spaces around the `=`
-jj --config ui.color=always --config ui.diff-editor=meld split
+kk --config ui.color=always --config ui.diff-editor=meld split
 ```
 
 The config value should be specified as a TOML expression. If it is a string
@@ -2559,15 +2657,15 @@ can be omitted. Here is an example with more advanced TOML constructs:
 
 ```shell
 # Single quotes and the '\' are interpreted by the shell (assuming a POSIX shell)
-# Double quotes are passed to jj and are parsed as TOML syntax
-jj log --config \
+# Double quotes are passed to kk and are parsed as TOML syntax
+kk log --config \
   'template-aliases."format_timestamp(timestamp)"="""timestamp.format("%Y-%m-%d %H:%M %:::z")"""'
 ```
 
 To load an entire TOML document, use `--config-file`:
 
 ```shell
-jj --config-file=extra-config.toml log
+kk --config-file=extra-config.toml log
 ```
 
 ### Conditional variables
@@ -2599,7 +2697,7 @@ email = "YOUR_OSS_EMAIL@example.org"
 [--scope.ui]
 pager = "delta"
 
-# disable pagination for `jj status`, use `delta` for `jj diff` and `jj show`
+# disable pagination for `kk status`, use `delta` for `kk diff` and `kk show`
 [[--scope]]
 --when.commands = ["status"]
 [--scope.ui]
@@ -2642,8 +2740,8 @@ You can modify specific configuration files such as those in
 doesn't already exist):
 
 ```shell
-jj config set --file ~/.config/jj/conf.d/work.toml user.email "YOUR_WORK_EMAIL@workplace.com"
-jj config edit --file ~/.config/jj/conf.d/work.toml
+kk config set --file ~/.config/jj/conf.d/work.toml user.email "YOUR_WORK_EMAIL@workplace.com"
+kk config edit --file ~/.config/jj/conf.d/work.toml
 ```
 
 #### Available condition keys
@@ -2655,15 +2753,15 @@ jj config edit --file ~/.config/jj/conf.d/work.toml
   with `~` is expanded to the home directory. On Windows, directory separator may
   be either `\` or `/`. (Beware that `\` needs escape in double-quoted strings.)
 
-  Use `jj root` to see the workspace root directory. Note that the repository path
-  is in the main workspace if you're using multiple workspaces with `jj
+  Use `kk root` to see the workspace root directory. Note that the repository path
+  is in the main workspace if you're using multiple workspaces with `kk
   workspace`.
 
 * `--when.workspaces`: List of paths to match the workspace path prefix.
 
   The same concerns about the path as for `--when.repositories` applies.
 
-  Use `jj root` to see the workspace root directory.
+  Use `kk root` to see the workspace root directory.
 
 * `--when.commit-backends`: List of commit backend names to match.
 
@@ -2690,9 +2788,9 @@ jj config edit --file ~/.config/jj/conf.d/work.toml
   Subcommands are space-separated and matched by prefix.
 
   ```toml
-  --when.commands = ["file"]        # matches `jj file show`, `jj file list`, etc
-  --when.commands = ["file show"]   # matches `jj file show` but *NOT* `jj file list`
-  --when.commands = ["file", "log"] # matches `jj file` *OR* `jj log` (*OR* subcommand of either)
+  --when.commands = ["file"]        # matches `kk file show`, `kk file list`, etc
+  --when.commands = ["file show"]   # matches `kk file show` but *NOT* `kk file list`
+  --when.commands = ["file", "log"] # matches `kk file` *OR* `kk log` (*OR* subcommand of either)
   ```
 
 * `--when.platforms`: List of platforms to match.

@@ -17,10 +17,13 @@ use std::thread;
 
 use jj_core::ref_name::WorkspaceName;
 use jj_core::ref_name::WorkspaceNameBuf;
+use jj_lib::default_backend_factories::default_working_copy_factories;
 use jj_lib::default_backend_factories::default_working_copy_factory;
 use jj_lib::repo::Repo as _;
 use jj_lib::workspace::Workspace;
 use jj_lib::workspace::WorkspaceLoadError;
+use jj_lib::workspace_repair::WorkspaceRepair;
+use jj_lib::workspace_repair::WorkspaceRepairError;
 use pollster::FutureExt as _;
 use testutils::TestEnvironment;
 use testutils::TestResult;
@@ -37,6 +40,262 @@ fn test_load_bad_path() {
         result.err(),
         Some(WorkspaceLoadError::NoWorkspaceHere(root)) if root == workspace_root
     );
+}
+
+#[test]
+fn test_repair_loads_broken_pointer_without_writing() -> TestResult {
+    let original = TestWorkspace::init_with_backend(testutils::TestRepoBackend::Simple);
+    let linked_root = original.root_dir().join("linked");
+    std::fs::create_dir(&linked_root)?;
+    let (linked, repo) = Workspace::init_workspace_with_existing_repo(
+        &linked_root,
+        original.repo_path(),
+        &original.repo,
+        &*default_working_copy_factory(),
+        WorkspaceNameBuf::from("linked"),
+        None,
+    )
+    .block_on()?;
+    let original_pointer = std::fs::read(linked.metadata_dir().join("repo"))?;
+    let checkout = std::fs::read(linked.metadata_dir().join("working_copy/checkout"))?;
+    let tree = std::fs::read(linked.metadata_dir().join("working_copy/tree_state"))?;
+    std::fs::write(linked.metadata_dir().join("repo"), "broken")?;
+    std::fs::write(linked_root.join("unsaved"), "keep me")?;
+    let load = || {
+        Workspace::load_for_repair(
+            repo.settings(),
+            &linked_root,
+            original.repo_path(),
+            &original.env.default_backend_factories(),
+            &default_working_copy_factories(),
+        )
+    };
+    let repair = WorkspaceRepair::prepare(load()?, &repo).block_on()?;
+    assert_eq!(
+        repair.recorded_commit().id(),
+        repo.view().get_wc_commit_id("linked".as_ref()).unwrap()
+    );
+    assert!(repair.needs_pointer_update());
+    assert_eq!(
+        std::fs::read_to_string(linked.metadata_dir().join("repo"))?,
+        "broken"
+    );
+    repair.update_repo_pointer()?;
+    repair.finish(repo.op_id().clone()).block_on()?;
+    assert_eq!(
+        std::fs::read(linked.metadata_dir().join("repo"))?,
+        original_pointer
+    );
+    assert_eq!(
+        std::fs::read(linked.metadata_dir().join("working_copy/checkout"))?,
+        checkout
+    );
+    assert_eq!(
+        std::fs::read(linked.metadata_dir().join("working_copy/tree_state"))?,
+        tree
+    );
+    assert_eq!(
+        std::fs::read_to_string(linked_root.join("unsaved"))?,
+        "keep me"
+    );
+    assert!(
+        !WorkspaceRepair::prepare(load()?, &repo)
+            .block_on()?
+            .needs_pointer_update()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_repair_rejects_inconsistent_tree_state() -> TestResult {
+    let mut original = TestWorkspace::init_with_backend(testutils::TestRepoBackend::Simple);
+    std::fs::write(
+        original.workspace.workspace_root().join("file"),
+        "new content",
+    )?;
+    original.snapshot()?;
+    let result = WorkspaceRepair::prepare(original.workspace, &original.repo).block_on();
+    assert_matches!(result.err(), Some(WorkspaceRepairError::TreeMismatch));
+    Ok(())
+}
+
+#[test]
+fn test_repair_preserves_repository_directories() -> TestResult {
+    let original = TestWorkspace::init_with_backend(testutils::TestRepoBackend::Simple);
+    let linked_root = original.root_dir().join("linked");
+    std::fs::create_dir(&linked_root)?;
+    let (linked, repo) = Workspace::init_workspace_with_existing_repo(
+        &linked_root,
+        original.repo_path(),
+        &original.repo,
+        &*default_working_copy_factory(),
+        WorkspaceNameBuf::from("linked"),
+        None,
+    )
+    .block_on()?;
+    let pointer = linked.metadata_dir().join("repo");
+    std::fs::remove_file(&pointer)?;
+    std::fs::create_dir(&pointer)?;
+    std::fs::write(pointer.join("keep"), "repository storage")?;
+    let result = WorkspaceRepair::prepare(linked, &repo).block_on();
+    assert_matches!(
+        result.err(),
+        Some(WorkspaceRepairError::ProtectedRepoPath(_))
+    );
+    assert_eq!(
+        std::fs::read_to_string(pointer.join("keep"))?,
+        "repository storage"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_repair_preserves_symlink_pointer() -> TestResult {
+    let original = TestWorkspace::init_with_backend(testutils::TestRepoBackend::Simple);
+    let linked_root = original.root_dir().join("linked");
+    std::fs::create_dir(&linked_root)?;
+    let (linked, repo) = Workspace::init_workspace_with_existing_repo(
+        &linked_root,
+        original.repo_path(),
+        &original.repo,
+        &*default_working_copy_factory(),
+        WorkspaceNameBuf::from("linked"),
+        None,
+    )
+    .block_on()?;
+    let pointer = linked.metadata_dir().join("repo");
+    std::fs::remove_file(&pointer)?;
+    std::os::unix::fs::symlink(original.repo_path(), &pointer)?;
+    let result = WorkspaceRepair::prepare(linked, &repo).block_on();
+    assert_matches!(
+        result.err(),
+        Some(WorkspaceRepairError::ProtectedRepoPath(_))
+    );
+    assert!(pointer.symlink_metadata()?.is_symlink());
+    Ok(())
+}
+
+#[test]
+fn test_metadata_layout_workspace_and_new_link() -> TestResult {
+    let settings = testutils::user_settings();
+    let test_workspace = TestWorkspace::init_with_backend_and_settings(
+        testutils::TestRepoBackend::Simple,
+        &settings,
+    );
+    let root = test_workspace.workspace.workspace_root();
+    assert_eq!(test_workspace.workspace.metadata_dir(), root.join(".kk"));
+    assert!(!root.join(".jj").exists());
+    let workspace = jj_lib::workspace::WorkspaceLoaderFactory::create(
+        &jj_lib::workspace::DefaultWorkspaceLoaderFactory,
+        root,
+    )?
+    .load(
+        &settings,
+        &test_workspace.env.default_backend_factories(),
+        &default_working_copy_factories(),
+    )?;
+    assert_eq!(workspace.metadata_dir(), root.join(".kk"));
+    let repo = workspace.repo_loader().load_at_head(None).block_on()?;
+    let linked_root = test_workspace.root_dir().join("linked");
+    std::fs::create_dir(&linked_root)?;
+    let (linked, _) = Workspace::init_workspace_with_existing_repo(
+        &linked_root,
+        workspace.repo_path(),
+        &repo,
+        &*default_working_copy_factory(),
+        WorkspaceNameBuf::from("linked"),
+        None,
+    )
+    .block_on()?;
+    assert_eq!(
+        linked.metadata_dir(),
+        dunce::canonicalize(linked_root.join(".kk"))?
+    );
+    assert_eq!(linked.repo_path(), workspace.repo_path());
+    assert!(linked.metadata_dir().join("repo").is_file());
+    assert!(!linked_root.join(".jj").exists());
+    Ok(())
+}
+
+#[test]
+fn test_metadata_layout_ignores_foreign_jj_and_rejects_invalid_kk() -> TestResult {
+    let settings = testutils::user_settings();
+    let test_workspace = TestWorkspace::init_with_settings(&settings);
+    let root = test_workspace.workspace.workspace_root();
+    std::fs::create_dir(root.join(".jj"))?;
+    let load = || {
+        jj_lib::workspace::WorkspaceLoaderFactory::create(
+            &jj_lib::workspace::DefaultWorkspaceLoaderFactory,
+            root,
+        )?
+        .load(
+            &settings,
+            &test_workspace.env.default_backend_factories(),
+            &default_working_copy_factories(),
+        )
+    };
+    assert!(load().is_ok());
+    std::fs::remove_dir(root.join(".jj"))?;
+    std::fs::write(root.join(".jj"), "foreign metadata")?;
+    assert!(load().is_ok());
+    std::fs::rename(root.join(".kk"), root.join("saved-metadata"))?;
+    std::fs::write(root.join(".kk"), "invalid marker")?;
+    assert_matches!(load().err(), Some(WorkspaceLoadError::NoWorkspaceHere(_)));
+    assert_eq!(
+        std::fs::read_to_string(root.join(".jj"))?,
+        "foreign metadata"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_metadata_layout_rejects_jj_workspace() -> TestResult {
+    let settings = testutils::user_settings();
+    let test_workspace = TestWorkspace::init_with_settings(&settings);
+    let root = test_workspace.workspace.workspace_root();
+    std::fs::rename(root.join(".kk"), root.join(".jj"))?;
+
+    let result = jj_lib::workspace::WorkspaceLoaderFactory::create(
+        &jj_lib::workspace::DefaultWorkspaceLoaderFactory,
+        root,
+    )
+    .and_then(|loader| {
+        loader.load(
+            &settings,
+            &test_workspace.env.default_backend_factories(),
+            &default_working_copy_factories(),
+        )
+    });
+    assert_matches!(result.err(), Some(WorkspaceLoadError::NoWorkspaceHere(_)));
+    assert!(!jj_lib::workspace::has_workspace_metadata(root));
+    assert!(root.join(".jj/repo").is_dir());
+    assert!(!root.join(".kk").exists());
+    Ok(())
+}
+
+#[test]
+fn test_metadata_layout_init_preserves_foreign_jj() -> TestResult {
+    let settings = testutils::user_settings();
+    let test_env = TestEnvironment::init();
+    std::fs::create_dir(test_env.root().join(".jj"))?;
+    std::fs::write(test_env.root().join(".jj/kept"), "local metadata")?;
+    let result = Workspace::init_simple(
+        &settings,
+        test_env.root(),
+        jj_lib::ref_name::WorkspaceName::DEFAULT,
+    )
+    .block_on();
+    assert_matches!(
+        result.err(),
+        Some(jj_lib::workspace::WorkspaceInitError::DestinationExists(_))
+    );
+    assert_eq!(
+        std::fs::read_to_string(test_env.root().join(".jj/kept"))?,
+        "local metadata"
+    );
+    assert!(!test_env.root().join(".kk").exists());
+    Ok(())
 }
 
 #[test]
@@ -77,10 +336,10 @@ fn test_init_additional_workspace() -> TestResult {
     );
     assert_eq!(*ws2.workspace_root(), dunce::canonicalize(&ws2_root)?);
 
-    let repo_file_path = ws2_root.join(".jj").join("repo");
+    let repo_file_path = ws2_root.join(".kk").join("repo");
     let repo_file_contents = std::fs::read(&repo_file_path)?;
     let stored_path = String::from_utf8(repo_file_contents)?;
-    assert_eq!(stored_path, "../../repo/.jj/repo");
+    assert_eq!(stored_path, "../../repo/.kk/repo");
 
     let same_workspace = test_workspace.env.load_workspace(&settings, &ws2_root);
     assert!(same_workspace.is_ok());
@@ -113,7 +372,7 @@ fn test_init_additional_workspace_absolute_path_compat() -> TestResult {
     )
     .block_on()?;
 
-    let repo_file_path = ws2_root.join(".jj").join("repo");
+    let repo_file_path = ws2_root.join(".kk").join("repo");
     let abs_repo_path = dunce::canonicalize(workspace.repo_path())?;
     std::fs::write(
         &repo_file_path,

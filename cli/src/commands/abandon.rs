@@ -38,8 +38,8 @@ use crate::ui::Ui;
 /// Abandon a revision
 ///
 /// Abandon a revision, rebasing descendants onto its parent(s). The behavior is
-/// similar to `jj restore --changes-in`; the difference is that `jj abandon`
-/// gives you a new change, while `jj restore` updates the existing change.
+/// similar to `kk restore --changes-in`; the difference is that `kk abandon`
+/// gives you a new change, while `kk restore` updates the existing change.
 ///
 /// If a working-copy commit gets abandoned, it will be given a new, empty
 /// commit. This is true in general; it is not specific to this command.
@@ -200,8 +200,7 @@ pub(crate) async fn cmd_abandon(
         {
             writeln!(
                 ui.hint_default(),
-                "Deleted bookmarks can be pushed by name or all at once with `jj git push \
-                 --deleted`."
+                "Deleted bookmarks can be pushed by name or all at once with `kk push --deleted`."
             )?;
         }
     }

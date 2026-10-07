@@ -39,6 +39,7 @@
 "mutable divergent change_id" = "red"
 "conflict" = "red"
 "empty" = "green"
+"calculating" = { fg = "bright black" }
 "placeholder" = "red"
 "description placeholder" = "yellow"
 "empty description placeholder" = "green"
@@ -127,3 +128,18 @@
 "workspace root" = "default"
 
 "arrange context commit" = { dim = true }
+
+"lfs_list oid" = "blue"
+"lfs_list size" = "bright black"
+"lfs_list cache present" = "green"
+"lfs_list cache missing" = "yellow"
+"lfs_list path" = { bold = true }
+
+"submodule path" = { bold = true }
+"submodule status synced" = "green"
+"submodule status local-work" = "cyan"
+"submodule status different" = "yellow"
+"submodule status conflicted" = "red"
+"submodule status unloaded" = "bright black"
+"submodule status uninitialized" = "bright black"
+"submodule status not-checked-out" = "bright black"

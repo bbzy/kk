@@ -13,18 +13,41 @@
 // limitations under the License.
 
 use indoc::indoc;
+use jj_lib::object_id::ObjectId as _;
+use pollster::FutureExt as _;
 use test_case::test_case;
 use testutils::TestResult;
-use testutils::git;
 
 use crate::common::CommandOutput;
 use crate::common::TestEnvironment;
 use crate::common::TestWorkDir;
 
 #[test]
+fn test_workspaces_add_uses_internal_git_storage() {
+    let test_env = TestEnvironment::default();
+    test_env.add_config("git.colocate = true");
+    test_env.run_jj_in(".", ["init", "main"]).success();
+    let main_dir = test_env.work_dir("main");
+    main_dir
+        .run_jj(["workspace", "add", "../secondary"])
+        .success();
+
+    assert!(!main_dir.root().join(".git").exists());
+    assert!(!test_env.work_dir("secondary").root().join(".git").exists());
+    assert!(gix::open(main_dir.git_dir()).unwrap().is_bare());
+
+    for flag in ["--colocate", "--no-colocate"] {
+        let output = main_dir.run_jj(["workspace", "add", flag, "../rejected"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stderr.raw().contains("unexpected argument"));
+        assert!(!test_env.work_dir("rejected").root().exists());
+    }
+}
+
+#[test]
 fn test_workspaces_invalid_name() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let main_dir = test_env.work_dir("repo");
 
     // refuse to create, directory not created
@@ -50,7 +73,7 @@ fn test_workspaces_invalid_name() {
 #[test]
 fn test_workspaces_invalid_revision() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     test_env.add_config(r"revsets.workspace-add = 'non-existent'");
     let main_dir = test_env.work_dir("main");
 
@@ -69,9 +92,14 @@ fn test_workspaces_invalid_revision() {
 #[test]
 fn test_workspaces_add_second_and_third_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
+    let output = test_env.run_jj_in(".", ["init", main_dir.root().to_str().unwrap()]);
+    insta::assert_snapshot!(output, @r#"
+    ------- stderr -------
+    Initialized repo in "$TEST_ENV/main"
+    [EOF]
+    "#);
 
     main_dir.write_file("file", "contents");
     main_dir.run_jj(["commit", "-m", "initial"]).success();
@@ -82,10 +110,16 @@ fn test_workspaces_add_second_and_third_workspace() {
     [EOF]
     ");
 
-    let output = main_dir.run_jj(["workspace", "add", "--name", "second", "../secondary"]);
+    let output = main_dir.run_jj([
+        "workspace",
+        "add",
+        "--name",
+        "second",
+        secondary_dir.root().to_str().unwrap(),
+    ]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: rzvqmyuk 42960ba4 (empty) (no description set)
@@ -125,7 +159,7 @@ fn test_workspaces_add_second_and_third_workspace() {
     let output = main_dir.run_jj(["workspace", "add", "--name", "third", "../third"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../third"
+    Created workspace in "$TEST_ENV/third"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: nuwvvtmy a5c05b8e (empty) (no description set)
@@ -147,7 +181,7 @@ fn test_workspaces_add_second_and_third_workspace() {
 #[test]
 fn test_workspaces_add_with_message() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -166,7 +200,7 @@ fn test_workspaces_add_with_message() {
     // Check that the newly created workspace has a description for the commit
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: pmmvwywv 5a4eac98 (empty) add second workspace
@@ -208,7 +242,7 @@ fn test_workspaces_add_with_message() {
 
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../quaternary"
+    Created workspace in "$TEST_ENV/quaternary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: nppvrztz b9e9705d (empty) (no description set)
@@ -221,7 +255,7 @@ fn test_workspaces_add_with_message() {
 #[test]
 fn test_workspaces_sparse_patterns() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "ws1"]).success();
+    test_env.run_jj_in(".", ["init", "ws1"]).success();
     let ws1_dir = test_env.work_dir("ws1");
     let ws2_dir = test_env.work_dir("ws2");
     let ws3_dir = test_env.work_dir("ws3");
@@ -276,7 +310,7 @@ fn test_workspaces_sparse_patterns() {
 #[test]
 fn test_workspaces_add_second_workspace_on_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.run_jj(["describe", "-m=left"]).success();
@@ -320,7 +354,7 @@ fn test_workspaces_add_second_workspace_on_merge() {
 #[test]
 fn test_workspaces_add_second_workspace_on_multiple_immutable_heads() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     test_env.add_config(r#"revset-aliases."immutable_heads()" = "bookmarks()""#);
     let main_dir = test_env.work_dir("main");
 
@@ -340,7 +374,7 @@ fn test_workspaces_add_second_workspace_on_multiple_immutable_heads() {
     let output = main_dir.run_jj(["workspace", "add", "--name", "second", "../secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: nuwvvtmy b654f607 (empty) (no description set)
@@ -370,7 +404,7 @@ fn test_workspaces_add_second_workspace_on_multiple_immutable_heads() {
 #[test]
 fn test_workspaces_add_second_workspace_parent_immutable() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     test_env.add_config(r#"revset-aliases."immutable_heads()" = "bookmarks()""#);
     let main_dir = test_env.work_dir("main");
 
@@ -384,7 +418,7 @@ fn test_workspaces_add_second_workspace_parent_immutable() {
     let output = main_dir.run_jj(["workspace", "add", "--name", "second", "../secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Working copy  (@) now at: rzvqmyuk 5613445d (empty) (no description set)
     Parent commit (@-)      : qpvuntsm 36a55b44 main | (empty) initial
     [EOF]
@@ -395,7 +429,7 @@ fn test_workspaces_add_second_workspace_parent_immutable() {
 #[test]
 fn test_workspaces_add_ignore_working_copy() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     let output = main_dir.run_jj(["workspace", "add", "--ignore-working-copy", "../secondary"]);
@@ -413,7 +447,7 @@ fn test_workspaces_add_ignore_working_copy() {
 #[test]
 fn test_workspaces_add_no_integrate_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     let output = main_dir.run_jj([
@@ -436,7 +470,7 @@ fn test_workspaces_add_no_integrate_operation() {
 #[test]
 fn test_workspaces_add_at_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file1", "");
@@ -463,7 +497,7 @@ fn test_workspaces_add_at_operation() {
     let output = main_dir.run_jj(["workspace", "add", "--at-op=@-", "../secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: rzvqmyuk 42960ba4 (empty) (no description set)
@@ -508,7 +542,7 @@ fn test_workspaces_add_at_operation() {
 #[test]
 fn test_workspaces_add_workspace_at_revision() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -535,7 +569,7 @@ fn test_workspaces_add_workspace_at_revision() {
     ]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Working copy  (@) now at: zxsnswpr ea5860fb (empty) (no description set)
     Parent commit (@-)      : qpvuntsm 27473635 first
     Added 1 files, modified 0 files, removed 0 files
@@ -568,7 +602,7 @@ fn test_workspaces_add_workspace_at_revision() {
 #[test]
 fn test_workspaces_add_workspace_at_invalid_revision() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     let output = main_dir.run_jj(["workspace", "add", "../secondary", "-r", "nonexistent"]);
@@ -592,7 +626,7 @@ fn test_workspaces_add_workspace_at_invalid_revision() {
 #[test]
 fn test_workspaces_add_workspace_multiple_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file-1", "contents");
@@ -630,7 +664,7 @@ fn test_workspaces_add_workspace_multiple_revisions() {
     ]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../merged"
+    Created workspace in "$TEST_ENV/merged"
     Working copy  (@) now at: wmwvqwsz 2d7c9a2d (empty) (no description set)
     Parent commit (@-)      : mzvwutvl eba7f49e third
     Parent commit (@-)      : kkmpptxz 62444a45 second
@@ -657,7 +691,7 @@ fn test_workspaces_add_workspace_multiple_revisions() {
 #[test]
 fn test_workspaces_add_workspace_from_subdir() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -675,7 +709,7 @@ fn test_workspaces_add_workspace_from_subdir() {
     let output = subdir_dir.run_jj(["workspace", "add", "../../secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: rzvqmyuk 42960ba4 (empty) (no description set)
@@ -695,7 +729,7 @@ fn test_workspaces_add_workspace_from_subdir() {
 #[test]
 fn test_workspaces_add_workspace_in_current_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -705,8 +739,8 @@ fn test_workspaces_add_workspace_in_current_workspace() {
     let output = main_dir.run_jj(["workspace", "add", "secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "secondary"
-    Warning: Workspace created inside current directory. If this was unintentional, delete the "secondary" directory and run `jj workspace forget secondary` to remove it.
+    Created workspace in "$TEST_ENV/main/secondary"
+    Warning: Workspace created inside current directory. If this was unintentional, delete the "secondary" directory and run `kk workspace forget secondary` to remove it.
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: pmmvwywv 337ba39f (empty) (no description set)
@@ -726,7 +760,7 @@ fn test_workspaces_add_workspace_in_current_workspace() {
     let output = main_dir.run_jj(["workspace", "add", "./third"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "third"
+    Created workspace in "$TEST_ENV/main/third"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: zxsnswpr b9671a25 (empty) (no description set)
@@ -753,7 +787,7 @@ fn test_workspaces_add_workspace_in_current_workspace() {
 #[test]
 fn test_workspace_add_override_path_in_store() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -762,7 +796,7 @@ fn test_workspace_add_override_path_in_store() {
     let output = main_dir.run_jj(["workspace", "add", "--name", "second", "../secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: pmmvwywv 337ba39f (empty) (no description set)
@@ -782,7 +816,7 @@ fn test_workspace_add_override_path_in_store() {
     let output = main_dir.run_jj(["operation", "restore", "@--"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Restored to operation: 7d5981d12f2a (2001-02-03 08:05:08) commit 006bd1130b84e90ab082adeabd7409270d5a86da
+    Restored to operation: 0328fbe77cd5 (2001-02-03 08:05:08) commit 006bd1130b84e90ab082adeabd7409270d5a86da
     [EOF]
     ");
 
@@ -797,7 +831,7 @@ fn test_workspace_add_override_path_in_store() {
     let output = main_dir.run_jj(["workspace", "add", "--name", "second", "../tertiary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../tertiary"
+    Created workspace in "$TEST_ENV/tertiary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: spxsnpux 82612b50 (empty) (no description set)
@@ -826,7 +860,7 @@ fn test_workspace_add_override_path_in_store() {
 #[test]
 fn test_workspaces_conflicting_edits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -872,8 +906,8 @@ fn test_workspaces_conflicting_edits() {
     let output = secondary_dir.run_jj(["st"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation 834aa7056a28).
-    Hint: Run `jj workspace update-stale` to update it.
+    Error: The working copy is stale (not updated since operation 3f61791eceb8).
+    Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
     [exit status: 1]
@@ -882,8 +916,8 @@ fn test_workspaces_conflicting_edits() {
     let output = secondary_dir.run_jj(["log"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation 834aa7056a28).
-    Hint: Run `jj workspace update-stale` to update it.
+    Error: The working copy is stale (not updated since operation 3f61791eceb8).
+    Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
     [exit status: 1]
@@ -905,7 +939,7 @@ fn test_workspaces_conflicting_edits() {
     insta::assert_snapshot!(get_log_output(&secondary_dir),
     @"
     @  90f3d42e0bff secondary@ (divergent)
-    │ ×  8823f4273170 (divergent)
+    │ ×  12e32e346591 (divergent)
     ├─╯
     │ ○  3a9b690d6e67 default@
     ├─╯
@@ -916,7 +950,7 @@ fn test_workspaces_conflicting_edits() {
     // The stale working copy should have been resolved by the previous command
     insta::assert_snapshot!(get_log_output(&secondary_dir), @"
     @  90f3d42e0bff secondary@ (divergent)
-    │ ×  8823f4273170 (divergent)
+    │ ×  12e32e346591 (divergent)
     ├─╯
     │ ○  3a9b690d6e67 default@
     ├─╯
@@ -930,7 +964,7 @@ fn test_workspaces_conflicting_edits() {
 #[test]
 fn test_workspaces_updated_by_other() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -973,8 +1007,8 @@ fn test_workspaces_updated_by_other() {
     let output = secondary_dir.run_jj(["st"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation 834aa7056a28).
-    Hint: Run `jj workspace update-stale` to update it.
+    Error: The working copy is stale (not updated since operation 3f61791eceb8).
+    Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
     [exit status: 1]
@@ -1007,7 +1041,7 @@ fn test_workspaces_updated_by_other_automatic() {
     let test_env = TestEnvironment::default();
     test_env.add_config("snapshot.auto-update-stale = true\n");
 
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -1080,7 +1114,7 @@ fn test_workspaces_updated_by_other_with_changes_in_working_copy_automatic() {
     let test_env = TestEnvironment::default();
     test_env.add_config("snapshot.auto-update-stale = true\n");
 
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -1164,7 +1198,7 @@ fn test_workspaces_updated_by_other_with_changes_in_working_copy_automatic() {
     insta::assert_snapshot!(get_log_output(&secondary_dir),
     @r#"
     @  c38323e3e6f3 secondary@ (divergent) "modified"
-    │ ×  48a90f069c8c (divergent)
+    │ ×  6fd02ca19f9e (divergent)
     ├─╯
     │ ○  3a9b690d6e67 default@
     ├─╯
@@ -1182,7 +1216,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         test_env.add_config("snapshot.auto-update-stale = true\n");
     }
 
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -1223,13 +1257,13 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
     ]);
     insta::allow_duplicates! {
         insta::assert_snapshot!(output, @"
-        @  e56093ccc0 abandon commit de90575a14d8b9198dc0930f9de4a69f846ded36
-        ○  dfa0762189 create initial working-copy commit in workspace secondary
-        ○  a39530f714 add workspace 'secondary'
-        ○  eb6701963b new empty commit
-        ○  1d937e1f1e snapshot working copy
-        ○  e22ce69861 new empty commit
-        ○  48aa617132 snapshot working copy
+        @  8f47131585 abandon commit de90575a14d8b9198dc0930f9de4a69f846ded36
+        ○  694d89ca6c create initial working-copy commit in workspace secondary
+        ○  fe4ef913a8 add workspace 'secondary'
+        ○  a1ca7ee0f7 new empty commit
+        ○  b484b4031f snapshot working copy
+        ○  db1dd8df84 new empty commit
+        ○  5bfcc2f640 snapshot working copy
         ○  f63ee16f95 add workspace 'default'
         ○  0000000000
         [EOF]
@@ -1238,7 +1272,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
 
     // Abandon ops, including the one the secondary workspace is currently on.
     main_dir.run_jj(["operation", "abandon", "..@-"]).success();
-    main_dir.run_jj(["util", "gc", "--expire=now"]).success();
+    main_dir.run_jj(["util", "gc"]).success();
 
     insta::allow_duplicates! {
         insta::assert_snapshot!(get_log_output(&main_dir), @"
@@ -1261,12 +1295,12 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         C {modified => added}
         D deleted
         M modified
-        Working copy  (@) : kmkuslsw 18851b39 RECOVERY COMMIT FROM `jj workspace update-stale`
+        Working copy  (@) : kmkuslsw 121bc839 RECOVERY COMMIT FROM `kk workspace update-stale`
         Parent commit (@-): rzvqmyuk 891f0006 (empty) (no description set)
         [EOF]
         ------- stderr -------
-        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object dfa076218911fb4f3adcb8dc66ea39d9dcf159c1b5df633087977a4c25448ac58ddcf809a8f8379f92b2a2f387467d5706d175aa4df9d205e2facbb381adea94 of type operation not found
-        Created and checked out recovery commit 866928d1e0fd
+        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object 694d89ca6c2402d073b229277262969b44bdd0edbcc4c4483fc2fa8489a06d467f760a4d4c8e6666f3b83b3f9c7ca801e26eee9f0acfb6fbff176c18e83764d3 of type operation not found
+        Created and checked out recovery commit f477f5120898
         [EOF]
         ");
     } else {
@@ -1274,7 +1308,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         insta::assert_snapshot!(output, @"
         ------- stderr -------
         Error: Could not read working copy's operation.
-        Hint: Run `jj workspace update-stale` to recover.
+        Hint: Run `kk workspace update-stale` to recover.
         See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
         [EOF]
         [exit status: 1]
@@ -1283,8 +1317,8 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         let output = secondary_dir.run_jj(["workspace", "update-stale"]);
         insta::assert_snapshot!(output, @"
         ------- stderr -------
-        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object dfa076218911fb4f3adcb8dc66ea39d9dcf159c1b5df633087977a4c25448ac58ddcf809a8f8379f92b2a2f387467d5706d175aa4df9d205e2facbb381adea94 of type operation not found
-        Created and checked out recovery commit 866928d1e0fd
+        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object 694d89ca6c2402d073b229277262969b44bdd0edbcc4c4483fc2fa8489a06d467f760a4d4c8e6666f3b83b3f9c7ca801e26eee9f0acfb6fbff176c18e83764d3 of type operation not found
+        Created and checked out recovery commit f477f5120898
         [EOF]
         ");
     }
@@ -1292,7 +1326,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
     insta::allow_duplicates! {
         insta::assert_snapshot!(get_log_output(&main_dir), @r#"
         @  320bc89effc9 default@
-        │ ○  18851b397d09 secondary@ "RECOVERY COMMIT FROM `jj workspace update-stale`"
+        │ ○  121bc8396e66 secondary@ "RECOVERY COMMIT FROM `kk workspace update-stale`"
         │ ○  891f00062e10
         ├─╯
         ○  367415be5b44
@@ -1318,7 +1352,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         C {modified => added}
         D deleted
         M modified
-        Working copy  (@) : kmkuslsw 18851b39 RECOVERY COMMIT FROM `jj workspace update-stale`
+        Working copy  (@) : kmkuslsw 121bc839 RECOVERY COMMIT FROM `kk workspace update-stale`
         Parent commit (@-): rzvqmyuk 891f0006 (empty) (no description set)
         [EOF]
         ");
@@ -1332,31 +1366,176 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
     let output = secondary_dir.run_jj(["evolog"]);
     if automatic {
         insta::assert_snapshot!(output, @"
-        @  kmkuslsw test.user@example.com 2001-02-03 08:05:18 secondary@ 18851b39
-        │  RECOVERY COMMIT FROM `jj workspace update-stale`
-        │  -- operation 0c043bf08fbb snapshot working copy
-        ○  kmkuslsw/1 test.user@example.com 2001-02-03 08:05:18 866928d1 (hidden)
-           (empty) RECOVERY COMMIT FROM `jj workspace update-stale`
-           -- operation 2617bcd8cc4a recovery commit
+        @  kmkuslsw test.user@example.com 2001-02-03 08:05:18 secondary@ 121bc839
+        │  RECOVERY COMMIT FROM `kk workspace update-stale`
+        │  -- operation 66af671ae2a5 snapshot working copy
+        ○  kmkuslsw/1 test.user@example.com 2001-02-03 08:05:18 f477f512 (hidden)
+           (empty) RECOVERY COMMIT FROM `kk workspace update-stale`
+           -- operation 4df18397df87 recovery commit
         [EOF]
         ");
     } else {
         insta::assert_snapshot!(output, @"
-        @  kmkuslsw test.user@example.com 2001-02-03 08:05:18 secondary@ 18851b39
-        │  RECOVERY COMMIT FROM `jj workspace update-stale`
-        │  -- operation c320b2ce39e2 snapshot working copy
-        ○  kmkuslsw/1 test.user@example.com 2001-02-03 08:05:18 866928d1 (hidden)
-           (empty) RECOVERY COMMIT FROM `jj workspace update-stale`
-           -- operation 2617bcd8cc4a recovery commit
+        @  kmkuslsw test.user@example.com 2001-02-03 08:05:18 secondary@ 121bc839
+        │  RECOVERY COMMIT FROM `kk workspace update-stale`
+        │  -- operation 7bbc85e185d7 snapshot working copy
+        ○  kmkuslsw/1 test.user@example.com 2001-02-03 08:05:18 f477f512 (hidden)
+           (empty) RECOVERY COMMIT FROM `kk workspace update-stale`
+           -- operation 4df18397df87 recovery commit
         [EOF]
         ");
     }
 }
 
 #[test]
+fn test_workspaces_update_stale_all() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "main"]).success();
+    let main = test_env.work_dir("main");
+    main.write_file("base", "original\n");
+    main.run_jj(["new"]).success();
+    for name in ["secondary", "third", "forgotten"] {
+        main.run_jj(["workspace", "add", "-r", "@-", &format!("../{name}")])
+            .success();
+    }
+
+    main.run_jj(["workspace", "forget", "forgotten"]).success();
+    let secondary = test_env.work_dir("secondary");
+    let third = test_env.work_dir("third");
+    secondary.write_file("local", "unsaved secondary\n");
+    third.write_file("local", "unsaved third\n");
+    main.write_file("base", "updated\n");
+    main.run_jj(["squash"]).success();
+    assert!(
+        secondary
+            .run_jj(["status"])
+            .stderr
+            .raw()
+            .contains("working copy is stale")
+    );
+    assert!(
+        third
+            .run_jj(["status"])
+            .stderr
+            .raw()
+            .contains("working copy is stale")
+    );
+
+    // The command must also work when invoked from a stale linked workspace.
+    secondary
+        .run_jj(["workspace", "update-stale", "--all"])
+        .success();
+    for dir in [&main, &secondary, &third] {
+        dir.run_jj(["status"]).success();
+        assert_eq!(dir.read_file("base"), "updated\n");
+    }
+
+    // Recovery preserves dirty snapshots as divergent revisions, matching the
+    // single-workspace command rather than merging them into the fresh checkout.
+    let saved = main
+        .run_jj([
+            "log",
+            "-r",
+            "files(local)",
+            "--no-graph",
+            "-T",
+            "commit_id ++ '\n'",
+        ])
+        .success();
+    let mut contents = saved
+        .stdout
+        .raw()
+        .lines()
+        .map(|id| {
+            main.run_jj(["file", "show", "-r", id, "local"])
+                .success()
+                .stdout
+                .raw()
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    contents.sort();
+    assert_eq!(contents, ["unsaved secondary\n", "unsaved third\n"]);
+    assert_eq!(
+        test_env.work_dir("forgotten").read_file("base"),
+        "original\n"
+    );
+    main.run_jj(["workspace", "update-stale", "--all"])
+        .success();
+}
+
+#[test]
+fn test_workspaces_update_stale_all_invalid_target() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "main"]).success();
+    let main = test_env.work_dir("main");
+    main.run_jj(["workspace", "add", "../missing"]).success();
+    std::fs::remove_dir_all(test_env.work_dir("missing").root()).unwrap();
+    main.write_file("local", "not snapshotted\n");
+    let before = main
+        .run_jj([
+            "--ignore-working-copy",
+            "log",
+            "-r",
+            "@",
+            "-T",
+            "commit_id",
+            "--no-graph",
+        ])
+        .success();
+    let output = main.run_jj(["workspace", "update-stale", "--all"]);
+    assert!(!output.status.success());
+    let after = main
+        .run_jj([
+            "--ignore-working-copy",
+            "log",
+            "-r",
+            "@",
+            "-T",
+            "commit_id",
+            "--no-graph",
+        ])
+        .success();
+    assert_eq!(before.stdout, after.stdout);
+    assert_eq!(main.read_file("local"), "not snapshotted\n");
+
+    // Replacing the missing path with an unrelated repository is also rejected.
+    test_env.run_jj_in(".", ["init", "missing"]).success();
+    let output = main.run_jj(["workspace", "update-stale", "--all"]);
+    assert!(!output.status.success());
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("does not identify that workspace")
+    );
+}
+
+#[test]
+fn test_workspaces_update_stale_all_requires_writable_current_operation() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "main"]).success();
+    let main = test_env.work_dir("main");
+    for option in [
+        "--ignore-working-copy",
+        "--no-integrate-operation",
+        "--at-op=@-",
+    ] {
+        let output = main.run_jj(["workspace", "update-stale", "--all", option]);
+        assert!(!output.status.success());
+        assert!(
+            output
+                .stderr
+                .raw()
+                .contains("requires the current operation")
+        );
+    }
+}
+
+#[test]
 fn test_workspaces_update_stale_noop() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     let output = main_dir.run_jj(["workspace", "update-stale"]);
@@ -1388,7 +1567,7 @@ fn test_workspaces_update_stale_noop() {
 #[test]
 fn test_workspaces_unpublished_operation_same_tree() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.run_jj(["desc", "-m=A"]).success();
@@ -1396,8 +1575,8 @@ fn test_workspaces_unpublished_operation_same_tree() {
     main_dir.run_jj(["new", "-m=B"]).success();
     let b_op_id = main_dir.current_operation_id();
     // Make the repo forget about the B operation
-    main_dir.remove_file(format!(".jj/repo/op_heads/heads/{b_op_id}"));
-    main_dir.write_file(format!(".jj/repo/op_heads/heads/{a_op_id}"), "");
+    crate::common::owner_metadata::replace_operation_head(main_dir.root(), &b_op_id, &a_op_id)
+        .unwrap();
     main_dir
         .run_jj(["new", "-m=C", "--ignore-working-copy"])
         .success();
@@ -1405,8 +1584,8 @@ fn test_workspaces_unpublished_operation_same_tree() {
     let output = main_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Internal error: The repo was loaded at operation eb46e46959f1, which seems to be a sibling of the working copy's operation 2a68fa5a5771
-    Hint: Run `jj op integrate 2a68fa5a5771` to add the working copy's operation to the operation log.
+    Internal error: The repo was loaded at operation 14ad6c201bdb, which seems to be a sibling of the working copy's operation cbc6792cb38c
+    Hint: Run `kk op integrate cbc6792cb38c` to add the working copy's operation to the operation log.
     [EOF]
     [exit status: 255]
     ");
@@ -1426,7 +1605,7 @@ fn test_workspaces_unpublished_operation_same_tree() {
 #[test]
 fn test_workspaces_update_stale_snapshot() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -1461,132 +1640,11 @@ fn test_workspaces_update_stale_snapshot() {
     ");
 }
 
-/// Test that "workspace update-stale" works in colocated repos.
-///
-/// This is a regression test for a bug introduced in commit 7a296ca1 where
-/// the reload-to-HEAD logic (added to fix a race condition) would break
-/// "workspace update-stale" by reloading the repo to HEAD before snapshotting,
-/// even though recovery intentionally loads at an old operation.
-#[test]
-fn test_colocated_workspace_update_stale() {
-    let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "main"])
-        .success();
-    let main_dir = test_env.work_dir("main");
-    let secondary_dir = test_env.work_dir("secondary");
-    let git_repo = git::open(main_dir.root());
-
-    main_dir.write_file("file", "contents\n");
-    main_dir.run_jj(["new"]).success();
-
-    // Create new bookmarked revision from the main workspace.
-    main_dir
-        .run_jj(["new", "--no-edit", "root()", "-mold book1"])
-        .success();
-    main_dir
-        .run_jj(["bookmark", "set", "-rsubject('old book1')", "book1"])
-        .success();
-
-    main_dir
-        .run_jj(["workspace", "add", "-r", "@-", "../secondary"])
-        .success();
-
-    // Rewrite the check-out commit from the secondary workspace.
-    // This makes the main (colocated) workspace's working copy stale.
-    secondary_dir.write_file("file", "changed in secondary\n");
-    secondary_dir.run_jj(["squash"]).success();
-
-    // Update and export the bookmark from the secondary workspace.
-    secondary_dir
-        .run_jj(["new", "--no-edit", "root()", "-mnew book1"])
-        .success();
-    secondary_dir
-        .run_jj([
-            "bookmark",
-            "set",
-            "-rsubject('new book1')",
-            "--allow-backwards",
-            "book1",
-        ])
-        .success();
-    secondary_dir.run_jj(["git", "export"]).success();
-
-    // Create new Git ref and commit which will be imported later by "jj
-    // workspace update-stale".
-    git::add_commit(&git_repo, "refs/heads/book2", "file", b"", "book2", &[]);
-
-    insta::assert_snapshot!(get_log_output(&secondary_dir), @r#"
-    @  9cb8253861b5 secondary@
-    │ ○  f562bf82f2da default@
-    ├─╯
-    ○  30ed2f28b710
-    │ ○  e97ad7861f78 book1 "new book1"
-    ├─╯
-    │ ○  f656b467890b "old book1"
-    ├─╯
-    ◆  000000000000
-    [EOF]
-    "#);
-
-    // The main workspace's working copy is now stale.
-    let output = main_dir.run_jj(["st"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: The working copy is stale (not updated since operation 572e45b3fba3).
-    Hint: Run `jj workspace update-stale` to update it.
-    See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
-    [EOF]
-    [exit status: 1]
-    ");
-
-    // Before the fix, this would fail with the same "working copy is stale" error
-    // because the colocated repo reload logic would reload to HEAD before
-    // snapshotting, breaking the recovery.
-    let output = main_dir.run_jj(["workspace", "update-stale"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Working copy  (@) now at: rlvkpnrz f562bf82 (empty) (no description set)
-    Parent commit (@-)      : qpvuntsm 30ed2f28 (no description set)
-    Added 0 files, modified 1 files, removed 0 files
-    Updated working copy to fresh commit f562bf82f2da
-    Done importing changes from the underlying Git repo.
-    [EOF]
-    ");
-
-    // Verify the workspace is now up-to-date. New bookmark "book2" should have
-    // been imported by the previous command.
-    let output = main_dir.run_jj(["st"]);
-    insta::assert_snapshot!(output, @"
-    The working copy has no changes.
-    Working copy  (@) : rlvkpnrz f562bf82 (empty) (no description set)
-    Parent commit (@-): qpvuntsm 30ed2f28 (no description set)
-    [EOF]
-    ");
-
-    // The updated bookmark "book1" shouldn't be re-imported as an external
-    // change. If it were, the "old book1" revision would be abandoned.
-    insta::assert_snapshot!(get_log_output(&main_dir), @r#"
-    @  f562bf82f2da default@
-    │ ○  9cb8253861b5 secondary@
-    ├─╯
-    ○  30ed2f28b710
-    │ ○  7fe3ff3b9a60 book2 "book2"
-    ├─╯
-    │ ○  e97ad7861f78 book1 "new book1"
-    ├─╯
-    │ ○  f656b467890b "old book1"
-    ├─╯
-    ◆  000000000000
-    [EOF]
-    "#);
-}
-
 /// Test forgetting workspaces
 #[test]
 fn test_workspaces_forget() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1599,7 +1657,7 @@ fn test_workspaces_forget() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The current workspace 'default' no longer exists after this operation. The working copy was left untouched.
-    Hint: Restore to an operation that contains the workspace (e.g. `jj undo` or `jj redo`).
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `kk undo` to undo the operation.
     [EOF]
     ");
 
@@ -1679,16 +1737,14 @@ fn test_workspaces_forget() {
 #[test]
 fn test_workspaces_forget_from_before_workspace_store() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
     let main_dir = test_env.work_dir("main");
-
-    main_dir.remove_dir_all(".jj/repo/workspace_store");
+    init_legacy_workspace_without_paths(&main_dir);
 
     let output = main_dir.run_jj(["workspace", "forget"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The current workspace 'default' no longer exists after this operation. The working copy was left untouched.
-    Hint: Restore to an operation that contains the workspace (e.g. `jj undo` or `jj redo`).
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `kk undo` to undo the operation.
     [EOF]
     ");
 
@@ -1700,7 +1756,7 @@ fn test_workspaces_forget_from_before_workspace_store() {
 #[test]
 fn test_workspaces_forget_nothing_changed() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let output = main_dir.run_jj(["workspace", "forget", "second", "third"]);
     insta::assert_snapshot!(output, @"
@@ -1715,7 +1771,7 @@ fn test_workspaces_forget_nothing_changed() {
 #[test]
 fn test_workspaces_forget_multi_transaction() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1746,9 +1802,9 @@ fn test_workspaces_forget_multi_transaction() {
     // the op log should have the multiple valid workspaces forgotten in a single tx
     let output = main_dir.run_jj(["op", "log", "--limit", "1"]);
     insta::assert_snapshot!(output, @"
-    @  2c8cd84d933f test-username@host.example.com default@ 2001-02-03 04:05:12.000 +07:00 - 2001-02-03 04:05:12.000 +07:00
+    @  0b02fdc13daa test-username@host.example.com default@ 2001-02-03 04:05:12.000 +07:00 - 2001-02-03 04:05:12.000 +07:00
     │  forget workspaces second, third
-    │  args: jj workspace forget second third fourth
+    │  args: kk workspace forget second third fourth
     [EOF]
     ");
 
@@ -1769,7 +1825,7 @@ fn test_workspaces_forget_multi_transaction() {
 #[test]
 fn test_workspaces_forget_abandon_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1837,7 +1893,7 @@ fn test_workspaces_forget_abandon_commits() {
 #[test]
 fn test_workspaces_remove_removes_directory() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1888,7 +1944,9 @@ fn test_workspaces_remove_removes_directory() {
 #[test]
 fn test_workspaces_remove_snapshots_before_removal() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env
+        .run_jj_in(".", ["debug", "init-simple", "main"])
+        .success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1913,9 +1971,9 @@ fn test_workspaces_remove_snapshots_before_removal() {
       ../secondary/unsnapshotted.txt: 14.0B (14 bytes); the maximum size allowed is 10.0B (10 bytes)
     Hint: This is to prevent large files from being added by accident. To fix this:
       * Add the file(s) to `.gitignore`
-      * Run `jj config set --repo snapshot.max-new-file-size 14`
+      * Run `kk config set --repo snapshot.max-new-file-size 14`
         This will increase the maximum file size allowed for new files, in this repository only.
-      * Run `jj --config snapshot.max-new-file-size=14 status`
+      * Run `kk --config snapshot.max-new-file-size=14 status`
         This will increase the maximum file size allowed for new files, for this command only.
     Error: Cannot remove workspace 'secondary' with unsnapshotted changes
     [EOF]
@@ -1927,7 +1985,7 @@ fn test_workspaces_remove_snapshots_before_removal() {
     let output = main_dir.run_jj(["workspace", "remove", "secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Snapshot commit created for workspace 'secondary': 8301ff5c10e7
+    Snapshot commit created for workspace 'secondary': 585dc09f2cef
     Removed workspace directory "$TEST_ENV/secondary".
     [EOF]
     "#);
@@ -1936,15 +1994,15 @@ fn test_workspaces_remove_snapshots_before_removal() {
 
     let output = main_dir.run_jj(["log", "--summary"]);
     insta::assert_snapshot!(output, @"
-    @  rlvkpnrz test.user@example.com 2001-02-03 08:05:08 504e3d8c
+    @  rlvkpnrz test.user@example.com 2001-02-03 08:05:08 8969869a
     │  (empty) (no description set)
-    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:08 7b22a8cb
+    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:08 9b363cb1
     │  initial
     │  A file
-    │ ○  mzvwutvl test.user@example.com 2001-02-03 08:05:11 8301ff5c
+    │ ○  mzvwutvl test.user@example.com 2001-02-03 08:05:11 585dc09f
     │ │  SNAPSHOT OF REMOVED WORKSPACE `secondary`
     │ │  A unsnapshotted.txt
-    │ ○  pmmvwywv test.user@example.com 2001-02-03 08:05:09 337ba39f
+    │ ○  pmmvwywv test.user@example.com 2001-02-03 08:05:09 8b9b4d44
     ├─╯  (empty) (no description set)
     ◆  zzzzzzzz root() 00000000
     [EOF]
@@ -1954,7 +2012,7 @@ fn test_workspaces_remove_snapshots_before_removal() {
 #[test]
 fn test_workspaces_remove_snapshots_stale_before_removal() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -2001,38 +2059,9 @@ fn test_workspaces_remove_snapshots_stale_before_removal() {
 }
 
 #[test]
-fn test_workspaces_remove_colocated() {
-    let test_env = TestEnvironment::default();
-    test_env.add_config("git.colocate = true");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "main"])
-        .success();
-    let main_dir = test_env.work_dir("main");
-
-    main_dir.write_file("file", "contents");
-    main_dir.run_jj(["commit", "-m", "initial"]).success();
-    main_dir
-        .run_jj(["workspace", "add", "../secondary"])
-        .success();
-    assert!(test_env.env_root().join("secondary/.git").is_file());
-
-    let output = main_dir.run_jj(["workspace", "remove", "secondary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Removed Git worktree for "$TEST_ENV/secondary".
-    Removed workspace directory "$TEST_ENV/secondary".
-    [EOF]
-    "#);
-    assert!(!test_env.env_root().join("secondary").exists());
-
-    let main_repo = git::open(test_env.env_root().join("main"));
-    assert_eq!(git_worktree_ids(&main_repo), [] as [String; 0]);
-}
-
-#[test]
 fn test_workspaces_remove_requires_writable_working_copy() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -2046,7 +2075,7 @@ fn test_workspaces_remove_requires_writable_working_copy() {
     ------- stderr -------
     Error: This command must be able to update the working copy.
     Hint: Don't use --ignore-working-copy.
-    Hint: Use `jj workspace forget` to stop tracking a workspace without deleting files.
+    Hint: Use `kk workspace forget` to stop tracking a workspace without deleting files.
     [EOF]
     [exit status: 1]
     ");
@@ -2062,7 +2091,7 @@ fn test_workspaces_remove_requires_writable_working_copy() {
     ------- stderr -------
     Error: This command must be able to update the working copy.
     Hint: Don't use --at-op.
-    Hint: Use `jj workspace forget` to stop tracking a workspace without deleting files.
+    Hint: Use `kk workspace forget` to stop tracking a workspace without deleting files.
     [EOF]
     [exit status: 1]
     ");
@@ -2083,7 +2112,7 @@ fn test_workspaces_remove_requires_writable_working_copy() {
     ------- stderr -------
     Error: This command must be able to update the working copy.
     Hint: Don't use --no-integrate-operation.
-    Hint: Use `jj workspace forget` to stop tracking a workspace without deleting files.
+    Hint: Use `kk workspace forget` to stop tracking a workspace without deleting files.
     [EOF]
     [exit status: 1]
     ");
@@ -2098,23 +2127,32 @@ fn test_workspaces_remove_requires_writable_working_copy() {
 #[test]
 fn test_workspaces_remove_refuses_main_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
-    let output = main_dir.run_jj(["workspace", "remove", "default"]);
-    insta::assert_snapshot!(output, @"
+    for args in [
+        vec!["workspace", "remove", "default"],
+        vec!["workspace", "remove"],
+        vec!["-R", "../main", "workspace", "remove"],
+    ] {
+        let output = main_dir.run_jj(args);
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Error: Cannot remove workspace 'default' because it contains the repository
     [EOF]
     [exit status: 1]
-    ");
-    assert!(test_env.env_root().join("main/.jj/repo").is_dir());
+    "#);
+        }
+
+        assert!(test_env.env_root().join("main/.kk/repo").is_dir());
+    }
 }
 
 #[test]
 fn test_workspaces_remove_refuses_foreign_repository() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -2125,25 +2163,23 @@ fn test_workspaces_remove_refuses_foreign_repository() {
 
     // Replace the recorded workspace directory with an unrelated repository.
     std::fs::remove_dir_all(test_env.env_root().join("secondary")).unwrap();
-    test_env
-        .run_jj_in(".", ["git", "init", "secondary"])
-        .success();
+    test_env.run_jj_in(".", ["init", "secondary"]).success();
 
     let output = main_dir.run_jj(["workspace", "remove", "secondary"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Cannot remove workspace 'secondary' because it belongs to another repository
-    Hint: Use `jj workspace forget` to stop tracking a workspace without deleting files.
+    Hint: Use `kk workspace forget` to stop tracking a workspace without deleting files.
     [EOF]
     [exit status: 1]
     ");
-    assert!(test_env.env_root().join("secondary/.jj").is_dir());
+    assert!(test_env.env_root().join("secondary/.kk").is_dir());
 }
 
 #[test]
 fn test_workspaces_remove_current_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -2152,8 +2188,6 @@ fn test_workspaces_remove_current_workspace() {
     let output = main_dir.run_jj(["-R", "../secondary", "workspace", "remove", "secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Warning: The current workspace 'secondary' no longer exists after this operation. The working copy was left untouched.
-    Hint: Restore to an operation that contains the workspace (e.g. `jj undo` or `jj redo`).
     Removed workspace directory "$TEST_ENV/secondary".
     [EOF]
     "#);
@@ -2161,9 +2195,55 @@ fn test_workspaces_remove_current_workspace() {
 }
 
 #[test]
+fn test_workspaces_remove_defaults_to_selected_workspace() {
+    let mut cases = vec![("main", vec!["-R", "../secondary", "workspace", "remove"])];
+    if cfg!(unix) {
+        cases.push(("secondary", vec!["workspace", "remove"]));
+    }
+
+    for (cwd, args) in cases {
+        let test_env = TestEnvironment::default();
+        test_env.run_jj_in(".", ["init", "main"]).success();
+        let main_dir = test_env.work_dir("main");
+        main_dir
+            .run_jj(["workspace", "add", "--name", "other", "../secondary"])
+            .success();
+        let secondary_dir = test_env.work_dir("secondary");
+        secondary_dir.write_file("file", "before");
+        secondary_dir.run_jj(["status"]).success();
+        let commit = secondary_dir
+            .run_jj(["log", "--no-graph", "-r", "@", "-T", "change_id"])
+            .success()
+            .stdout
+            .into_raw();
+        secondary_dir.write_file("file", "after");
+
+        let output = test_env.run_jj_in(cwd, args).success();
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(output.normalize_backslash(), @r#"
+            ------- stderr -------
+            Removed workspace directory "$TEST_ENV/secondary".
+            [EOF]
+            "#);
+        }
+
+        assert!(!test_env.env_root().join("secondary").exists());
+        assert!(test_env.env_root().join("main/.kk/repo").is_dir());
+        let names = main_dir
+            .run_jj(["workspace", "list", "-T", "name"])
+            .success();
+        assert_eq!(names.stdout.raw(), "default");
+        let file = main_dir
+            .run_jj(["file", "show", "-r", &commit, "file"])
+            .success();
+        assert_eq!(file.stdout.raw(), "after");
+    }
+}
+
+#[test]
 fn test_list_workspaces_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -2225,7 +2305,7 @@ fn test_list_workspaces_template() {
 #[test]
 fn test_list_workspaces_template_root() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -2260,7 +2340,7 @@ fn test_list_workspaces_template_root() {
 #[test]
 fn test_list_workspaces_template_root_unavailable() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -2296,7 +2376,7 @@ fn test_list_workspaces_template_root_unavailable() {
 #[test]
 fn test_workspaces_root() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -2337,17 +2417,17 @@ fn test_workspaces_root() {
 #[test]
 fn test_workspaces_relative_path() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
         .run_jj(["workspace", "add", "../secondary"])
         .success();
 
-    let repo_file = test_env.env_root().join("secondary/.jj/repo");
+    let repo_file = test_env.env_root().join("secondary/.kk/repo");
     let repo_path_bytes = std::fs::read(&repo_file)?;
     let stored_path = String::from_utf8(repo_path_bytes)?;
-    assert_eq!(stored_path, "../../main/.jj/repo");
+    assert_eq!(stored_path, "../../main/.kk/repo");
 
     let secondary_dir = test_env.work_dir("secondary");
     let output = secondary_dir.run_jj(["status"]);
@@ -2389,7 +2469,7 @@ fn test_workspaces_relative_path() -> TestResult {
 #[test]
 fn test_workspaces_root_unavailable() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -2412,16 +2492,16 @@ fn test_workspaces_root_unavailable() -> TestResult {
 #[test]
 fn test_debug_snapshot() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "contents");
     work_dir.run_jj(["util", "snapshot"]).success();
     let output = work_dir.run_jj(["op", "log"]);
     insta::assert_snapshot!(output, @"
-    @  62b5d8dfab94 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
+    @  697a6ae25e10 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  snapshot working copy
-    │  args: jj util snapshot
+    │  args: kk util snapshot
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
     │  add workspace 'default'
     ○  000000000000 root()
@@ -2430,12 +2510,12 @@ fn test_debug_snapshot() {
     work_dir.run_jj(["describe", "-m", "initial"]).success();
     let output = work_dir.run_jj(["op", "log"]);
     insta::assert_snapshot!(output, @"
-    @  d90fc7eaed20 test-username@host.example.com default@ 2001-02-03 04:05:10.000 +07:00 - 2001-02-03 04:05:10.000 +07:00
+    @  a70e4bc7a214 test-username@host.example.com default@ 2001-02-03 04:05:10.000 +07:00 - 2001-02-03 04:05:10.000 +07:00
     │  describe commit 006bd1130b84e90ab082adeabd7409270d5a86da
-    │  args: jj describe -m initial
-    ○  62b5d8dfab94 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
+    │  args: kk describe -m initial
+    ○  697a6ae25e10 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  snapshot working copy
-    │  args: jj util snapshot
+    │  args: kk util snapshot
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
     │  add workspace 'default'
     ○  000000000000 root()
@@ -2446,7 +2526,7 @@ fn test_debug_snapshot() {
 #[test]
 fn test_workspaces_rename_nothing_changed() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let output = main_dir.run_jj(["workspace", "rename", "default"]);
     insta::assert_snapshot!(output, @"
@@ -2459,7 +2539,7 @@ fn test_workspaces_rename_nothing_changed() {
 #[test]
 fn test_workspaces_rename_new_workspace_name_already_used() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     main_dir
         .run_jj(["workspace", "add", "--name", "second", "../secondary"])
@@ -2477,7 +2557,7 @@ fn test_workspaces_rename_new_workspace_name_already_used() {
 #[test]
 fn test_workspaces_remove_undo_readd() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     main_dir.write_file("file", "contents");
     main_dir.run_jj(["commit", "-m", "initial"]).success();
@@ -2496,9 +2576,9 @@ fn test_workspaces_remove_undo_readd() {
     insta::assert_snapshot!(output.normalize_backslash(), @"
     ------- stderr -------
     Warning: Undoing a workspace removal restores the workspace, but does not restore the workspace directory.
-    Hint: Run `jj workspace forget` then `jj workspace add` to recreate the directory.
-    Undid operation: 658813fd1183 (2001-02-03 08:05:10) remove workspace secondary
-    Restored to operation: 7854baeee5c6 (2001-02-03 08:05:09) create initial working-copy commit in workspace secondary
+    Hint: Run `kk workspace forget` then `kk workspace add` to recreate the directory.
+    Undid operation: 460fec82e070 (2001-02-03 08:05:10) remove workspace secondary
+    Restored to operation: ad8944235615 (2001-02-03 08:05:09) create initial working-copy commit in workspace secondary
     [EOF]
     ");
 
@@ -2529,7 +2609,7 @@ fn test_workspaces_remove_undo_readd() {
 #[test]
 fn test_workspaces_rename_forgotten_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     main_dir
         .run_jj(["workspace", "add", "--name", "second", "../secondary"])
@@ -2548,7 +2628,7 @@ fn test_workspaces_rename_forgotten_workspace() {
 #[test]
 fn test_workspaces_rename_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     main_dir
         .run_jj(["workspace", "add", "--name", "second", "../secondary"])
@@ -2607,337 +2687,58 @@ fn test_workspaces_rename_workspace() {
 #[test]
 fn test_workspaces_rename_workspace_from_before_workspace_store() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
     let main_dir = test_env.work_dir("main");
-
-    main_dir.remove_dir_all(".jj/repo/workspace_store");
+    let commit = init_legacy_workspace_without_paths(&main_dir);
 
     let output = main_dir.run_jj(["workspace", "rename", "third"]);
     insta::assert_snapshot!(output, @"");
 
-    let output = main_dir.run_jj(["workspace", "list"]);
+    let output = main_dir.run_jj(["workspace", "list", "-T", r#"name ++ "\n""#]);
     insta::assert_snapshot!(output, @"
-    third (current): qpvuntsm e8849ae1 (empty) (no description set)
+    third
     [EOF]
     ");
+    assert_eq!(
+        main_dir
+            .run_jj(["log", "-r", "@", "--no-graph", "-T", "commit_id"])
+            .success()
+            .stdout
+            .raw(),
+        commit
+    );
 
-    // The workspace root is not in the store
+    // Conversion reconstructs the root from the legacy checkout location.
     let output = main_dir.run_jj(["workspace", "root", "--name", "third"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: Workspace has no recorded path: third
-    [EOF]
-    [exit status: 1]
-    ");
+    assert_eq!(
+        std::path::Path::new(output.success().stdout.raw().trim()),
+        main_dir.root()
+    );
 
     let output = main_dir.run_jj(["workspace", "list", "-T", r#"name ++ ": " ++ root ++ "\n""#]);
-    insta::assert_snapshot!(output, @"
-    third: 
-    [EOF]
-    ");
-}
-
-#[test]
-fn test_workspaces_add_forget_colocated() {
-    let test_env = TestEnvironment::default();
-    test_env.add_config("git.colocate = true");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "main"])
-        .success();
-    let main_dir = test_env.work_dir("main");
-
-    main_dir.write_file("file", "contents");
-    main_dir.run_jj(["commit", "-m", "initial"]).success();
-
-    // `--no-colocate` overrides the colocated default.
-    let output = main_dir.run_jj(["workspace", "add", "--no-colocate", "../flag-off"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created workspace in "../flag-off"
-    Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
-    Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
-    Working copy  (@) now at: pmmvwywv 337ba39f (empty) (no description set)
-    Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    "#);
-    assert!(!test_env.env_root().join("flag-off/.git").exists());
-
-    // So does `git.colocate = false`, even though the main workspace is
-    // colocated.
-    let output = main_dir.run_jj([
-        "workspace",
-        "add",
-        "--config=git.colocate=false",
-        "../config-off",
-    ]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created workspace in "../config-off"
-    Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
-    Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
-    Working copy  (@) now at: rzvqmyuk 42960ba4 (empty) (no description set)
-    Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    "#);
-    assert!(!test_env.env_root().join("config-off/.git").exists());
-
-    // ...but `--colocate` overrides that in turn.
-    let output = main_dir.run_jj([
-        "workspace",
-        "add",
-        "--config=git.colocate=false",
-        "--colocate",
-        "../flag-on",
-    ]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created Git worktree for the new workspace.
-    Created workspace in "../flag-on"
-    Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
-    Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
-    Working copy  (@) now at: zxsnswpr b9671a25 (empty) (no description set)
-    Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    "#);
-    assert!(test_env.env_root().join("flag-on/.git").is_file());
-
-    // With neither flag, a colocated main workspace and `git.colocate = true`
-    // create a worktree.
-    let output = main_dir.run_jj(["workspace", "add", "-r", "@-", "../secondary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created Git worktree for the new workspace.
-    Created workspace in "../secondary"
-    Working copy  (@) now at: nppvrztz 0bfa7004 (empty) (no description set)
-    Parent commit (@-)      : qpvuntsm 7b22a8cb initial
-    Added 1 files, modified 0 files, removed 0 files
-    [EOF]
-    "#);
-    assert!(test_env.env_root().join("secondary/.git").is_file());
-
-    // The new workspace's .jj directory must be excluded, or Git would report
-    // it as untracked in the worktree.
-    assert!(
-        test_env
-            .env_root()
-            .join("secondary/.jj/.gitignore")
-            .is_file()
+    assert_eq!(
+        output.success().stdout.raw(),
+        format!("third: {}\n", main_dir.root().display())
     );
-    let secondary_repo = git::open(test_env.env_root().join("secondary"));
-    insta::assert_debug_snapshot!(git::status(&secondary_repo), @r#"
-    [
-        GitStatus {
-            path: ".jj/.gitignore",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: ".jj/repo",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: ".jj/working_copy",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-    ]
-    "#);
-
-    // The child workspace reports itself as colocated.
-    let secondary_dir = test_env.work_dir("secondary");
-    let output = secondary_dir.run_jj(["git", "colocation", "status", "--quiet"]);
-    insta::assert_snapshot!(output, @"
-    Workspace 'secondary' is currently colocated with Git.
-    Last imported/exported Git HEAD: 7b22a8cbe888adcb4d5ff6dd46a38049e870c6ab
-    [EOF]
-    ");
-
-    // Forgetting the workspace disconnects the worktree, but leaves the
-    // directory contents in place.
-    let output = main_dir.run_jj(["workspace", "forget", "secondary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Removed Git worktree for "$TEST_ENV/secondary".
-    [EOF]
-    "#);
-    assert!(!test_env.env_root().join("secondary/.git").exists());
-    assert!(test_env.env_root().join("secondary/file").is_file());
-
-    // Git no longer knows about the worktree, but the others are untouched,
-    // and no worktree left behind the branch `git worktree add --orphan`
-    // insisted on naming.
-    let main_repo = git::open(test_env.env_root().join("main"));
-    assert_eq!(git_worktree_ids(&main_repo), ["flag-on"]);
-    assert_eq!(local_branches(&main_repo), [] as [String; 0]);
 }
 
-#[test]
-fn test_workspaces_add_colocated_at_revision() {
-    let test_env = TestEnvironment::default();
-    test_env.add_config("git.colocate = true");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "main"])
-        .success();
-    let main_dir = test_env.work_dir("main");
-
-    // Build a chain of commits so the target is neither the tip nor the root.
-    main_dir.write_file("file1", "one\n");
-    main_dir.run_jj(["commit", "-m", "one"]).success();
-    main_dir.write_file("file2", "two\n");
-    main_dir.run_jj(["commit", "-m", "two"]).success();
-    main_dir.write_file("file3", "three\n");
-    main_dir.run_jj(["commit", "-m", "three"]).success();
-
-    // `@---` is the commit that added file1.
-    let target = main_dir
-        .run_jj(["log", "--no-graph", "-r", "@---", "-T", "commit_id"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
-
-    let output = main_dir.run_jj(["workspace", "add", "-r", "@---", "../secondary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created Git worktree for the new workspace.
-    Created workspace in "../secondary"
-    Working copy  (@) now at: nppvrztz 514d6d42 (empty) (no description set)
-    Parent commit (@-)      : qpvuntsm 44945a23 one
-    Added 1 files, modified 0 files, removed 0 files
-    [EOF]
-    "#);
-
-    // Git HEAD must be the revision that was asked for, not the main
-    // workspace's HEAD.
-    let secondary_repo = git::open(test_env.env_root().join("secondary"));
-    assert_eq!(git_head(&secondary_repo), target);
-
-    // jj, not git, is what populates the working copy, so only the files that
-    // exist at the target revision should be present.
-    assert!(test_env.env_root().join("secondary/file1").is_file());
-    assert!(!test_env.env_root().join("secondary/file2").exists());
-    assert!(!test_env.env_root().join("secondary/file3").exists());
-
-    // Git and jj must agree about the state of that working copy: Git has to
-    // read the worktree's own HEAD and index, not the main workspace's.
-    let secondary_dir = test_env.work_dir("secondary");
-    secondary_dir.write_file("file1", "modified in secondary\n");
-    insta::assert_snapshot!(secondary_dir.run_jj(["diff"]), @"
-    Modified regular file file1:
-       1     : one
-            1: modified in secondary
-    [EOF]
-    ");
-    insta::assert_debug_snapshot!(git::status(&secondary_repo), @r#"
-    [
-        GitStatus {
-            path: ".jj/.gitignore",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: ".jj/repo",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: ".jj/working_copy",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: "file1",
-            status: Worktree(
-                Modified,
-            ),
-        },
-    ]
-    "#);
-}
-
-#[test]
-fn test_workspaces_add_colocated_unborn_head() {
-    let test_env = TestEnvironment::default();
-    test_env.add_config("git.colocate = true");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "main"])
-        .success();
-    let main_dir = test_env.work_dir("main");
-
-    // A repo with no commits is fine: the worktree is created with an unborn
-    // HEAD rather than being refused.
-    let output = main_dir.run_jj(["workspace", "add", "../secondary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created Git worktree for the new workspace.
-    Created workspace in "../secondary"
-    Working copy  (@) now at: uuqppmxq 94f41578 (empty) (no description set)
-    Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    "#);
-    let secondary_repo = git::open(test_env.env_root().join("secondary"));
-    assert_eq!(git_head(&secondary_repo), "refs/jj/root");
-
-    main_dir.write_file("file", "contents");
-    main_dir.run_jj(["commit", "-m", "initial"]).success();
-
-    // Same for a workspace whose working-copy commit has the root commit as
-    // its parent: there is no Git commit to point HEAD at, so it must land on
-    // jj's unborn placeholder.
-    let output = main_dir.run_jj(["workspace", "add", "-r", "root()", "../tertiary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created Git worktree for the new workspace.
-    Created workspace in "../tertiary"
-    Working copy  (@) now at: rzvqmyuk 42960ba4 (empty) (no description set)
-    Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    "#);
-    let tertiary_repo = git::open(test_env.env_root().join("tertiary"));
-    assert_eq!(git_head(&tertiary_repo), "refs/jj/root");
-    assert!(!test_env.env_root().join("tertiary/file").exists());
-}
-
-/// Returns the repo's Git HEAD: the ref name if HEAD points at a ref, or the
-/// commit id if HEAD is detached.
-fn git_head(repo: &gix::Repository) -> String {
-    match repo.head().unwrap().kind {
-        gix::head::Kind::Unborn(name) => name.as_bstr().to_string(),
-        gix::head::Kind::Symbolic(reference) => reference.name.as_bstr().to_string(),
-        gix::head::Kind::Detached { target, .. } => target.to_string(),
-    }
-}
-
-fn local_branches(repo: &gix::Repository) -> Vec<String> {
-    let mut names = repo
-        .references()
+fn init_legacy_workspace_without_paths(directory: &TestWorkDir) -> String {
+    std::fs::create_dir_all(directory.root()).unwrap();
+    let (workspace, repo) = jj_lib::workspace::Workspace::init_internal_git(
+        &testutils::user_settings(),
+        directory.root(),
+        jj_lib::ref_name::WorkspaceName::DEFAULT,
+        gix::hash::Kind::Sha1,
+    )
+    .block_on()
+    .unwrap();
+    let commit = repo
+        .view()
+        .get_wc_commit_id(workspace.workspace_name())
         .unwrap()
-        .local_branches()
-        .unwrap()
-        .map(|reference| reference.unwrap().name().as_bstr().to_string())
-        .collect::<Vec<_>>();
-    names.sort();
-    names
-}
-
-/// Returns the ids of the linked Git worktrees registered in the repo.
-fn git_worktree_ids(repo: &gix::Repository) -> Vec<String> {
-    let mut ids = repo
-        .worktrees()
-        .unwrap()
-        .iter()
-        .map(|proxy| proxy.id().unwrap().to_string())
-        .collect::<Vec<_>>();
-    ids.sort();
-    ids
+        .hex();
+    drop((workspace, repo));
+    directory.remove_dir_all(".kk/repo/workspace_store");
+    commit
 }
 
 #[must_use]
@@ -2952,4 +2753,139 @@ fn get_log_output(work_dir: &TestWorkDir) -> CommandOutput {
     )
     "#;
     work_dir.run_jj(["log", "-T", template, "-r", "all()"])
+}
+
+#[test]
+fn test_workspace_tui_list_template_and_explicit_remove_target() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "main"]).success();
+    let main = env.work_dir("main");
+    main.run_jj(["workspace", "add", "../other", "--name=-other"])
+        .success();
+    // Metadata is separate from the unmodified normal workspace-list rendering.
+    let template = r#"json(name) ++ "\0" ++ json(root) ++ "\0" ++ json(current_workspace) ++ "\0" ++ (builtin_workspace_list) ++ "\0""#;
+    let output = main
+        .run_jj([
+            "workspace",
+            "list",
+            "--ignore-working-copy",
+            "--color",
+            "always",
+            "-T",
+            template,
+        ])
+        .success();
+    let fields: Vec<_> = output.stdout.raw().split_terminator('\0').collect();
+    assert_eq!(fields.len(), 8);
+    assert_eq!(serde_json::from_str::<String>(fields[0]).unwrap(), "-other");
+    assert!(
+        serde_json::from_str::<String>(fields[1])
+            .unwrap()
+            .ends_with("/other")
+    );
+    assert_eq!(fields[2], "false");
+    assert_eq!(fields[6], "true");
+    let default = main
+        .run_jj([
+            "workspace",
+            "list",
+            "--ignore-working-copy",
+            "--color",
+            "always",
+        ])
+        .success();
+    assert_eq!(format!("{}{}", fields[3], fields[7]), default.stdout.raw());
+    main.run_jj(["workspace", "remove", "--", "-other"])
+        .success();
+    assert!(!env.work_dir("other").root().exists());
+    let output = main.run_jj(["workspace", "remove", "--", "default"]);
+    assert!(!output.status.success());
+    assert!(main.root().exists());
+}
+
+#[cfg(all(unix, feature = "watchman"))]
+#[test]
+#[ignore = "requires an installed Watchman executable"]
+fn test_workspaces_remove_watchman_roots() {
+    use std::process::Child;
+    use std::process::Command;
+    use std::process::Stdio;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    struct Daemon(Child);
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            drop(self.0.kill());
+            drop(self.0.wait());
+        }
+    }
+
+    let mut env = TestEnvironment::default();
+    let socket = env.env_root().join("wm.sock");
+    env.add_env_var("WATCHMAN_SOCK", &socket);
+    let daemon = Daemon(
+        Command::new("watchman")
+            .args(["--foreground", "--no-save-state", "--unix-listener-path"])
+            .arg(&socket)
+            .arg("--pidfile")
+            .arg(env.env_root().join("wm.pid"))
+            .arg("--logfile")
+            .arg(env.env_root().join("wm.log"))
+            .arg("--statefile")
+            .arg(env.env_root().join("wm.state"))
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !socket.exists() {
+        assert!(Instant::now() < deadline, "private Watchman failed to start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let watchman = |args: &[&str]| {
+        let out = Command::new("watchman")
+            .args(["--no-spawn", "--no-local", "--unix-listener-path"])
+            .arg(&socket)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+
+    env.run_jj_in(".", ["init", "main"]).success();
+    let main = env.work_dir("main");
+    std::fs::create_dir(env.env_root().join("shared")).unwrap();
+    for path in ["../exact", "../shared/child", "../sibling"] {
+        main.run_jj(["workspace", "add", path]).success();
+    }
+    for name in ["exact", "shared", "sibling"] {
+        let path = env.env_root().join(name);
+        let value = watchman(&["watch", path.to_str().unwrap()]);
+        assert_eq!(value["watch"], path.to_str().unwrap());
+    }
+    let removal = main
+        .run_jj(["--debug", "workspace", "remove", "exact", "child"])
+        .success();
+    // A live daemon can independently notice directory deletion. Verify kk
+    // explicitly released the watch while the directory was still present.
+    let released = removal
+        .stderr
+        .raw()
+        .matches("Released Watchman workspace root")
+        .count();
+    assert_eq!(released, 1);
+    main.run_jj(["workspace", "forget", "sibling"]).success();
+    std::fs::remove_dir_all(env.env_root().join("sibling/.kk")).unwrap();
+    main.run_jj(["workspace", "prune"]).success();
+    let list = watchman(&["watch-list"]);
+    let roots = list["roots"].as_array().unwrap();
+    assert_eq!(roots.len(), 2);
+    for name in ["shared", "sibling"] {
+        assert!(roots.contains(&serde_json::json!(env.env_root().join(name))));
+    }
+    assert!(!env.env_root().join("exact").exists());
+    assert!(!env.env_root().join("shared/child").exists());
+    drop(daemon);
 }

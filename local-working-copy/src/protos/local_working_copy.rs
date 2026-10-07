@@ -15,6 +15,9 @@ pub struct FileState {
     pub file_type: i32,
     #[prost(message, optional, tag = "5")]
     pub materialized_conflict_data: ::core::option::Option<MaterializedConflictData>,
+    /// Effective native conversion policy; zero means unknown.
+    #[prost(uint32, tag = "6")]
+    pub conversion_policy: u32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FileStateEntry {
@@ -27,6 +30,18 @@ pub struct FileStateEntry {
 pub struct SparsePatterns {
     #[prost(string, repeated, tag = "1")]
     pub prefixes: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PendingLfsFile {
+    #[prost(string, tag = "1")]
+    pub path: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "2")]
+    pub pointer: ::prost::alloc::vec::Vec<u8>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PendingLfsCheckout {
+    #[prost(message, repeated, tag = "1")]
+    pub files: ::prost::alloc::vec::Vec<PendingLfsFile>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TreeState {
@@ -48,6 +63,13 @@ pub struct TreeState {
     pub sparse_patterns: ::core::option::Option<SparsePatterns>,
     #[prost(message, optional, tag = "4")]
     pub watchman_clock: ::core::option::Option<WatchmanClock>,
+    /// External attribute/configuration inputs, for filesystem-monitor invalidation.
+    #[prost(uint64, optional, tag = "8")]
+    pub conversion_fingerprint: ::core::option::Option<u64>,
+    /// Encoded PendingLfsCheckout, retaining the message wire format for lazy decoding.
+    /// Absent means discovery is required; present and empty means none pending.
+    #[prost(bytes = "vec", optional, tag = "9")]
+    pub pending_lfs_checkout: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchmanClock {

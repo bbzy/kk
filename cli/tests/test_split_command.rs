@@ -50,7 +50,7 @@ fn get_recorded_dates(work_dir: &TestWorkDir, revset: &str) -> CommandOutput {
 fn test_split_by_paths() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo");
@@ -69,8 +69,8 @@ fn test_split_by_paths() -> TestResult {
 
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
-        JJ: describe ************ -------
+        # describe ************ -------
+        # describe ************ -------
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
     let output = work_dir.run_jj([
@@ -88,35 +88,35 @@ fn test_split_by_paths() -> TestResult {
     ");
     // Trailers should be added to the editor template
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 75d98a03733d -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 75d98a03733d -------
+    # Enter a description for the selected changes.
 
 
     Trailer: value
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: describe 12afeee3a9cc -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # describe 12afeee3a9cc -------
+    # Enter a description for the remaining changes.
 
 
     Trailer: value
 
-    JJ: Change ID: zsuskuln
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file3
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: zsuskuln
+    # This commit contains the following changes:
+    #     A file1
+    #     A file3
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  zsuskulnrvyr false
@@ -228,7 +228,7 @@ fn test_split_by_paths() -> TestResult {
 fn test_split_with_non_empty_description() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(r#"template-aliases.default_commit_description = '"\n\nTESTED=TODO\n"'"#);
     let work_dir = test_env.work_dir("repo");
 
@@ -237,9 +237,9 @@ fn test_split_with_non_empty_description() -> TestResult {
     work_dir.run_jj(["describe", "-m", "test"]).success();
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         part 1
-        JJ: describe ************ -------
+        # describe ************ -------
         part 2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -254,30 +254,30 @@ fn test_split_with_non_empty_description() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 2671a19fa813 -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 2671a19fa813 -------
+    # Enter a description for the selected changes.
     test
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 6a758f874bda -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 6a758f874bda -------
+    # Enter a description for the remaining changes.
     test
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false part 2
     ○  qpvuntsmwlqt false part 1
@@ -291,7 +291,7 @@ fn test_split_with_non_empty_description() -> TestResult {
 fn test_split_with_default_description() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(r#"template-aliases.default_commit_description = '"\n\nTESTED=TODO\n"'"#);
     let work_dir = test_env.work_dir("repo");
 
@@ -313,34 +313,34 @@ fn test_split_with_default_description() -> TestResult {
     // prompted to add a description. Both the first and second commits will use
     // the default value we set.
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe c664a51bff8c -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe c664a51bff8c -------
+    # Enter a description for the selected changes.
 
 
     TESTED=TODO
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 7e5d65b1755b -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 7e5d65b1755b -------
+    # Enter a description for the remaining changes.
 
 
     TESTED=TODO
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: rlvkpnrz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  rlvkpnrzqnoo false TESTED=TODO
     ○  qpvuntsmwlqt false TESTED=TODO
@@ -355,7 +355,7 @@ fn test_split_with_descendants() -> TestResult {
     // Configure the environment and make the initial commits.
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // First commit. This is the one we will split later.
@@ -381,9 +381,9 @@ fn test_split_with_descendants() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         Add file1
-        JJ: describe ************ -------
+        # describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -409,30 +409,30 @@ fn test_split_with_descendants() -> TestResult {
     // The commit we're splitting has a description, so the user will be
     // prompted to enter a description for each of the commits.
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 96d63cfea6ac -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 96d63cfea6ac -------
+    # Enter a description for the selected changes.
     Add file1 & file2
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 564fe2e7f813 -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 564fe2e7f813 -------
+    # Enter a description for the remaining changes.
     Add file1 & file2
 
-    JJ: Change ID: royxmykx
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: royxmykx
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // Check the evolog for the first commit. It shows four entries:
     // - The initial empty commit.
@@ -443,13 +443,13 @@ fn test_split_with_descendants() -> TestResult {
     insta::assert_snapshot!(evolog_1, @"
     ○  qpvuntsm test.user@example.com 2001-02-03 08:05:12 74306e35
     │  Add file1
-    │  -- operation 8da478b86b17 split commit 1d2499e72cefc8a2b87ebb47569140857b96189f
+    │  -- operation 6b8e5868a082 split commit 1d2499e72cefc8a2b87ebb47569140857b96189f
     ○  qpvuntsm/1 test.user@example.com 2001-02-03 08:05:08 1d2499e7 (hidden)
     │  Add file1 & file2
-    │  -- operation 8f1bd50aa0bd commit f5700f8ef89e290e4e90ae6adc0908707e0d8c85
+    │  -- operation c4fd43bef688 commit f5700f8ef89e290e4e90ae6adc0908707e0d8c85
     ○  qpvuntsm/2 test.user@example.com 2001-02-03 08:05:08 f5700f8e (hidden)
     │  (no description set)
-    │  -- operation f470eed642a6 snapshot working copy
+    │  -- operation 2bcf3e53821f snapshot working copy
     ○  qpvuntsm/3 test.user@example.com 2001-02-03 08:05:07 e8849ae1 (hidden)
        (empty) (no description set)
        -- operation f63ee16f9553 add workspace 'default'
@@ -462,13 +462,13 @@ fn test_split_with_descendants() -> TestResult {
     insta::assert_snapshot!(evolog_2, @"
     ○  royxmykx test.user@example.com 2001-02-03 08:05:12 0a37745e
     │  Add file2
-    │  -- operation 8da478b86b17 split commit 1d2499e72cefc8a2b87ebb47569140857b96189f
+    │  -- operation 6b8e5868a082 split commit 1d2499e72cefc8a2b87ebb47569140857b96189f
     ○  qpvuntsm/1 test.user@example.com 2001-02-03 08:05:08 1d2499e7 (hidden)
     │  Add file1 & file2
-    │  -- operation 8f1bd50aa0bd commit f5700f8ef89e290e4e90ae6adc0908707e0d8c85
+    │  -- operation c4fd43bef688 commit f5700f8ef89e290e4e90ae6adc0908707e0d8c85
     ○  qpvuntsm/2 test.user@example.com 2001-02-03 08:05:08 f5700f8e (hidden)
     │  (no description set)
-    │  -- operation f470eed642a6 snapshot working copy
+    │  -- operation 2bcf3e53821f snapshot working copy
     ○  qpvuntsm/3 test.user@example.com 2001-02-03 08:05:07 e8849ae1 (hidden)
        (empty) (no description set)
        -- operation f63ee16f9553 add workspace 'default'
@@ -483,7 +483,7 @@ fn test_split_with_descendants() -> TestResult {
 fn test_split_with_merge_child() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["describe", "-m=1"]).success();
     work_dir.run_jj(["new", "root()", "-m=a"]).success();
@@ -505,9 +505,9 @@ fn test_split_with_merge_child() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         Add file1
-        JJ: describe ************ -------
+        # describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, [edit_instr].join("\0"))?;
@@ -541,7 +541,7 @@ fn test_split_with_merge_child() -> TestResult {
 fn test_split_parallel_no_descendants() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(r#"template-aliases.default_commit_description = '"\n\nTESTED=TODO\n"'"#);
     let work_dir = test_env.work_dir("repo");
 
@@ -577,34 +577,34 @@ fn test_split_parallel_no_descendants() -> TestResult {
     // prompted to add a description. Both the first and second commits will use
     // the default value we set.
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 94b062264b80 -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 94b062264b80 -------
+    # Enter a description for the selected changes.
 
 
     TESTED=TODO
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 431886f6d6ce -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 431886f6d6ce -------
+    # Enter a description for the remaining changes.
 
 
     TESTED=TODO
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // Check the evolog for the first commit. It shows three entries:
     // - The initial empty commit.
@@ -614,10 +614,10 @@ fn test_split_parallel_no_descendants() -> TestResult {
     insta::assert_snapshot!(evolog_1, @"
     ○  qpvuntsm test.user@example.com 2001-02-03 08:05:09 7bcd474c
     │  TESTED=TODO
-    │  -- operation b18b49f72827 split commit f5700f8ef89e290e4e90ae6adc0908707e0d8c85
+    │  -- operation 81119664d4ba split commit f5700f8ef89e290e4e90ae6adc0908707e0d8c85
     ○  qpvuntsm/1 test.user@example.com 2001-02-03 08:05:08 f5700f8e (hidden)
     │  (no description set)
-    │  -- operation 9173705f4b2a snapshot working copy
+    │  -- operation 462f8df4d467 snapshot working copy
     ○  qpvuntsm/2 test.user@example.com 2001-02-03 08:05:07 e8849ae1 (hidden)
        (empty) (no description set)
        -- operation f63ee16f9553 add workspace 'default'
@@ -630,10 +630,10 @@ fn test_split_parallel_no_descendants() -> TestResult {
     insta::assert_snapshot!(evolog_2, @"
     @  kkmpptxz test.user@example.com 2001-02-03 08:05:09 a99637f9
     │  TESTED=TODO
-    │  -- operation b18b49f72827 split commit f5700f8ef89e290e4e90ae6adc0908707e0d8c85
+    │  -- operation 81119664d4ba split commit f5700f8ef89e290e4e90ae6adc0908707e0d8c85
     ○  qpvuntsm/1 test.user@example.com 2001-02-03 08:05:08 f5700f8e (hidden)
     │  (no description set)
-    │  -- operation 9173705f4b2a snapshot working copy
+    │  -- operation 462f8df4d467 snapshot working copy
     ○  qpvuntsm/2 test.user@example.com 2001-02-03 08:05:07 e8849ae1 (hidden)
        (empty) (no description set)
        -- operation f63ee16f9553 add workspace 'default'
@@ -647,7 +647,7 @@ fn test_split_parallel_with_descendants() -> TestResult {
     // Configure the environment and make the initial commits.
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // First commit. This is the one we will split later.
@@ -677,9 +677,9 @@ fn test_split_parallel_with_descendants() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         Add file1
-        JJ: describe ************ -------
+        # describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -708,30 +708,30 @@ fn test_split_parallel_with_descendants() -> TestResult {
     // The commit we're splitting has a description, so the user will be
     // prompted to enter a description for each of the sibling commits.
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe a364ede727a0 -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe a364ede727a0 -------
+    # Enter a description for the selected changes.
     Add file1 & file2
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 2d2750c8c3f7 -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 2d2750c8c3f7 -------
+    # Enter a description for the remaining changes.
     Add file1 & file2
 
-    JJ: Change ID: vruxwmqv
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: vruxwmqv
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     Ok(())
 }
 
@@ -741,7 +741,7 @@ fn test_split_parallel_with_descendants() -> TestResult {
 fn test_split_parallel_with_merge_child() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["describe", "-m=1"]).success();
     work_dir.run_jj(["new", "root()", "-m=a"]).success();
@@ -763,9 +763,9 @@ fn test_split_parallel_with_merge_child() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         Add file1
-        JJ: describe ************ -------
+        # describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, [edit_instr].join("\0"))?;
@@ -799,7 +799,7 @@ fn test_split_parallel_with_merge_child() -> TestResult {
 fn test_split_parallel_with_conflict() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "line 1\nline 2\nline 3\n");
@@ -826,20 +826,20 @@ fn test_split_parallel_with_conflict() -> TestResult {
     ------- stderr -------
     Rebased 1 descendant commits.
     Selected changes : rlvkpnrz abe15fea (no description set)
-    Remaining changes: royxmykx 4bbc5826 (conflict) (no description set)
-    Working copy  (@) now at: royxmykx 4bbc5826 (conflict) (no description set)
+    Remaining changes: royxmykx fd6457a6 (conflict) (no description set)
+    Working copy  (@) now at: royxmykx fd6457a6 (conflict) (no description set)
     Parent commit (@-)      : qpvuntsm ee8e9376 (no description set)
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      royxmykx 4bbc5826 (conflict) (no description set)
+      royxmykx fd6457a6 (conflict) (no description set)
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new royxmykx
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new royxmykx
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -890,14 +890,14 @@ fn test_split_parallel_with_conflict() -> TestResult {
 fn test_split_empty() -> TestResult {
     let mut test_env = TestEnvironment::default();
     test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["describe", "--message", "abc"]).success();
 
     let output = work_dir.run_jj(["split"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Hint: Using default editor ':builtin'; run `jj config set --user ui.diff-editor :builtin` to disable this message.
+    Hint: Using default editor ':builtin'; run `kk config set --user ui.diff-editor :builtin` to disable this message.
     Warning: Empty diff - won't run diff editor.
     Warning: All changes have been selected, so the original revision will become empty.
     Selected changes : qpvuntsm a8bcd860 (empty) abc
@@ -926,7 +926,7 @@ fn test_split_empty() -> TestResult {
 fn test_split_message_editor_avoids_unc() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo");
@@ -948,14 +948,14 @@ fn test_split_interactive() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
     work_dir.write_file("file2", "bar\n");
     std::fs::write(edit_script, ["dump editor"].join("\0"))?;
 
-    let diff_script = ["rm file2", "dump JJ-INSTRUCTIONS instrs"].join("\0");
+    let diff_script = ["rm file2", "dump KK-INSTRUCTIONS instrs"].join("\0");
     std::fs::write(diff_editor, diff_script)?;
 
     // Split the working commit interactively and select only file1
@@ -981,30 +981,30 @@ fn test_split_interactive() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe c664a51bff8c -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe c664a51bff8c -------
+    # Enter a description for the selected changes.
 
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 7e5d65b1755b -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 7e5d65b1755b -------
+    # Enter a description for the remaining changes.
 
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: rlvkpnrz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     let output = work_dir.run_jj(["log", "--summary"]);
     insta::assert_snapshot!(output, @"
@@ -1025,7 +1025,7 @@ fn test_split_interactive_with_paths() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file2", "");
@@ -1043,7 +1043,7 @@ fn test_split_interactive_with_paths() -> TestResult {
     // in the filesets passed to `jj split`.
     let diff_script = [
         "files-before file2",
-        "files-after JJ-INSTRUCTIONS file1 file2",
+        "files-after KK-INSTRUCTIONS file1 file2",
         "reset file2",
     ]
     .join("\0");
@@ -1062,31 +1062,31 @@ fn test_split_interactive_with_paths() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe cdc9960af442 -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe cdc9960af442 -------
+    # Enter a description for the selected changes.
 
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 7255f07037e1 -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: rlvkpnrz
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 7255f07037e1 -------
+    # Enter a description for the remaining changes.
 
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     M file2
-    JJ:     M file3
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     M file2
+    #     M file3
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     let output = work_dir.run_jj(["log", "--summary"]);
     insta::assert_snapshot!(output, @"
@@ -1115,7 +1115,7 @@ fn test_split_interactive_with_paths() -> TestResult {
 fn test_split_with_multiple_workspaces_same_working_copy() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -1144,9 +1144,9 @@ fn test_split_with_multiple_workspaces_same_working_copy() -> TestResult {
     // Do the split in the default workspace.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         first-commit
-        JJ: describe ************ -------
+        # describe ************ -------
         second-commit
     "};
     std::fs::write(&edit_script, [edit_instr].join("\0"))?;
@@ -1179,7 +1179,7 @@ fn test_split_with_multiple_workspaces_same_working_copy() -> TestResult {
 fn test_split_with_multiple_workspaces_different_working_copy() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.run_jj(["desc", "-m", "first-commit"]).success();
@@ -1204,9 +1204,9 @@ fn test_split_with_multiple_workspaces_different_working_copy() -> TestResult {
     // Do the split in the default workspace.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         first-commit
-        JJ: describe ************ -------
+        # describe ************ -------
         second-commit
     "};
     std::fs::write(&edit_script, [edit_instr].join("\0"))?;
@@ -1241,7 +1241,7 @@ fn test_split_with_multiple_workspaces_different_working_copy() -> TestResult {
 fn test_split_with_non_empty_description_and_trailers() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(r#"template-aliases.default_commit_description = '"\n\nTESTED=TODO\n"'"#);
     let work_dir = test_env.work_dir("repo");
 
@@ -1250,9 +1250,9 @@ fn test_split_with_non_empty_description_and_trailers() -> TestResult {
     work_dir.run_jj(["describe", "-m", "test"]).success();
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         part 1
-        JJ: describe ************ -------
+        # describe ************ -------
         part 2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1272,34 +1272,34 @@ fn test_split_with_non_empty_description_and_trailers() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 4f1d1ad5ab54 -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 4f1d1ad5ab54 -------
+    # Enter a description for the selected changes.
     test
 
     Signed-off-by: test.user@example.com
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 02820ad72233 -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 02820ad72233 -------
+    # Enter a description for the remaining changes.
     test
 
     Signed-off-by: test.user@example.com
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false part 2
     ○  qpvuntsmwlqt false part 1
@@ -1312,7 +1312,7 @@ fn test_split_with_non_empty_description_and_trailers() -> TestResult {
 #[test]
 fn test_split_with_message() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1370,7 +1370,7 @@ fn test_split_with_message() -> TestResult {
 #[test]
 fn test_split_move_first_commit() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1640,7 +1640,7 @@ enum BookmarkBehavior {
 fn test_split_with_bookmarks(bookmark_behavior: BookmarkBehavior) -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     match bookmark_behavior {
@@ -1672,9 +1672,9 @@ fn test_split_with_bookmarks(bookmark_behavior: BookmarkBehavior) -> TestResult 
     // Do the split.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         first-commit
-        JJ: describe ************ -------
+        # describe ************ -------
         second-commit
     "};
     std::fs::write(&edit_script, [edit_instr].join("\0"))?;
@@ -1757,7 +1757,7 @@ fn test_split_with_bookmarks(bookmark_behavior: BookmarkBehavior) -> TestResult 
 fn test_split_with_editor_and_message_args() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1768,9 +1768,9 @@ fn test_split_with_editor_and_message_args() -> TestResult {
 
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         edited message 1
-        JJ: describe ************ -------
+        # describe ************ -------
         edited message 2
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1788,30 +1788,30 @@ fn test_split_with_editor_and_message_args() -> TestResult {
     // - the first commit with message from command line
     // - the second commit with the original description
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 80efb1f15c2d -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 80efb1f15c2d -------
+    # Enter a description for the selected changes.
     message from command line
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe d89f256f76ff -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe d89f256f76ff -------
+    # Enter a description for the remaining changes.
     original description
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false edited message 2
     ○  qpvuntsmwlqt false edited message 1
@@ -1825,7 +1825,7 @@ fn test_split_with_editor_and_message_args() -> TestResult {
 fn test_split_with_editor_and_empty_message() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1838,9 +1838,9 @@ fn test_split_with_editor_and_empty_message() -> TestResult {
     // the editor will be opened.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         first commit
-        JJ: describe ************ -------
+        # describe ************ -------
         second commit
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1860,34 +1860,34 @@ fn test_split_with_editor_and_empty_message() -> TestResult {
     // - the first commit with trailers added to the empty message
     // - the second commit with the original description
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe fbbee0833887 -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe fbbee0833887 -------
+    # Enter a description for the selected changes.
 
 
     Trailer: value
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe e35b501c1340 -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe e35b501c1340 -------
+    # Enter a description for the remaining changes.
     original description
 
     Trailer: value
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false second commit
     ○  qpvuntsmwlqt false first commit
@@ -1901,7 +1901,7 @@ fn test_split_with_editor_and_empty_message() -> TestResult {
 fn test_split_with_editor_without_message() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1913,9 +1913,9 @@ fn test_split_with_editor_without_message() -> TestResult {
     // --editor without -m should behave the same as without --editor (normal flow)
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        # describe ************ -------
         from editor1
-        JJ: describe ************ -------
+        # describe ************ -------
         from editor2
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1923,30 +1923,30 @@ fn test_split_with_editor_without_message() -> TestResult {
 
     // Verify editor was opened
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe da8f283497e2 -------
-    JJ: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe da8f283497e2 -------
+    # Enter a description for the selected changes.
     original description
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 0e6f9c32af0f -------
-    JJ: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 0e6f9c32af0f -------
+    # Enter a description for the remaining changes.
     original description
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false from editor2
     ○  qpvuntsmwlqt false from editor1

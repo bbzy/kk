@@ -24,7 +24,7 @@ use crate::common::fake_editor_path;
 #[test]
 fn test_squash() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -165,7 +165,7 @@ fn test_squash() {
 fn test_squash_partial() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -198,7 +198,7 @@ fn test_squash_partial() -> TestResult {
 
     // If we don't make any changes in the diff-editor, the whole change is moved
     // into the parent
-    std::fs::write(&edit_script, "dump JJ-INSTRUCTIONS instrs")?;
+    std::fs::write(&edit_script, "dump KK-INSTRUCTIONS instrs")?;
     let output = work_dir.run_jj(["squash", "-r", "b", "-i"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -402,7 +402,7 @@ fn test_squash_revision_flag_exactly_one_errors() {
     // revision.
 
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -448,7 +448,7 @@ fn test_squash_revision_flag_exactly_one_errors() {
 #[test]
 fn test_squash_keep_emptied() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -501,7 +501,7 @@ fn test_squash_keep_emptied() {
 #[test]
 fn test_squash_from_to() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create history like this:
@@ -692,7 +692,7 @@ fn test_squash_from_to() {
 fn test_squash_from_to_partial() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create history like this:
@@ -897,7 +897,7 @@ fn test_squash_from_to_partial() -> TestResult {
 #[test]
 fn test_squash_from_multiple() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create history like this:
@@ -958,23 +958,23 @@ fn test_squash_from_multiple() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 2 descendant commits.
-    Working copy  (@) now at: kpqxywon f584da5f f | (no description set)
-    Parent commit (@-)      : yostqsxw 6fbe5593 e | (no description set)
+    Working copy  (@) now at: kpqxywon d97e8078 f | (no description set)
+    Parent commit (@-)      : yostqsxw 93ac960f e | (no description set)
     New conflicts appeared in 1 commits:
-      yqosqzyt 3592e886 d | (conflict) (no description set)
+      yqosqzyt c0b477c3 d | (conflict) (no description set)
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new yqosqzyt
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new yqosqzyt
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
-    @  f584da5f6b0d f
-    ○    6fbe5593f24a e
+    @  d97e8078b855 f
+    ○    93ac960f0e14 e
     ├─╮
-    × │  3592e886b254 d
+    × │  c0b477c33f96 d
     ├─╯
     ○  e88768e65e67 a b c
     ◆  000000000000 (empty)
@@ -1037,7 +1037,7 @@ fn test_squash_from_multiple() {
 #[test]
 fn test_squash_from_multiple_partial() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create history like this:
@@ -1104,26 +1104,26 @@ fn test_squash_from_multiple_partial() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 2 descendant commits.
-    Working copy  (@) now at: kpqxywon 9113246b f | (no description set)
-    Parent commit (@-)      : yostqsxw f069c595 e | (no description set)
+    Working copy  (@) now at: kpqxywon 5bcc8981 f | (no description set)
+    Parent commit (@-)      : yostqsxw 81159c24 e | (no description set)
     New conflicts appeared in 1 commits:
-      yqosqzyt 35455ce2 d | (conflict) (no description set)
+      yqosqzyt 4bf3d3af d | (conflict) (no description set)
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new yqosqzyt
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new yqosqzyt
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
-    @  9113246bdbc0 f
-    ○      f069c5953603 e
+    @  5bcc8981f547 f
+    ○      81159c24c197 e
     ├─┬─╮
     │ │ ○  e9db15b956c4 b
     │ ○ │  83cbe51db94d c
     │ ├─╯
-    × │  35455ce2c7a8 d
+    × │  4bf3d3af644a d
     ├─╯
     ○  64ea60be8d77 a
     ◆  000000000000 (empty)
@@ -1221,7 +1221,7 @@ fn test_squash_from_multiple_partial() {
 #[test]
 fn test_squash_from_multiple_partial_no_op() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create history like this:
@@ -1322,7 +1322,7 @@ fn test_squash_description() -> TestResult {
         "ui.editor = {}\n",
         toml_edit::Value::from_iter([&fake_editor_path(), "$path", "$line"])
     ));
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     std::fs::write(&edit_script, r#"fail"#)?;
@@ -1386,21 +1386,21 @@ fn test_squash_description() -> TestResult {
     ");
     let editor0 = std::fs::read_to_string(test_env.env_root().join("editor0"))?;
     insta::assert_snapshot!(
-        editor0, @r#"
-    JJ: Enter a description for the combined commit.
-    JJ: Description from the destination commit:
+        editor0, @r##"
+    # Enter a description for the combined commit.
+    # Description from the destination commit:
     destination
 
-    JJ: Description from source commit:
+    # Description from source commit:
     source
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // An explicit description on the command-line overrides prevents launching an
     // editor
@@ -1459,26 +1459,26 @@ fn test_squash_description() -> TestResult {
         .success();
     let editor0 = std::fs::read_to_string(test_env.env_root().join("editor0"))?;
     insta::assert_snapshot!(
-        editor0, @r#"
-    JJ: Enter a description for the combined commit.
-    JJ: Description from the destination commit:
+        editor0, @r##"
+    # Enter a description for the combined commit.
+    # Description from the destination commit:
     destination
 
-    JJ: Description from source commit:
+    # Description from source commit:
     source
 
     foo: bar
 
-    JJ: Trailers not found in the squashed commits:
+    # Trailers not found in the squashed commits:
     CC: alice@example.com
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // No complaints when commits have identical trailers, order irrelevant
     work_dir.run_jj(["op", "restore", &setup_opid3]).success();
@@ -1494,24 +1494,24 @@ fn test_squash_description() -> TestResult {
         ])
         .success();
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r#"
-    JJ: Enter a description for the combined commit.
-    JJ: Description from the destination commit:
+        std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r##"
+    # Enter a description for the combined commit.
+    # Description from the destination commit:
     destination
 
-    JJ: Description from source commit:
+    # Description from source commit:
     source
 
     foo: bar
     baz: quux
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // If the destination description is non-empty and the source's description is
     // empty, the resulting description is from the destination, with additional
@@ -1654,7 +1654,7 @@ fn test_squash_description() -> TestResult {
 fn test_squash_description_editor_avoids_unc() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -1682,7 +1682,7 @@ fn test_squash_description_editor_avoids_unc() -> TestResult {
 fn test_squash_empty() {
     let mut test_env = TestEnvironment::default();
     test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-m", "parent"]).success();
@@ -1712,7 +1712,7 @@ fn test_squash_empty() {
 #[test]
 fn test_squash_use_destination_message() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-m=a"]).success();
@@ -1759,7 +1759,7 @@ fn test_squash_use_destination_message() {
 #[test]
 fn test_squash_option_exclusion() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m=a"]).success();
     work_dir.run_jj(["describe", "-m=b"]).success();
@@ -1772,7 +1772,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--message <MESSAGE>' cannot be used with '--use-destination-message'
 
-    Usage: jj squash --message <MESSAGE> [FILESETS]...
+    Usage: kk squash --message <MESSAGE> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1787,7 +1787,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--revision <REVSET>' cannot be used with '--into <REVSET>'
 
-    Usage: jj squash --revision <REVSET> [FILESETS]...
+    Usage: kk squash --revision <REVSET> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1802,7 +1802,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--revision <REVSET>' cannot be used with '--onto <REVSETS>'
 
-    Usage: jj squash --revision <REVSET> [FILESETS]...
+    Usage: kk squash --revision <REVSET> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1817,7 +1817,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--revision <REVSET>' cannot be used with '--insert-after <REVSETS>'
 
-    Usage: jj squash --revision <REVSET> [FILESETS]...
+    Usage: kk squash --revision <REVSET> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1832,7 +1832,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--revision <REVSET>' cannot be used with '--insert-before <REVSETS>'
 
-    Usage: jj squash --revision <REVSET> [FILESETS]...
+    Usage: kk squash --revision <REVSET> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1847,7 +1847,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--onto <REVSETS>' cannot be used with '--into <REVSET>'
 
-    Usage: jj squash --onto <REVSETS> [FILESETS]...
+    Usage: kk squash --onto <REVSETS> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1862,7 +1862,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--insert-after <REVSETS>' cannot be used with '--into <REVSET>'
 
-    Usage: jj squash --insert-after <REVSETS> [FILESETS]...
+    Usage: kk squash --insert-after <REVSETS> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1877,7 +1877,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--insert-before <REVSETS>' cannot be used with '--into <REVSET>'
 
-    Usage: jj squash --insert-before <REVSETS> [FILESETS]...
+    Usage: kk squash --insert-before <REVSETS> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1889,7 +1889,7 @@ fn test_squash_option_exclusion() {
 fn test_squash_to_new_commit() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "file1\n");
@@ -2148,22 +2148,22 @@ fn test_squash_to_new_commit() -> TestResult {
 
     let editor1 = std::fs::read_to_string(test_env.env_root().join("editor1"))?;
     insta::assert_snapshot!(
-        editor1, @r#"
-    JJ: Enter a description for the combined commit.
+        editor1, @r##"
+    # Enter a description for the combined commit.
 
-    JJ: Description from source commit:
+    # Description from source commit:
     file3
 
-    JJ: Description from source commit:
+    # Description from source commit:
     file4
 
-    JJ: Change ID: pkstwlsy
-    JJ: This commit contains the following changes:
-    JJ:     A file3
-    JJ:     A file4
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: pkstwlsy
+    # This commit contains the following changes:
+    #     A file3
+    #     A file4
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     insta::assert_snapshot!(get_log_with_summary(&work_dir), @"
     @  mzvwutvlkqwt
@@ -2182,31 +2182,31 @@ fn test_squash_to_new_commit() -> TestResult {
     insta::assert_snapshot!(output, @"
     ○    pkstwlsy test.user@example.com 2001-02-03 08:05:35 41510a56
     ├─╮  file 3&4
-    │ │  -- operation 5a8916858004 squash commit 0d254956d33ed5bb11d93eb795c5e514aadc81b5 and 1 more
+    │ │  -- operation c3b98a91c2df squash commit 0d254956d33ed5bb11d93eb795c5e514aadc81b5 and 1 more
     │ ○  zsuskuln/0 test.user@example.com 2001-02-03 08:05:35 a5bc761f (hidden)
     │ │  file4
-    │ │  -- operation 5a8916858004 squash commit 0d254956d33ed5bb11d93eb795c5e514aadc81b5 and 1 more
+    │ │  -- operation c3b98a91c2df squash commit 0d254956d33ed5bb11d93eb795c5e514aadc81b5 and 1 more
     │ ○  zsuskuln/4 test.user@example.com 2001-02-03 08:05:11 38778966 (hidden)
     │ │  file4
-    │ │  -- operation bc1b588e00d0 commit 89a30a7539466ed176c1ef122a020fd9cb15848e
+    │ │  -- operation 625c4cc15896 commit 89a30a7539466ed176c1ef122a020fd9cb15848e
     │ ○  zsuskuln/5 test.user@example.com 2001-02-03 08:05:11 89a30a75 (hidden)
     │ │  (no description set)
-    │ │  -- operation 0b07b8894eb2 snapshot working copy
+    │ │  -- operation e8a7bc1ff204 snapshot working copy
     │ ○  zsuskuln/6 test.user@example.com 2001-02-03 08:05:10 bbf04d26 (hidden)
     │    (empty) (no description set)
-    │    -- operation 28d93bc62a97 commit c23c424826221bc4fdee9487926595324e50ee95
+    │    -- operation 07d13868afb2 commit c23c424826221bc4fdee9487926595324e50ee95
     ○  kkmpptxz/0 test.user@example.com 2001-02-03 08:05:35 ce3b0a58 (hidden)
     │  file3
-    │  -- operation 5a8916858004 squash commit 0d254956d33ed5bb11d93eb795c5e514aadc81b5 and 1 more
+    │  -- operation c3b98a91c2df squash commit 0d254956d33ed5bb11d93eb795c5e514aadc81b5 and 1 more
     ○  kkmpptxz/3 test.user@example.com 2001-02-03 08:05:10 0d254956 (hidden)
     │  file3
-    │  -- operation 28d93bc62a97 commit c23c424826221bc4fdee9487926595324e50ee95
+    │  -- operation 07d13868afb2 commit c23c424826221bc4fdee9487926595324e50ee95
     ○  kkmpptxz/4 test.user@example.com 2001-02-03 08:05:10 c23c4248 (hidden)
     │  (no description set)
-    │  -- operation d4b6d8894b8d snapshot working copy
+    │  -- operation f0567e6dc90a snapshot working copy
     ○  kkmpptxz/5 test.user@example.com 2001-02-03 08:05:09 c1272e87 (hidden)
        (empty) (no description set)
-       -- operation 24e77086e358 commit cb58ff1c6f1af92f827661e7275941ceb4d910c5
+       -- operation baec8a8734b9 commit cb58ff1c6f1af92f827661e7275941ceb4d910c5
     [EOF]
     ");
 
@@ -2280,7 +2280,7 @@ fn test_squash_to_new_commit() -> TestResult {
     insta::assert_snapshot!(output, @"
     ○  nsrwusvy test.user@example.com 2001-02-03 08:05:42 c2183685
        (empty) (no description set)
-       -- operation f492acaa90e1 squash 0 commits
+       -- operation df7ea1f4794b squash 0 commits
     [EOF]
     ");
 
@@ -2324,7 +2324,7 @@ fn test_squash_to_new_commit() -> TestResult {
     insta::assert_snapshot!(output, @"
     ○  wtlqussy test.user@example.com 2001-02-03 08:05:46 7eff41c8
        (empty) (no description set)
-       -- operation 607e6cfefd17 squash commit 0d254956d33ed5bb11d93eb795c5e514aadc81b5 and 1 more
+       -- operation cac0639596dc squash commit 0d254956d33ed5bb11d93eb795c5e514aadc81b5 and 1 more
     [EOF]
     ");
 
@@ -2371,10 +2371,10 @@ fn test_squash_to_new_commit() -> TestResult {
     insta::assert_snapshot!(output, @"
     ○  pyoswmwk test.user@example.com 2001-02-03 08:05:50 991d0644
     │  (empty) (no description set)
-    │  -- operation e7931f81c66a squash commit f5e47d019271a392eb7f92a6b2e9f8cf41d97049
+    │  -- operation 833c10556eb5 squash commit f5e47d019271a392eb7f92a6b2e9f8cf41d97049
     ○  szrrkvty/0 test.user@example.com 2001-02-03 08:05:50 f5e47d01 (hidden)
        (empty) (no description set)
-       -- operation cffbaf4787d4 new empty commit
+       -- operation 7d64b009b0a8 new empty commit
     [EOF]
     ");
 
@@ -2456,7 +2456,7 @@ fn test_squash_to_new_commit() -> TestResult {
 fn test_squash_with_editor_combine_messages() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "destination"]).success();
@@ -2475,20 +2475,20 @@ fn test_squash_with_editor_combine_messages() -> TestResult {
     // Verify editor was opened once with combined messages
     let editor = std::fs::read_to_string(test_env.env_root().join("editor"))?;
     insta::assert_snapshot!(
-        editor, @r#"
-    JJ: Enter a description for the combined commit.
-    JJ: Description from the destination commit:
+        editor, @r##"
+    # Enter a description for the combined commit.
+    # Description from the destination commit:
     destination
 
-    JJ: Description from source commit:
+    # Description from source commit:
     source
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     insta::assert_snapshot!(get_description(&work_dir, "@-"), @"
     final description from editor
@@ -2501,7 +2501,7 @@ fn test_squash_with_editor_combine_messages() -> TestResult {
 fn test_squash_with_editor_and_message_args() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "destination"]).success();
@@ -2517,15 +2517,15 @@ fn test_squash_with_editor_and_message_args() -> TestResult {
     // Verify editor was opened with the message from command line
     let editor = std::fs::read_to_string(test_env.env_root().join("editor"))?;
     insta::assert_snapshot!(
-        editor, @r#"
+        editor, @r##"
     message from command line
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_description(&work_dir, "@-"), @"
     message from command line
     [EOF]
@@ -2537,7 +2537,7 @@ fn test_squash_with_editor_and_message_args() -> TestResult {
 fn test_squash_with_editor_and_empty_message() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "destination"]).success();
@@ -2562,17 +2562,17 @@ fn test_squash_with_editor_and_empty_message() -> TestResult {
     // Verify editor was opened with trailers added to the empty message
     let editor = std::fs::read_to_string(test_env.env_root().join("editor"))?;
     insta::assert_snapshot!(
-        editor, @r#"
+        editor, @r##"
 
 
     Trailer: value
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_description(&work_dir, "@-"), @"
     Trailer: value
     [EOF]

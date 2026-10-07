@@ -40,7 +40,7 @@ branch](#anonymous-branch) or, less formally, a branch of the commit "tree"
 might resemble a tree even when it's not mathematically a tree).
 
 We also sometimes discuss Git's branches and branches on Git remotes. Locally,
-these correspond to [bookmarks](#bookmark). In a colocated workspace, each
+these correspond to [bookmarks](#bookmark). In upstream jj colocated workspaces, each
 local Git branch corresponds to a `jj` bookmark.
 
 ## Change
@@ -92,12 +92,9 @@ default. When using the Git backend, the commit ID is the Git commit ID.
 
 ## <a name="colocated-repos"></a>Colocated workspaces
 
-When using the Git [backend](#backend) and the backing Git repository's `.git/`
-directory is a sibling of `.jj/`, we call the workspace colocated. Most
-tools designed for Git can be easily used on such workspace. `jj` and `git`
-commands can be used interchangeably.
-
-See [here](git-compatibility.md#colocated-jujutsugit-repos) for details.
+A colocated jj/Git workspace shares one working directory between both tools.
+kk does not support this layout: its Git repository is internal and bare.
+See [repository layout](git-compatibility.md#colocated-jujutsugit-repos).
 
 ## Conflict
 
@@ -153,7 +150,7 @@ concurrently from jj's perspective result in forks and merges in the DAG.
 
 ## Repository
 
-Basically everything under `.jj/`, i.e. the full set of [operations](#operation)
+Basically everything under `.kk/`, i.e. the full set of [operations](#operation)
 and [commits](#commit).
 
 ## Remote
@@ -235,7 +232,7 @@ snapshot without history, and an [operation](#operation) object is similar to a
 
 A workspace is a [working copy](#working-copy) and an
 associated [repository](#repository). There can be multiple workspaces for a
-single repository. Each workspace has a `.jj/` directory, but the
+single repository. Each workspace has a `.kk/` directory, but the
 [commits](#commit) and [operations](#operation) will be stored in the initial
 workspace; the other workspaces will have pointers to the initial workspace. See
 [here](working-copy.md#workspaces) for details.

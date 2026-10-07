@@ -23,8 +23,6 @@
 #![deny(unused_must_use)]
 #![deny(unsafe_code)]
 
-#[cfg(feature = "git")]
-pub mod git_util;
 pub mod revset_util;
 pub mod runner;
 pub mod workspace_env;

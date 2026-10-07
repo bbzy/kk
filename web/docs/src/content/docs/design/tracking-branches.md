@@ -114,9 +114,9 @@ With the proposed data model, we can
                         +---------------+                    --'
 ```
 
-* `jj git import` applies diff between `git_refs` and `remotes[]`. `git_refs` is
+* internal Git ref import applies diff between `git_refs` and `remotes[]`. `git_refs` is
   always copied from the backing Git repo.
-* `jj git export` copies jj's `remotes` view back to the Git repo. If a ref in
+* internal Git ref export copies jj's `remotes` view back to the Git repo. If a ref in
   the Git repo has been updated since the last import, the ref isn't exported.
 * `jj op restore` never rolls back `git_refs`.
 
@@ -167,12 +167,12 @@ In particular, a merge of local and remote targets is
 
 ### fetch/import
 
-* `jj git fetch`
+* `kk fetch`
   1. Fetches remote changes to the backing Git repo.
   2. Import changes only for `remotes[remote].branches[glob]` (see below)
      * TODO: how about fetched `.tags`?
 
-* `jj git import`
+* internal Git ref import
   1. Copies `git_refs` from the backing Git repo.
   2. Calculates diff from the known `remotes` to the new `git_refs`.
      * `git_refs["refs/heads"] - remotes["git"].branches`
@@ -187,7 +187,7 @@ In particular, a merge of local and remote targets is
 
 ### push/export
 
-* `jj git push`
+* `kk push`
   1. Calculates diff from the known `remotes[remote]` to the local changes.
      * `branches - remotes[remote].branches`
        * If `state` is `new` (i.e. untracked), the known remote branch `target`
@@ -201,7 +201,7 @@ In particular, a merge of local and remote targets is
      in the backing Git repo.)
   3. Updates `remotes[remote]` and `git_refs` reflecting the push.
 
-* `jj git export`
+* internal Git ref export
   1. Copies local `branches`/`tags` back to `remotes["git"]`.
      * Conceptually, `remotes["git"].branches[name].state` can be set to
        untracked. Untracked local branches won't be exported to Git.
@@ -221,7 +221,7 @@ In particular, a merge of local and remote targets is
   * Import, track, and merge per `git.auto_local_branch` config.
   * If `!git.auto_local_branch`, no `tracking` state will be set.
 
-* `jj git clone`
+* `kk clone`
   * Import, track, and merge per `git.auto_local_branch` config.
   * The default branch will be tracked regardless of `git.auto_local_branch`
     config. This isn't technically needed, but will help users coming from Git.
@@ -344,10 +344,10 @@ Note: desired behavior of `jj branch forget` is to
   * Maybe rejected (to avoid confusion)?
   * Allowing this would mean different local branches of the same name coexist
     in jj and git.
-* `jj git fetch --remote git`
+* `kk fetch --remote git`
   * Rejected. The implementation is different.
   * Conceptually, it's `git::import_refs()` only for local branches.
-* `jj git push --remote git`
+* `kk push --remote git`
   * Rejected. The implementation is different.
   * Conceptually, it's `jj branch track` and `git::export_refs()` only for
     local branches.

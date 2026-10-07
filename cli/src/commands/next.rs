@@ -56,7 +56,7 @@ pub(crate) struct NextArgs {
     offset: u64,
 
     /// Instead of creating a new working-copy commit on top of the target
-    /// commit (like `jj new`), edit the target commit directly (like `jj
+    /// commit (like `kk new`), edit the target commit directly (like `kk
     /// edit`)
     ///
     /// Takes precedence over config in `ui.movement.edit`; i.e.

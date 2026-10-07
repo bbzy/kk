@@ -46,7 +46,7 @@ fn test_help() {
     ------- stderr -------
     error: unrecognized subcommand 'help'
 
-    Usage: jj workspace [OPTIONS] <COMMAND>
+    Usage: kk workspace [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -56,7 +56,7 @@ fn test_help() {
     let output = test_env.run_jj_in(".", ["workspace", "add", "help"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -64,7 +64,7 @@ fn test_help() {
     let output = test_env.run_jj_in(".", ["new", "help", "main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -92,7 +92,7 @@ fn test_help() {
 
       tip: a similar subcommand exists: 'undo'
 
-    Usage: jj [OPTIONS] [COMMAND]
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -106,6 +106,25 @@ fn test_help() {
     [EOF]
     [exit status: 2]
     ");
+}
+
+#[test]
+fn test_removed_remote_build_command() {
+    let test_env = TestEnvironment::default();
+    let help = test_env.run_jj_in(".", ["--help"]).success();
+    assert!(!help.stdout.raw().contains("rbuild"));
+    let completion = test_env
+        .run_jj_in(".", ["util", "completion", "fish"])
+        .success();
+    assert!(!completion.stdout.raw().contains("rbuild"));
+    let output = test_env.run_jj_in(".", ["rbuild", "--help"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("unrecognized subcommand 'rbuild'")
+    );
 }
 
 #[test]
@@ -171,7 +190,7 @@ fn test_help_keyword() {
 
       tip: some similar subcommands exist: 'resolve', 'prev', 'restore', 'rebase', 'revert'
 
-    Usage: jj [OPTIONS] [COMMAND]
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]

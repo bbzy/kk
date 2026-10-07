@@ -134,16 +134,12 @@ impl TestWorkDir<'_> {
 #[test]
 fn test_bookmark_names() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "upstream"])
-        .success();
+    test_env.run_jj_in(".", ["init", "upstream"]).success();
     let _upstream_dir = test_env.work_dir("upstream");
 
     work_dir
@@ -155,10 +151,15 @@ fn test_bookmark_names() {
 
     // add various remote branches
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../origin"])
+        .run_jj(["remote", "add", "origin", "../origin/.kk/repo/store/git"])
         .success();
     work_dir
-        .run_jj(["git", "remote", "add", "upstream", "../upstream"])
+        .run_jj([
+            "remote",
+            "add",
+            "upstream",
+            "../upstream/.kk/repo/store/git",
+        ])
         .success();
     work_dir
         .run_jj(["bookmark", "create", "-r@", "aaa-tracked"])
@@ -180,25 +181,29 @@ fn test_bookmark_names() {
         .run_jj(["bookmark", "track", "--remote=upstream", "aaa-tracked"])
         .success();
     work_dir
-        .run_jj(["git", "push", "--remote=origin", "--tracked"])
+        .run_jj(["push", "--remote=origin", "--tracked"])
         .success();
     work_dir
-        .run_jj(["git", "push", "--remote=upstream", "--tracked"])
+        .run_jj(["push", "--remote=upstream", "--tracked"])
         .success();
 
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "aaa-untracked"])
         .success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj(["desc", "-r", "aaa-untracked", "-m", "x"])
         .success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "bbb-untracked"])
         .success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj(["desc", "-r", "bbb-untracked", "-m", "x"])
         .success();
-    work_dir.run_jj(["git", "fetch", "--all-remotes"]).success();
+    origin_dir.export_git_refs();
+    work_dir.run_jj(["fetch", "--all-remotes"]).success();
 
     insta::assert_snapshot!(work_dir.run_jj(["bookmark", "list", "--all"]), @"
     aaa-local: qpvuntsm fe38a82d (empty) x
@@ -234,6 +239,7 @@ fn test_bookmark_names() {
     --debug	Enable debug logging
     --color	When to colorize output
     --quiet	Silence non-primary command output
+    --no-progress	Hide progress updates and keep result summaries
     --no-pager	Disable the pager
     --config	Additional configuration options (can be repeated)
     --config-file	Additional configuration files (can be repeated)
@@ -313,14 +319,14 @@ fn test_bookmark_names() {
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["git", "push", "-b", "a"]);
+    let output = work_dir.complete_fish(["push", "-b", "a"]);
     insta::assert_snapshot!(output, @"
     aaa-local	x
     aaa-tracked	x
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["git", "fetch", "-b", "a"]);
+    let output = work_dir.complete_fish(["fetch", "-b", "a"]);
     insta::assert_snapshot!(output, @"
     aaa-local	x
     aaa-tracked	x
@@ -332,7 +338,7 @@ fn test_bookmark_names() {
 #[test]
 fn test_tag_names() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-mcommit1"]).success();
@@ -343,18 +349,19 @@ fn test_tag_names() {
         .run_jj(["tag", "set", "-r@-", "bbb-local"])
         .success();
 
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "upstream"])
+    test_env.run_jj_in(".", ["init", "upstream"]).success();
+    work_dir
+        .run_jj(["remote", "add", "origin", "../origin/.kk/repo/store/git"])
         .success();
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../origin"])
-        .success();
-    work_dir
-        .run_jj(["git", "remote", "add", "upstream", "../upstream"])
+        .run_jj([
+            "remote",
+            "add",
+            "upstream",
+            "../upstream/.kk/repo/store/git",
+        ])
         .success();
     work_dir
         .run_jj(["tag", "set", "-raaa-local", "aaa-tracked"])
@@ -363,20 +370,21 @@ fn test_tag_names() {
         .run_jj(["tag", "set", "-raaa-local", "aaa-partially-tracked"])
         .success();
     work_dir
-        .run_jj(["git", "push", "--remote=origin", "--tag=*-tracked"])
+        .run_jj(["push", "--remote=origin", "--tag=*-tracked"])
         .success();
     work_dir
         .run_jj(["tag", "track", "aaa-tracked@upstream"])
         .success();
     work_dir
-        .run_jj(["git", "push", "--remote=upstream", "--tag=aaa-tracked"])
+        .run_jj(["push", "--remote=upstream", "--tag=aaa-tracked"])
         .success();
     origin_dir.run_jj(["commit", "-mremote-commit"]).success();
     origin_dir
         .run_jj(["tag", "set", "-r@-", "aaa-untracked"])
         .success();
+    origin_dir.export_git_refs();
     work_dir
-        .run_jj(["git", "fetch", "--all-remotes", "--tag=*"])
+        .run_jj(["fetch", "--all-remotes", "--tag=*"])
         .success();
     work_dir
         .run_jj(["tag", "untrack", "aaa-untracked@origin"])
@@ -424,7 +432,7 @@ fn test_tag_names() {
     ");
 
     insta::allow_duplicates!(for flag in ["-t", "--tag"] {
-        let output = work_dir.complete_fish(["git", "push", flag, "a"]);
+        let output = work_dir.complete_fish(["push", flag, "a"]);
         insta::assert_snapshot!(output, @"
         aaa-local	commit1
         aaa-partially-tracked	commit1
@@ -432,7 +440,7 @@ fn test_tag_names() {
         [EOF]
         ");
 
-        let output = work_dir.complete_fish(["git", "fetch", flag, "a"]);
+        let output = work_dir.complete_fish(["fetch", flag, "a"]);
         insta::assert_snapshot!(output, @"
         aaa-local	commit1
         aaa-partially-tracked	commit1
@@ -446,7 +454,7 @@ fn test_tag_names() {
 #[test]
 fn test_global_arg_repository_is_respected() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -465,7 +473,7 @@ fn test_global_arg_repository_is_respected() {
 #[test_case(Shell::Fish; "fish")]
 fn test_aliases_are_resolved(shell: Shell) {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -549,12 +557,12 @@ fn test_completions_are_generated() {
 
     let output = test_env.run_jj_in(".", [""; 0]);
     insta::assert_snapshot!(output, @"
-    complete --keep-order --exclusive --command jj --arguments ..
+    complete --keep-order --exclusive --command kk --arguments ..
     [EOF]
     ");
     let output = test_env.run_jj_in(".", ["--"]);
     insta::assert_snapshot!(output, @"
-    complete --keep-order --exclusive --command jj --arguments ..
+    complete --keep-order --exclusive --command kk --arguments ..
     [EOF]
     ");
 }
@@ -575,14 +583,13 @@ fn test_bad_complete_env() {
     // change if `clap` changes the way it interprets an empty COMPLETE env var.
     //
     // In other words, jj runs normally instead of returning completions. We get
-    // an error because the default jj command needs to be run in a jj repo.
+    // an error because the default TUI needs an interactive terminal.
     test_env.add_env_var("COMPLETE", "");
     let output = test_env.run_jj_in(".", [""; 0]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Hint: Use `jj -h` for a list of available commands.
-    Run `jj config set --user ui.default-command log` to disable this message.
-    Error: There is no jj repo in "."
+    Error: The TUI requires an interactive terminal
+    Hint: Specify a subcommand, for example: kk log
     [EOF]
     [exit status: 1]
     "#);
@@ -598,94 +605,11 @@ fn test_bad_complete_env() {
 #[test_case(Shell::Bash; "bash")]
 #[test_case(Shell::Zsh; "zsh")]
 #[test_case(Shell::Fish; "fish")]
-fn test_default_command_is_resolved(shell: Shell) {
+fn test_global_option_completion(shell: Shell) {
     let test_env = TestEnvironment::default();
-
-    let output = test_env
-        .complete_at(shell, 1, ["--"])
-        .take_stdout_n_lines(2);
-    match shell {
-        Shell::Bash => {
-            insta::assert_snapshot!(output, @"
-            --revision
-            --limit
-            [EOF]
-            ");
-        }
-        Shell::Zsh => {
-            insta::assert_snapshot!(output, @"
-            --revision:Which revisions to show
-            --limit:Limit number of revisions to show
-            [EOF]
-            ");
-        }
-        Shell::Fish => {
-            insta::assert_snapshot!(output, @"
-            --revision	Which revisions to show
-            --limit	Limit number of revisions to show
-            [EOF]
-            ");
-        }
-        _ => unimplemented!("unexpected shell '{shell}'"),
-    }
-
-    test_env.add_config("ui.default-command = ['abandon']");
-    let output = test_env
-        .complete_at(shell, 1, ["--"])
-        .take_stdout_n_lines(2);
-    match shell {
-        Shell::Bash => {
-            insta::assert_snapshot!(output, @"
-            --retain-bookmarks
-            --restore-descendants
-            [EOF]
-            ");
-        }
-        Shell::Zsh => {
-            insta::assert_snapshot!(output, @"
-            --retain-bookmarks:Do not delete bookmarks pointing to the revisions to abandon
-            --restore-descendants:Do not modify the content of the children of the abandoned commits
-            [EOF]
-            ");
-        }
-        Shell::Fish => {
-            insta::assert_snapshot!(output, @"
-            --retain-bookmarks	Do not delete bookmarks pointing to the revisions to abandon
-            --restore-descendants	Do not modify the content of the children of the abandoned commits
-            [EOF]
-            ");
-        }
-        _ => unimplemented!("unexpected shell '{shell}'"),
-    }
-
-    test_env.add_config("ui.default-command = ['bookmark', 'move']");
-    let output = test_env
-        .complete_at(shell, 1, ["--"])
-        .take_stdout_n_lines(2);
-    match shell {
-        Shell::Bash => {
-            insta::assert_snapshot!(output, @"
-            --from
-            --to
-            [EOF]
-            ");
-        }
-        Shell::Zsh => {
-            insta::assert_snapshot!(output, @"
-            --from:Move bookmarks from the given revisions
-            --to:Move bookmarks to this revision
-            [EOF]
-            ");
-        }
-        Shell::Fish => {
-            insta::assert_snapshot!(output, @"
-            --from	Move bookmarks from the given revisions
-            --to	Move bookmarks to this revision
-            [EOF]
-            ");
-        }
-        _ => unimplemented!("unexpected shell '{shell}'"),
-    }
+    let output = test_env.complete_at(shell, 1, ["--"]);
+    assert!(output.stdout.normalized().contains("--repository"));
+    assert!(!output.stdout.normalized().contains("--revision"));
 }
 
 #[test_case(Shell::Bash; "bash")]
@@ -694,8 +618,7 @@ fn test_default_command_is_resolved(shell: Shell) {
 fn test_command_completion(shell: Shell) {
     let test_env = TestEnvironment::default();
 
-    // Command names should be suggested. If the default command were expanded,
-    // only "log" would be listed.
+    // Command names should be suggested.
     let output = test_env.complete_at(shell, 1, [""]).take_stdout_n_lines(2);
     match shell {
         Shell::Bash => {
@@ -755,19 +678,22 @@ fn test_command_completion(shell: Shell) {
         Shell::Zsh => {
             insta::assert_snapshot!(output, @"
             bisect:Find a bad revision by bisection
-            bookmark:Manage bookmarks [default alias: b][EOF]
+            bookmark:Manage bookmarks [default alias: b]
+            bundle:Transfer commit graphs and LFS contents through files or SSH[EOF]
             ");
         }
         Shell::Bash => {
             insta::assert_snapshot!(output, @"
             bisect
-            bookmark[EOF]
+            bookmark
+            bundle[EOF]
             ");
         }
         Shell::Fish => {
             insta::assert_snapshot!(output, @"
             bisect	Find a bad revision by bisection
             bookmark	Manage bookmarks [default alias: b]
+            bundle	Transfer commit graphs and LFS contents through files or SSH
             [EOF]
             ");
         }
@@ -799,7 +725,7 @@ fn test_command_completion_short_name() {
     // Short command names should be omitted
     let output = test_env.complete_fish(["config", ""]);
     insta::assert_snapshot!(output, @"
-    edit	Start an editor on a jj config file
+    edit	Start an editor on a kk config file
     gc	Find and optionally delete repo and workspace config directories whose paths no longer exist
     get	Get the value of a given config option.
     list	List variables set in config files, along with their values
@@ -814,6 +740,7 @@ fn test_command_completion_short_name() {
     --debug	Enable debug logging
     --color	When to colorize output
     --quiet	Silence non-primary command output
+    --no-progress	Hide progress updates and keep result summaries
     --no-pager	Disable the pager
     --config	Additional configuration options (can be repeated)
     --config-file	Additional configuration files (can be repeated)
@@ -824,7 +751,7 @@ fn test_command_completion_short_name() {
     // Long command name should be suggested
     let output = test_env.complete_fish(["config", "e"]);
     insta::assert_snapshot!(output, @"
-    edit	Start an editor on a jj config file
+    edit	Start an editor on a kk config file
     [EOF]
     ");
 
@@ -846,40 +773,37 @@ fn test_command_completion_short_name() {
 #[test]
 fn test_remote_names() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init"]).success();
+    test_env.run_jj_in(".", ["init"]).success();
 
     test_env
-        .run_jj_in(
-            ".",
-            ["git", "remote", "add", "origin", "git@git.local:user/repo"],
-        )
+        .run_jj_in(".", ["remote", "add", "origin", "git@git.local:user/repo"])
         .success();
 
-    let output = test_env.complete_fish(["git", "remote", "remove", "o"]);
+    let output = test_env.complete_fish(["remote", "remove", "o"]);
     insta::assert_snapshot!(output, @"
     origin
     [EOF]
     ");
 
-    let output = test_env.complete_fish(["git", "remote", "rename", "o"]);
+    let output = test_env.complete_fish(["remote", "rename", "o"]);
     insta::assert_snapshot!(output, @"
     origin
     [EOF]
     ");
 
-    let output = test_env.complete_fish(["git", "remote", "set-url", "o"]);
+    let output = test_env.complete_fish(["remote", "set-url", "o"]);
     insta::assert_snapshot!(output, @"
     origin
     [EOF]
     ");
 
-    let output = test_env.complete_fish(["git", "push", "--remote", "o"]);
+    let output = test_env.complete_fish(["push", "--remote", "o"]);
     insta::assert_snapshot!(output, @"
     origin
     [EOF]
     ");
 
-    let output = test_env.complete_fish(["git", "fetch", "--remote", "o"]);
+    let output = test_env.complete_fish(["fetch", "--remote", "o"]);
     insta::assert_snapshot!(output, @"
     origin
     [EOF]
@@ -897,7 +821,7 @@ fn test_remote_names() {
 #[test_case(Shell::Fish; "fish")]
 fn test_aliases_are_completed(shell: Shell) {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let repo_path = work_dir.root().to_str().unwrap();
 
@@ -1051,7 +975,7 @@ fn test_aliases_are_completed(shell: Shell) {
 #[test]
 fn test_alias_descriptions_in_completions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // alias with a description
@@ -1133,21 +1057,20 @@ fn test_alias_descriptions_in_completions() {
 #[test]
 fn test_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // create remote to test remote branches
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     let origin_git_repo_path = origin_dir
         .root()
-        .join(".jj")
+        .join(".kk")
         .join("repo")
         .join("store")
         .join("git");
     work_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             "origin",
@@ -1166,8 +1089,8 @@ fn test_revisions() {
     origin_dir
         .run_jj(["commit", "-m", "deleted_remote_commit"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    origin_dir.publish_git_refs();
+    work_dir.run_jj(["fetch"]).success();
 
     work_dir
         .run_jj(["bookmark", "track", "deleted_bookmark"])
@@ -1319,9 +1242,8 @@ fn test_revisions() {
     [EOF]
     ");
 
-    // complete args of the default command
-    test_env.add_config("ui.default-command = 'log'");
-    let output = work_dir.complete_fish(["-r", ""]);
+    // Complete revisions for the explicit log command.
+    let output = work_dir.complete_fish(["log", "-r", ""]);
     insta::assert_snapshot!(output, @"
     conflicted_bookmark	conflicted
     deleted_bookmark	(deleted bookmark)
@@ -1343,16 +1265,16 @@ fn test_revisions() {
     [EOF]
     ");
 
-    // Begin testing `jj git push --named`
+    // Begin testing `kk push --named`
 
     // The name of a bookmark does not get completed, since we want to create a new
     // bookmark
-    let output = work_dir.complete_fish(["git", "push", "--named", ""]);
+    let output = work_dir.complete_fish(["push", "--named", ""]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.complete_fish(["git", "push", "--named", "a"]);
+    let output = work_dir.complete_fish(["push", "--named", "a"]);
     insta::assert_snapshot!(output, @"");
 
-    let output = work_dir.complete_fish(["git", "push", "--named", "a="]);
+    let output = work_dir.complete_fish(["push", "--named", "a="]);
     insta::assert_snapshot!(output, @"
     a=conflicted_bookmark	conflicted
     a=deleted_bookmark	(deleted bookmark)
@@ -1374,7 +1296,7 @@ fn test_revisions() {
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["git", "push", "--named", "a=a"]);
+    let output = work_dir.complete_fish(["push", "--named", "a=a"]);
     insta::assert_snapshot!(output, @"
     a=alias_with_newline	    roots(
     [EOF]
@@ -1384,7 +1306,7 @@ fn test_revisions() {
 #[test]
 fn test_revisions_workspace_symbols() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1420,10 +1342,7 @@ fn test_revisions_workspace_symbols() {
 fn test_operations() {
     let test_env = TestEnvironment::default();
 
-    // suppress warnings on stderr of completions for invalid args
-    test_env.add_config("ui.default-command = 'log'");
-
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let num_ops = 9;
     for i in 0..num_ops {
@@ -1436,24 +1355,24 @@ fn test_operations() {
 
     let output = work_dir.complete_fish(["op", "show", ""]).success();
     insta::assert_snapshot!(output.take_stdout_n_lines(num_ops + 2), @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
-    5bdb507f19ba	(2001-02-03 08:05:15) describe commit 37df8a6c1874ff45621dee0f2b7a77169b65d257
-    8a4a92e5ecff	(2001-02-03 08:05:14) describe commit c3588cff852e44b68297f51705d6e61888806ddd
-    aac41ddc75bf	(2001-02-03 08:05:13) describe commit aa0b3230e3787076f232a08c8b1c7f54948a2d7a
-    c915cd6b4c8d	(2001-02-03 08:05:12) describe commit 96157804fd41363cb2ff8ff957ff1df1a2a1109a
-    26d5ef64718f	(2001-02-03 08:05:11) describe commit 3725536d0ae06d69e46911258cee591dbdb66478
-    1c97a622e394	(2001-02-03 08:05:10) describe commit dd7390802e3ca4467ffa43f2e0c0374463d056f3
-    3ff36c586388	(2001-02-03 08:05:09) describe commit 3ae22e7f50a15d393e412cca72d09a61165d0c84
-    7749eb4df93f	(2001-02-03 08:05:08) describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    32da9a8c0e3d	(2001-02-03 08:05:15) describe commit 37df8a6c1874ff45621dee0f2b7a77169b65d257
+    415181270cd5	(2001-02-03 08:05:14) describe commit c3588cff852e44b68297f51705d6e61888806ddd
+    bdfa29963e1c	(2001-02-03 08:05:13) describe commit aa0b3230e3787076f232a08c8b1c7f54948a2d7a
+    d7b6e5ba08a9	(2001-02-03 08:05:12) describe commit 96157804fd41363cb2ff8ff957ff1df1a2a1109a
+    e0f4b190015b	(2001-02-03 08:05:11) describe commit 3725536d0ae06d69e46911258cee591dbdb66478
+    9a2468232b67	(2001-02-03 08:05:10) describe commit dd7390802e3ca4467ffa43f2e0c0374463d056f3
+    ed48237ea698	(2001-02-03 08:05:09) describe commit 3ae22e7f50a15d393e412cca72d09a61165d0c84
+    f260d7d1c6b1	(2001-02-03 08:05:08) describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
     f63ee16f9553	(2001-02-03 08:05:07) add workspace 'default'
     000000000000	(1970-01-01 11:00:00)
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["op", "show", "c"]);
+    let output = work_dir.complete_fish(["op", "show", "e"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
-    c915cd6b4c8d	(2001-02-03 08:05:12) describe commit 96157804fd41363cb2ff8ff957ff1df1a2a1109a
+    e0f4b190015b	(2001-02-03 08:05:11) describe commit 3725536d0ae06d69e46911258cee591dbdb66478
+    ed48237ea698	(2001-02-03 08:05:09) describe commit 3ae22e7f50a15d393e412cca72d09a61165d0c84
     [EOF]
     ");
     // make sure global --at-op flag is respected (should not include later
@@ -1464,43 +1383,43 @@ fn test_operations() {
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["--at-op", "c5"]);
+    let output = work_dir.complete_fish(["--at-op", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["op", "abandon", "c5"]);
+    let output = work_dir.complete_fish(["op", "abandon", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["op", "diff", "--op", "c5"]);
+    let output = work_dir.complete_fish(["op", "diff", "--op", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
-    let output = work_dir.complete_fish(["op", "diff", "--from", "c5"]);
+    let output = work_dir.complete_fish(["op", "diff", "--from", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
-    let output = work_dir.complete_fish(["op", "diff", "--to", "c5"]);
+    let output = work_dir.complete_fish(["op", "diff", "--to", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
-    [EOF]
-    ");
-
-    let output = work_dir.complete_fish(["op", "restore", "c5"]);
-    insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["op", "revert", "c5"]);
+    let output = work_dir.complete_fish(["op", "restore", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    [EOF]
+    ");
+
+    let output = work_dir.complete_fish(["op", "revert", "56"]);
+    insta::assert_snapshot!(output, @"
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
 }
@@ -1508,7 +1427,7 @@ fn test_operations() {
 #[test]
 fn test_workspaces() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1586,7 +1505,7 @@ fn test_config_unset() {
     // Create a repo with repo and workspace config
     let repo_dir = test_env.work_dir("repo");
     test_env
-        .run_jj_in(test_env.env_root(), ["git", "init", "repo"])
+        .run_jj_in(test_env.env_root(), ["init", "repo"])
         .success();
     repo_dir
         .run_jj(["config", "set", "--workspace", "ui.pager", "delta"])
@@ -1600,17 +1519,16 @@ fn test_config_unset() {
     let output = test_env.complete_fish(["config", "unset", ""]);
     insta::assert_snapshot!(output.take_stdout_n_lines(5), @r#"
     template-aliases."format_time_range(time_range)"	user: 'time_range.start() ++ " - " ++ time_range.end()'
-    git.colocate	user: false
     --user	Target the user-level config
     --repo	Target the repo-level config
     --workspace	Target the workspace-level config
+    --file	Target the config file specified by the given path
     [EOF]
     "#);
 
-    test_env.add_config(indoc! {r#"
+    test_env.add_config(indoc! {r##"
         [ui]
         editor = "nvim"
-        default-command = ["log", "--stat"]
 
         [revset-aliases]
         'closest_bookmark(to)' = 'heads(::to & bookmarks())'
@@ -1626,14 +1544,14 @@ fn test_config_unset() {
         concat(
           coalesce(description, "\n"),
           surround(
-            "\nJJ: This commit contains the following changes:\n", "",
-            indent("JJ:     ", diff.stat(72)),
+            "\n# This commit contains the following changes:\n", "",
+            indent("#     ", diff.stat(72)),
           ),
-          "\nJJ: ignore-rest\n",
+          "\n# ------------------------ >8 ------------------------\n",
           diff.git(),
         )
         '''
-    "#});
+    "##});
 
     // Matching config options are completed, including aliases
     let output = test_env.complete_fish(["config", "unset", "alias"]);
@@ -1656,16 +1574,15 @@ fn test_config_unset() {
 
     // Multiline config values are squeezed onto a single line
     let output = test_env.complete_fish(["config", "unset", "templates"]);
-    insta::assert_snapshot!(output, @r#"
-    templates.draft_commit_description	user: ''' concat( coalesce(description, "\n"), surround( "\nJJ: This commit contains the following changes:\n", "", indent("JJ:     ", diff.stat(72)), ), "\nJJ: ignore-rest\n", diff.git(), ) '''
+    insta::assert_snapshot!(output, @r##"
+    templates.draft_commit_description	user: ''' concat( coalesce(description, "\n"), surround( "\n# This commit contains the following changes:\n", "", indent("#     ", diff.stat(72)), ), "\n# ------------------------ >8 ------------------------\n", diff.git(), ) '''
     [EOF]
-    "#);
+    "##);
 
     // If no config source is specified yet, options from all sources are completed
     let output = repo_dir.complete_fish(["config", "unset", "ui"]);
     insta::assert_snapshot!(output, @r#"
     ui.editor	user: "nvim"
-    ui.default-command	user: ["log", "--stat"]
     ui.diff-formatter	repo: ":git"
     ui.pager	workspace: "delta"
     [EOF]
@@ -1675,7 +1592,6 @@ fn test_config_unset() {
     let output = repo_dir.complete_fish(["config", "unset", "--user", "ui"]);
     insta::assert_snapshot!(output, @r#"
     ui.editor	user: "nvim"
-    ui.default-command	user: ["log", "--stat"]
     [EOF]
     "#);
     let output = repo_dir.complete_fish(["config", "unset", "--repo", "ui"]);
@@ -1844,7 +1760,7 @@ fn create_commit(
 #[test]
 fn test_files() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(
@@ -1952,7 +1868,7 @@ fn test_files() {
     │  M f_modified
     │  M f_not_yet_copied
     │  R {f_not_yet_renamed => f_renamed}
-    │ ×  royxmykx test.user@example.com 2001-02-03 08:05:14 conflicted 26ca82ca (conflict)
+    │ ×  royxmykx test.user@example.com 2001-02-03 08:05:14 conflicted ddbac68f (conflict)
     ├─╯  conflicted
     │    A f_added_2
     │    A f_dir/dir_file_1
@@ -2321,7 +2237,7 @@ fn test_files() {
 #[test]
 fn test_command_alias_with_exec() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(r#"aliases.my-script = ["util", "exec", "--", "my-jj-script"]"#);

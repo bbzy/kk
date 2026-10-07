@@ -44,9 +44,9 @@ fn test_util_config_schema() {
         {
             "$schema": "http://json-schema.org/draft-04/schema",
             "$comment": "`taplo` and the corresponding VS Code plugins only support version draft-04 of JSON Schema, see <https://taplo.tamasfe.dev/configuration/developing-schemas.html>. draft-07 is mostly compatible with it, newer versions may not be.",
-            "title": "Jujutsu config",
+            "title": "kk config",
             "type": "object",
-            "description": "User configuration for Jujutsu VCS. See https://docs.jj-vcs.dev/latest/config/ for details",
+            "description": "User configuration for kk VCS. See https://docs.jj-vcs.dev/latest/config/ for details",
             "properties": {
                 [...]
             }
@@ -59,7 +59,7 @@ fn test_util_config_schema() {
 #[test]
 fn test_gc_args() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["util", "gc"]);
@@ -73,19 +73,44 @@ fn test_gc_args() {
     [exit status: 1]
     ");
 
-    let output = work_dir.run_jj(["util", "gc", "--expire=foobar"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: --expire only accepts 'now'
-    [EOF]
-    [exit status: 1]
-    ");
+    let output = work_dir.run_jj(["util", "gc", "--expire=now"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("unexpected argument '--expire'")
+    );
+    let help = work_dir.run_jj(["util", "gc", "--help"]).success();
+    assert!(!help.stdout.raw().contains("--expire"));
+    assert!(help.stdout.raw().contains("deleted immediately"));
+
+    let markdown = work_dir.run_jj(["util", "markdown-help"]).success();
+    let actual = markdown
+        .stdout
+        .raw()
+        .split_once("## `kk util gc`\n")
+        .unwrap()
+        .1
+        .split("\n## ")
+        .next()
+        .unwrap()
+        .trim();
+    let expected = include_str!("cli-reference@.md.snap")
+        .split_once("## `kk util gc`\n")
+        .unwrap()
+        .1
+        .split("\n## ")
+        .next()
+        .unwrap()
+        .trim();
+    assert_eq!(actual, expected);
 }
 
 #[test]
 fn test_gc_operation_log() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create an operation.
@@ -106,19 +131,134 @@ fn test_gc_operation_log() {
 
     // Remove some operations.
     work_dir.run_jj(["operation", "abandon", "..@-"]).success();
-    work_dir.run_jj(["util", "gc", "--expire=now"]).success();
+    work_dir.run_jj(["util", "gc"]).success();
 
     // Now this doesn't work.
     let output = work_dir.run_jj(["debug", "object", "operation", &op_to_remove]);
-    insta::assert_snapshot!(output.strip_stderr_last_line(), @"
+    insta::assert_snapshot!(output, @"
     ------- stderr -------
     Internal error: Failed to load an operation
-    Caused by:
-    1: Object 2bf28acab8bf15817f17f696d4483584440e13d155280691c7dd5abfa2e7e9b67258f06022cfdd5b86295cbfcfd42e9132740b8d3a75d18c2b0718b45f69d8d9 of type operation not found
-    2: Cannot access $TEST_ENV/repo/.jj/repo/op_store/operations/2bf28acab8bf15817f17f696d4483584440e13d155280691c7dd5abfa2e7e9b67258f06022cfdd5b86295cbfcfd42e9132740b8d3a75d18c2b0718b45f69d8d9
+    Caused by: Object bf5ae4a02ebc6d6c10931568f80889b63652eef03d857a5c8c258eaf0e53796597a321d20ec074c3657d22eefce529aa6cedf8218d4b7bb6f76d02fac76530f4 of type operation not found
     [EOF]
     [exit status: 255]
     ");
+}
+
+#[test]
+fn test_gc_lfs_retains_history_and_immediately_collects_orphans() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.write_file(".gitattributes", "*.bin filter=lfs\n");
+    work.write_file("old.bin", "historical payload");
+    let encoded = work
+        .run_jj(["file", "show", "old.bin"])
+        .success()
+        .stdout
+        .into_raw();
+    let pointer = jj_lib::lfs::Pointer::parse(encoded.as_bytes()).unwrap();
+    let oid = pointer.oid.to_string();
+    let payload = work
+        .git_dir()
+        .join("lfs/objects")
+        .join(&oid[..2])
+        .join(&oid[2..4])
+        .join(&oid);
+    fs::remove_file(work.root().join("old.bin")).unwrap();
+    work.run_jj(["status"]).success();
+    // Only old operation history still needs this version.
+    work.run_jj(["util", "gc"]).success();
+    assert!(payload.exists());
+    work.run_jj(["new"]).success();
+    work.run_jj(["op", "abandon", "..@-"]).success();
+    work.run_jj(["util", "gc"]).success();
+    assert!(!payload.exists());
+    work.run_jj(["util", "gc"]).success();
+}
+
+#[test]
+fn test_gc_lfs_ignores_payload_age_and_keeps_current_references() {
+    use std::time::Duration;
+    use std::time::SystemTime;
+
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.write_file(".gitattributes", "*.bin filter=lfs\n");
+    work.write_file("keep.bin", "referenced payload");
+    let encoded = work
+        .run_jj(["file", "show", "keep.bin"])
+        .success()
+        .stdout
+        .into_raw();
+    let pointer = jj_lib::lfs::Pointer::parse(encoded.as_bytes()).unwrap();
+    let oid = pointer.oid.to_string();
+    let objects = work.git_dir().join("lfs/objects");
+    let referenced = objects.join(&oid[..2]).join(&oid[2..4]).join(&oid);
+    let orphan_oid = "a".repeat(64);
+    let orphan = objects.join("aa/aa").join(&orphan_oid);
+    fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    fs::write(&orphan, "fresh orphan").unwrap();
+    // Clock skew must not make an unreferenced payload permanent.
+    let future = SystemTime::now() + Duration::from_secs(30 * 86400);
+    for path in [&referenced, &orphan] {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(future))
+            .unwrap();
+    }
+    work.run_jj(["util", "gc"]).success();
+    assert!(referenced.exists());
+    assert!(!orphan.exists());
+    assert_eq!(
+        fs::read_to_string(work.root().join("keep.bin")).unwrap(),
+        "referenced payload"
+    );
+}
+
+#[test]
+fn test_gc_lfs_keeps_external_storage() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    let storage = env.env_root().join("shared-lfs");
+    fs::create_dir_all(&storage).unwrap();
+    let git = gix::open(work.git_dir()).unwrap();
+    let mut config = git.config_snapshot().clone();
+    config
+        .set_raw_value("lfs.storage", storage.to_str().unwrap())
+        .unwrap();
+    fs::write(work.git_dir().join("config"), config.to_string()).unwrap();
+    let orphan = storage.join("objects/aa/aa").join("a".repeat(64));
+    fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    fs::write(&orphan, "another repository's payload").unwrap();
+    work.run_jj(["util", "gc"]).success();
+    assert!(orphan.exists());
+}
+
+#[test]
+fn test_gc_requires_exclusive_maintenance_lock() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(work.root().join(".kk/repo/maintenance.lock"))
+        .unwrap();
+    lock.lock_shared().unwrap();
+    let output = work.run_jj(["util", "gc"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Cannot lock repository for maintenance")
+    );
 }
 
 #[test]
@@ -182,7 +322,7 @@ fn test_util_diff() {
 #[test]
 fn test_util_exec() {
     let test_env = TestEnvironment::default();
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     let output = test_env.run_jj_in(
         ".",
         [
@@ -201,7 +341,7 @@ fn test_util_exec() {
 #[test]
 fn test_util_exec_fail() {
     let test_env = TestEnvironment::default();
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     let output = test_env.run_jj_in(
         ".",
         [
@@ -242,7 +382,7 @@ fn test_util_exec_not_found() {
 #[test]
 fn test_util_exec_crash() {
     let test_env = TestEnvironment::default();
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     let output = test_env.run_jj_in(
         ".",
         [
@@ -273,7 +413,7 @@ fn test_util_exec_crash() {
 #[test]
 fn test_util_exec_sets_env() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let output = test_env.run_jj_in(
         ".",
         [
@@ -284,7 +424,7 @@ fn test_util_exec_sets_env() {
             "--",
             "/bin/sh",
             "-c",
-            r#"echo "$JJ_WORKSPACE_ROOT""#,
+            r#"echo "$KK_WORKSPACE_ROOT""#,
         ],
     );
     insta::assert_snapshot!(output, @"
@@ -305,8 +445,10 @@ fn test_install_man_pages() -> TestResult {
     let output = test_env.run_jj_in(".", ["util", "install-man-pages", "."]);
     insta::assert_snapshot!(output, @"");
 
-    // confirm something is now present
+    // Confirm the installed pages belong to kk and cannot overwrite jj's pages.
     assert!(man_dir.is_dir());
+    assert!(man_dir.join("kk.1").is_file());
+    assert!(!man_dir.join("jj.1").exists());
     assert!(fs::read_dir(man_dir)?.next().is_some());
     Ok(())
 }
@@ -314,7 +456,7 @@ fn test_install_man_pages() -> TestResult {
 #[test]
 fn test_util_snapshot() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("foo", "foo");
@@ -330,7 +472,7 @@ fn test_util_snapshot() {
 #[test]
 fn test_util_snapshot_nothing_changed() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["util", "snapshot"]);
@@ -339,4 +481,84 @@ fn test_util_snapshot_nothing_changed() {
     No snapshot needed.
     [EOF]
     ");
+}
+
+#[test]
+fn test_util_snapshot_does_not_prepare_summary_templates() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+    work_dir.write_file("foo", "content\n");
+
+    work_dir
+        .run_jj([
+            "--config",
+            "templates.commit_summary='invalid_template()'",
+            "--config",
+            "templates.op_summary='invalid_template()'",
+            "util",
+            "snapshot",
+        ])
+        .success();
+    let recorded = work_dir
+        .run_jj(["--ignore-working-copy", "file", "show", "foo"])
+        .success();
+    assert_eq!(recorded.stdout.raw(), "content\n");
+
+    work_dir.write_file("foo", "unsnapshotted\n");
+    work_dir
+        .run_jj(["--ignore-working-copy", "util", "snapshot"])
+        .success();
+    let recorded = work_dir
+        .run_jj(["--ignore-working-copy", "file", "show", "foo"])
+        .success();
+    assert_eq!(recorded.stdout.raw(), "content\n");
+}
+
+#[test]
+#[ignore = "creates a large disposable working copy for snapshot profiling"]
+fn large_snapshot_profile() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    let entries: usize = 229901;
+    for directory in 0..entries.div_ceil(1024) {
+        fs::create_dir(work.root().join(format!("dir-{directory}"))).unwrap();
+    }
+    for index in 0..entries {
+        work.write_file(
+            format!("dir-{}/file-{index}", index / 1024),
+            "small tracked file\n",
+        );
+    }
+
+    let started = std::time::Instant::now();
+    work.run_jj(["util", "snapshot"]).success();
+    let initial_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let recorded = work
+        .run_jj(["--ignore-working-copy", "file", "list"])
+        .success();
+    assert_eq!(recorded.stdout.raw().lines().count(), entries);
+    let mut samples = Vec::new();
+    for iteration in 0..3 {
+        for changed in [false, true] {
+            if changed {
+                work.write_file("dir-0/file-0", format!("changed {iteration}\n"));
+            }
+            let started = std::time::Instant::now();
+            work.run_jj(["util", "snapshot"]).success();
+            samples.push(serde_json::json!({
+                "iteration": iteration, "changed": changed,
+                "milliseconds": started.elapsed().as_secs_f64() * 1000.0,
+            }));
+        }
+    }
+    let recorded = work
+        .run_jj(["--ignore-working-copy", "file", "show", "dir-0/file-0"])
+        .success();
+    assert_eq!(recorded.stdout.raw(), "changed 2\n");
+    eprintln!(
+        "LARGE_SNAPSHOT_PROFILE {}",
+        serde_json::json!({"entries": entries, "initial_ms": initial_ms, "samples": samples})
+    );
 }

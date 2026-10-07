@@ -37,17 +37,17 @@ use crate::ui::Ui;
 ///
 /// That means that the paths get the same content in the destination (`--into`)
 /// as they had in the source (`--from`). This is typically used for undoing
-/// changes to some paths in the working copy (`jj restore <paths>`).
+/// changes to some paths in the working copy (`kk restore <paths>`).
 ///
 /// If only one of `--from` or `--into` is specified, the other one defaults to
 /// the working copy.
 ///
 /// When neither `--from` nor `--into` is specified, the command restores into
-/// the working copy from its parent(s). `jj restore` without arguments is
-/// similar to `jj abandon`, except that it leaves an empty revision with its
+/// the working copy from its parent(s). `kk restore` without arguments is
+/// similar to `kk abandon`, except that it leaves an empty revision with its
 /// description and other metadata preserved.
 ///
-/// See `jj diffedit` if you'd like to restore portions of files rather than
+/// See `kk diffedit` if you'd like to restore portions of files rather than
 /// entire files.
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct RestoreArgs {
@@ -68,11 +68,11 @@ pub(crate) struct RestoreArgs {
 
     /// Undo the changes in a revision as compared to the merge of its parents.
     ///
-    /// This undoes the changes that can be seen with `jj diff -r REVSET`. If
-    /// `REVSET` only has a single parent, this option is equivalent to `jj
+    /// This undoes the changes that can be seen with `kk diff -r REVSET`. If
+    /// `REVSET` only has a single parent, this option is equivalent to `kk
     ///  restore --into REVSET --from REVSET-`.
     ///
-    /// The default behavior of `jj restore` is equivalent to `jj restore
+    /// The default behavior of `kk restore` is equivalent to `kk restore
     /// --changes-in @`.
     #[arg(long, short, value_name = "REVSET", conflicts_with_all = ["into", "from"])]
     #[arg(add = ArgValueCompleter::new(complete::revset_expression_all))]
@@ -80,7 +80,7 @@ pub(crate) struct RestoreArgs {
 
     /// Prints an error. DO NOT USE.
     ///
-    /// If we followed the pattern of `jj diff` and `jj diffedit`, we would use
+    /// If we followed the pattern of `kk diff` and `kk diffedit`, we would use
     /// `--revision` instead of `--changes-in` However, that would make it
     /// likely that someone unfamiliar with this pattern would use `-r` when
     /// they wanted `--from`. This would make a different revision empty, and
@@ -112,7 +112,7 @@ pub(crate) async fn cmd_restore(
     let (from_commits, from_tree, to_commit);
     if args.revision.is_some() {
         return Err(
-            user_error("`jj restore` does not have a `--revision`/`-r` option.")
+            user_error("`kk restore` does not have a `--revision`/`-r` option.")
                 .hinted("To modify the current revision, use `--from`.")
                 .hinted(
                     "To undo changes in a revision compared to its parents, use `--changes-in`.",

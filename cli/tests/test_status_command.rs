@@ -18,7 +18,7 @@ use crate::common::create_commit_with_files;
 #[test]
 fn test_status_copies() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("copy-source", "copy1\ncopy2\ncopy3\n");
@@ -44,7 +44,7 @@ fn test_status_copies() {
 #[test]
 fn test_status_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "base");
@@ -72,7 +72,7 @@ fn test_status_merge() {
 #[test]
 fn test_status_ignored_gitignore() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let untracked_dir = work_dir.create_dir("untracked");
@@ -93,7 +93,7 @@ fn test_status_ignored_gitignore() {
 #[test]
 fn test_status_filtered() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file_1", "file_1");
@@ -174,7 +174,7 @@ fn test_status_filtered() {
 fn test_status_conflicted_bookmarks() {
     // create conflicted local bookmark
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
         .run_jj(["bookmark", "create", "local_bookmark"])
@@ -191,7 +191,7 @@ fn test_status_conflicted_bookmarks() {
     Parent commit (@-): zzzzzzzz 00000000 (empty) (no description set)
     Warning: These bookmarks have conflicts:
       local_bookmark
-    Hint: Use `jj bookmark list` to see details. Use `jj bookmark set <name> -r <rev>` to resolve.
+    Hint: Use `kk bookmark list` to see details. Use `kk bookmark set <name> -r <rev>` to resolve.
     [EOF]
     ------- stderr -------
     Concurrent modification detected, resolving automatically.
@@ -199,34 +199,34 @@ fn test_status_conflicted_bookmarks() {
     ");
 
     // create remote
-    test_env
-        .run_jj_in(".", ["git", "init", "origin", "--colocate"])
-        .success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
-    let origin_git_repo_path = origin_dir.root().join(".git");
+    let origin_git_repo_path = origin_dir.git_dir();
     origin_dir
         .run_jj(["bookmark", "create", "remote_bookmark"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.export_git_refs();
+    origin_dir.publish_git_refs();
+    origin_dir.export_git_refs();
 
     // fetch remote bookmark with empty changes
     work_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             "origin",
             origin_git_repo_path.to_str().unwrap(),
         ])
         .success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    work_dir.run_jj(["fetch"]).success();
 
     // update remote
     origin_dir.write_file("file.txt", "");
-    origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.publish_git_refs();
+    origin_dir.export_git_refs();
 
     // create conflicted remote bookmark
-    work_dir.run_jj(["git", "fetch", "--at-op", "@-"]).success();
+    work_dir.run_jj(["fetch", "--at-op", "@-"]).success();
     let output = work_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
@@ -234,10 +234,10 @@ fn test_status_conflicted_bookmarks() {
     Parent commit (@-): zzzzzzzz 00000000 (empty) (no description set)
     Warning: These bookmarks have conflicts:
       local_bookmark
-    Hint: Use `jj bookmark list` to see details. Use `jj bookmark set <name> -r <rev>` to resolve.
+    Hint: Use `kk bookmark list` to see details. Use `kk bookmark set <name> -r <rev>` to resolve.
     Warning: These remote bookmarks have conflicts:
       remote_bookmark@origin
-    Hint: Use `jj bookmark list` to see details. Resolve by fetching an updated bookmark from the remote.
+    Hint: Use `kk bookmark list` to see details. Resolve by fetching an updated bookmark from the remote.
     [EOF]
     ------- stderr -------
     Concurrent modification detected, resolving automatically.
@@ -250,7 +250,7 @@ fn test_status_conflicted_bookmarks() {
 #[test]
 fn test_status_display_relevant_working_commit_conflict_hints() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
 
     let work_dir = test_env.work_dir("repo");
     // PARENT: Write the initial file
@@ -293,11 +293,11 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["log", "-r", "::"]);
 
     insta::assert_snapshot!(output, @"
-    @  yqosqzyt test.user@example.com 2001-02-03 08:05:13 06b8a9dd (conflict)
+    @  yqosqzyt test.user@example.com 2001-02-03 08:05:13 c0c66aed (conflict)
     │  (empty) boom-cont-2
-    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 fc966143 (conflict)
+    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 d3882b4b (conflict)
     │  (empty) boom-cont
-    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 7bc77be4 (conflict)
+    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 9c5b9944 (conflict)
     ├─╮  (empty) boom
     │ ○  kkmpptxz test.user@example.com 2001-02-03 08:05:10 7bb1724e
     │ │  First part of conflicting change
@@ -312,17 +312,17 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
-    Working copy  (@) : yqosqzyt 06b8a9dd (conflict) (empty) boom-cont-2
-    Parent commit (@-): royxmykx fc966143 (conflict) (empty) boom-cont
+    Working copy  (@) : yqosqzyt c0c66aed (conflict) (empty) boom-cont-2
+    Parent commit (@-): royxmykx d3882b4b (conflict) (empty) boom-cont
     Warning: There are unresolved conflicts at these paths:
     conflicted1.txt    2-sided conflict
     conflicted2.txt    2-sided conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the first conflicted commit:
-      jj new mzvwutvl
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new mzvwutvl
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
 
@@ -330,41 +330,41 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["status", "conflicted1.txt"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
-    Working copy  (@) : yqosqzyt 06b8a9dd (conflict) (empty) boom-cont-2
-    Parent commit (@-): royxmykx fc966143 (conflict) (empty) boom-cont
+    Working copy  (@) : yqosqzyt c0c66aed (conflict) (empty) boom-cont-2
+    Parent commit (@-): royxmykx d3882b4b (conflict) (empty) boom-cont
     Warning: There are unresolved conflicts at these paths:
     conflicted1.txt    2-sided conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the first conflicted commit:
-      jj new mzvwutvl
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new mzvwutvl
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
 
     let output = work_dir.run_jj(["status", "--color=always"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
-    Working copy  (@) : [1m[38;5;13my[38;5;8mqosqzyt[39m [38;5;12m06[38;5;8mb8a9dd[39m [38;5;9m(conflict)[39m [38;5;10m(empty)[39m boom-cont-2[0m
-    Parent commit (@-): [1m[38;5;5mr[0m[38;5;8moyxmykx[39m [1m[38;5;4mf[0m[38;5;8mc966143[39m [38;5;1m(conflict)[39m [38;5;2m(empty)[39m boom-cont
+    Working copy  (@) : [1m[38;5;13my[38;5;8mqosqzyt[39m [38;5;12mc[38;5;8m0c66aed[39m [38;5;9m(conflict)[39m [38;5;10m(empty)[39m boom-cont-2[0m
+    Parent commit (@-): [1m[38;5;5mr[0m[38;5;8moyxmykx[39m [1m[38;5;4md[0m[38;5;8m3882b4b[39m [38;5;1m(conflict)[39m [38;5;2m(empty)[39m boom-cont
     [1m[38;5;3mWarning: [39mThere are unresolved conflicts at these paths:[0m
     conflicted1.txt    [38;5;3m2-sided conflict[39m
     conflicted2.txt    [38;5;3m2-sided conflict[39m
     [1m[38;5;6mHint: [0m[39mTo resolve the conflicts, start by creating a commit on top of[39m
     [39mthe first conflicted commit:[39m
-    [39m  jj new [1m[38;5;5mm[0m[38;5;8mzvwutvl[39m[39m
-    [39mThen use `jj resolve`, or edit the conflict markers in the file directly.[39m
-    [39mOnce the conflicts are resolved, you can inspect the result with `jj diff`.[39m
-    [39mThen run `jj squash` to move the resolution into the conflicted commit.[39m
+    [39m  kk new [1m[38;5;5mm[0m[38;5;8mzvwutvl[39m[39m
+    [39mThen use `kk resolve`, or edit the conflict markers in the file directly.[39m
+    [39mOnce the conflicts are resolved, you can inspect the result with `kk diff`.[39m
+    [39mThen run `kk squash` to move the resolution into the conflicted commit.[39m
     [EOF]
     ");
 
     let output = work_dir.run_jj(["status", "--config=hints.resolving-conflicts=false"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
-    Working copy  (@) : yqosqzyt 06b8a9dd (conflict) (empty) boom-cont-2
-    Parent commit (@-): royxmykx fc966143 (conflict) (empty) boom-cont
+    Working copy  (@) : yqosqzyt c0c66aed (conflict) (empty) boom-cont-2
+    Parent commit (@-): royxmykx d3882b4b (conflict) (empty) boom-cont
     Warning: There are unresolved conflicts at these paths:
     conflicted1.txt    2-sided conflict
     conflicted2.txt    2-sided conflict
@@ -385,15 +385,15 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["log", "-r", "::"]);
 
     insta::assert_snapshot!(output, @"
-    @  lylxulpl test.user@example.com 2001-02-03 08:05:21 cb6faf76
+    @  lylxulpl test.user@example.com 2001-02-03 08:05:21 b68e5d61
     │  fixed 2
-    ○  wqnwkozp test.user@example.com 2001-02-03 08:05:20 4ecf4b33
+    ○  wqnwkozp test.user@example.com 2001-02-03 08:05:20 bed62055
     │  fixed 1
-    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 06b8a9dd (conflict)
+    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 c0c66aed (conflict)
     │  (empty) boom-cont-2
-    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 fc966143 (conflict)
+    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 d3882b4b (conflict)
     │  (empty) boom-cont
-    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 7bc77be4 (conflict)
+    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 9c5b9944 (conflict)
     ├─╮  (empty) boom
     │ ○  kkmpptxz test.user@example.com 2001-02-03 08:05:10 7bb1724e
     │ │  First part of conflicting change
@@ -411,8 +411,8 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     Working copy changes:
     M conflicted1.txt
     M conflicted2.txt
-    Working copy  (@) : lylxulpl cb6faf76 fixed 2
-    Parent commit (@-): wqnwkozp 4ecf4b33 fixed 1
+    Working copy  (@) : lylxulpl b68e5d61 fixed 2
+    Parent commit (@-): wqnwkozp bed62055 fixed 1
     [EOF]
     ");
 
@@ -422,15 +422,15 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["log", "-r", "::"]);
 
     insta::assert_snapshot!(output, @"
-    ○  lylxulpl test.user@example.com 2001-02-03 08:05:21 cb6faf76
+    ○  lylxulpl test.user@example.com 2001-02-03 08:05:21 b68e5d61
     │  fixed 2
-    @  wqnwkozp test.user@example.com 2001-02-03 08:05:20 4ecf4b33
+    @  wqnwkozp test.user@example.com 2001-02-03 08:05:20 bed62055
     │  fixed 1
-    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 06b8a9dd (conflict)
+    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 c0c66aed (conflict)
     │  (empty) boom-cont-2
-    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 fc966143 (conflict)
+    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 d3882b4b (conflict)
     │  (empty) boom-cont
-    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 7bc77be4 (conflict)
+    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 9c5b9944 (conflict)
     ├─╮  (empty) boom
     │ ○  kkmpptxz test.user@example.com 2001-02-03 08:05:10 7bb1724e
     │ │  First part of conflicting change
@@ -448,8 +448,8 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     Working copy changes:
     M conflicted1.txt
     M conflicted2.txt
-    Working copy  (@) : wqnwkozp 4ecf4b33 fixed 1
-    Parent commit (@-): yqosqzyt 06b8a9dd (conflict) (empty) boom-cont-2
+    Working copy  (@) : wqnwkozp bed62055 fixed 1
+    Parent commit (@-): yqosqzyt c0c66aed (conflict) (empty) boom-cont-2
     Hint: Conflict in parent commit has been resolved in working copy.
     [EOF]
     ");
@@ -461,15 +461,15 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["log", "-r", "::"]);
 
     insta::assert_snapshot!(output, @"
-    ○  lylxulpl test.user@example.com 2001-02-03 08:05:21 cb6faf76
+    ○  lylxulpl test.user@example.com 2001-02-03 08:05:21 b68e5d61
     │  fixed 2
-    ○  wqnwkozp test.user@example.com 2001-02-03 08:05:20 4ecf4b33
+    ○  wqnwkozp test.user@example.com 2001-02-03 08:05:20 bed62055
     │  fixed 1
-    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 06b8a9dd (conflict)
+    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 c0c66aed (conflict)
     │  (empty) boom-cont-2
-    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 fc966143 (conflict)
+    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 d3882b4b (conflict)
     │  (empty) boom-cont
-    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 7bc77be4 (conflict)
+    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 9c5b9944 (conflict)
     ├─╮  (empty) boom
     │ ○  kkmpptxz test.user@example.com 2001-02-03 08:05:10 7bb1724e
     │ │  First part of conflicting change
@@ -496,7 +496,7 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
 #[test]
 fn test_status_simplify_conflict_sides() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Creates a 4-sided conflict, with fileA and fileB having different conflicts:
@@ -519,19 +519,19 @@ fn test_status_simplify_conflict_sides() {
     insta::assert_snapshot!(work_dir.run_jj(["status"]),
     @"
     The working copy has no changes.
-    Working copy  (@) : nkmrtpmo ae2d1b1f conflict | (conflict) (empty) conflict
-    Parent commit (@-): kmkuslsw fb05b298 conflictA | (conflict) (empty) conflictA
-    Parent commit (@-): lylxulpl c680c6d6 conflictB | (conflict) (empty) conflictB
+    Working copy  (@) : nkmrtpmo 8ad8eeb4 conflict | (conflict) (empty) conflict
+    Parent commit (@-): kmkuslsw 79cc56d4 conflictA | (conflict) (empty) conflictA
+    Parent commit (@-): lylxulpl 4d7f4520 conflictB | (conflict) (empty) conflictB
     Warning: There are unresolved conflicts at these paths:
     fileA    2-sided conflict
     fileB    2-sided conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     one of the first conflicted commits:
-      jj new lylxulpl
-      jj new kmkuslsw
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new lylxulpl
+      kk new kmkuslsw
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
 }
@@ -541,7 +541,7 @@ fn test_status_untracked_files() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"snapshot.auto-track = "none()""#);
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("always-untracked-file", "...");
@@ -646,7 +646,7 @@ fn test_status_untracked_files() {
 fn test_status_filtered_untracked() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"snapshot.auto-track = "none()""#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file_a", "...");
@@ -696,7 +696,7 @@ fn test_status_filtered_untracked() {
 #[test]
 fn test_status_no_working_copy() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["workspace", "forget"]).success();
 

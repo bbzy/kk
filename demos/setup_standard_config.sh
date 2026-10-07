@@ -3,9 +3,9 @@
 # shellcheck shell=bash
 set -euo pipefail
 
-JJ_CONFIG=$(mktemp --tmpdir jjconfig-XXXX.toml)
-export JJ_CONFIG
-cat <<'EOF' > "$JJ_CONFIG"
+KK_CONFIG=$(mktemp --tmpdir jjconfig-XXXX.toml)
+export KK_CONFIG
+cat <<'EOF' > "$KK_CONFIG"
 [user]
 name = "JJ Fan"
 email = "jjfan@example.com"

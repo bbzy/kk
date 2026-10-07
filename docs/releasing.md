@@ -87,7 +87,7 @@ Go to a terminal and create a new clone of the repo [^1]:
 
 ```shell
 cd $(mktemp -d)
-jj git clone https://github.com/jj-vcs/jj
+kk clone https://github.com/jj-vcs/jj
 cd jj
 jj new v0.<number>.0
 ```

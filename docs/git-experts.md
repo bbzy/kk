@@ -5,19 +5,12 @@ Jujutsu. This page explains the practical advantages for Git experts, with
 examples showing how common workflows become easier, safer, or faster with
 Jujutsu.
 
-## Git can be used side-by-side in the same repository
+## Git interoperability
 
-Jujutsu and Git repositories exist in the same directory, so you can use `jj`
-and `git` side-by-side (this is called [colocation]). If you find a situation
-that's easier with Git, run the `git` command and return to `jj` when you're
-done (and please [make a feature request] if there isn't one yet!).
-
-Colocation makes migration easier because you can adopt Jujutsu for the
-workflows it improves without losing access to the Git commands and tools you
-already know.
-
-[colocation]: glossary.md#colocated-repos
-[make a feature request]: https://github.com/jj-vcs/jj/issues
+kk keeps a bare Git repository inside its metadata directory. Use `kk clone`,
+`kk fetch`, and `kk push` to exchange history with Git repositories, and
+`kk remote` to manage remotes. kk does not support a shared Git working
+directory or Git index.
 
 ## The Git index/staging area
 

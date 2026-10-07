@@ -32,24 +32,24 @@ use crate::ui::Ui;
 
 /// Update the description and create a new change on top [default alias: ci]
 ///
-/// When called without path arguments or `--interactive`, `jj commit` is
-/// equivalent to `jj describe` followed by `jj new`.
+/// When called without path arguments or `--interactive`, `kk commit` is
+/// equivalent to `kk describe` followed by `kk new`.
 ///
 /// When using `--interactive` or path arguments, the selected changes stay in
 /// the current commit while the remaining changes are moved to a new
-/// working-copy commit on top. This is very similar to `jj split`. Differences
+/// working-copy commit on top. This is very similar to `kk split`. Differences
 /// include:
 ///
-/// * `jj commit` is not interactive by default (it selects all changes).
+/// * `kk commit` is not interactive by default (it selects all changes).
 ///
-/// * `jj commit` doesn't have a `-r` option. It always acts on the working-copy
+/// * `kk commit` doesn't have a `-r` option. It always acts on the working-copy
 ///   commit (@).
 ///
-/// * `jj split` (without `-o`/`-A`/`-B`) will move bookmarks forward from the
-///   old change to the child change. `jj commit` doesn't move bookmarks
+/// * `kk split` (without `-o`/`-A`/`-B`) will move bookmarks forward from the
+///   old change to the child change. `kk commit` doesn't move bookmarks
 ///   forward.
 ///
-/// * `jj split` allows you to move the selected changes to a different
+/// * `kk split` allows you to move the selected changes to a different
 ///   destination with `-o`/`-A`/`-B`.
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct CommitArgs {
@@ -142,7 +142,7 @@ new working-copy commit.
         None => commit_builder.description().to_owned(),
     };
     // The first trailer would become the first line of the description. Also, a
-    // commit with no description is treated in a special way in jujutsu: it can
+    // commit with no description is treated in a special way in kk: it can
     // be discarded as soon as it's no longer the working copy. Adding a trailer
     // to an empty description would break that logic.
     let description = if !description.is_empty() || use_editor {
@@ -162,8 +162,8 @@ new working-copy commit.
                 ui.hint_default(),
                 "
                 The commit message was left empty.
-                If this was not intentional, run `jj undo` to restore the previous state.
-                Or run `jj desc @-` to add a description to the parent commit.
+                If this was not intentional, run `kk undo` to restore the previous state.
+                Or run `kk desc @-` to add a description to the parent commit.
                 "
             )?;
         }

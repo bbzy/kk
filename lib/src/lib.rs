@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Jujutsu version control system.
+//! kk version control system.
 
 #![warn(missing_docs)]
 #![deny(unused_must_use)]
@@ -22,8 +22,12 @@ pub mod absorb;
 pub mod annotate;
 pub use jj_core::backend;
 pub mod bisect;
+#[cfg(feature = "git")]
+pub mod bundle;
 pub use jj_core::commit;
 pub mod commit_builder;
+#[cfg(feature = "git")]
+pub use jj_core::commit_empty_cache;
 pub use jj_config::config;
 pub use jj_core::conflict_labels;
 pub use jj_core::conflicts;
@@ -33,16 +37,18 @@ pub use jj_core::copies;
 pub use jj_core::dag_walk;
 pub use jj_core::dag_walk_async;
 pub mod default_backend_factories;
-pub use jj_default_index as default_index;
-pub mod default_submodule_store;
+pub use jj_core::derived_data;
 pub use jj_core::diff;
+pub use jj_default_index as default_index;
 pub mod diff_presentation;
 pub use jj_dsl::dsl_util;
 pub use jj_dsl::template_parser;
+pub use jj_local_working_copy::eol;
 pub mod evolution;
 pub mod extensions_map;
 pub use jj_core::files;
 pub use jj_local_util::file_util;
+pub use jj_local_util::metadata;
 pub mod fileset;
 pub use jj_core::filtered_tree_writer;
 use jj_dsl::fileset_parser;
@@ -54,7 +60,10 @@ pub mod git;
 #[cfg(feature = "git")]
 pub use jj_git_backend::git_backend;
 #[cfg(feature = "git")]
+#[cfg(feature = "git")]
 mod git_subprocess;
+#[cfg(feature = "git")]
+pub mod git_sync;
 pub use jj_working_copy::gitignore;
 pub mod gpg_signing;
 pub use jj_core::graph;
@@ -64,11 +73,16 @@ pub mod id_prefix;
 pub use jj_core::index;
 pub use jj_core::index_store;
 pub use jj_core::iter_util;
+#[cfg(feature = "git")]
+pub mod lfs;
+pub mod managed_op_store;
 pub mod managed_workspace_store;
 pub use jj_core::matchers;
 pub use jj_core::merge;
 pub use jj_core::merged_tree;
 pub use jj_core::merged_tree_builder;
+#[cfg(feature = "git")]
+pub mod migration;
 pub use jj_core::object_id;
 pub use jj_core::op_heads_store;
 pub use jj_core::op_store;
@@ -78,8 +92,10 @@ pub mod op_walk;
 pub use jj_core::operation;
 #[expect(missing_docs)]
 pub mod protos;
+pub use jj_core::progress;
 pub use jj_core::ref_name;
 pub use jj_core::refs;
+pub mod patch;
 pub mod repo;
 pub use jj_core::repo_path;
 pub mod revset;
@@ -89,6 +105,8 @@ pub use jj_config::settings;
 pub use jj_core::signing;
 #[cfg(feature = "testing")]
 pub use jj_git_backend::secret_backend;
+#[cfg(feature = "git")]
+pub mod shallow;
 pub mod signing_factory;
 pub mod store_factories;
 pub use jj_core::tree_merge;
@@ -103,7 +121,8 @@ pub mod ssh_signing;
 pub use jj_core::store;
 pub use jj_core::str_util;
 pub use jj_local_util::stacked_table;
-pub mod submodule_store;
+#[cfg(feature = "git")]
+pub mod submodule;
 pub use jj_local_util::subprocess_util;
 #[cfg(feature = "testing")]
 pub mod test_signing_backend;

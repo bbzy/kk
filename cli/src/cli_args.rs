@@ -19,7 +19,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
-use std::io::Write as _;
 use std::ops::Range;
 
 use clap::ArgAction;
@@ -32,9 +31,9 @@ use itertools::Itertools as _;
 use jj_lib::config::ConfigGetResultExt as _;
 use jj_lib::config::ConfigLayer;
 use jj_lib::config::ConfigSource;
-use jj_lib::config::ConfigValue;
 use jj_lib::config::StackedConfig;
 
+use crate::cli_util::RevisionArg;
 use crate::command_error::CommandError;
 use crate::command_error::cli_error;
 use crate::command_error::print_error_sources;
@@ -45,13 +44,13 @@ use crate::config::parse_config_args;
 use crate::ui::ColorChoice;
 use crate::ui::Ui;
 
-/// Jujutsu (An experimental VCS)
+/// kk (An experimental VCS)
 ///
-/// To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
+/// To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 ///
 /// [tutorial]: https://docs.jj-vcs.dev/latest/tutorial/
 #[derive(clap::Parser, Clone, Debug)]
-#[command(name = "jj")]
+#[command(name = "kk")]
 pub struct Args {
     #[command(flatten)]
     pub global_args: GlobalArgs,
@@ -62,14 +61,14 @@ pub struct Args {
 pub struct GlobalArgs {
     /// Path to repository to operate on
     ///
-    /// By default, Jujutsu searches for the closest .jj/ directory in an
+    /// By default, kk searches for the closest .kk/ directory in an
     /// ancestor of the current working directory.
     #[arg(long, short = 'R', global = true, value_hint = clap::ValueHint::DirPath)]
     pub repository: Option<String>,
 
     /// Don't snapshot the working copy, and don't update it
     ///
-    /// By default, Jujutsu snapshots the working copy at the beginning of every
+    /// By default, kk snapshots the working copy at the beginning of every
     /// command. The working copy is also updated at the end of the command,
     /// if the command modified the working-copy commit (`@`). If you want
     /// to avoid snapshotting the working copy and instead see a possibly
@@ -89,19 +88,19 @@ pub struct GlobalArgs {
     /// will also not be updated.
     ///
     /// The command will print the resulting operation ID. You can pass that to
-    /// e.g. `jj --at-op` to inspect the resulting repo state, or you can pass
-    /// it to `jj op restore` to restore the repo to that state. You can also
-    /// pass the ID to `jj op integrate` to integrate the operation.
+    /// e.g. `kk --at-op` to inspect the resulting repo state, or you can pass
+    /// it to `kk op restore` to restore the repo to that state. You can also
+    /// pass the ID to `kk op integrate` to integrate the operation.
     ///
     /// Note that this does *not* prevent side effects outside the repo. For
-    /// example, `jj git push --no-integrate-operation` will still perform the
+    /// example, `kk push --no-integrate-operation` will still perform the
     /// push.
     #[arg(long, global = true)]
     pub no_integrate_operation: bool,
 
     /// Allow rewriting immutable commits
     ///
-    /// By default, Jujutsu prevents rewriting commits in the configured set of
+    /// By default, kk prevents rewriting commits in the configured set of
     /// immutable commits. This option disables that check and lets you rewrite
     /// any commit but the root commit.
     ///
@@ -112,17 +111,17 @@ pub struct GlobalArgs {
 
     /// Operation to load the repo at
     ///
-    /// Operation to load the repo at. By default, Jujutsu loads the repo at the
+    /// Operation to load the repo at. By default, kk loads the repo at the
     /// most recent operation, or at the merge of the divergent operations if
     /// any.
     ///
     /// You can use `--at-op=<operation ID>` to see what the repo looked like at
-    /// an earlier operation. For example `jj --at-op=<operation ID> st` will
-    /// show you what `jj st` would have shown you when the given operation had
+    /// an earlier operation. For example `kk --at-op=<operation ID> st` will
+    /// show you what `kk st` would have shown you when the given operation had
     /// just finished. `--at-op=@` is pretty much the same as the default except
     /// that divergent operations will never be merged.
     ///
-    /// Use `jj op log` to find the operation ID you want. Any unambiguous
+    /// Use `kk op log` to find the operation ID you want. Any unambiguous
     /// prefix of the operation ID is enough.
     ///
     /// When loading the repo at an earlier operation, the working copy will be
@@ -152,7 +151,7 @@ pub struct EarlyArgs {
 
     /// Silence non-primary command output
     ///
-    /// For example, `jj file list` will still list files, but it won't tell
+    /// For example, `kk file list` will still list files, but it won't tell
     /// you if the working copy was snapshotted or if descendants were rebased.
     ///
     /// Warnings and errors will still be printed.
@@ -160,6 +159,10 @@ pub struct EarlyArgs {
     // Parsing with ignore_errors will crash if this is bool, so use
     // Option<bool>.
     pub quiet: Option<bool>,
+
+    /// Hide progress updates and keep result summaries
+    #[arg(long, global = true, action = ArgAction::SetTrue)]
+    pub no_progress: Option<bool>,
 
     /// Disable the pager
     #[arg(long, global = true, action = ArgAction::SetTrue)]
@@ -220,68 +223,6 @@ pub fn merge_args_with<'k, 'v, T, U>(
     }
     pos_values.sort_unstable_by_key(|&(pos, _)| pos);
     pos_values.into_iter().map(|(_, value)| value).collect()
-}
-
-fn resolve_default_command(
-    ui: &Ui,
-    config: &StackedConfig,
-    app: &Command,
-    mut string_args: Vec<String>,
-) -> Result<Vec<String>, CommandError> {
-    const PRIORITY_FLAGS: &[&str] = &["--help", "-h", "--version", "-V"];
-
-    let has_priority_flag = string_args
-        .iter()
-        .any(|arg| PRIORITY_FLAGS.contains(&arg.as_str()));
-    if has_priority_flag {
-        return Ok(string_args);
-    }
-
-    let app_clone = app
-        .clone()
-        .allow_external_subcommands(true)
-        .ignore_errors(true);
-    let matches = app_clone.try_get_matches_from(&string_args).ok();
-
-    if let Some(matches) = matches
-        && matches.subcommand_name().is_none()
-    {
-        // Try loading as either a string or an array.
-        // Only use `.optional()?` on the latter call to `config.get` - if it
-        // was used on both, the type error from the first check would return
-        // early.
-        let default_command = if let Ok(string) = config.get::<String>("ui.default-command") {
-            // Warn when the user has misconfigured their default command as
-            // "log -n 5" instead of ["log", "-n", "5"]
-            if string.contains(' ') {
-                let elements: ConfigValue = string.split_whitespace().collect();
-                writeln!(
-                    ui.warning_default(),
-                    "To include flags/arguments in `ui.default-command`, use an array instead of \
-                     a string: `ui.default-command = {elements}`"
-                )?;
-            }
-
-            vec![string]
-        } else if let Some(array) = config.get::<Vec<String>>("ui.default-command").optional()? {
-            array
-        } else {
-            writeln!(
-                ui.hint_default(),
-                "Use `jj -h` for a list of available commands."
-            )?;
-            writeln!(
-                ui.hint_no_heading(),
-                "Run `jj config set --user ui.default-command log` to disable this message."
-            )?;
-
-            vec!["log".to_string()]
-        };
-
-        // Insert the default command directly after the path to the binary.
-        string_args.splice(1..1, default_command);
-    }
-    Ok(string_args)
 }
 
 /// Loads alias definitions from the `aliases` table.
@@ -437,6 +378,9 @@ pub(crate) fn parse_early_args(
     if args.quiet.unwrap_or_default() {
         layer.set_value("ui.quiet", true).unwrap();
     }
+    if args.no_progress.unwrap_or_default() {
+        layer.set_value("ui.progress-indicator", false).unwrap();
+    }
     if args.no_pager.unwrap_or_default() {
         layer.set_value("ui.paginate", "never").unwrap();
     }
@@ -452,12 +396,9 @@ pub fn expand_args(
     args_os: impl IntoIterator<Item = OsString>,
     config: &StackedConfig,
 ) -> Result<Vec<String>, CommandError> {
-    let mut string_args = to_string_args(args_os)?;
+    let string_args = to_string_args(args_os)?;
     let aliases = load_aliases(ui, config, app)?;
-    string_args = resolve_aliases(app, &aliases, string_args)?;
-    string_args = resolve_default_command(ui, config, app, string_args)?;
-    string_args = resolve_aliases(app, &aliases, string_args)?;
-    Ok(string_args)
+    resolve_aliases(app, &aliases, string_args)
 }
 
 pub(crate) fn expand_args_for_completion(
@@ -471,15 +412,6 @@ pub(crate) fn expand_args_for_completion(
 
     // Resolution of subcommand aliases must not consider the argument that is being
     // completed.
-    let cursor_arg = string_args.pop();
-    string_args = resolve_aliases(app, &aliases, string_args)?;
-    string_args.extend(cursor_arg);
-
-    // If a subcommand has been given, including the potentially incomplete argument
-    // that is being completed, the default command is not resolved and the
-    // completion candidates for the subcommand are prioritized.
-    string_args = resolve_default_command(ui, config, app, string_args)?;
-
     let cursor_arg = string_args.pop();
     string_args = resolve_aliases(app, &aliases, string_args)?;
     string_args.extend(cursor_arg);
@@ -506,7 +438,7 @@ pub(crate) fn parse_args(
 ) -> Result<(ArgMatches, Args), clap::Error> {
     let matches = app
         .clone()
-        .arg_required_else_help(true)
+        .arg_required_else_help(false)
         .subcommand_required(true)
         .try_get_matches_from(string_args)?;
     let args = Args::from_arg_matches(&matches).unwrap();

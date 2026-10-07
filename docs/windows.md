@@ -5,50 +5,23 @@ users should be aware of.
 
 ## Line endings conversion
 
-Jujutsu has a setting,
-[`working-copy.eol-conversion`](config.md#eol-conversion-setting), similar to
-Git's [`core.autocrlf`][git-autocrlf][^1], but does not currently honor
-`.gitattributes` and the `core.autocrlf` Git config, so it is recommended to
-keep the `working-copy.eol-conversion` setting and the `core.autocrlf` Git
-config in sync[^1].
+kk uses its own [EOL settings](config.md#eol-conversion-setting).
+The default `working-copy.eol-conversion = "attributes"` converts only files
+selected by repository `.gitattributes`; `auto` also detects unmarked text.
+Participating text is stored with LF. `working-copy.checkout-eol = "native"`
+uses CRLF on Windows; set it to `lf` to prefer LF. Per-file `eol=lf` and
+`eol=crlf` rules take precedence. Git `core.autocrlf`, `core.eol`, and external
+attributes do not configure kk's EOL policy.
 
-!!! note
+Legacy `none`, `input`, and `input-output` modes override EOL attributes and
+`checkout-eol`. The old `git` spelling is an alias for `attributes`.
+Use `-text` to preserve bytes. Native LFS payload bytes are always preserved.
 
-    If you created a colocated workspace and forgot to keep these two settings
-    in sync, resulting in a dirty working copy with only EOL diffs, you can set
-    the `working-copy.eol-conversion` setting correctly and run `jj abandon` to
-    fix it.
-
-Regardless of this setting, the line endings conversion is skipped on binary
-files based on a [heuristic](config.md#binary-file-detection). This behavior is
-subject to change when we support the `text` Git attribute.
-
-Jujutsu may incorrectly determine whether a file is a binary file and apply line
-endings conversion incorrectly, but currently, Jujutsu doesn't support per-file
-configuration of line endings conversion. If this occurs, you can disable line
-endings conversion by setting the `working-copy.eol-conversion` config to `none`
-or just removing the config altogether.
-
-```powershell
-PS> git config core.autocrlf input
-# Use `none` instead of `input` to avoid applying EOL conversion.
-PS> jj config set --repo working-copy.eol-conversion none
-# Abandoning the working copy will cause Jujutsu to overwrite all files with
-# CRLF line endings with the line endings they were committed with, probably LF.
-PS> jj abandon
-```
-
-This means that line endings will be checked out exactly as they are committed
-and committed exactly as authored, ensuring Git will check out files with LF
-line endings without converting them to CRLF. You'll want to make sure any
-tooling you use, especially IDEs, preserve LF line endings.
-
-[^1]: This poses the question of whether we should support reading the
-      `core.autocrlf` setting in colocated workspaces. See details at the
-      [issue][read-git-config-issue].
-
-[git-autocrlf]: https://git-scm.com/book/en/v2/Customizing-Git-Git-Configuration#_core_autocrlf
-[read-git-config-issue]: https://github.com/jj-vcs/jj/issues/4048
+Changes to rules take effect at the next snapshot without rewriting files on
+disk. New checkout writes use the destination revision's attributes. Existing
+CRLF blobs are preserved under automatic detection; explicit `text` can normalize
+them. Use `kk file list --eol` to inspect actual endings and rule sources without
+snapshotting. `core.safecrlf` and encoding conversion are not implemented.
 
 ## Pagination
 
@@ -111,5 +84,5 @@ system. This requires Windows 10 version 14972 or higher, as well as Developer
 Mode. If those conditions are not satisfied, `jj` will materialize symlinks as
 ordinary files.
 
-For colocated workspaces, Git support must also be enabled using the
-`git config` option `core.symlinks=true`.
+kk uses its own working copy; Git working-directory settings do not control
+symlink materialization in kk.

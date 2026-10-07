@@ -95,7 +95,7 @@ When you address comments on a PR, don't make the changes in a commit on top (as
 is typical on GitHub). Instead, please make the changes in the appropriate
 commit. You can do that by creating a new commit on top of the initial commit
 (`jj new <commit>`) and then squash in the changes when you're done
-(`jj squash`). `jj git push` will automatically force-push the bookmark.
+(`jj squash`). `kk push` will automatically force-push the bookmark.
 
 Mark conversation threads as resolved when you have addressed them. If you
 realize that a comment requires non-trivial changes, write a reply and ask your
@@ -153,7 +153,7 @@ does to not break workflows and gives users the the option to
 provide feedback on features we plan to remove or supersede with other
 approaches.
 
-Changes to the repo format (everything which is in `.jj/`) are more disruptive.
+Changes to the repo format (everything which is in `.kk/`) are more disruptive.
 We aim to be backwards-compatible for at least a year (12 releases). Also
 consider if it's worth being forwards-compatible (i.e making sure that the last
 N versions of `jj` can read the new format). Examples of such changes are moving
@@ -619,7 +619,7 @@ The different versions of documentation are managed and deployed with
 On a POSIX system or WSL, one way to build the entire website is as follows (on
 Windows, you'll need to understand and adapt the shell script):
 
-1. Check out `jj` (`jj git clone`), cloned from your fork of `jj` (e.g.
+1. Check out `jj` (`kk clone`), cloned from your fork of `jj` (e.g.
   `github.com/jjfan/jj`). You can also use a pure Git repo if you prefer.
 
 2. Make sure `github.com/jjfan/jj` includes the `gh-pages` bookmark of the jj repo
@@ -659,9 +659,9 @@ this can be done with:
 
     ```shell
     # This will LOSE any changes you made to `gh-pages`
-    jj git fetch --remote upstream
+    kk fetch --remote upstream
     jj bookmark set gh-pages -r gh-pages@upstream
-    jj git push --remote origin --bookmark gh-pages
+    kk push --remote origin --bookmark gh-pages
     ```
 
     If you want to preserve some of the changes you made, you can do `jj bookmark
@@ -710,9 +710,9 @@ to adjust the `site_url` to something like `https://jjfan.github.io/jj`.
 
 ## Logging
 
-You can print internal jj logs using `JJ_LOG`. It acts like the `RUST_LOG`
+You can print internal kk logs using `KK_LOG`. It acts like the `RUST_LOG`
 environment variable, frequent in Rust codebases, and accepts one or more
-[directives]. You can also run `JJ_LOG=debug jj` to get `debug` level logs
+[directives]. You can also run `KK_LOG=debug kk` to get `debug` level logs
 enabled for all targets. You can also use the `--debug` global option, which
 turns on `debug` log level for `jj-lib` and `jj-cli` only.
 
@@ -735,21 +735,21 @@ jj provides two main approaches to profiling:
 
 jj uses the `tracing` crate with Chrome Trace Format output.
 
-Set the `JJ_TRACE` environment variable to generate a trace file:
+Set the `KK_TRACE` environment variable to generate a trace file:
 
 ```shell
 # Generate trace with auto-generated filename (jj-trace-{timestamp}.json)
-JJ_TRACE= jj status
+KK_TRACE= kk status
 
 # Generate trace with specific filename
-JJ_TRACE=/tmp/trace.json jj status
+KK_TRACE=/tmp/trace.json kk status
 ```
 
 To include function argument values in the trace (useful for detailed
 debugging):
 
 ```shell
-JJ_TRACE_INCLUDE_ARGS=1 JJ_TRACE=/tmp/trace.json jj log -r 'ancestors(@, 10)'
+KK_TRACE_INCLUDE_ARGS=1 KK_TRACE=/tmp/trace.json kk log -r 'ancestors(@, 10)'
 ```
 
 The produced profiles can be imported into chrome://tracing (on Google Chrome)

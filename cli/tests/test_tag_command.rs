@@ -19,7 +19,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_tag_set_delete() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-mcommit1"]).success();
@@ -122,7 +122,7 @@ fn test_tag_set_delete() {
 #[test]
 fn test_tag_at_root() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["tag", "set", "-rroot()", "foo"]);
@@ -132,20 +132,13 @@ fn test_tag_at_root() {
     Created 1 tags pointing to zzzzzzzz 00000000 (empty) (no description set)
     [EOF]
     ");
-    let output = work_dir.run_jj(["git", "export"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Nothing changed.
-    Warning: Failed to export some tags:
-      foo@git: Ref cannot point to the root commit in Git
-    [EOF]
-    ");
+    assert_eq!(work_dir.publish_git_refs().failed_tags.len(), 1);
 }
 
 #[test]
 fn test_tag_bad_name() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-mcommit1"]).success();
@@ -162,7 +155,7 @@ fn test_tag_bad_name() {
       | ^---
       |
       = expected <identifier>, <string_literal>, or <raw_string_literal>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for how to quote symbols.
     [EOF]
     [exit status: 2]
     ");
@@ -179,7 +172,7 @@ fn test_tag_bad_name() {
       | ^^
       |
       = Expected non-empty string
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for how to quote symbols.
     [EOF]
     [exit status: 2]
     ");
@@ -196,7 +189,7 @@ fn test_tag_bad_name() {
       |    ^---
       |
       = expected <EOI>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for how to quote symbols.
     [EOF]
     [exit status: 2]
     ");
@@ -213,7 +206,7 @@ fn test_tag_bad_name() {
 #[test]
 fn test_tag_unknown() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["tag", "delete", "unknown"]);
@@ -237,17 +230,17 @@ fn test_tag_track_untrack() {
     let test_env = TestEnvironment::default();
 
     // Set up remote
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     origin_dir.run_jj(["commit", "-mcommit 1"]).success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj(["tag", "set", "-r@-", "tag1", "tag2", "tag3", "tag4"])
         .success();
+    origin_dir.export_git_refs();
 
     // Remote tags are tracked by default
-    let output = test_env.run_jj_in(".", ["git", "clone", "origin", "local"]);
+    let output = test_env.run_jj_in(".", ["clone", "origin/.kk/repo/store/git", "local"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Fetching into new repo in "$TEST_ENV/local"
@@ -325,6 +318,7 @@ fn test_tag_track_untrack() {
 
     // Fetch new commit: only tracking tags should be merged
     origin_dir.run_jj(["commit", "-mcommit 3"]).success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj([
             "tag",
@@ -337,7 +331,8 @@ fn test_tag_track_untrack() {
             "tag4",
         ])
         .success();
-    let output = local_dir.run_jj(["git", "fetch"]);
+    origin_dir.export_git_refs();
+    let output = local_dir.run_jj(["fetch"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
@@ -370,38 +365,38 @@ fn test_tag_track_untrack_multiple_remotes() {
     let test_env = TestEnvironment::default();
 
     // Set up remotes
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote1"])
-        .success();
+    test_env.run_jj_in(".", ["init", "remote1"]).success();
     let remote1_dir = test_env.work_dir("remote1");
     remote1_dir.run_jj(["commit", "-mcommit 1"]).success();
+    remote1_dir.export_git_refs();
     remote1_dir
         .run_jj(["tag", "set", "-r@-", "tag1", "tag2", "tag3"])
         .success();
+    remote1_dir.export_git_refs();
 
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote2"])
-        .success();
+    test_env.run_jj_in(".", ["init", "remote2"]).success();
     let remote2_dir = test_env.work_dir("remote2");
     remote2_dir.run_jj(["commit", "-mcommit 2"]).success();
+    remote2_dir.export_git_refs();
     remote2_dir
         .run_jj(["tag", "set", "-r@-", "tag2", "tag3", "tag4"])
         .success();
+    remote2_dir.export_git_refs();
 
-    // Set up colocated repo where pseudo @git remote exists
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "local"])
-        .success();
+    // Set up internal Git storage and real remote tags
+    test_env.run_jj_in(".", ["init", "local"]).success();
     let local_dir = test_env.work_dir("local");
     local_dir
-        .run_jj(["git", "remote", "add", "remote1", "../remote1"])
+        .run_jj(["remote", "add", "remote1", "../remote1/.kk/repo/store/git"])
         .success();
+    local_dir.export_git_refs();
     local_dir
-        .run_jj(["git", "remote", "add", "remote2", "../remote2"])
+        .run_jj(["remote", "add", "remote2", "../remote2/.kk/repo/store/git"])
         .success();
+    local_dir.export_git_refs();
 
     // Remote tags are tracked by default
-    let output = local_dir.run_jj(["git", "fetch", "--remote=*"]);
+    let output = local_dir.run_jj(["fetch", "--remote=*"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: remote1, remote2
@@ -415,7 +410,6 @@ fn test_tag_track_untrack_multiple_remotes() {
     ");
     insta::assert_snapshot!(get_tag_output(&local_dir), @"
     tag1: qpvuntsm 4de4efb4 (empty) commit 1
-      @git: qpvuntsm 4de4efb4 (empty) commit 1
       @remote1: qpvuntsm 4de4efb4 (empty) commit 1
     tag2 (conflicted):
       - (absent)
@@ -430,7 +424,6 @@ fn test_tag_track_untrack_multiple_remotes() {
       @remote1 (behind by 1 commits): qpvuntsm 4de4efb4 (empty) commit 1
       @remote2 (behind by 1 commits): zsuskuln b322488a (empty) commit 2
     tag4: zsuskuln b322488a (empty) commit 2
-      @git: zsuskuln b322488a (empty) commit 2
       @remote2: zsuskuln b322488a (empty) commit 2
     [EOF]
     ");
@@ -446,13 +439,13 @@ fn test_tag_track_untrack_multiple_remotes() {
             "tag3",
         ])
         .success();
+    local_dir.export_git_refs();
 
     // Untrack by name@remote syntax
     let output = local_dir.run_jj(["tag", "untrack", "tag1@git", "tag2@remote1", "tag2@unknown"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Warning: No matching remote tags for names: tag2@unknown
-    Warning: Git-tracking tag cannot be untracked: tag1@git
+    Warning: No matching remote tags for names: tag1@git, tag2@unknown
     Stopped tracking 1 remote tags.
     [EOF]
     ");
@@ -465,18 +458,14 @@ fn test_tag_track_untrack_multiple_remotes() {
     ");
     insta::assert_snapshot!(get_tag_output(&local_dir), @"
     tag1: qpvuntsm 4de4efb4 (empty) commit 1
-      @git: qpvuntsm 4de4efb4 (empty) commit 1
       @remote1: qpvuntsm 4de4efb4 (empty) commit 1
     tag2: qpvuntsm 4de4efb4 (empty) commit 1
-      @git: qpvuntsm 4de4efb4 (empty) commit 1
     tag2@remote1: qpvuntsm 4de4efb4 (empty) commit 1
     tag2@remote2: zsuskuln b322488a (empty) commit 2
     tag3: qpvuntsm 4de4efb4 (empty) commit 1
-      @git: qpvuntsm 4de4efb4 (empty) commit 1
       @remote1: qpvuntsm 4de4efb4 (empty) commit 1
     tag3@remote2: zsuskuln b322488a (empty) commit 2
     tag4: zsuskuln b322488a (empty) commit 2
-      @git: zsuskuln b322488a (empty) commit 2
       @remote2: zsuskuln b322488a (empty) commit 2
     [EOF]
     ");
@@ -495,18 +484,14 @@ fn test_tag_track_untrack_multiple_remotes() {
     ");
     insta::assert_snapshot!(get_tag_output(&local_dir), @"
     tag1: qpvuntsm 4de4efb4 (empty) commit 1
-      @git: qpvuntsm 4de4efb4 (empty) commit 1
     tag1@remote1: qpvuntsm 4de4efb4 (empty) commit 1
     tag2: qpvuntsm 4de4efb4 (empty) commit 1
-      @git: qpvuntsm 4de4efb4 (empty) commit 1
     tag2@remote1: qpvuntsm 4de4efb4 (empty) commit 1
     tag2@remote2: zsuskuln b322488a (empty) commit 2
     tag3: qpvuntsm 4de4efb4 (empty) commit 1
-      @git: qpvuntsm 4de4efb4 (empty) commit 1
     tag3@remote1: qpvuntsm 4de4efb4 (empty) commit 1
     tag3@remote2: zsuskuln b322488a (empty) commit 2
     tag4: zsuskuln b322488a (empty) commit 2
-      @git: zsuskuln b322488a (empty) commit 2
     tag4@remote2: zsuskuln b322488a (empty) commit 2
     [EOF]
     ");
@@ -524,8 +509,7 @@ fn test_tag_track_untrack_multiple_remotes() {
     let output = local_dir.run_jj(["tag", "track", "tag2@git", "tag3@remote2", "tag3@unknown"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Warning: No matching remote tags for names: tag3@unknown
-    Warning: Remote tag already tracked: tag2@git
+    Warning: No matching remote tags for names: tag2@git, tag3@unknown
     Started tracking 1 remote tags.
     [EOF]
     ");
@@ -538,21 +522,17 @@ fn test_tag_track_untrack_multiple_remotes() {
     ");
     insta::assert_snapshot!(get_tag_output(&local_dir), @"
     tag1: qpvuntsm 4de4efb4 (empty) commit 1
-      @git: qpvuntsm 4de4efb4 (empty) commit 1
       @remote1: qpvuntsm 4de4efb4 (empty) commit 1
     tag2: qpvuntsm 4de4efb4 (empty) commit 1
-      @git: qpvuntsm 4de4efb4 (empty) commit 1
       @remote1: qpvuntsm 4de4efb4 (empty) commit 1
     tag2@remote2: zsuskuln b322488a (empty) commit 2
     tag3 (conflicted):
       - (absent)
       + qpvuntsm 4de4efb4 (empty) commit 1
       + zsuskuln b322488a (empty) commit 2
-      @git (behind by 1 commits): qpvuntsm 4de4efb4 (empty) commit 1
       @remote2 (behind by 1 commits): zsuskuln b322488a (empty) commit 2
     tag3@remote1: qpvuntsm 4de4efb4 (empty) commit 1
     tag4: zsuskuln b322488a (empty) commit 2
-      @git: zsuskuln b322488a (empty) commit 2
     tag4@remote2: zsuskuln b322488a (empty) commit 2
     [EOF]
     ");
@@ -569,25 +549,21 @@ fn test_tag_track_untrack_multiple_remotes() {
     ");
     insta::assert_snapshot!(get_tag_output(&local_dir), @"
     tag1: qpvuntsm 4de4efb4 (empty) commit 1
-      @git: qpvuntsm 4de4efb4 (empty) commit 1
       @remote1: qpvuntsm 4de4efb4 (empty) commit 1
       @remote2 (not created yet)
     tag2 (conflicted):
       - (absent)
       + qpvuntsm 4de4efb4 (empty) commit 1
       + zsuskuln b322488a (empty) commit 2
-      @git (behind by 1 commits): qpvuntsm 4de4efb4 (empty) commit 1
       @remote1 (behind by 1 commits): qpvuntsm 4de4efb4 (empty) commit 1
       @remote2 (behind by 1 commits): zsuskuln b322488a (empty) commit 2
     tag3 (conflicted):
       - (absent)
       + qpvuntsm 4de4efb4 (empty) commit 1
       + zsuskuln b322488a (empty) commit 2
-      @git (behind by 1 commits): qpvuntsm 4de4efb4 (empty) commit 1
       @remote1 (behind by 1 commits): qpvuntsm 4de4efb4 (empty) commit 1
       @remote2 (behind by 1 commits): zsuskuln b322488a (empty) commit 2
     tag4: zsuskuln b322488a (empty) commit 2
-      @git: zsuskuln b322488a (empty) commit 2
       @remote1 (not created yet)
       @remote2: zsuskuln b322488a (empty) commit 2
     [EOF]
@@ -606,7 +582,7 @@ fn test_tag_track_untrack_multiple_remotes() {
 #[test]
 fn test_tag_track_untrack_bad_args() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["tag", "track", "--remote=foo", "bar@baz"]);
@@ -659,7 +635,7 @@ fn test_tag_track_untrack_bad_args() {
 #[test]
 fn test_tag_list() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-mcommit1"]).success();
@@ -827,20 +803,19 @@ fn test_tag_list_remotes() {
 
     // TODO: set up remote tags in a similar way to test_bookmark_list_tracked()
 
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "local"])
-        .success();
+    test_env.run_jj_in(".", ["init", "local"]).success();
     let local_dir = test_env.work_dir("local");
 
     local_dir
         .run_jj(["new", "root()", "-m", "local-only"])
         .success();
+    local_dir.export_git_refs();
     local_dir.run_jj(["tag", "set", "local-only"]).success();
+    local_dir.export_git_refs();
 
     let output = local_dir.run_jj(["tag", "list", "--all-remotes"]);
     insta::assert_snapshot!(output, @"
     local-only: rlvkpnrz d3e8d245 (empty) local-only
-      @git: rlvkpnrz d3e8d245 (empty) local-only
     [EOF]
     ");
 
@@ -850,21 +825,13 @@ fn test_tag_list_remotes() {
     insta::assert_snapshot!(output, @"");
 
     let output = local_dir.run_jj(["tag", "list", "--tracked", "--remote=git"]);
-    insta::assert_snapshot!(output, @"
-    local-only: rlvkpnrz d3e8d245 (empty) local-only
-      @git: rlvkpnrz d3e8d245 (empty) local-only
-    [EOF]
-    ");
+    insta::assert_snapshot!(output, @"");
 
     let output = local_dir.run_jj(["tag", "list", "--remote=origin"]);
     insta::assert_snapshot!(output, @"");
 
     let output = local_dir.run_jj(["tag", "list", "--remote=git"]);
-    insta::assert_snapshot!(output, @"
-    local-only: rlvkpnrz d3e8d245 (empty) local-only
-      @git: rlvkpnrz d3e8d245 (empty) local-only
-    [EOF]
-    ");
+    insta::assert_snapshot!(output, @"");
 }
 
 #[must_use]

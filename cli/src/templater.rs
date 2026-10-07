@@ -1041,8 +1041,12 @@ impl<'a, C: Clone> TemplateRenderer<'a, C> {
     }
 
     pub fn format(&self, context: &C, formatter: &mut dyn Formatter) -> io::Result<()> {
+        self.format_owned(context.clone(), formatter)
+    }
+
+    pub(crate) fn format_owned(&self, context: C, formatter: &mut dyn Formatter) -> io::Result<()> {
         let mut wrapper = TemplateFormatter::new(formatter, format_property_error_inline);
-        self.placeholder.with_value(context.clone(), || {
+        self.placeholder.with_value(context, || {
             format_labeled(&mut wrapper, &self.template, &self.labels)
         })
     }

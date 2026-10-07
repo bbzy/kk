@@ -18,10 +18,17 @@
 #![forbid(unsafe_code)]
 #![deny(unused_must_use)]
 
+mod copy_matcher;
+mod copy_records;
 pub mod git_backend;
+pub mod lfs;
+pub mod metadata;
 mod protos;
 #[cfg(feature = "testing")]
 pub mod secret_backend;
+pub mod snapshot_pack;
+mod pack_cache;
+mod tree_cache;
 
 #[cfg(test)]
 mod tests {
@@ -39,3 +46,10 @@ mod tests {
             .unwrap()
     }
 }
+
+/// Write-time LFS object-presence summaries.
+pub mod lfs_state;
+
+/// Persisted Git history completeness.
+pub mod history;
+

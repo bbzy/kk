@@ -20,7 +20,7 @@ use crate::common::create_commit;
 #[test]
 fn test_simplify_parents_no_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["simplify-parents", "-r", "root() ~ root()"]);
@@ -34,7 +34,7 @@ fn test_simplify_parents_no_commits() {
 #[test]
 fn test_simplify_parents_immutable() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["simplify-parents", "-r", "root()"]);
@@ -49,7 +49,7 @@ fn test_simplify_parents_immutable() {
 #[test]
 fn test_simplify_parents_no_change() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &["root()"]);
@@ -81,7 +81,7 @@ fn test_simplify_parents_no_change() {
 #[test]
 fn test_simplify_parents_no_change_diamond() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &["root()"]);
@@ -124,7 +124,7 @@ fn test_simplify_parents_no_change_diamond() {
 #[test_case(&["simplify-parents", "-s", "@-"] ; "sources")]
 fn test_simplify_parents_redundant_parent(args: &[&str]) {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &["root()"]);
@@ -168,7 +168,7 @@ fn test_simplify_parents_redundant_parent(args: &[&str]) {
 #[test]
 fn test_simplify_parents_multiple_redundant_parents() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &["root()"]);
@@ -245,7 +245,7 @@ fn test_simplify_parents_multiple_redundant_parents() {
 #[test]
 fn test_simplify_parents_no_args() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &["root()"]);

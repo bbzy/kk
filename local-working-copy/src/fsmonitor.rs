@@ -78,13 +78,37 @@ impl FsmonitorSettings {
     }
 }
 
+/// Shares monitor endpoint discovery across the threads of a long-lived client.
+#[derive(Clone, Default)]
+pub struct FsmonitorSession {
+    #[cfg(feature = "watchman")]
+    socket: std::sync::Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
+}
+
+impl FsmonitorSession {
+    /// Reuses discovered endpoints for queries made on this thread.
+    pub fn run<T>(&self, run: impl FnOnce() -> T) -> T {
+        #[cfg(feature = "watchman")]
+        {
+            watchman::SESSION_SOCKET.sync_scope(self.socket.clone(), run)
+        }
+        #[cfg(not(feature = "watchman"))]
+        run()
+    }
+}
+
 /// Filesystem monitor integration using Watchman
 /// (<https://facebook.github.io/watchman/>). Requires `watchman` to already be
 /// installed on the system.
 #[cfg(feature = "watchman")]
 pub mod watchman {
+    use std::collections::HashMap;
+    use std::fs;
+    use std::io;
+    use std::io::Write as _;
     use std::path::Path;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use itertools::Itertools as _;
     use thiserror::Error;
@@ -97,6 +121,141 @@ pub mod watchman {
     use watchman_client::prelude::QueryRequestCommon;
     use watchman_client::prelude::QueryResult;
     use watchman_client::prelude::TriggerRequest;
+
+    tokio::task_local! {
+        pub(super) static SESSION_SOCKET: Arc<std::sync::Mutex<Option<PathBuf>>>;
+    }
+
+    fn socket_cache_path() -> Option<PathBuf> {
+        let directory = |name| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        };
+        let cache = if cfg!(target_os = "macos") {
+            directory("HOME")?.join("Library/Caches")
+        } else if cfg!(unix) {
+            directory("XDG_CACHE_HOME").or_else(|| directory("HOME").map(|p| p.join(".cache")))?
+        } else {
+            return None;
+        };
+
+        Some(cache.join("kk/watchman-socket"))
+    }
+
+    fn read_socket(cache: &Path) -> Option<PathBuf> {
+        // Ignore special files and oversized entries before reading a corrupt cache.
+        let metadata = cache.symlink_metadata().ok()?;
+        if !metadata.is_file() || metadata.len() > 4096 {
+            return None;
+        }
+
+        let path = PathBuf::from(fs::read_to_string(cache).ok()?);
+        path.is_absolute().then_some(path)
+    }
+
+    fn write_socket(cache: &Path, socket: &Path) -> io::Result<()> {
+        let directory = cache.parent().unwrap();
+        fs::create_dir_all(directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        file.write_all(socket.as_os_str().as_encoded_bytes())?;
+        file.persist(cache)?;
+        Ok(())
+    }
+
+    async fn connect_to(path: &Path) -> Result<watchman_client::Client, watchman_client::Error> {
+        watchman_client::Connector::new()
+            .unix_domain_socket(path)
+            .connect()
+            .await
+    }
+
+    async fn connect() -> Result<watchman_client::Client, watchman_client::Error> {
+        if std::env::var_os("WATCHMAN_SOCK").is_some() {
+            return watchman_client::Connector::new().connect().await;
+        }
+
+        let session = SESSION_SOCKET.try_with(Arc::clone).ok();
+        let previous = session.as_ref().and_then(|s| s.lock().unwrap().clone());
+        if let (Some(socket), Some(path)) = (&session, &previous) {
+            if let Ok(client) = connect_to(path).await {
+                return Ok(client);
+            }
+
+            let mut cached = socket.lock().unwrap();
+            if *cached == previous {
+                *cached = None;
+            }
+        }
+
+        let cache = socket_cache_path();
+        if let Some(path) = cache.as_deref().and_then(read_socket)
+            && previous.as_ref() != Some(&path)
+            && let Ok(client) = connect_to(&path).await
+        {
+            if let Some(socket) = session {
+                *socket.lock().unwrap() = Some(path);
+            }
+
+            return Ok(client);
+        }
+
+        let client = watchman_client::Connector::new().connect().await?;
+        // The connected daemon can report the endpoint originally discovered
+        // by the CLI. Cache only the path: each query still gets a live client
+        // on its own Tokio runtime, with its original clock and sync semantics.
+        if (session.is_some() || cache.is_some())
+            && let Ok(response) = client
+                .generic_request::<_, watchman_client::pdu::GetSockNameResponse>(["get-sockname"])
+                .await
+            && response.error.is_none()
+            && let Some(path) = response.sockname
+            && path.is_absolute()
+        {
+            if let Some(cache) = cache
+                && let Err(err) = write_socket(&cache, &path)
+            {
+                tracing::debug!(?err, "Could not cache Watchman socket");
+            }
+
+            if let Some(socket) = session {
+                *socket.lock().unwrap() = Some(path);
+            }
+        }
+
+        Ok(client)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_cache_replaces_only_complete_paths() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = temp.path().join("kk/watchman-socket");
+        assert_eq!(read_socket(&cache), None);
+        let first = Path::new("/a socket");
+        let second = Path::new("/another/socket");
+        write_socket(&cache, first)?;
+        assert_eq!(read_socket(&cache).as_deref(), Some(first));
+
+        std::thread::scope(|scope| {
+            for path in [first, second] {
+                let cache = &cache;
+                scope.spawn(move || {
+                    for _ in 0..16 {
+                        write_socket(cache, path).unwrap();
+                        let current = read_socket(cache).unwrap();
+                        assert!(current == first || current == second);
+                    }
+                });
+            }
+        });
+
+        fs::write(&cache, "relative")?;
+        assert_eq!(read_socket(&cache), None);
+        fs::write(&cache, [0xff])?;
+        assert_eq!(read_socket(&cache), None);
+        Ok(())
+    }
 
     /// Represents an instance in time from the perspective of the filesystem
     /// monitor.
@@ -172,8 +331,87 @@ pub mod watchman {
 
     /// Handle to the underlying Watchman instance.
     pub struct Fsmonitor {
-        client: watchman_client::Client,
+        client: Arc<watchman_client::Client>,
         resolved_root: watchman_client::ResolvedRoot,
+    }
+
+    /// One independently clocked request in a shared-connection batch.
+    pub struct ChangesRequest {
+        /// Workspace whose relative paths are returned.
+        pub root: PathBuf,
+        /// Trigger policy for this workspace.
+        pub config: super::WatchmanConfig,
+        /// Last successfully snapshotted clock.
+        pub since: Option<Clock>,
+    }
+
+    /// A successful incremental result, or a reason to use a full snapshot.
+    pub type ChangesResult =
+        Result<(Clock, Option<Vec<PathBuf>>), Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Shares connection/runtime setup without combining independent clocks.
+    pub async fn query_changed_files_many(requests: Vec<ChangesRequest>) -> Vec<ChangesResult> {
+        let count = requests.len();
+        if count == 0 {
+            return Vec::new();
+        }
+        let query = async {
+            info!(queries = count, "Using shared Watchman connection");
+            let client = Arc::new(connect().await?);
+            let mut policies = HashMap::new();
+            let mut results = Vec::with_capacity(count);
+            for request in requests {
+                let result: ChangesResult = async {
+                    let monitor = Fsmonitor::resolve(client.clone(), &request.root).await?;
+                    let root = monitor.resolved_root.project_root().to_owned();
+                    if request.config.register_trigger || policies.get(&root) != Some(&false) {
+                        monitor.configure(&request.config).await?;
+                        policies.insert(root, request.config.register_trigger);
+                    }
+                    Ok(monitor.query_changed_files(request.since).await?)
+                }
+                .await;
+                results.push(result);
+            }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(results)
+        };
+        let results = match tokio::runtime::Handle::try_current() {
+            Ok(_) => query.await,
+            Err(_) => match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(query),
+                Err(err) => Err(Box::new(err) as Box<dyn std::error::Error + Send + Sync>),
+            },
+        };
+        match results {
+            Ok(results) => results,
+            Err(err) => (0..count)
+                .map(|_| Err(Box::new(std::io::Error::other(err.to_string())) as _))
+                .collect(),
+        }
+    }
+
+    /// Queries changes from either a Tokio or a synchronous command executor.
+    pub async fn query_changed_files(
+        root: &Path,
+        config: &super::WatchmanConfig,
+        previous_clock: Option<Clock>,
+    ) -> Result<(Clock, Option<Vec<PathBuf>>), Box<dyn std::error::Error + Send + Sync>> {
+        let query = async || {
+            let monitor = Fsmonitor::init(root, config).await?;
+            Ok(monitor.query_changed_files(previous_clock).await?)
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(_) => query().await,
+            Err(_) => {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                runtime.block_on(query())
+            }
+        }
     }
 
     impl Fsmonitor {
@@ -187,11 +425,16 @@ pub mod watchman {
             config: &super::WatchmanConfig,
         ) -> Result<Self, Error> {
             info!("Initializing Watchman filesystem monitor...");
-            let connector = watchman_client::Connector::new();
-            let client = connector
-                .connect()
-                .await
-                .map_err(Error::WatchmanConnectError)?;
+            let client = connect().await.map_err(Error::WatchmanConnectError)?;
+            let monitor = Self::resolve(Arc::new(client), working_copy_path).await?;
+            monitor.configure(config).await?;
+            Ok(monitor)
+        }
+
+        async fn resolve(
+            client: Arc<watchman_client::Client>,
+            working_copy_path: &Path,
+        ) -> Result<Self, Error> {
             let working_copy_root = watchman_client::CanonicalPath::canonicalize(working_copy_path)
                 .map_err(Error::CanonicalizeRootError)?;
             let resolved_root = client
@@ -199,19 +442,21 @@ pub mod watchman {
                 .await
                 .map_err(Error::ResolveRootError)?;
 
-            let monitor = Self {
+            Ok(Self {
                 client,
                 resolved_root,
-            };
+            })
+        }
 
+        async fn configure(&self, config: &super::WatchmanConfig) -> Result<(), Error> {
             // Registering the trigger causes an unconditional evaluation of the query, so
             // test if it is already registered first.
             if !config.register_trigger {
-                monitor.unregister_trigger().await?;
-            } else if !monitor.is_trigger_registered().await? {
-                monitor.register_trigger().await?;
+                self.unregister_trigger().await?;
+            } else if !self.is_trigger_registered().await? {
+                self.register_trigger().await?;
             }
-            Ok(monitor)
+            Ok(())
         }
 
         /// Query for changed files since the previous point in time.
@@ -243,6 +488,8 @@ pub mod watchman {
                     &self.resolved_root,
                     QueryRequestCommon {
                         since: previous_clock.map(|Clock(clock)| clock),
+                        // A fresh instance always triggers a full working-copy scan.
+                        empty_on_fresh_instance: true,
                         expression: Some(self.build_exclude_expr()),
                         ..Default::default()
                     },
@@ -322,7 +569,7 @@ pub mod watchman {
         /// Build an exclude expr for `working_copy_path`.
         fn build_exclude_expr(&self) -> expr::Expr {
             // TODO: consider parsing `.gitignore`.
-            let exclude_dirs = [Path::new(".git"), Path::new(".jj")];
+            let exclude_dirs = [Path::new(".git"), Path::new(".kk"), Path::new(".jj")];
             let excludes = itertools::chain(
                 // the directories themselves
                 [expr::Expr::Name(expr::NameTerm {

@@ -9,12 +9,12 @@ when you commit. However, Jujutsu does not have a concept of a "current bookmark
 
 To move bookmarks, use `jj bookmark move`.
 
-### I made a commit and `jj git push --all` says "Nothing changed" instead of pushing it. What do I do?
+### I made a commit and `kk push --all` says "Nothing changed" instead of pushing it. What do I do?
 
-`jj git push --all` pushes all _bookmarks_, not all revisions. You have two
+`kk push --all` pushes all _bookmarks_, not all revisions. You have two
 options:
 
-* Using `jj git push --change` will automatically create a bookmark and push it.
+* Using `kk push --change` will automatically create a bookmark and push it.
 * Using `jj bookmark` commands to create or move a bookmark to either the commit
   you want to push or a descendant of it. Unlike Git, Jujutsu doesn't do this
   automatically (see previous question).
@@ -95,47 +95,17 @@ A similar result can be achieved with [watchexec](https://github.com/watchexec/w
 which triggers on op log changes instead of using a two-second interval:
 
 ```sh
-watchexec --quiet --clear --restart --watch=.jj/repo/op_heads/heads --ignore-nothing --wrap-process=none -- jj --ignore-working-copy log
+watchexec --quiet --clear --restart --watch=.kk/repo/op_heads/heads --ignore-nothing --wrap-process=none -- jj --ignore-working-copy log
 ```
 
 Alternatively, you can use [jj-fzf](https://github.com/tim-janik/jj-fzf), where the central piece is the `jj log` view and common operations can be carried out via key bindings while the log view updates.
 
 The wiki lists additional TUIs and GUIs beyond the terminal: [GUI-and-TUI](https://github.com/jj-vcs/jj/wiki/GUI-and-TUI)
 
-### <a name="should-i-co-locate-my-repository"></a>Should I colocate my repository?
+### <a name="should-i-co-locate-my-repository"></a>Can kk share a Git working directory?
 
-Colocating a Jujutsu repository allows you to use both Jujutsu and Git in the
-same working copy. The benefits of doing so are:
-
-- You can use Git commands when you're not sure how to do something with
-  Jujutsu, Jujutsu hasn't yet implemented a feature (e.g., tagging), or you
-  simply prefer Git in some situations.
-
-- Tooling that expects a Git repository still works (IDEs, build tooling, etc.)
-
-The [colocation documentation describes the
-drawbacks](git-compatibility.md#colocated-jujutsugit-repos) but the most
-important ones are:
-
-- Interleaving `git` and `jj` commands may create confusing bookmark conflicts
-  or divergent changes.
-
-- If the working copy commit or its parent contain any conflicted files, tools
-  expecting a Git repo may interpret the commit contents or its diff in a wrong
-  and confusing way. You should avoid doing mutating operations with Git tools
-  and ignore the confusing information such tools present for conflicted commits
-  (unless you are curious about [the details of how `jj` stores
-  conflicts](technical/conflicts.md)). See
-  [\#3979](https://github.com/jj-vcs/jj/issues/3979) for plans to improve
-  this situation.
-
-- Jujutsu commands may be a little slower in very large repositories due to
-  importing and exporting changes to Git. Most repositories are not noticeably
-  affected by this.
-
-If you primarily use Jujutsu to modify the repository, the drawbacks are
-unlikely to affect you. Try colocating while you learn Jujutsu, then switch if
-you find a specific reason not to colocate.
+No. kk uses internal bare Git storage and rejects colocated and external-backed
+repositories. Use `kk clone <source> <destination>` for a separate workspace.
 
 ### `jj` is said to record the working copy after `jj log` and every other command. Where can I see these automatic "saves"?
 
@@ -572,11 +542,11 @@ When using Vite or Vitest in a Jujutsu repository, you may experience:
 - Errors with 3rd party visual tools like `jjk` or `visual-jj`
 - Corrupted `working_copy.lock` files
 
-This happens because Vite watches the `.jj` directory where Jujutsu stores its internal state.
+This happens because Vite watches the `.kk` directory where Jujutsu stores its internal state.
 This creates unnecessary overhead as Vite processes Jujutsu's frequent internal file changes,
 which can slow down both tools and occasionally cause file access conflicts.
 
-**Solution**: Configure Vite to ignore the `.jj` directory by adding it to the
+**Solution**: Configure Vite to ignore the `.kk` directory by adding it to the
 `server.watch.ignored` array inside your Vite configuration, for example:
 
 ```js
@@ -586,14 +556,14 @@ export default defineConfig({
   server: {
     watch: {
       ignored: [
-        "**/.jj/**",
+        "**/.kk/**",
       ]
     }
   },
 })
 ```
 
-Note: There was a [request](https://github.com/vitejs/vite/issues/20036) to include `.jj`
+Note: There was a [request](https://github.com/vitejs/vite/issues/20036) to include `.kk`
 in the default ignore list, but manual configuration remains the recommended approach.
 
 ### I want to write a tool which integrates with Jujutsu. Should I use the library or parse the CLI?

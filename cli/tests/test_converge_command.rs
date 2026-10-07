@@ -26,7 +26,7 @@ use crate::common::force_interactive;
 #[test]
 fn test_converge_no_divergence() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph (without divergent changes)
@@ -59,7 +59,7 @@ fn test_converge_no_divergence() {
 #[test]
 fn test_converge_simple() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph with one divergent change (with two visible commits).
@@ -140,7 +140,7 @@ fn test_converge_simple() {
 #[test]
 fn test_converge_two_divergent_changes_in_non_interactive_mode() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up: first create a base commit
@@ -199,7 +199,7 @@ fn test_converge_two_divergent_changes_in_non_interactive_mode() {
         kmkuslsw/1 15962bae e1 | (divergent) e2
 
     Error: Cannot automatically choose which change to converge
-    Hint: Run `jj converge` in interactive mode, or specify a revset that resolves to only one change ID
+    Hint: Run `kk converge` in interactive mode, or specify a revset that resolves to only one change ID
     [EOF]
     [exit status: 1]
     ");
@@ -219,7 +219,7 @@ fn test_converge_two_divergent_changes_in_non_interactive_mode() {
         kmkuslsw/0 b54f15d8 e2 | (divergent) e2
         kmkuslsw/1 15962bae e1 | (divergent) e2
 
-    Choose which change to converge (jj converge only converges one change at a time):
+    Choose which change to converge (kk converge only converges one change at a time):
     1: zsuskulnrvyr
     2: kmkuslswpqwq
     Error: Cannot prompt for input since the output is not connected to a terminal
@@ -240,7 +240,7 @@ fn test_converge_two_divergent_changes_in_non_interactive_mode() {
         kmkuslsw/0 b54f15d8 e2 | (divergent) e2
         kmkuslsw/1 15962bae e1 | (divergent) e2
 
-    Choose which change to converge (jj converge only converges one change at a time):
+    Choose which change to converge (kk converge only converges one change at a time):
     1: zsuskulnrvyr
     2: kmkuslswpqwq
     Enter the index or change ID of the change to converge: Error: Prompt canceled by EOF
@@ -254,7 +254,7 @@ fn test_converge_two_divergent_changes_in_non_interactive_mode() {
 #[test]
 fn test_converge_two_divergent_changes() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up: first create a base commit
@@ -329,7 +329,7 @@ fn test_converge_two_divergent_changes() {
         kmkuslsw/0 b54f15d8 e2 | (divergent) e2
         kmkuslsw/1 15962bae e1 | (divergent) e2
 
-    Choose which change to converge (jj converge only converges one change at a time):
+    Choose which change to converge (kk converge only converges one change at a time):
     1: zsuskulnrvyr
     2: kmkuslswpqwq
     Enter the index or change ID of the change to converge: Error: Prompt canceled by EOF
@@ -363,7 +363,7 @@ fn test_converge_two_divergent_changes() {
         kmkuslsw/0 b54f15d8 e2 | (divergent) e2
         kmkuslsw/1 15962bae e1 | (divergent) e2
 
-    Choose which change to converge (jj converge only converges one change at a time):
+    Choose which change to converge (kk converge only converges one change at a time):
     1: zsuskulnrvyr
     2: kmkuslswpqwq
     Enter the index or change ID of the change to converge: unrecognized response
@@ -477,7 +477,7 @@ fn test_converge_two_divergent_changes() {
         kmkuslsw/1 b54f15d8 e2 | (divergent) e2
         kmkuslsw/2 15962bae e1 | (divergent) e2
 
-    Choose which change to converge (jj converge only converges one change at a time):
+    Choose which change to converge (kk converge only converges one change at a time):
     1: zsuskulnrvyr
     2: kmkuslswpqwq
     Enter the index or change ID of the change to converge: 
@@ -511,7 +511,7 @@ fn test_converge_two_divergent_changes() {
 #[test]
 fn test_converge_simple_with_revisions_arg() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph with divergent changes
@@ -550,7 +550,7 @@ fn test_converge_simple_with_revisions_arg() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     No revisions were found to be divergent with each other among the specified revisions.
-    Hint: Try again by selecting all revisions to converge for some divergent change ID, such as: jj converge -r 'change_id(zsuskulnrvyr)'
+    Hint: Try again by selecting all revisions to converge for some divergent change ID, such as: kk converge -r 'change_id(zsuskulnrvyr)'
     [EOF]
     ");
 
@@ -604,7 +604,7 @@ fn test_converge_simple_with_revisions_arg() {
 #[test]
 fn test_converge_simple_with_revisions_arg_and_two_divergent_changes() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up: first create a base commit
@@ -679,7 +679,7 @@ fn test_converge_simple_with_revisions_arg_and_two_divergent_changes() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     No revisions were found to be divergent with each other among the specified revisions.
-    Hint: Try again by selecting all revisions to converge for some divergent change ID, such as: jj converge -r 'change_id(zsuskulnrvyr)'
+    Hint: Try again by selecting all revisions to converge for some divergent change ID, such as: kk converge -r 'change_id(zsuskulnrvyr)'
     [EOF]
     ");
 
@@ -702,7 +702,7 @@ fn test_converge_simple_with_revisions_arg_and_two_divergent_changes() {
         kmkuslsw/1 d34ec64c e3 | (divergent) e3
         kmkuslsw/2 faebbd68 e1 | (divergent) e3
 
-    Choose which change to converge (jj converge only converges one change at a time):
+    Choose which change to converge (kk converge only converges one change at a time):
     1: zsuskulnrvyr
     2: kmkuslswpqwq
     Enter the index or change ID of the change to converge: Error: Prompt canceled by EOF
@@ -723,7 +723,7 @@ fn test_converge_simple_with_revisions_arg_and_two_divergent_changes() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     No revisions were found to be divergent with each other among the specified revisions.
-    Hint: Try again by selecting all revisions to converge for some divergent change ID, such as: jj converge -r 'change_id(kmkuslswpqwq)'
+    Hint: Try again by selecting all revisions to converge for some divergent change ID, such as: kk converge -r 'change_id(kmkuslswpqwq)'
     [EOF]
     ");
 
@@ -841,7 +841,7 @@ fn test_converge_simple_with_revisions_arg_and_two_divergent_changes() {
 #[test]
 fn test_converge_one_side_rebased_one_side_description_changed() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph with divergent changes
@@ -922,7 +922,7 @@ fn test_converge_one_side_rebased_one_side_description_changed() {
 fn test_converge_description_changed_inconsistently(invoke_text_editor: bool) -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph with divergent changes
@@ -1109,7 +1109,7 @@ fn test_converge_description_changed_inconsistently(invoke_text_editor: bool) ->
 #[test]
 fn test_converge_with_inconsistent_parents() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph with divergent changes
@@ -1264,7 +1264,7 @@ fn test_converge_with_inconsistent_parents() {
 fn test_converge_one_divergent_commit_is_a_descendant_of_another_divergent_commit() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Start by setting description to "message 1", then simulate two concurrent
@@ -1303,19 +1303,19 @@ fn test_converge_one_divergent_commit_is_a_descendant_of_another_divergent_commi
     // Test the setup: look at the operation log.
     insta::assert_snapshot!(get_op_log_output(&work_dir), @r"
     @  rebase commit 59df0df7968367d456d4438cc68ebe6a316ef8ce
-    │  args: jj rebase -r b2 -d b3 --keep-divergent
+    │  args: kk rebase -r b2 -d b3 --keep-divergent
     ○  create bookmark b3 pointing to commit 4734557e78fe9ccdb827e03e71602c685bfe8b53
-    │  args: jj bookmark create -r 'description(\'message 3*\')' b3
+    │  args: kk bookmark create -r 'description(\'message 3*\')' b3
     ○  create bookmark b2 pointing to commit 59df0df7968367d456d4438cc68ebe6a316ef8ce
-    │  args: jj bookmark create -r 'description(\'message 2*\')' b2
+    │  args: kk bookmark create -r 'description(\'message 2*\')' b2
     ○    reconcile divergent operations
-    ├─╮  args: jj bookmark create -r 'description(\'message 2*\')' b2
+    ├─╮  args: kk bookmark create -r 'description(\'message 2*\')' b2
     ○ │  describe commit a289638d100c5af526559dfafb99f062631771c4
-    │ │  args: jj describe -m 'message 2'
+    │ │  args: kk describe -m 'message 2'
     │ ○  describe commit a289638d100c5af526559dfafb99f062631771c4
-    ├─╯  args: jj describe -m 'message 3' --at-op @-
+    ├─╯  args: kk describe -m 'message 3' --at-op @-
     ○  describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
-    │  args: jj describe -m 'message 1'
+    │  args: kk describe -m 'message 1'
     ○  add workspace 'default'
     ○
     [EOF]
@@ -1396,21 +1396,21 @@ fn test_converge_one_divergent_commit_is_a_descendant_of_another_divergent_commi
     // Verify the operation log after converge
     insta::assert_snapshot!(get_op_log_output(&work_dir), @r"
     @  converge qpvuntsmwlqt with 2 predecessors
-    │  args: jj converge
+    │  args: kk converge
     ○  rebase commit 59df0df7968367d456d4438cc68ebe6a316ef8ce
-    │  args: jj rebase -r b2 -d b3 --keep-divergent
+    │  args: kk rebase -r b2 -d b3 --keep-divergent
     ○  create bookmark b3 pointing to commit 4734557e78fe9ccdb827e03e71602c685bfe8b53
-    │  args: jj bookmark create -r 'description(\'message 3*\')' b3
+    │  args: kk bookmark create -r 'description(\'message 3*\')' b3
     ○  create bookmark b2 pointing to commit 59df0df7968367d456d4438cc68ebe6a316ef8ce
-    │  args: jj bookmark create -r 'description(\'message 2*\')' b2
+    │  args: kk bookmark create -r 'description(\'message 2*\')' b2
     ○    reconcile divergent operations
-    ├─╮  args: jj bookmark create -r 'description(\'message 2*\')' b2
+    ├─╮  args: kk bookmark create -r 'description(\'message 2*\')' b2
     ○ │  describe commit a289638d100c5af526559dfafb99f062631771c4
-    │ │  args: jj describe -m 'message 2'
+    │ │  args: kk describe -m 'message 2'
     │ ○  describe commit a289638d100c5af526559dfafb99f062631771c4
-    ├─╯  args: jj describe -m 'message 3' --at-op @-
+    ├─╯  args: kk describe -m 'message 3' --at-op @-
     ○  describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
-    │  args: jj describe -m 'message 1'
+    │  args: kk describe -m 'message 1'
     ○  add workspace 'default'
     ○
     [EOF]
@@ -1441,7 +1441,7 @@ fn test_converge_one_divergent_commit_is_a_descendant_of_another_divergent_commi
 fn test_converge_two_divergent_commits_with_unrelated_commit_in_between() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Start by setting description to "message 1", then simulate two concurrent
@@ -1485,25 +1485,25 @@ fn test_converge_two_divergent_commits_with_unrelated_commit_in_between() -> Tes
     // Test the setup: look at the operation log.
     insta::assert_snapshot!(get_op_log_output(&work_dir), @r"
     @  new empty commit
-    │  args: jj new -r b3 -m baz
+    │  args: kk new -r b3 -m baz
     ○  new empty commit
-    │  args: jj new -r b2 -m bar
+    │  args: kk new -r b2 -m bar
     ○  rebase commit 59df0df7968367d456d4438cc68ebe6a316ef8ce
-    │  args: jj rebase -r b2 -d @ --keep-divergent
+    │  args: kk rebase -r b2 -d @ --keep-divergent
     ○  new empty commit
-    │  args: jj new -r b3 -m foo
+    │  args: kk new -r b3 -m foo
     ○  create bookmark b3 pointing to commit 4734557e78fe9ccdb827e03e71602c685bfe8b53
-    │  args: jj bookmark create -r 'description(\'message 3*\')' b3
+    │  args: kk bookmark create -r 'description(\'message 3*\')' b3
     ○  create bookmark b2 pointing to commit 59df0df7968367d456d4438cc68ebe6a316ef8ce
-    │  args: jj bookmark create -r 'description(\'message 2*\')' b2
+    │  args: kk bookmark create -r 'description(\'message 2*\')' b2
     ○    reconcile divergent operations
-    ├─╮  args: jj bookmark create -r 'description(\'message 2*\')' b2
+    ├─╮  args: kk bookmark create -r 'description(\'message 2*\')' b2
     ○ │  describe commit a289638d100c5af526559dfafb99f062631771c4
-    │ │  args: jj describe -m 'message 2'
+    │ │  args: kk describe -m 'message 2'
     │ ○  describe commit a289638d100c5af526559dfafb99f062631771c4
-    ├─╯  args: jj describe -m 'message 3' --at-op @-
+    ├─╯  args: kk describe -m 'message 3' --at-op @-
     ○  describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
-    │  args: jj describe -m 'message 1'
+    │  args: kk describe -m 'message 1'
     ○  add workspace 'default'
     ○
     [EOF]
@@ -1580,9 +1580,9 @@ fn test_converge_two_divergent_commits_with_unrelated_commit_in_between() -> Tes
     ");
 
     insta::assert_snapshot!(work_dir.run_jj(["op", "show"]).success(), @"
-    23ae9388893c test-username@host.example.com default@ 2001-02-03 04:05:21.000 +07:00 - 2001-02-03 04:05:21.000 +07:00
+    a71489459e83 test-username@host.example.com default@ 2001-02-03 04:05:21.000 +07:00 - 2001-02-03 04:05:21.000 +07:00
     converge qpvuntsmwlqt with 2 predecessors
-    args: jj converge
+    args: kk converge
 
     Changed commits:
     ○  + znkkpsqq 3ea044e0 (empty) baz
@@ -1625,27 +1625,27 @@ fn test_converge_two_divergent_commits_with_unrelated_commit_in_between() -> Tes
     // Verify the operation log after converge
     insta::assert_snapshot!(get_op_log_output(&work_dir), @r"
     @  converge qpvuntsmwlqt with 2 predecessors
-    │  args: jj converge
+    │  args: kk converge
     ○  new empty commit
-    │  args: jj new -r b3 -m baz
+    │  args: kk new -r b3 -m baz
     ○  new empty commit
-    │  args: jj new -r b2 -m bar
+    │  args: kk new -r b2 -m bar
     ○  rebase commit 59df0df7968367d456d4438cc68ebe6a316ef8ce
-    │  args: jj rebase -r b2 -d @ --keep-divergent
+    │  args: kk rebase -r b2 -d @ --keep-divergent
     ○  new empty commit
-    │  args: jj new -r b3 -m foo
+    │  args: kk new -r b3 -m foo
     ○  create bookmark b3 pointing to commit 4734557e78fe9ccdb827e03e71602c685bfe8b53
-    │  args: jj bookmark create -r 'description(\'message 3*\')' b3
+    │  args: kk bookmark create -r 'description(\'message 3*\')' b3
     ○  create bookmark b2 pointing to commit 59df0df7968367d456d4438cc68ebe6a316ef8ce
-    │  args: jj bookmark create -r 'description(\'message 2*\')' b2
+    │  args: kk bookmark create -r 'description(\'message 2*\')' b2
     ○    reconcile divergent operations
-    ├─╮  args: jj bookmark create -r 'description(\'message 2*\')' b2
+    ├─╮  args: kk bookmark create -r 'description(\'message 2*\')' b2
     ○ │  describe commit a289638d100c5af526559dfafb99f062631771c4
-    │ │  args: jj describe -m 'message 2'
+    │ │  args: kk describe -m 'message 2'
     │ ○  describe commit a289638d100c5af526559dfafb99f062631771c4
-    ├─╯  args: jj describe -m 'message 3' --at-op @-
+    ├─╯  args: kk describe -m 'message 3' --at-op @-
     ○  describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
-    │  args: jj describe -m 'message 1'
+    │  args: kk describe -m 'message 1'
     ○  add workspace 'default'
     ○
     [EOF]
@@ -1673,7 +1673,7 @@ fn test_converge_two_divergent_commits_with_unrelated_commit_in_between() -> Tes
 #[test]
 fn test_converge_same_author_different_timestamps() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("file1", "1")]);

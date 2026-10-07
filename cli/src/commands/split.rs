@@ -101,7 +101,7 @@ use crate::ui::Ui;
 /// You will be asked to enter change descriptions for the split commits.
 ///
 /// Splitting an empty commit is not supported because the same effect can be
-/// achieved with `jj new`.
+/// achieved with `kk new`.
 #[derive(clap::Args, Clone, Debug)]
 #[command(verbatim_doc_comment)]
 pub(crate) struct SplitArgs {
@@ -306,7 +306,7 @@ pub(crate) async fn cmd_split(
         };
         // The first trailer would become the first line of the description.
         // Also, a commit with no description is treated in a special way in
-        // jujutsu: it can be discarded as soon as it's no longer the working
+        // kk: it can be discarded as soon as it's no longer the working
         // copy. Adding a trailer to an empty description would break that
         // logic.
         let description = if !description.is_empty() {

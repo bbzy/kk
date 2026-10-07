@@ -219,7 +219,7 @@ bar
 #[test]
 fn test_config_list_layer() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -300,7 +300,7 @@ fn test_config_list_layer() {
 #[test]
 fn test_config_list_origin() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -394,7 +394,7 @@ fn test_config_list_origin() {
 #[test]
 fn test_config_layer_override_default() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let config_key = "merge-tools.vimdiff.program";
 
@@ -472,7 +472,7 @@ fn test_config_layer_override_default() {
 #[test]
 fn test_config_layer_override_env() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let config_key = "ui.editor";
 
     // Environment base
@@ -506,7 +506,7 @@ fn test_config_layer_override_env() {
     "#);
 
     // Environment override
-    test_env.add_env_var("JJ_EDITOR", "env-override");
+    test_env.add_env_var("KK_EDITOR", "env-override");
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj(["config", "list", config_key]);
     insta::assert_snapshot!(output, @r#"
@@ -549,7 +549,7 @@ fn test_config_layer_override_env() {
 #[test]
 fn test_config_layer_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
     let config_key = "ui.editor";
@@ -587,7 +587,7 @@ fn test_config_set_bad_opts() {
       <NAME>
       <VALUE>
 
-    Usage: jj config set <--user|--repo|--workspace|--file <PATH>> <NAME> <VALUE>
+    Usage: kk config set <--user|--repo|--workspace|--file <PATH>> <NAME> <VALUE>
 
     For more information, try '--help'.
     [EOF]
@@ -628,7 +628,7 @@ fn test_config_set_bad_opts() {
 #[test]
 fn test_config_set_for_user() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -672,9 +672,6 @@ fn test_config_set_for_user_directory() -> TestResult {
 
     [template-aliases]
     'format_time_range(time_range)' = 'time_range.start() ++ " - " ++ time_range.end()'
-
-    [git]
-    colocate = false
     "#);
 
     // Add one more config file to the directory
@@ -692,9 +689,6 @@ fn test_config_set_for_user_directory() -> TestResult {
 
     [template-aliases]
     'format_time_range(time_range)' = 'time_range.start() ++ " - " ++ time_range.end()'
-
-    [git]
-    colocate = false
     "#);
 
     insta::assert_snapshot!(
@@ -706,7 +700,7 @@ fn test_config_set_for_user_directory() -> TestResult {
 #[test]
 fn test_config_set_for_repo() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
         .run_jj(["config", "set", "--repo", "test-key", "test-val"])
@@ -748,7 +742,7 @@ fn test_config_set_for_repo() -> TestResult {
 #[test]
 fn test_config_set_for_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new"]).success();
     work_dir
@@ -806,9 +800,6 @@ fn test_config_set_for_file() -> TestResult {
 
     [template-aliases]
     'format_time_range(time_range)' = 'time_range.start() ++ " - " ++ time_range.end()'
-
-    [git]
-    colocate = false
     "#);
 
     Ok(())
@@ -857,7 +848,7 @@ fn test_config_set_file_with_existing_scopes() -> TestResult {
 #[test]
 fn test_config_set_toml_types() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -891,7 +882,7 @@ fn test_config_set_toml_types() -> TestResult {
 #[test]
 fn test_config_set_type_mismatch() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -924,7 +915,7 @@ fn test_config_set_type_mismatch() {
 #[test]
 fn test_config_set_nontable_parent() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -943,7 +934,7 @@ fn test_config_set_nontable_parent() {
 #[test]
 fn test_config_unset_non_existent_key() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["config", "unset", "--user", "nonexistent"]);
@@ -961,7 +952,7 @@ fn test_config_unset_inline_table_key() -> TestResult {
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1020,7 +1011,7 @@ fn test_config_unset_table_like() -> TestResult {
 #[test]
 fn test_config_unset_for_user() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -1055,7 +1046,7 @@ fn test_config_unset_for_user() -> TestResult {
 #[test]
 fn test_config_unset_for_repo() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1074,7 +1065,7 @@ fn test_config_unset_for_repo() {
 #[test]
 fn test_config_unset_for_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new"]).success();
     work_dir
@@ -1144,7 +1135,7 @@ fn test_config_edit_missing_opt() {
     error: the following required arguments were not provided:
       <--user|--repo|--workspace|--file <PATH>>
 
-    Usage: jj config edit <--user|--repo|--workspace|--file <PATH>>
+    Usage: kk config edit <--user|--repo|--workspace|--file <PATH>>
 
     For more information, try '--help'.
     [EOF]
@@ -1155,7 +1146,7 @@ fn test_config_edit_missing_opt() {
 #[test]
 fn test_config_edit_user() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Remove one of the config file to disambiguate
     std::fs::remove_file(test_env.last_config_file_path())?;
     let edit_script = test_env.set_up_fake_editor();
@@ -1214,7 +1205,7 @@ fn test_config_edit_file() -> TestResult {
 fn test_config_edit_repo() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let repo_config_dir = test_env.home_dir().join(".config/jj/repos");
     assert!(!repo_config_dir.is_dir());
 
@@ -1244,7 +1235,7 @@ fn test_config_edit_invalid_config() -> TestResult {
         &edit_script,
         "write\ninvalid config here\0next invocation\n\0write\ntest=\"success\"",
     )?;
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj_with(|cmd| {
         force_interactive(cmd)
@@ -1308,16 +1299,16 @@ fn test_config_edit_invalid_config() -> TestResult {
 #[test]
 fn test_config_path() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let user_config_path = test_env.env_root().join("config.toml");
     let repo_config_path = work_dir
         .root()
-        .join(PathBuf::from_iter([".jj", "repo", "config.toml"]));
+        .join(PathBuf::from_iter([".kk", "repo", "config.toml"]));
     let ws_config_path = work_dir
         .root()
-        .join(PathBuf::from_iter([".jj", "workspace-config.toml"]));
+        .join(PathBuf::from_iter([".kk", "workspace-config.toml"]));
     test_env.set_config_path(&user_config_path);
     let work_dir = test_env.work_dir("repo");
 
@@ -1366,7 +1357,7 @@ fn test_config_path() {
 #[test]
 fn test_config_path_multiple() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let config_path = test_env.config_path().join("config.toml");
     let work_config_path = test_env.config_path().join("conf.d");
     let user_config_path = join_paths([config_path, work_config_path])?;
@@ -1428,7 +1419,7 @@ fn test_config_get() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: Value not found for nonexistent
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1508,7 +1499,6 @@ fn test_config_get_yields_values_consistent_with_schema_defaults() -> TestResult
             // These keys technically don't have a default value, but they exhibit a default
             // behavior consistent with the value claimed by the schema. When these defaults are
             // used, a hint is printed to stdout.
-            "ui.default-command" => insta::assert_snapshot!(schema_default, @r#""log""#),
             "ui.diff-editor" => insta::assert_snapshot!(schema_default, @r#"":builtin""#),
             "ui.merge-editor" => insta::assert_snapshot!(schema_default, @r#"":builtin""#),
             "git.fetch" => insta::assert_snapshot!(schema_default, @r#""origin""#),
@@ -1604,7 +1594,7 @@ fn test_config_path_syntax() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: Value not found for a.'b()'.x
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1683,8 +1673,8 @@ fn test_config_path_syntax() {
 fn test_config_conditional() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let home_dir = test_env.work_dir(test_env.home_dir());
-    home_dir.run_jj(["git", "init", "repo1"]).success();
-    home_dir.run_jj(["git", "init", "repo2"]).success();
+    home_dir.run_jj(["init", "repo1"]).success();
+    home_dir.run_jj(["init", "repo2"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.env_root().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -1863,7 +1853,7 @@ fn test_config_conditional() -> TestResult {
 #[test]
 fn test_config_conditional_without_home_dir() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.env_root().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -1898,7 +1888,7 @@ fn test_config_conditional_without_home_dir() -> TestResult {
 #[test]
 fn test_config_show_paths() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1911,7 +1901,7 @@ fn test_config_show_paths() {
     Caused by: unknown variant `:builtin`, expected `never` or `auto`
 
     Hint: Check the config file: $TEST_ENV/config/config0001.toml
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1920,14 +1910,14 @@ fn test_config_show_paths() {
 #[test]
 fn test_config_author_change_warning() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj(["config", "set", "--repo", "user.email", "'Foo'"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Warning: This setting will only impact future commits.
     The author of the working copy will stay "Test User <test.user@example.com>".
-    To change the working copy author, use "jj metaedit --update-author".
+    To change the working copy author, use "kk metaedit --update-author".
     [EOF]
     "#);
 
@@ -1936,7 +1926,7 @@ fn test_config_author_change_warning() {
     work_dir
         .run_jj_with(|cmd| {
             cmd.args(["metaedit", "--update-author"])
-                .env_remove("JJ_EMAIL")
+                .env_remove("KK_EMAIL")
         })
         .success();
 
@@ -1957,7 +1947,7 @@ fn test_config_author_change_warning() {
     ------- stderr -------
     Warning: This setting will only impact future commits.
     The author of the working copy will stay "Test User <Foo>".
-    To change the working copy author, use "jj metaedit --update-author".
+    To change the working copy author, use "kk metaedit --update-author".
     [EOF]
     "#);
 
@@ -1966,8 +1956,8 @@ fn test_config_author_change_warning() {
     work_dir
         .run_jj_with(|cmd| {
             cmd.args(["metaedit", "--update-author"])
-                .env_remove("JJ_EMAIL")
-                .env_remove("JJ_USER")
+                .env_remove("KK_EMAIL")
+                .env_remove("KK_USER")
         })
         .success();
 
@@ -2004,9 +1994,7 @@ fn find_stdout_lines(keyname_pattern: &str, stdout: &str) -> String {
 /// the path to the per-repo config directory
 /// (e.g. `~/.config/jj/repos/<config_id>/`).
 fn create_repo_with_config(test_env: &mut TestEnvironment, repo_name: &str) -> TestResult<PathBuf> {
-    test_env
-        .run_jj_in(".", ["git", "init", repo_name])
-        .success();
+    test_env.run_jj_in(".", ["init", repo_name]).success();
     let work_dir = test_env.work_dir(repo_name);
     work_dir
         .run_jj(["config", "set", "--repo", "user.name", "test"])
@@ -2099,7 +2087,7 @@ fn test_config_gc_missing_default_no() -> TestResult {
     ------- stderr -------
     Missing repo configs (repo path no longer exists):
       $TEST_ENV/home/.config/jj/repos/8e4fac809cbb3b162c95
-        repo path: $TEST_ENV/repo/.jj/repo
+        repo path: $TEST_ENV/repo/.kk/repo
     Missing workspace configs (workspace path no longer exists):
       (none)
     Delete 1 missing config directories? (yN): n
@@ -2118,10 +2106,10 @@ fn test_config_gc_missing_default_no() -> TestResult {
     ------- stderr -------
     Missing repo configs (repo path no longer exists):
       $TEST_ENV/home/.config/jj/repos/8e4fac809cbb3b162c95
-        repo path: $TEST_ENV/repo/.jj/repo
+        repo path: $TEST_ENV/repo/.kk/repo
     Missing workspace configs (workspace path no longer exists):
       $TEST_ENV/home/.config/jj/workspaces/d043564ef93650b06a70
-        workspace path: $TEST_ENV/secondary/.jj
+        workspace path: $TEST_ENV/secondary/.kk
     Delete 2 missing config directories? (yN): n
     Aborted; nothing was deleted.
     [EOF]
@@ -2165,10 +2153,10 @@ fn test_config_gc_missing_confirmed() -> TestResult {
     ------- stderr -------
     Missing repo configs (repo path no longer exists):
       $TEST_ENV/home/.config/jj/repos/8e4fac809cbb3b162c95
-        repo path: $TEST_ENV/repo/.jj/repo
+        repo path: $TEST_ENV/repo/.kk/repo
     Missing workspace configs (workspace path no longer exists):
       $TEST_ENV/home/.config/jj/workspaces/d043564ef93650b06a70
-        workspace path: $TEST_ENV/secondary/.jj
+        workspace path: $TEST_ENV/secondary/.kk
     Delete 2 missing config directories? (yN): Deleted 2 config directories.
     [EOF]
     ");
@@ -2204,7 +2192,7 @@ fn test_config_gc_missing_with_extra_file() -> TestResult {
     ------- stderr -------
     Missing repo configs (repo path no longer exists):
       $TEST_ENV/home/.config/jj/repos/8e4fac809cbb3b162c95
-        repo path: $TEST_ENV/repo/.jj/repo
+        repo path: $TEST_ENV/repo/.kk/repo
     Missing workspace configs (workspace path no longer exists):
       (none)
     Delete 1 missing config directories? (yN): Warning: Failed to delete $TEST_ENV/home/.config/jj/repos/8e4fac809cbb3b162c95: <directory not empty>
@@ -2223,14 +2211,14 @@ fn test_config_gc_missing_with_extra_file() -> TestResult {
 #[test]
 fn test_config_file_validation() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Rejects random non-jj paths
     let output = work_dir.run_jj(["config", "set", "--file", "abc/random/path.toml", "k", "v"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Configuration file '$TEST_ENV/repo/abc/random/path.toml' is not a valid jj configuration file location
+    Error: Configuration file '$TEST_ENV/repo/abc/random/path.toml' is not a valid kk configuration file location
     Hint: Valid config locations include user configs (`~/.config/jj/config.toml` or `conf.d/*.toml`), repo/workspace configs, or files loaded with the global flag `--config-file <PATH>`.
     [EOF]
     [exit status: 1]
@@ -2247,7 +2235,7 @@ fn test_config_file_validation() -> TestResult {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Configuration file '$TEST_ENV/repo/.config/jj/config.toml' is not a valid jj configuration file location
+    Error: Configuration file '$TEST_ENV/repo/.config/jj/config.toml' is not a valid kk configuration file location
     Hint: Valid config locations include user configs (`~/.config/jj/config.toml` or `conf.d/*.toml`), repo/workspace configs, or files loaded with the global flag `--config-file <PATH>`.
     [EOF]
     [exit status: 1]
@@ -2265,7 +2253,7 @@ fn test_config_file_validation() -> TestResult {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Configuration file '$TEST_ENV/config/notes.txt' is not a valid jj configuration file location
+    Error: Configuration file '$TEST_ENV/config/notes.txt' is not a valid kk configuration file location
     Hint: Valid config locations include user configs (`~/.config/jj/config.toml` or `conf.d/*.toml`), repo/workspace configs, or files loaded with the global flag `--config-file <PATH>`.
     [EOF]
     [exit status: 1]

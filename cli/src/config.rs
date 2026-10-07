@@ -322,7 +322,7 @@ impl UnresolvedConfigEnv {
         }
 
         // This should be the default config created if there's
-        // no user config and `jj config edit` is executed.
+        // no user config and `kk config edit` is executed.
         if let Some(path) = platform_config_path {
             paths.push(path);
         }
@@ -389,7 +389,7 @@ impl ConfigEnv {
         let env = UnresolvedConfigEnv {
             user_config_dir,
             home_dir: home_dir.clone(),
-            jj_config: env::var("JJ_CONFIG").ok(),
+            jj_config: env::var("KK_CONFIG").ok(),
             system_config_dir,
         };
         let environment = env::vars_os()
@@ -416,7 +416,7 @@ impl ConfigEnv {
             // We would ideally use JjRng, but that requires the seed from the
             // config, which requires the config to be loaded.
             rng: Arc::new(Mutex::new(
-                if let Ok(Ok(value)) = env::var("JJ_RANDOMNESS_SEED").map(|s| s.parse::<u64>()) {
+                if let Ok(Ok(value)) = env::var("KK_RANDOMNESS_SEED").map(|s| s.parse::<u64>()) {
                     ChaCha20Rng::seed_from_u64(value)
                 } else {
                     rand::make_rng()
@@ -431,6 +431,11 @@ impl ConfigEnv {
 
     pub fn set_command_name(&mut self, command: String) {
         self.command = Some(command);
+    }
+
+    pub(crate) fn set_tui_command(&mut self, command: &str) {
+        self.set_command_name(command.to_owned());
+        self.environment.insert("KKUI".into(), "1".into());
     }
 
     /// Loads system-wide config files into the given `config`. The old
@@ -537,7 +542,7 @@ impl ConfigEnv {
     }
 
     /// Sets the directory where the repo-specific config file is stored. The
-    /// path is usually `$REPO/.jj/repo`.
+    /// path is usually `$REPO/.kk/repo`.
     pub fn reset_repo_path(&mut self, path: &Path) {
         self.repo_config = Some(SecureConfig::new_repo(path.to_path_buf()));
         self.repo_path = Some(path.to_owned());
@@ -607,9 +612,12 @@ impl ConfigEnv {
     }
 
     /// Sets the directory where the workspace-specific config file is stored.
-    pub fn reset_workspace_path(&mut self, path: &Path) {
-        self.workspace_config = Some(SecureConfig::new_workspace(path.join(".jj")));
+    pub fn reset_workspace_path(&mut self, path: &Path) -> Result<(), CommandError> {
+        self.workspace_config = Some(SecureConfig::new_workspace(
+            jj_lib::workspace::workspace_metadata_dir(path),
+        ));
         self.workspace_path = Some(path.to_owned());
+        Ok(())
     }
 
     /// Returns a path to the workspace-specific config file, if it exists.
@@ -688,7 +696,7 @@ impl ConfigEnv {
 
     /// Returns the configuration file at the specified `path` for modification.
     ///
-    /// Validates that the path is a recognized Jujutsu configuration location
+    /// Validates that the path is a recognized kk configuration location
     /// (such as a loaded layer, a user config path or file in `conf.d/`,
     /// or a repo/workspace config path). If the file is already loaded in
     /// `config`, its existing [`ConfigFile`] representation is reused;
@@ -703,7 +711,7 @@ impl ConfigEnv {
         let matches_path = |p: &Path| p == path || Some(p) == canonical_path.as_deref();
 
         // 1. Check if it matches an already loaded layer (user, system, repo,
-        //    workspace, --config-file, JJ_CONFIG, etc.)
+        //    workspace, --config-file, KK_CONFIG, etc.)
         for layer in config.as_ref().layers() {
             if let Some(layer_path) = layer.path.as_ref()
                 && matches_path(layer_path)
@@ -745,7 +753,7 @@ impl ConfigEnv {
         }
 
         Err(user_error(format!(
-            "Configuration file '{}' is not a valid jj configuration file location",
+            "Configuration file '{}' is not a valid kk configuration file location",
             path.display()
         ))
         .hinted(
@@ -896,31 +904,31 @@ pub fn default_config_layers() -> Vec<ConfigLayer> {
 /// Environment variables that override config values
 fn env_overrides_layer() -> ConfigLayer {
     let mut layer = ConfigLayer::empty(ConfigSource::EnvOverrides);
-    if let Ok(value) = env::var("JJ_USER") {
+    if let Ok(value) = env::var("KK_USER") {
         layer.set_value("user.name", value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_EMAIL") {
+    if let Ok(value) = env::var("KK_EMAIL") {
         layer.set_value("user.email", value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_TIMESTAMP") {
+    if let Ok(value) = env::var("KK_TIMESTAMP") {
         layer.set_value("debug.commit-timestamp", value).unwrap();
     }
-    if let Ok(Ok(value)) = env::var("JJ_RANDOMNESS_SEED").map(|s| s.parse::<i64>()) {
+    if let Ok(Ok(value)) = env::var("KK_RANDOMNESS_SEED").map(|s| s.parse::<i64>()) {
         layer.set_value("debug.randomness-seed", value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_OP_TIMESTAMP") {
+    if let Ok(value) = env::var("KK_OP_TIMESTAMP") {
         layer.set_value("debug.operation-timestamp", value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_OP_HOSTNAME") {
+    if let Ok(value) = env::var("KK_OP_HOSTNAME") {
         layer.set_value(OP_HOSTNAME, value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_OP_USERNAME") {
+    if let Ok(value) = env::var("KK_OP_USERNAME") {
         layer.set_value(OP_USERNAME, value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_EDITOR") {
+    if let Ok(value) = env::var("KK_EDITOR") {
         layer.set_value("ui.editor", value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_PAGER") {
+    if let Ok(value) = env::var("KK_PAGER") {
         layer.set_value("ui.pager", value).unwrap();
     }
     layer

@@ -119,6 +119,8 @@ pub(crate) async fn cmd_file_edit(
     let tree_state_settings = TreeStateSettings {
         conflict_marker_style,
         eol_conversion_mode: EolConversionMode::None,
+        checkout_eol: jj_lib::eol::CheckoutEol::Native,
+        max_new_file_size: None,
         exec_change_setting: ExecChangeSetting::Auto,
         fsmonitor_settings: FsmonitorSettings::None,
     };
@@ -152,6 +154,8 @@ pub(crate) async fn cmd_file_edit(
 
     tree_state
         .snapshot(&SnapshotOptions {
+            cancelled: None,
+            submodule_updates: &[],
             base_ignores: GitIgnoreFile::empty(),
             progress: None,
             start_tracking_matcher: &EverythingMatcher,

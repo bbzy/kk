@@ -138,7 +138,7 @@ pub async fn cmd_debug_watchman(
     _subcommand: &DebugWatchmanCommand,
 ) -> Result<(), CommandError> {
     Err(user_error(
-        "Cannot query Watchman because jj was not compiled with the `watchman` feature",
+        "Cannot query Watchman because kk was not compiled with the `watchman` feature",
     ))
 }
 

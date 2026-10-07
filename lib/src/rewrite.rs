@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::slice;
+use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::TryStreamExt as _;
@@ -137,6 +138,7 @@ pub struct CommitRewriter<'repo> {
     mut_repo: &'repo mut MutableRepo,
     old_commit: Commit,
     new_parents: Vec<CommitId>,
+    old_parents: Option<Vec<Commit>>,
 }
 
 impl<'repo> CommitRewriter<'repo> {
@@ -150,7 +152,20 @@ impl<'repo> CommitRewriter<'repo> {
             mut_repo,
             old_commit,
             new_parents,
+            old_parents: None,
         }
+    }
+
+    pub(crate) fn reuse_parents(&mut self, commits: &HashMap<&CommitId, &Commit>) {
+        self.old_parents = self
+            .old_commit
+            .parent_ids()
+            .iter()
+            .map(|id| {
+                let &parent = commits.get(id)?;
+                Arc::ptr_eq(parent.store(), self.old_commit.store()).then(|| parent.clone())
+            })
+            .collect();
     }
 
     /// Returns the `MutableRepo`.
@@ -227,10 +242,16 @@ impl<'repo> CommitRewriter<'repo> {
     /// Rebase the old commit onto the new parents. Returns a `CommitBuilder`
     /// for the new commit. Returns `None` if the commit was abandoned.
     pub async fn rebase_with_empty_behavior(
-        self,
+        mut self,
         empty: EmptyBehavior,
     ) -> BackendResult<Option<CommitBuilder<'repo>>> {
-        let old_parents_fut = self.old_commit.parents();
+        self.old_commit.require_complete_parents()?;
+        let old_parents_fut = async {
+            match self.old_parents.take() {
+                Some(parents) => Ok(parents),
+                None => self.old_commit.parents().await,
+            }
+        };
         let new_parents_fut = try_join_all(
             self.new_parents
                 .iter()
@@ -246,44 +267,53 @@ impl<'repo> CommitRewriter<'repo> {
             .map(|parent| parent.tree_ids().clone())
             .collect_vec();
 
-        let (was_empty, new_tree) = if new_parent_trees == old_parent_trees {
-            (
+        let (was_empty, new_tree) = 'tree: {
+            if new_parent_trees == old_parent_trees {
                 // Optimization: was_empty is only used for newly empty, but when the
                 // parents haven't changed it can't be newly empty.
-                true,
-                // Optimization: Skip merging.
-                self.old_commit.tree(),
-            )
-        } else {
-            // We wouldn't need to resolve merge conflicts here if the
-            // same-change rule is "keep". See 9d4a97381f30 "rewrite: don't
-            // resolve intermediate parent tree when rebasing" for details.
-            let old_base_tree_fut = merge_commit_trees(self.mut_repo, &old_parents);
-            let new_base_tree_fut = merge_commit_trees(self.mut_repo, &new_parents);
+                break 'tree (true, self.old_commit.tree());
+            }
             let old_tree = self.old_commit.tree();
-            let (old_base_tree, new_base_tree) = try_join!(old_base_tree_fut, new_base_tree_fut)?;
+            let (old_base_tree, new_base_tree) = if old_parents.len() == 2
+                && new_parents.len() == 2
+                && old_tree.tree_ids().is_resolved()
+            {
+                let (old, new) = try_join!(
+                    merge_commit_trees_no_resolve(self.mut_repo, &old_parents),
+                    merge_commit_trees_no_resolve(self.mut_repo, &new_parents),
+                )?;
+                if let Some(tree) =
+                    jj_core::tree_merge::try_rebase_merge(&old, &new, &old_tree).await?
+                {
+                    // Multi-parent commits are retained regardless of emptiness.
+                    break 'tree (false, tree);
+                }
+                try_join!(old.resolve(), new.resolve())?
+            } else {
+                try_join!(
+                    merge_commit_trees(self.mut_repo, &old_parents),
+                    merge_commit_trees(self.mut_repo, &new_parents),
+                )?
+            };
             (
                 old_base_tree.tree_ids() == self.old_commit.tree_ids(),
-                MergedTree::merge(Merge::from_vec(vec![
-                    (
-                        new_base_tree,
-                        format!(
-                            "{} (rebase destination)",
-                            conflict_label_for_commits(&new_parents)
+                MergedTree::merge_with_labels(
+                    Merge::from_vec(vec![
+                        (
+                            new_base_tree,
+                            (new_parents.as_slice(), "rebase destination"),
                         ),
-                    ),
-                    (
-                        old_base_tree,
-                        format!(
-                            "{} (parents of rebased revision)",
-                            conflict_label_for_commits(&old_parents)
+                        (
+                            old_base_tree,
+                            (old_parents.as_slice(), "parents of rebased revision"),
                         ),
-                    ),
-                    (
-                        old_tree,
-                        format!("{} (rebased revision)", self.old_commit.conflict_label()),
-                    ),
-                ]))
+                        (
+                            old_tree,
+                            (slice::from_ref(&self.old_commit), "rebased revision"),
+                        ),
+                    ]),
+                    |(commits, role)| format!("{} ({role})", conflict_label_for_commits(commits)),
+                )
                 .await?,
             )
         };
@@ -380,6 +410,8 @@ pub async fn rebase_to_dest_parent(
     destination: &Commit,
 ) -> BackendResult<MergedTree> {
     if let [source] = sources
+        && source.missing_parent_ids()?.is_empty()
+        && destination.missing_parent_ids()?.is_empty()
         && source.parent_ids() == destination.parent_ids()
     {
         return Ok(source.tree());

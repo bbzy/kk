@@ -34,7 +34,7 @@ struct Args {
 fn main() {
     let args: Args = Args::parse();
     let edit_script_path = PathBuf::from(env::var_os("BISECTION_SCRIPT").unwrap());
-    let commit_to_test = env::var_os("JJ_BISECT_TARGET")
+    let commit_to_test = env::var_os("KK_BISECT_TARGET")
         .unwrap()
         .to_str()
         .unwrap()
@@ -79,7 +79,7 @@ fn main() {
                 fs::write(path, payload).unwrap_or_else(|_| panic!("Failed to write file {path}"));
             }
             ["jj", args @ ..] => {
-                let jj_executable_path = PathBuf::from(env::var_os("JJ_EXECUTABLE_PATH").unwrap());
+                let jj_executable_path = PathBuf::from(env::var_os("KK_EXECUTABLE_PATH").unwrap());
                 let status = std::process::Command::new(&jj_executable_path)
                     .args(args)
                     .status()

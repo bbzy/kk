@@ -17,7 +17,6 @@ use std::rc::Rc;
 
 use clap_complete::ArgValueCandidates;
 use futures::TryStreamExt as _;
-use jj_frontend::revset_util::default_ignored_remote_name;
 use jj_lib::repo::Repo as _;
 use jj_lib::revset::RevsetExpression;
 use jj_lib::str_util::StringExpression;
@@ -43,7 +42,7 @@ use crate::ui::Ui;
 /// revisions are preceded by a "-" and new target revisions are preceded by a
 /// "+".
 ///
-/// See [`jj help -k bookmarks`][bookmarks] for more information.
+/// See [`kk help -k bookmarks`][bookmarks] for more information.
 ///
 /// [bookmarks]: https://docs.jj-vcs.dev/latest/bookmarks
 #[derive(clap::Args, Clone, Debug)]
@@ -98,7 +97,7 @@ pub struct BookmarkListArgs {
     ///
     /// All 0-argument methods of the [`CommitRef` type][CommitRef] are
     /// available as keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// The default template can be set by the `templates.bookmark_list`
     /// setting.
@@ -130,14 +129,14 @@ pub async fn cmd_bookmark_list(
     let repo = workspace_command.repo();
     let view = repo.view();
 
-    // Like cmd_git_push(), names and revisions are OR-ed.
+    // Like cmd_push(), names and revisions are OR-ed.
     let name_expr = match (&args.names, &args.revisions) {
         (Some(texts), _) => parse_union_name_patterns(ui, texts)?,
         (None, Some(_)) => StringExpression::none(),
         (None, None) => StringExpression::all(),
     };
     let matched_local_targets: HashSet<_> = if let Some(revisions) = &args.revisions {
-        // Match against local targets only, which is consistent with "jj git push".
+        // Match against local targets only, which is consistent with "kk push".
         let mut expression = workspace_command.parse_union_revsets(ui, revisions)?;
         // Intersects with the set of local bookmark targets to minimize the lookup
         // space.
@@ -164,15 +163,9 @@ pub async fn cmd_bookmark_list(
             .labeled(["bookmark_list"])
     };
 
-    let ignored_tracked_remote = default_ignored_remote_name(repo.store());
-    // --tracked implies --remote=~git by default
-    let remote_expr = match (
-        &args.remotes,
-        args.tracked.then_some(ignored_tracked_remote).flatten(),
-    ) {
-        (Some(texts), _) => parse_union_name_patterns(ui, texts)?,
-        (None, Some(ignored)) => StringExpression::exact(ignored).negated(),
-        (None, None) => StringExpression::all(),
+    let remote_expr = match &args.remotes {
+        Some(texts) => parse_union_name_patterns(ui, texts)?,
+        None => StringExpression::all(),
     };
 
     let predicates = RefFilterPredicates {
@@ -211,7 +204,7 @@ pub async fn cmd_bookmark_list(
     {
         writeln!(
             ui.hint_default(),
-            "Some bookmarks have conflicts. Use `jj bookmark set <name> -r <rev>` to resolve."
+            "Some bookmarks have conflicts. Use `kk bookmark set <name> -r <rev>` to resolve."
         )?;
     }
 
@@ -222,30 +215,14 @@ pub async fn cmd_bookmark_list(
         let deleted_tracking = bookmark_list_items
             .iter()
             .filter(|item| item.primary.is_local() && item.primary.is_absent())
-            .map(|item| {
-                item.tracked.iter().any(|r| {
-                    let remote = r.remote_name().expect("tracked ref should be remote");
-                    ignored_tracked_remote.is_none_or(|ignored| remote != ignored)
-                })
-            })
+            .map(|item| !item.tracked.is_empty())
             .max();
-        match deleted_tracking {
-            Some(true) => {
-                writeln!(
-                    ui.hint_default(),
-                    "Bookmarks marked as deleted can be *deleted permanently* on the remote by \
-                     running `jj git push --deleted`. Use `jj bookmark forget` if you don't want \
-                     that."
-                )?;
-            }
-            Some(false) => {
-                writeln!(
-                    ui.hint_default(),
-                    "Bookmarks marked as deleted will be deleted from the underlying Git repo on \
-                     the next `jj git export`."
-                )?;
-            }
-            None => {}
+        if deleted_tracking == Some(true) {
+            writeln!(
+                ui.hint_default(),
+                "Bookmarks marked as deleted can be *deleted permanently* on the remote by \
+                 running `kk push --deleted`. Use `kk bookmark forget` if you don't want that."
+            )?;
         }
     }
 

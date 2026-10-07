@@ -202,6 +202,7 @@ pub struct DetachedCommitBuilder {
     commit: backend::Commit,
     predecessors: Vec<CommitId>,
     rewrite_source: Option<Commit>,
+    parent_source: Option<Commit>,
     sign_key_override: Option<String>,
     sign_settings: SignSettings,
     record_predecessors_in_commit: bool,
@@ -215,7 +216,16 @@ impl DetachedCommitBuilder {
         parents: Vec<CommitId>,
         tree: MergedTree,
     ) -> Self {
-        let store = repo.store().clone();
+        Self::for_new_commit_in_store(repo.store().clone(), settings, parents, tree)
+    }
+
+    /// Builds a module commit without creating an independent KK repo or index.
+    pub(crate) fn for_new_commit_in_store(
+        store: Arc<Store>,
+        settings: &UserSettings,
+        parents: Vec<CommitId>,
+        tree: MergedTree,
+    ) -> Self {
         let signature = settings.signature();
         assert!(!parents.is_empty());
         let rng = settings.get_rng();
@@ -240,6 +250,7 @@ impl DetachedCommitBuilder {
             rng,
             commit,
             rewrite_source: None,
+            parent_source: None,
             predecessors: vec![],
             sign_key_override: None,
             sign_settings: settings.sign_settings(),
@@ -254,7 +265,17 @@ impl DetachedCommitBuilder {
         settings: &UserSettings,
         predecessor: &Commit,
     ) -> Self {
-        let store = repo.store().clone();
+        let discardable = predecessor.is_discardable(repo.index()).await.unwrap_or_default();
+        Self::for_rewrite_in_store(repo.store().clone(), settings, predecessor, || discardable)
+    }
+
+    /// Uses the same rewrite/signing policy for an owner-managed module.
+    pub(crate) fn for_rewrite_in_store(
+        store: Arc<Store>,
+        settings: &UserSettings,
+        predecessor: &Commit,
+        discardable: impl FnOnce() -> bool,
+    ) -> Self {
         let mut commit = backend::Commit::clone(predecessor.store_commit());
         commit.predecessors = vec![];
         commit.committer = settings.signature();
@@ -272,10 +293,7 @@ impl DetachedCommitBuilder {
         // with no description in our repo, we'd like to be extra safe.
         if commit.author.name == commit.committer.name
             && commit.author.email == commit.committer.email
-            && predecessor
-                .is_discardable(repo.index())
-                .await
-                .unwrap_or_default()
+            && discardable()
         {
             commit.author.timestamp = commit.committer.timestamp;
         }
@@ -288,6 +306,7 @@ impl DetachedCommitBuilder {
             commit,
             rng: settings.get_rng(),
             rewrite_source: Some(predecessor.clone()),
+            parent_source: Some(predecessor.clone()),
             predecessors: vec![predecessor.id().clone()],
             sign_key_override: None,
             sign_settings: settings.sign_settings(),
@@ -442,6 +461,9 @@ impl DetachedCommitBuilder {
 
     /// Writes the new commit and makes it visible in the `mut_repo`.
     pub async fn write(mut self, mut_repo: &mut MutableRepo) -> BackendResult<Commit> {
+        if let Some(source) = &self.parent_source {
+            source.require_complete_parents()?;
+        }
         if self.record_predecessors_in_commit {
             self.commit.predecessors = self.predecessors.clone();
         }
@@ -481,6 +503,9 @@ impl DetachedCommitBuilder {
     /// This does not consume the builder, so you can reuse the current
     /// configuration to create another commit later.
     pub async fn write_hidden(&self) -> BackendResult<Commit> {
+        if let Some(source) = &self.parent_source {
+            source.require_complete_parents()?;
+        }
         let mut commit = self.commit.clone();
         if self.record_predecessors_in_commit {
             commit.predecessors = self.predecessors.clone();
@@ -514,7 +539,11 @@ async fn write_to_store(
     sign_settings: &SignSettings,
 ) -> BackendResult<Commit> {
     let should_sign = store.signer().can_sign() && sign_settings.should_sign(&commit);
-    let sign_fn = |data: &[u8]| store.signer().sign(data, sign_key);
+    let sign_fn = |data: &[u8]| {
+        // The signer may read a passphrase from the controlling terminal.
+        let _prompt = store.progress().suspend_terminal();
+        store.signer().sign(data, sign_key)
+    };
 
     // Commit backend doesn't use secure_sig for writing and enforces it with an
     // assert, but sign_settings.should_sign check above will want to know

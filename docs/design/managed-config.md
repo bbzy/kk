@@ -1,4 +1,4 @@
-# Repo-managed jj configuration
+# Repo-managed kk configuration
 
 Author: [Matt Stark](mailto:msta@google.com)
 
@@ -6,7 +6,7 @@ Status: Pending implementation
 
 ## Background
 
-The design doc [Secure jj config](secure-config.md) introduces a mechanism,
+The design doc [Secure kk config](secure-config.md) introduces a mechanism,
 `metadata.binpb`, through which information about a repository / workspace can
 be stored. It also discusses how allowing an external user to have control over
 your config is a security risk.
@@ -28,7 +28,7 @@ so we require a mechanism more complex than just blindly loading the config
 file.
 
 This is currently achieved by projects such as chromium by instructing the user
-to symlink `.jj/repo/config.toml` to a file in the repository. This has several
+to symlink `.kk/repo/config.toml` to a file in the repository. This has several
 drawbacks:
 
 *   It doesn’t work out-of-the-box. I need to manually symlink it
@@ -179,7 +179,7 @@ Consider the following examples
 ###### Disabling config messes with the repo
 
 1. User approves a config.
-2. User runs `jj git fetch`. There has been an update to the managed config.
+2. User runs `kk fetch`. There has been an update to the managed config.
 3. User runs `jj rebase -b @ -o trunk()`. The managed config is now not
    approved, and thus the next jj command will have the config disabled.
 

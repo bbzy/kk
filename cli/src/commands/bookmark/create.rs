@@ -68,7 +68,7 @@ pub async fn cmd_bookmark_create(
                 "Bookmark already exists: {name}",
                 name = name.as_symbol()
             ))
-            .hinted("Use `jj bookmark set` to update it."));
+            .hinted("Use `kk bookmark set` to update it."));
         }
         if has_tracked_remote_bookmarks(repo, name) {
             return Err(user_error(format!(
@@ -76,7 +76,7 @@ pub async fn cmd_bookmark_create(
                 name = name.as_symbol()
             ))
             .hinted(format!(
-                "Use `jj bookmark set` to recreate the local bookmark. Run `jj bookmark untrack \
+                "Use `kk bookmark set` to recreate the local bookmark. Run `kk bookmark untrack \
                  {name}` to disassociate them.",
                 name = name.as_symbol()
             )));

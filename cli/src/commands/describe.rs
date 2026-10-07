@@ -28,6 +28,7 @@ use tracing::instrument;
 
 use crate::cli_util::CommandHelper;
 use crate::cli_util::RevisionArg;
+use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
 use crate::complete;
 use crate::description_util::add_trailers_with_template;
@@ -42,7 +43,7 @@ use crate::ui::Ui;
 /// Update the change description or other metadata [default alias: desc]
 ///
 /// Starts an editor to let you edit the description of changes. Set `ui.editor`
-/// to customize your editor. See `jj help -k config` or the [editor docs] for
+/// to customize your editor. See `kk help -k config` or the [editor docs] for
 /// more information on how the editor is chosen.
 ///
 /// [editor docs]: https://docs.jj-vcs.dev/latest/config/#editor
@@ -91,6 +92,39 @@ pub(crate) async fn cmd_describe(
     args: &DescribeArgs,
 ) -> Result<(), CommandError> {
     let mut workspace_command = command.workspace_helper(ui).await?;
+    describe(ui, &mut workspace_command, args, None).await
+}
+
+pub(crate) async fn save_inline(
+    ui: &mut Ui,
+    workspace: &mut WorkspaceCommandHelper,
+    revision: &str,
+    original: &str,
+    draft: String,
+) -> Result<(), CommandError> {
+    let revision = RevisionArg::from(revision.to_owned());
+    let commit = workspace.resolve_single_rev(ui, &revision).await?;
+    if commit.description() != original {
+        return Err(crate::command_error::user_error(
+            "The description changed while you were editing. Your draft has been kept.",
+        ));
+    }
+    let args = DescribeArgs {
+        revisions_opt: vec![revision],
+        revisions_pos: vec![],
+        stdin: false,
+        editor: false,
+        message_paragraphs: None,
+    };
+    describe(ui, workspace, &args, Some(complete_newline(draft))).await
+}
+
+async fn describe(
+    ui: &mut Ui,
+    workspace_command: &mut WorkspaceCommandHelper,
+    args: &DescribeArgs,
+    supplied: Option<String>,
+) -> Result<(), CommandError> {
     let target_expr = if !args.revisions_pos.is_empty() || !args.revisions_opt.is_empty() {
         workspace_command
             .parse_union_revsets(ui, &[&*args.revisions_pos, &*args.revisions_opt].concat())?
@@ -127,7 +161,9 @@ pub(crate) async fn cmd_describe(
         }
     };
 
-    let shared_description = if args.stdin {
+    let shared_description = if supplied.is_some() {
+        supplied
+    } else if args.stdin {
         let mut buffer = String::new();
         io::stdin().read_to_string(&mut buffer)?;
         Some(complete_newline(buffer))
@@ -151,7 +187,7 @@ pub(crate) async fn cmd_describe(
     if let Some(trailer_template) = parse_trailers_template(ui, &tx)? {
         for commit_builder in &mut commit_builders {
             // The first trailer would become the first line of the description.
-            // Also, a commit with no description is treated in a special way in jujutsu: it
+            // Also, a commit with no description is treated in a special way in kk: it
             // can be discarded as soon as it's no longer the working copy. Adding a
             // trailer to an empty description would break that logic.
             if use_editor || !commit_builder.description().is_empty() {

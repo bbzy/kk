@@ -1,25 +1,25 @@
 # Filesets
 
-Jujutsu supports a functional language for selecting a set of files.
+kk supports a functional language for selecting a set of files.
 Expressions in this language are called "filesets" (the idea comes from
 [Mercurial](https://repo.mercurial-scm.org/hg/help/filesets)). The language
 consists of file patterns, operators, and functions.
 
 ## Quoting file names
 
-Many `jj` commands accept fileset expressions as positional arguments. File
+Many `kk` commands accept fileset expressions as positional arguments. File
 names passed to these commands [must be quoted][string-literals] if they contain
 whitespace or meta characters. However, as a special case, quotes can be omitted
 if the expression has no operators nor function calls. For example:
 
-* `jj diff 'Foo Bar'` (shell quotes are required, but inner quotes are optional)
-* `jj diff '~"Foo Bar"'` (both shell and inner quotes are required)
-* `jj diff '"Foo(1)"'` (both shell and inner quotes are required)
+* `kk diff 'Foo Bar'` (shell quotes are required, but inner quotes are optional)
+* `kk diff '~"Foo Bar"'` (both shell and inner quotes are required)
+* `kk diff '"Foo(1)"'` (both shell and inner quotes are required)
 
 Glob characters aren't considered meta characters, but shell quotes are still
 required:
 
-* `jj diff '~glob:**/*.rs'`
+* `kk diff '~glob:**/*.rs'`
 
 [string-literals]: templates.md#stringliteral-type
 
@@ -129,17 +129,17 @@ LOCK.doc = 'Lockfiles'
 Show diff excluding `Cargo.lock`.
 
 ```shell
-jj diff '~Cargo.lock'
+kk diff '~Cargo.lock'
 ```
 
 List files in `src` excluding Rust sources.
 
 ```shell
-jj file list 'src ~ glob:"**/*.rs"'
+kk file list 'src ~ glob:"**/*.rs"'
 ```
 
 Split a revision in two, putting `foo` into the second commit.
 
 ```shell
-jj split '~foo'
+kk split '~foo'
 ```

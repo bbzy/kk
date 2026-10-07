@@ -22,7 +22,7 @@ use crate::common::create_commit_with_files;
 #[test]
 fn test_restore() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -39,7 +39,7 @@ fn test_restore() {
     let output = work_dir.run_jj(["restore", "-r=@-"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: `jj restore` does not have a `--revision`/`-r` option.
+    Error: `kk restore` does not have a `--revision`/`-r` option.
     Hint: To modify the current revision, use `--from`.
     Hint: To undo changes in a revision compared to its parents, use `--changes-in`.
     [EOF]
@@ -69,19 +69,19 @@ fn test_restore() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 1 descendant commits.
-    Working copy  (@) now at: kkmpptxz faa5911c (conflict) (no description set)
+    Working copy  (@) now at: kkmpptxz 0cfff031 (conflict) (no description set)
     Parent commit (@-)      : rlvkpnrz 67841e01 (empty) (no description set)
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file2    2-sided conflict including 1 deletion
     New conflicts appeared in 1 commits:
-      kkmpptxz faa5911c (conflict) (no description set)
+      kkmpptxz 0cfff031 (conflict) (no description set)
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new kkmpptxz
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new kkmpptxz
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
     let output = work_dir.run_jj(["diff", "-s", "-r=@-"]);
@@ -173,7 +173,7 @@ fn test_restore() {
 #[test]
 fn test_restore_conflicted_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -222,7 +222,7 @@ fn test_restore_conflicted_merge() {
     let output = work_dir.run_jj(["restore", "file"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: vruxwmqv 7efcd5f8 conflict | (conflict) (empty) conflict
+    Working copy  (@) now at: vruxwmqv 6243c639 conflict | (conflict) (empty) conflict
     Parent commit (@-)      : zsuskuln 45537d53 a | a
     Parent commit (@-)      : royxmykx 89d1b299 b | b
     Added 0 files, modified 1 files, removed 0 files
@@ -263,7 +263,7 @@ fn test_restore_conflicted_merge() {
     let output = work_dir.run_jj(["restore"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: vruxwmqv e0c3b307 conflict | (conflict) (empty) conflict
+    Working copy  (@) now at: vruxwmqv 9e19b357 conflict | (conflict) (empty) conflict
     Parent commit (@-)      : zsuskuln 45537d53 a | a
     Parent commit (@-)      : royxmykx 89d1b299 b | b
     Added 0 files, modified 1 files, removed 0 files
@@ -286,7 +286,7 @@ fn test_restore_conflicted_merge() {
 #[test]
 fn test_restore_restore_descendants() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -358,7 +358,7 @@ fn test_restore_restore_descendants() {
 fn test_restore_interactive() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("file1", "a1\n"), ("file2", "a2\n")]);
@@ -386,9 +386,9 @@ fn test_restore_interactive() -> TestResult {
 
     let diff_script = [
         "files-before file1 file2 file3",
-        "files-after JJ-INSTRUCTIONS file1 file2",
+        "files-after KK-INSTRUCTIONS file1 file2",
         "reset file2",
-        "dump JJ-INSTRUCTIONS instrs",
+        "dump KK-INSTRUCTIONS instrs",
     ]
     .join("\0");
     std::fs::write(diff_editor, diff_script)?;
@@ -455,7 +455,7 @@ fn test_restore_interactive() -> TestResult {
 fn test_restore_interactive_merge() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("file1", "a1\n")]);
@@ -485,9 +485,9 @@ fn test_restore_interactive_merge() -> TestResult {
 
     let diff_script = [
         "files-before file1 file2 file3",
-        "files-after JJ-INSTRUCTIONS file1 file2",
+        "files-after KK-INSTRUCTIONS file1 file2",
         "reset file2",
-        "dump JJ-INSTRUCTIONS instrs",
+        "dump KK-INSTRUCTIONS instrs",
     ]
     .join("\0");
     std::fs::write(diff_editor, diff_script)?;
@@ -534,7 +534,7 @@ fn test_restore_interactive_merge() -> TestResult {
 fn test_restore_interactive_with_paths() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("file1", "a1\n"), ("file2", "a2\n")]);
@@ -561,7 +561,7 @@ fn test_restore_interactive_with_paths() -> TestResult {
 
     let diff_script = [
         "files-before file1 file2",
-        "files-after JJ-INSTRUCTIONS file1 file2",
+        "files-after KK-INSTRUCTIONS file1 file2",
         "reset file2",
     ]
     .join("\0");

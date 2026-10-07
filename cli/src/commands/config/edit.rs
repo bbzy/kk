@@ -22,7 +22,7 @@ use crate::command_error::print_error_sources;
 use crate::description_util::LineNumber;
 use crate::ui::Ui;
 
-/// Start an editor on a jj config file.
+/// Start an editor on a kk config file.
 ///
 /// Creates the file if it doesn't already exist regardless of what the editor
 /// does.

@@ -188,7 +188,7 @@ pub struct View {
     pub git_heads: BTreeMap<WorkspaceNameBuf, RefTarget>,
     /// Workspace names and checked-out commits.
     // The commit that *should be* checked out in the workspace. Note that the working copy
-    // (.jj/working_copy/) has the source of truth about which commit *is* checked out (to be
+    // (.kk/working_copy/) has the source of truth about which commit *is* checked out (to be
     // precise: the commit to which we most recently completed an update to).
     pub wc_commit_ids: BTreeMap<WorkspaceNameBuf, CommitId>,
 }

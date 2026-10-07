@@ -25,7 +25,7 @@ use crate::common::TestEnvironment;
 use crate::common::to_toml_value;
 
 fn set_up_fake_formatter(test_env: &mut TestEnvironment, args: &[&str]) {
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     test_env.add_config(formatdoc! {"
         [fix.tools.fake-formatter]
@@ -45,7 +45,7 @@ fn set_up_fake_formatter(test_env: &mut TestEnvironment, args: &[&str]) {
 #[test]
 fn test_config_no_tools() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "content\n");
@@ -53,7 +53,7 @@ fn test_config_no_tools() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: No `fix.tools` are configured
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -68,7 +68,7 @@ fn test_config_no_tools() {
 #[test]
 fn test_config_nonexistent_tool() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(
         r###"
@@ -93,9 +93,9 @@ fn test_config_nonexistent_tool() {
 #[test]
 fn test_config_multiple_tools() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -136,9 +136,9 @@ fn test_config_multiple_tools() {
 #[test]
 fn test_config_multiple_tools_with_same_name() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
 
@@ -170,7 +170,7 @@ fn test_config_multiple_tools_with_same_name() {
     duplicate key
 
     Hint: Check the config file: $TEST_ENV/config/config0002.toml
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -192,9 +192,9 @@ fn test_config_multiple_tools_with_same_name() {
 #[test]
 fn test_config_disabled_tools() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -242,9 +242,9 @@ fn test_config_disabled_tools() {
 #[test]
 fn test_config_disabled_tools_warning_when_all_tools_are_disabled() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -262,7 +262,7 @@ fn test_config_disabled_tools_warning_when_all_tools_are_disabled() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: At least one entry of `fix.tools` must be enabled.
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -271,9 +271,9 @@ fn test_config_disabled_tools_warning_when_all_tools_are_disabled() {
 #[test]
 fn test_config_tables_overlapping_patterns() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
 
@@ -315,7 +315,7 @@ fn test_config_tables_overlapping_patterns() {
 #[test]
 fn test_config_tables_all_commands_missing() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(
         r###"
@@ -336,7 +336,7 @@ fn test_config_tables_all_commands_missing() {
     Caused by: missing field `command`
 
     Hint: Check the config file: $TEST_ENV/config/config0002.toml
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -351,9 +351,9 @@ fn test_config_tables_all_commands_missing() {
 #[test]
 fn test_config_tables_some_commands_missing() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -376,7 +376,7 @@ fn test_config_tables_some_commands_missing() {
     Caused by: missing field `command`
 
     Hint: Check the config file: $TEST_ENV/config/config0002.toml
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -391,9 +391,9 @@ fn test_config_tables_some_commands_missing() {
 #[test]
 fn test_config_tables_empty_patterns_list() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -424,9 +424,9 @@ fn test_config_tables_empty_patterns_list() {
 #[test]
 fn test_config_filesets() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -471,9 +471,9 @@ fn test_config_filesets() {
 #[test]
 fn test_relative_paths() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -551,15 +551,15 @@ fn test_relative_paths() {
 #[test]
 fn test_relative_tool_path_from_subdirectory() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Copy the fake-formatter into the workspace as a relative tool
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     let formatter_name = formatter_path.file_name().unwrap().to_str().unwrap();
     let tool_dir = work_dir.create_dir("tools");
     let workspace_formatter_path = tool_dir.root().join(formatter_name);
-    std::fs::copy(formatter_path, &workspace_formatter_path)?;
+    std::fs::copy(&formatter_path, &workspace_formatter_path)?;
     work_dir.write_file(".gitignore", "tools/\n");
     let formatter_relative_path = PathBuf::from_iter(["$root", "tools", formatter_name]);
     test_env.add_config(format!(
@@ -631,7 +631,7 @@ fn test_relative_tool_path_from_subdirectory() -> TestResult {
 fn test_fix_empty_commit() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj(["fix", "-s", "@"]);
     insta::assert_snapshot!(output, @"
@@ -646,7 +646,7 @@ fn test_fix_empty_commit() {
 fn test_fix_leaf_commit() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "unaffected");
     work_dir.run_jj(["new"]).success();
@@ -671,7 +671,7 @@ fn test_fix_leaf_commit() {
 fn test_fix_parent_commit() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     // Using one file name for all commits adds coverage of some possible bugs.
     work_dir.write_file("file", "parent");
@@ -710,7 +710,7 @@ fn test_fix_parent_commit() {
 fn test_fix_sibling_commit() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "parent");
     work_dir
@@ -745,7 +745,7 @@ fn test_fix_sibling_commit() {
 fn test_fix_descendant_commits() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("parent", "parent");
     work_dir
@@ -784,7 +784,7 @@ fn test_fix_descendant_commits() {
 fn test_default_revset() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "trunk1");
     work_dir
@@ -848,7 +848,7 @@ fn test_default_revset() {
 fn test_custom_default_revset() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "foo");
@@ -882,7 +882,7 @@ fn test_custom_default_revset() {
 fn test_fix_immutable_commit() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "immutable");
     work_dir
@@ -903,7 +903,7 @@ fn test_fix_immutable_commit() {
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -918,7 +918,7 @@ fn test_fix_immutable_commit() {
 fn test_fix_empty_file() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "");
 
@@ -939,7 +939,7 @@ fn test_fix_large_file() {
     // Set to byte mode, so that fake-formatter doesn't read from the stdin all at
     // once.
     set_up_fake_formatter(&mut test_env, &["--lowercase", "--byte-mode"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     // 512KB should be larger than most default page size, so that the stdin pipe
     // will be blocked if fake-formatter doesn't read, and the stdout pipe will
@@ -976,7 +976,7 @@ fn test_fix_large_file() {
 fn test_fix_some_paths() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file1", "foo");
     work_dir.write_file("file2", "bar");
@@ -1000,7 +1000,7 @@ fn test_fix_some_paths() {
 fn test_fix_cyclic() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--reverse"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "content\n");
 
@@ -1041,7 +1041,7 @@ fn test_deduplication() {
     // from the workspace root, so this will always write to $root/$path-fixlog.
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase", "--tee", "$path-fixlog"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // There are at least two interesting cases: the content is repeated immediately
@@ -1121,7 +1121,7 @@ fn test_executed_but_nothing_changed() {
     // do the right thing when the tool's output is exactly equal to its input.
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--tee", "$path-copy"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "content\n");
 
@@ -1163,7 +1163,7 @@ fn test_executed_but_nothing_changed() {
 fn test_failure() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--fail"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "content");
 
@@ -1186,7 +1186,7 @@ fn test_stderr_success() {
         &mut test_env,
         &["--stderr", "error", "--stdout", "new content"],
     );
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "old content");
 
@@ -1214,7 +1214,7 @@ fn test_stderr_failure() {
         &mut test_env,
         &["--stderr", "error", "--stdout", "new content", "--fail"],
     );
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "old content");
 
@@ -1235,7 +1235,7 @@ fn test_stderr_failure() {
 #[test]
 fn test_missing_command() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(indoc! {"
         [fix.tools.bad-tool]
@@ -1258,7 +1258,7 @@ fn test_missing_command() {
 fn test_fix_file_types() -> TestResult {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "content");
     work_dir.create_dir("dir");
@@ -1283,7 +1283,7 @@ fn test_fix_file_types() -> TestResult {
 fn test_fix_executable() -> TestResult {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let path = work_dir.root().join("file");
     work_dir.write_file("file", "content");
@@ -1313,7 +1313,7 @@ fn test_fix_trivial_merge_commit() {
     // way that none would be shown in `jj diff -r @`).
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file_a", "content a");
     work_dir.write_file("file_c", "content c");
@@ -1349,7 +1349,7 @@ fn test_fix_adding_merge_commit() {
     // the same way that they would be shown in `jj diff -r @`).
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file_a", "content a");
     work_dir.write_file("file_c", "content c");
@@ -1392,7 +1392,7 @@ fn test_fix_adding_merge_commit() {
 fn test_fix_both_sides_of_conflict() {
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "content a\n");
     work_dir
@@ -1411,7 +1411,7 @@ fn test_fix_both_sides_of_conflict() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fixed 3 commits of 3 checked.
-    Working copy  (@) now at: mzvwutvl 1bfa5dc3 (conflict) (empty) (no description set)
+    Working copy  (@) now at: mzvwutvl cdfd0bdc (conflict) (empty) (no description set)
     Parent commit (@-)      : qpvuntsm 0eae0dae a | (no description set)
     Parent commit (@-)      : kkmpptxz eb61ba8d b | (no description set)
     Added 0 files, modified 1 files, removed 0 files
@@ -1448,7 +1448,7 @@ fn test_fix_resolve_conflict() {
     // will be resolved.
     let mut test_env = TestEnvironment::default();
     set_up_fake_formatter(&mut test_env, &["--uppercase"]);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file", "Content\n");
     work_dir
@@ -1483,9 +1483,9 @@ fn test_fix_resolve_conflict() {
 #[test]
 fn test_all_files() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
 
@@ -1637,9 +1637,9 @@ fn test_all_files() {
 #[test]
 fn test_fix_with_line_ranges() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -1757,9 +1757,9 @@ fn test_fix_with_line_ranges() {
 #[test]
 fn test_fix_with_run_tool_if_zero_line_ranges() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -1901,9 +1901,9 @@ fn test_fix_with_run_tool_if_zero_line_ranges() {
 #[test]
 fn test_fix_with_run_tool_if_zero_line_ranges_invalid() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -1935,7 +1935,7 @@ fn test_fix_with_run_tool_if_zero_line_ranges_invalid() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: run-tool-if-zero-line-ranges can only be set when line-range-args is set
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1944,9 +1944,9 @@ fn test_fix_with_run_tool_if_zero_line_ranges_invalid() {
 #[test]
 fn test_fix_with_all_lines_arg() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -2046,9 +2046,9 @@ fn test_fix_with_all_lines_arg() {
 #[test]
 fn test_fix_with_line_ranges_multiple_formatters() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -2122,9 +2122,9 @@ fn test_fix_with_line_ranges_multiple_formatters() {
 #[test]
 fn test_fix_with_line_ranges_and_include_unchanged_files_all_lines() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -2223,9 +2223,9 @@ fn test_fix_with_line_ranges_and_include_unchanged_files_all_lines() {
 #[test]
 fn test_fix_line_range_args_migration() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     assert!(formatter_path.is_file());
     let formatter = to_toml_value(formatter_path.to_str().unwrap());
     test_env.add_config(format!(
@@ -2254,7 +2254,7 @@ fn test_fix_line_range_args_migration() {
 #[test]
 fn test_fix_revision_hint() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let variants: [&[&str]; _] = [

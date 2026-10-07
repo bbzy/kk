@@ -1,0 +1,324 @@
+// Copyright 2026 The kk Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Git LFS payload cache and working-copy conversions.
+
+use std::fs;
+use std::fs::File;
+use std::io;
+use std::io::Read as _;
+use std::io::Seek as _;
+use std::io::Write as _;
+use std::path::Path;
+use std::path::PathBuf;
+use std::pin::Pin;
+
+use futures::AsyncRead;
+use futures::AsyncReadExt as _;
+use futures::io::AllowStdIo;
+use tempfile::NamedTempFile;
+
+use jj_local_util::file_util;
+use crate::git_backend::GitBackend;
+
+use jj_core::lfs_pointer::POINTER_LIMIT;
+#[cfg(test)]
+const VERSION: &str = "https://git-lfs.github.com/spec/v1";
+
+pub use jj_core::lfs_pointer::Pointer;
+
+/// The payload cache shared with the external git-lfs client.
+#[derive(Clone, Debug)]
+pub struct Cache {
+    root: PathBuf,
+}
+
+impl Cache {
+    /// Root directory for cached payloads.
+    pub fn root(&self) -> &Path { &self.root }
+
+    /// Resolves `lfs.storage` relative to the actual backing Git repository.
+    pub fn from_backend(backend: &GitBackend) -> io::Result<Self> {
+        let repo = backend.git_repo();
+        let storage = repo.config_snapshot().string("lfs.storage");
+        let root = match storage {
+            Some(value) => backend
+                .git_repo_path()
+                .join(file_util::path_from_bytes(&value).map_err(io::Error::other)?),
+            None => backend.git_repo_path().join("lfs"),
+        };
+        Ok(Self { root })
+    }
+
+    /// Storage dependency used before retiring a containing native repository.
+    pub fn storage_directory(&self) -> &Path { &self.root }
+
+    /// Returns the git-lfs-compatible sharded path for a payload.
+    pub fn object_path(&self, pointer: &Pointer) -> PathBuf {
+        let hex = pointer.oid.to_string();
+        self.root
+            .join("objects")
+            .join(&hex[..2])
+            .join(&hex[2..4])
+            .join(hex)
+    }
+
+    /// Opens and verifies a cached payload. Missing payloads remain pointers.
+    pub fn open(&self, pointer: &Pointer) -> io::Result<Option<File>> {
+        self.open_cancellable(pointer, || Ok(()))
+    }
+
+    pub fn open_cancellable(
+        &self,
+        pointer: &Pointer,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<Option<File>> {
+        check()?;
+        if !pointer.can_materialize() {
+            return Ok(None);
+        }
+
+        let path = self.object_path(pointer);
+        let metadata = match path.symlink_metadata() {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if !metadata.is_file() || metadata.len() != pointer.size {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Invalid LFS object at {}: expected {} bytes",
+                    path.display(),
+                    pointer.size
+                ),
+            ));
+        }
+
+        let mut file = File::open(&path)?;
+        let mut hash = gix::hash::hasher(gix::hash::Kind::Sha256);
+        let mut buffer = [0; 65536];
+        let mut size = 0;
+        loop {
+            check()?;
+            let count = file.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+
+            hash.update(&buffer[..count]);
+            size += count as u64;
+        }
+
+        if size != pointer.size || hash.try_finalize().map_err(io::Error::other)? != pointer.oid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("LFS object failed SHA-256 verification: {}", path.display()),
+            ));
+        }
+
+        file.rewind()?;
+        Ok(Some(file))
+    }
+
+    /// Streams contents into the payload cache and returns the stored pointer.
+    /// Existing pointers are preserved byte-for-byte, including unknown keys.
+    pub async fn clean(
+        &self,
+        contents: &mut (dyn AsyncRead + Send + Unpin),
+    ) -> io::Result<Vec<u8>> {
+        let mut prefix = Vec::with_capacity(POINTER_LIMIT as usize);
+        contents
+            .take(POINTER_LIMIT)
+            .read_to_end(&mut prefix)
+            .await?;
+        if prefix.is_empty() || Pointer::parse(&prefix).is_some() {
+            return Ok(prefix);
+        }
+
+        let temporary_dir = self.root.join("tmp");
+        fs::create_dir_all(&temporary_dir)?;
+        let mut temporary = NamedTempFile::new_in(temporary_dir)?;
+        let mut hash = gix::hash::hasher(gix::hash::Kind::Sha256);
+        hash.update(&prefix);
+        temporary.write_all(&prefix)?;
+        let mut size = prefix.len() as u64;
+        let mut buffer = [0; 65536];
+        loop {
+            let count = contents.read(&mut buffer).await?;
+            if count == 0 {
+                break;
+            }
+
+            hash.update(&buffer[..count]);
+            temporary.write_all(&buffer[..count])?;
+            size += count as u64;
+        }
+
+        let pointer = Pointer::new(hash.try_finalize().map_err(io::Error::other)?, size);
+        let path = self.object_path(&pointer);
+        if self.open(&pointer)?.is_some() {
+            return Ok(pointer.encode());
+        }
+        fs::create_dir_all(path.parent().expect("object path has parent shards"))?;
+        temporary.as_file_mut().sync_all()?;
+        match temporary.persist_noclobber(&path) {
+            Ok(_) => {}
+            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
+                self.open(&pointer)?;
+            }
+            Err(err) => return Err(err.error),
+        }
+
+        Ok(pointer.encode())
+    }
+
+    /// Converts a pointer reader into a verified cached payload reader.
+    /// Non-pointer contents and unavailable objects pass through unchanged.
+    pub async fn smudge(
+        &self,
+        mut contents: Pin<Box<dyn AsyncRead + Send>>,
+    ) -> io::Result<Pin<Box<dyn AsyncRead + Send>>> {
+        let mut prefix = Vec::new();
+        (&mut contents)
+            .take(POINTER_LIMIT)
+            .read_to_end(&mut prefix)
+            .await?;
+        if let Some(pointer) = Pointer::parse(&prefix)
+            && let Some(file) = self.open(&pointer)?
+        {
+            return Ok(Box::pin(AllowStdIo::new(file)));
+        }
+
+        Ok(Box::pin(futures::io::Cursor::new(prefix).chain(contents)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pollster::FutureExt as _;
+
+    const ABC_OID: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[test]
+    fn pointer_validation_and_extensions() {
+        let bytes = format!("version {VERSION}\noid sha256:{ABC_OID}\nsize 3\n");
+        let pointer = Pointer::parse(bytes.as_bytes()).unwrap();
+        assert_eq!(pointer.size, 3);
+        assert_eq!(pointer.encode(), bytes.as_bytes());
+        for invalid in [
+            bytes.replace("sha256:", "sha1:"),
+            bytes.replace("size 3", "size -1"),
+            bytes.replace("size 3", "size 18446744073709551616"),
+            bytes.replace("oid sha256:", "oid  sha256:"),
+            format!("{bytes}size 3\n"),
+            bytes.replace(VERSION, "https://example.com/spec/v1"),
+        ] {
+            assert!(Pointer::parse(invalid.as_bytes()).is_none(), "{invalid}");
+        }
+
+        let extended = bytes.replace(
+            "oid sha256:",
+            &format!("ext-0-transform sha256:{ABC_OID}\nmetadata retained\noid sha256:"),
+        );
+        let pointer = Pointer::parse(extended.as_bytes()).unwrap();
+        assert!(!pointer.can_materialize());
+        assert_eq!(pointer.encode(), extended.as_bytes());
+        assert!(
+            Pointer::parse(
+                bytes
+                    .replace(VERSION, "https://hawser.github.com/spec/v1")
+                    .as_bytes()
+            )
+            .is_some()
+        );
+        assert!(
+            Pointer::parse(bytes.replace(VERSION, "http://git-media.io/v/2").as_bytes()).is_some()
+        );
+        assert!(
+            Pointer::parse(
+                bytes
+                    .replace(VERSION, "https://git-lfs.github.com/spec/v1/")
+                    .as_bytes()
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn cache_hashing_preservation_and_corruption() -> crate::tests::TestResult {
+        let directory = crate::tests::new_temp_dir();
+        let cache = Cache {
+            root: directory.path().join("lfs"),
+        };
+        let encoded = cache.clean(&mut b"abc".as_slice()).block_on()?;
+        let pointer = Pointer::parse(&encoded).unwrap();
+        assert_eq!(pointer.oid.to_string(), ABC_OID);
+        assert_eq!(
+            cache.object_path(&pointer),
+            cache.root.join("objects/ba/78").join(ABC_OID)
+        );
+        assert_eq!(cache.clean(&mut encoded.as_slice()).block_on()?, encoded);
+        assert_eq!(cache.clean(&mut b"abc".as_slice()).block_on()?, encoded);
+        let mut restored = Vec::new();
+        cache
+            .smudge(Box::pin(futures::io::Cursor::new(encoded.clone())))
+            .block_on()?
+            .read_to_end(&mut restored)
+            .block_on()?;
+        assert_eq!(restored, b"abc");
+        let extension = String::from_utf8(encoded.clone())?.replace(
+            "oid sha256:",
+            &format!("ext-0-transform sha256:{ABC_OID}\noid sha256:"),
+        );
+        assert_eq!(
+            cache.clean(&mut extension.as_bytes()).block_on()?,
+            extension.as_bytes()
+        );
+
+        fs::write(cache.object_path(&pointer), b"xyz")?;
+        assert_eq!(
+            cache.open(&pointer).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(cache.clean(&mut b"abc".as_slice()).block_on().is_err());
+        fs::remove_file(cache.object_path(&pointer))?;
+        let mut missing = Vec::new();
+        cache
+            .smudge(Box::pin(futures::io::Cursor::new(encoded.clone())))
+            .block_on()?
+            .read_to_end(&mut missing)
+            .block_on()?;
+        assert_eq!(missing, encoded);
+        assert!(cache.clean(&mut b"".as_slice()).block_on()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn large_content_is_streamed_without_eol_conversion() -> crate::tests::TestResult {
+        let directory = crate::tests::new_temp_dir();
+        let cache = Cache {
+            root: directory.path().join("lfs"),
+        };
+        let bytes = b"one\r\ntwo\r\n\0".repeat(100000);
+        let encoded = cache.clean(&mut bytes.as_slice()).block_on()?;
+        assert!(encoded.len() < POINTER_LIMIT as usize);
+        let pointer = Pointer::parse(&encoded).unwrap();
+        let mut payload = Vec::new();
+        cache.open(&pointer)?.unwrap().read_to_end(&mut payload)?;
+        assert_eq!(payload, bytes);
+        Ok(())
+    }
+}

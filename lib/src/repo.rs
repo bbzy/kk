@@ -20,8 +20,26 @@ use std::collections::HashSet;
 use std::collections::hash_map::Entry;
 use std::fmt::Debug;
 use std::fmt::Formatter;
+use std::fs;
+use std::path::Path;
+use jj_core::backend::Backend;
+use jj_core::backend::BackendInitError;
+use jj_core::backend::BackendLoadError;
+use jj_core::op_store::RootOperationData;
+use jj_local_util::file_util::IoResultExt as _;
+use crate::store_factories::StoreFactories;
+use crate::store_factories::StoreInitializers;
+use crate::store_factories::StoreLoadError;
+use crate::store_factories::RepoInitError;
+use crate::store_factories::read_store_type;
+use crate::signing_factory::signer_from_settings;
 use std::slice;
 use std::sync::Arc;
+use std::sync::Mutex;
+
+use jj_local_util::metadata::MetadataError;
+use jj_local_util::metadata::MetadataSession;
+use jj_local_util::metadata::MetadataStore;
 
 use async_trait::async_trait;
 use futures::StreamExt as _;
@@ -99,7 +117,6 @@ use crate::rewrite::RebasedCommit;
 use crate::rewrite::RewriteRefsOptions;
 use crate::rewrite::merge_commit_trees;
 use crate::rewrite::rebase_commit_with_options;
-use crate::submodule_store::SubmoduleStore;
 use crate::transaction::Transaction;
 use crate::transaction::TransactionCommitError;
 
@@ -121,9 +138,6 @@ pub trait Repo {
 
     /// Returns the view, i.e. the heads, bookmarks, tags, working-copy commits, etc.
     fn view(&self) -> &View;
-
-    /// Returns the submodule store.
-    fn submodule_store(&self) -> &Arc<dyn SubmoduleStore>;
 
     /// Looks up the commits associated with the given full `change_id`.
     async fn resolve_change_id(
@@ -173,6 +187,56 @@ impl Debug for ReadonlyRepo {
 }
 
 impl ReadonlyRepo {
+    /// Initializes an owner-managed Git repository without child KK stores.
+    #[cfg(feature = "git")]
+    pub async fn init_owned_git(
+        settings: &UserSettings,
+        repository: &Path,
+        hash: gix::hash::Kind,
+        factories: &StoreFactories,
+    ) -> Result<Arc<Self>, RepoInitError> {
+        use crate::managed_op_store::{ManagedOpHeadsStore, ManagedOpStore};
+        use crate::managed_workspace_store::ManagedWorkspaceStore;
+        use jj_local_util::metadata::ROOT;
+
+        let path = repository.join("metadata.db");
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .context(&path)?,
+        );
+        let metadata = MetadataStore::initialize(&path).map_err(BackendInitError::new)?;
+        let mut session = metadata.session().map_err(BackendInitError::new)?;
+        session
+            .enable_lazy_preparation()
+            .map_err(BackendInitError::new)?;
+        session
+            .enable_scoped_concurrency()
+            .map_err(BackendInitError::new)?;
+        let owner = Arc::new(session);
+        factories
+            .adopt_owner_session(repository, owner.clone())
+            .map_err(BackendInitError::new)?;
+        let scope = owner.scope(ROOT, ROOT);
+        let mut repo = StoreInitializers {
+            backend: &crate::default_backend_factories::git_backend_initializer(|settings, path| crate::git_backend::GitBackend::init_managed(settings, path, hash, scope.clone())),
+            workspace_store: &|_, _| Ok(Box::new(ManagedWorkspaceStore::new(repository.to_owned(), scope.clone()))),
+            op_store: &|_, _, root| Ok(Box::new(ManagedOpStore::new(scope.clone(), root))),
+            op_heads_store: &|_, _, _| Ok(Box::new(ManagedOpHeadsStore::new(scope.clone()))),
+            index_store: crate::default_backend_factories::default_index_store_initializer(),
+        }.init_repo(settings, repository, signer_from_settings(settings).map_err(BackendInitError::new)?)
+        .await?;
+        // init() returns a freshly constructed repository that has not escaped.
+        Arc::get_mut(&mut repo)
+            .expect("fresh repository must be uniquely owned")
+            .loader
+            .owner_metadata = Some(owner);
+        Ok(repo)
+    }
+
+
     /// Returns the [`RepoLoader`] this repo was loaded with.
     pub fn loader(&self) -> &RepoLoader {
         &self.loader
@@ -265,10 +329,6 @@ impl Repo for ReadonlyRepo {
         &self.view
     }
 
-    fn submodule_store(&self) -> &Arc<dyn SubmoduleStore> {
-        self.loader.submodule_store()
-    }
-
     async fn resolve_change_id_prefix(
         &self,
         prefix: &HexPrefix,
@@ -319,10 +379,87 @@ pub struct RepoLoader {
     op_store: Arc<dyn OpStore>,
     op_heads_store: Arc<dyn OpHeadsStore>,
     index_store: Arc<dyn IndexStore>,
-    submodule_store: Arc<dyn SubmoduleStore>,
+    owner_metadata: Option<Arc<MetadataSession>>,
 }
 
 impl RepoLoader {
+    #[cfg(feature = "git")]
+    pub(crate) fn load_managed(
+        settings: &UserSettings,
+        repository: &Path,
+        factories: &StoreFactories,
+    ) -> Result<Self, StoreLoadError> {
+        use crate::managed_op_store::ManagedOpHeadsStore;
+        use crate::managed_op_store::ManagedOpStore;
+        use crate::managed_workspace_store::ManagedWorkspaceStore;
+        use jj_local_util::metadata::ROOT;
+
+        for (store, expected) in [
+            ("op_store", ManagedOpStore::NAME),
+            ("op_heads", ManagedOpHeadsStore::NAME),
+            ("workspace_store", ManagedWorkspaceStore::NAME),
+        ] {
+            let actual = read_store_type(store, repository.join(store).join("type"))?;
+            if actual != expected {
+                return Err(StoreLoadError::UnsupportedType {
+                    store,
+                    store_type: actual,
+                });
+            }
+        }
+        let owner = factories
+            .owner_session(repository)
+            .map_err(BackendLoadError::new)?;
+        let scope = owner.scope(ROOT, ROOT);
+        let backend = crate::git_backend::GitBackend::load_managed(
+            &crate::default_backend_factories::git_backend_settings(settings)
+                .map_err(BackendLoadError::new)?,
+            &repository.join("store"),
+            scope.clone(),
+        )
+        .map_err(BackendLoadError::from)?;
+        #[cfg(not(feature = "testing"))]
+        let backend: Box<dyn Backend> = Box::new(backend);
+        #[cfg(feature = "testing")]
+        let backend: Box<dyn Backend> = if read_store_type("commit", repository.join("store/type"))?
+            == crate::secret_backend::SecretBackend::MANAGED_NAME
+        {
+            // ACL fixtures replace only the commit reader; owner publication
+            // must continue to use the same metadata session and stores.
+            Box::new(crate::secret_backend::SecretBackend::from_backend(backend))
+        } else {
+            Box::new(backend)
+        };
+        let store = Store::new_with_progress(
+            backend,
+            signer_from_settings(settings)?,
+            settings.merge_options().map_err(BackendLoadError::new)?,
+            settings.progress().clone(),
+        );
+        let root_data = RootOperationData {
+            root_commit_id: store.root_commit_id().clone(),
+        };
+        let mut loader = Self::new(
+            settings.clone(),
+            store,
+            Arc::new(ManagedWorkspaceStore::new(
+                repository.to_owned(),
+                scope.clone(),
+            )),
+            Arc::new(ManagedOpStore::new(scope.clone(), root_data)),
+            Arc::new(ManagedOpHeadsStore::new(scope)),
+            Arc::from(factories.load_index_store(settings, &repository.join("index"))?),
+        );
+        loader.owner_metadata = Some(owner);
+        Ok(loader)
+    }
+
+    /// The root transaction coordinator, absent for legacy or custom stores.
+    pub fn owner_metadata(&self) -> Option<&Arc<MetadataSession>> {
+        self.owner_metadata.as_ref()
+    }
+
+
     /// Creates a `RepoLoader` from already-loaded stores.
     pub fn new(
         settings: UserSettings,
@@ -331,7 +468,6 @@ impl RepoLoader {
         op_store: Arc<dyn OpStore>,
         op_heads_store: Arc<dyn OpHeadsStore>,
         index_store: Arc<dyn IndexStore>,
-        submodule_store: Arc<dyn SubmoduleStore>,
     ) -> Self {
         Self {
             settings,
@@ -340,7 +476,7 @@ impl RepoLoader {
             op_store,
             op_heads_store,
             index_store,
-            submodule_store,
+            owner_metadata: None,
         }
     }
 
@@ -372,11 +508,6 @@ impl RepoLoader {
     /// Returns the operation heads store.
     pub fn op_heads_store(&self) -> &Arc<dyn OpHeadsStore> {
         &self.op_heads_store
-    }
-
-    /// Returns the submodule store.
-    pub fn submodule_store(&self) -> &Arc<dyn SubmoduleStore> {
-        &self.submodule_store
     }
 
     /// Loads the repo at the current head operation. If there are multiple
@@ -414,6 +545,20 @@ impl RepoLoader {
     pub async fn load_at(&self, op: &Operation) -> Result<Arc<ReadonlyRepo>, RepoLoaderError> {
         let view = op.view().await?;
         self.finish_load(op.clone(), view).await
+    }
+
+    /// Loads an operation without writing index caches; missing or corrupt caches
+    /// may be rebuilt in memory.
+    pub async fn load_at_readonly(
+        &self,
+        op: &Operation,
+    ) -> Result<Arc<ReadonlyRepo>, RepoLoaderError> {
+        let view = op.view().await?;
+        let index = self
+            .index_store
+            .get_index_at_op_readonly(op, &self.store)
+            .await?;
+        Ok(self.create_from(op.clone(), view, index))
     }
 
     /// Creates a repo at the given operation from an already-loaded view and
@@ -880,11 +1025,52 @@ impl MutableRepo {
         &mut self,
         options: &RewriteRefsOptions,
     ) -> BackendResult<()> {
+        if self.rewritten_references_are_current().await {
+            return Ok(());
+        }
         self.update_all_references(options).await?;
         self.update_heads()
             .await
             .map_err(|err| err.into_backend_error())?;
         Ok(())
+    }
+
+    // Finalizing a transaction can revisit the same rewrites after transform_commits.
+    // Check the current view, since another edit may have moved a reference back.
+    async fn rewritten_references_are_current(&self) -> bool {
+        let view = self.view();
+        // With no rewritten head to remove, every parent that update_heads
+        // could add is already an ancestor of a surviving head.
+        if !view.is_heads_normalized() || !self.is_backed_by_default_index() {
+            return false;
+        }
+        if self.parent_mapping.is_empty() {
+            return true;
+        }
+        let mut targets = view
+            .heads()
+            .iter()
+            .chain(view.wc_commit_ids().values())
+            .chain(
+                view.local_bookmarks()
+                    .flat_map(|(_, target)| target.present_adds()),
+            );
+        if targets.any(|id| self.parent_mapping.contains_key(id)) {
+            return false;
+        }
+        for (old, rewrite) in &self.parent_mapping {
+            // Only direct rewrites can bypass mapping resolution. Leave
+            // cycles and missing commits to the normal error paths.
+            let Rewrite::Rewritten(new) = rewrite else {
+                return false;
+            };
+            if self.parent_mapping.contains_key(new)
+                || !self.index().has_id(old).await.unwrap_or(false)
+            {
+                return false;
+            }
+        }
+        true
     }
 
     async fn update_all_references(&mut self, options: &RewriteRefsOptions) -> BackendResult<()> {
@@ -1039,17 +1225,25 @@ impl MutableRepo {
     /// is in reverse order so the next value can be removed from the end.
     async fn order_commits_for_rebase(
         &self,
-        to_visit: Vec<Commit>,
+        to_visit: &[Commit],
+        by_id: &HashMap<&CommitId, &Commit>,
         new_parents_map: &HashMap<CommitId, Vec<CommitId>>,
     ) -> BackendResult<Vec<Commit>> {
-        let to_visit_set: HashSet<CommitId> =
-            to_visit.iter().map(|commit| commit.id().clone()).collect();
         let mut visited = HashSet::new();
         // Calculate an order where we rebase parents first, but if the parents were
         // rewritten, make sure we rebase the rewritten parent first.
         let store = self.store();
+        let load = async |id: &CommitId| {
+            if let Some(&commit) = by_id.get(id)
+                && Arc::ptr_eq(commit.store(), store)
+            {
+                Ok(commit.clone())
+            } else {
+                store.get_commit_async(id).await
+            }
+        };
         dag_walk_async::topo_order_reverse(
-            to_visit.into_iter().map(Ok),
+            to_visit.iter().cloned().map(Ok),
             |commit| commit.id().clone(),
             async |commit| -> Vec<BackendResult<Commit>> {
                 visited.insert(commit.id().clone());
@@ -1058,19 +1252,19 @@ impl MutableRepo {
                     .get(commit.id())
                     .map_or(commit.parent_ids(), |parent_ids| parent_ids);
                 for parent_id in parent_ids {
-                    let parent = store.get_commit_async(parent_id).await;
+                    let parent = load(parent_id).await;
                     let Ok(parent) = parent else {
                         dependents.push(parent);
                         continue;
                     };
                     if let Some(rewrite) = self.parent_mapping.get(parent.id()) {
                         for target in rewrite.new_parent_ids() {
-                            if to_visit_set.contains(target) && !visited.contains(target) {
-                                dependents.push(store.get_commit_async(target).await);
+                            if by_id.contains_key(target) && !visited.contains(target) {
+                                dependents.push(load(target).await);
                             }
                         }
                     }
-                    if to_visit_set.contains(parent.id()) {
+                    if by_id.contains_key(parent.id()) {
                         dependents.push(Ok(parent));
                     }
                 }
@@ -1124,7 +1318,9 @@ impl MutableRepo {
         options: &RewriteRefsOptions,
         callback: impl AsyncFnMut(CommitRewriter) -> BackendResult<()>,
     ) -> BackendResult<()> {
+        let finding = self.store().progress().stage("Finding descendant commits");
         let descendants = self.find_descendants_for_rebase(roots, immutable).await?;
+        drop(finding);
         self.transform_commits(descendants, new_parents_map, options, callback)
             .await
     }
@@ -1141,17 +1337,35 @@ impl MutableRepo {
         options: &RewriteRefsOptions,
         mut callback: impl AsyncFnMut(CommitRewriter) -> BackendResult<()>,
     ) -> BackendResult<()> {
+        let ordering = self
+            .store()
+            .progress()
+            .stage("Ordering commits for rewrite");
+        let by_id = commits.iter().map(|commit| (commit.id(), commit)).collect();
         let mut to_visit = self
-            .order_commits_for_rebase(commits, new_parents_map)
+            .order_commits_for_rebase(&commits, &by_id, new_parents_map)
             .await?;
+        drop(ordering);
+        let progress = self.store().progress().start(
+            "Rewriting history",
+            "commits",
+            Some(to_visit.len() as u64),
+        );
         while let Some(old_commit) = to_visit.pop() {
             let parent_ids = new_parents_map
                 .get(old_commit.id())
                 .map_or(old_commit.parent_ids(), |parent_ids| parent_ids);
             let new_parent_ids = self.new_parents(parent_ids);
-            let rewriter = CommitRewriter::new(self, old_commit, new_parent_ids);
+            let mut rewriter = CommitRewriter::new(self, old_commit, new_parent_ids);
+            rewriter.reuse_parents(&by_id);
             callback(rewriter).await?;
+            progress.advance(1);
         }
+        drop(progress);
+        let _updating = self
+            .store()
+            .progress()
+            .stage("Updating rewritten references");
         self.update_rewritten_references(options).await?;
         // Since we didn't necessarily visit all descendants of rewritten commits (e.g.
         // if they were rewritten in the callback), there can still be commits left to
@@ -1433,6 +1647,16 @@ impl MutableRepo {
     /// Adds the given `heads` and ancestor commits to the index without making
     /// them visible. Returns newly-indexed commits.
     pub async fn index_commits(&mut self, heads: &[Commit]) -> BackendResult<Vec<Commit>> {
+        let store = self.store().clone();
+        self.index_commits_with(heads, async |id| store.get_commit_async(id).await)
+            .await
+    }
+
+    pub(crate) async fn index_commits_with(
+        &mut self,
+        heads: &[Commit],
+        load_commit: impl AsyncFn(&CommitId) -> BackendResult<Commit>,
+    ) -> BackendResult<Vec<Commit>> {
         let index = self.index();
         let missing_heads: Vec<_> = stream::iter(heads)
             .map(async move |commit| (commit, index.has_id(commit.id()).await))
@@ -1450,12 +1674,7 @@ impl MutableRepo {
             async |CommitByCommitterTimestamp(commit)| {
                 stream::iter(commit.parent_ids())
                     .filter_map(async |id| match index.has_id(id).await {
-                        Ok(false) => Some(
-                            self.store()
-                                .get_commit_async(id)
-                                .await
-                                .map(CommitByCommitterTimestamp),
-                        ),
+                        Ok(false) => Some(load_commit(id).await.map(CommitByCommitterTimestamp)),
                         Ok(true) => None,
                         // TODO: indexing error shouldn't be a "BackendError"
                         Err(err) => Some(Err(BackendError::Other(err.into()))),
@@ -1860,10 +2079,6 @@ impl Repo for MutableRepo {
 
     fn view(&self) -> &View {
         &self.view
-    }
-
-    fn submodule_store(&self) -> &Arc<dyn SubmoduleStore> {
-        self.base_repo.submodule_store()
     }
 
     async fn resolve_change_id_prefix(

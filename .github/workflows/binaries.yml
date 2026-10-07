@@ -65,7 +65,7 @@ jobs:
         shell: bash
         run: |
           outdir="target/${{ matrix.target }}/release"
-          BIN=$outdir/jj
+          BIN=$outdir/kk
           [[ "${{ matrix.os }}" == windows* ]] && BIN+=".exe"
 
           mkdir -p target/out
@@ -74,5 +74,5 @@ jobs:
       - name: Publish binary artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: jj-${{ matrix.target }}
+          name: kk-${{ matrix.target }}
           path: target/out

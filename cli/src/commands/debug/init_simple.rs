@@ -30,7 +30,7 @@ use crate::ui::Ui;
 ///
 /// The simple backend does not support cloning, fetching, or pushing.
 ///
-/// This command is otherwise analogous to `jj git init`. If the given directory
+/// This command is otherwise analogous to `kk init`. If the given directory
 /// does not exist, it will be created. If no directory is given, the current
 /// directory is used.
 #[derive(clap::Args, Clone, Debug)]

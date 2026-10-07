@@ -2,6 +2,18 @@
 
 ## Introduction
 
+kk recognizes only `.kk` metadata for repositories, linked workspaces, and
+submodules. Discovery uses the nearest ancestor containing `.kk`; `.jj` does
+not select a workspace or its configuration. Foreign `.jj` metadata remains
+protected during snapshots and checkout, and initialization preserves existing
+Jujutsu destinations.
+
+To reuse an older kk repository, move its metadata directory from `.jj` to
+`.kk` and repair linked workspaces' `.kk/repo` pointers to the moved repository.
+Loaded and cached submodule working copies also need `.kk` metadata and valid
+repository pointers. These changes are manual; repository data and configuration
+namespaces retain their formats.
+
 The working copy is where the current working-copy commit's files are written so
 you can interact with them. It is also where files are read from in order to
 create new commits (though there are many other ways of creating new commits).
@@ -64,7 +76,8 @@ control. You can tell Jujutsu to not automatically track certain files by using
 `.gitignore` files (there's no such thing as `.jjignore` yet). See
 <https://git-scm.com/docs/gitignore> for details about the format. `.gitignore`
 files are supported in any directory in the working copy, as well as in
-`$XDG_CONFIG_HOME/git/ignore` and `$GIT_DIR/info/exclude`.
+`$XDG_CONFIG_HOME/git/ignore` or the configured global ignore file. kk does not
+read the internal Git repository's `info/exclude`.
 
 Ignored files are never tracked automatically (regardless of the value of
 `snapshot.auto-track`), but files that were already tracked will remain tracked
@@ -75,7 +88,7 @@ even if they match ignore patterns. You can untrack such files with the
 
 You can have multiple working copies backed by a single repo. Use
 `jj workspace add` to create a new working copy. The working copy will have a
-`.jj/` directory linked to the main repo. The working copy and the `.jj/`
+`.kk/` directory linked to the main repo. The working copy and the `.kk/`
 directory together is called a "workspace". Each workspace can have a different
 commit checked out.
 
@@ -91,12 +104,20 @@ forget about it. The workspace directory and files are left on disk. This is
 useful when the workspace path is no longer accessible or when you want to keep
 the files around.
 
-Use `jj workspace remove` to forget a workspace and remove its directory from
-disk. Tracked changes are snapshotted before the directory is removed, but
+Use `kk workspace remove [NAME...]` to forget a workspace and remove its directory
+from disk. Without names, it removes the current workspace, selected by the
+current directory or `-R`; for example, `kk -R my-workspace workspace remove`.
+Tracked changes are snapshotted before the directory is removed, but
 ignored files in that directory are deleted. The main workspace cannot be
 removed. Removing the current workspace works on Unix, but Windows won't remove
 a directory that a process is running in; run the command from another directory
-using `jj -R` instead.
+using `kk -R` instead.
+
+With Watchman support, removal asks the running daemon to release a watch
+whose root matches the workspace directory. Pruning also checks for leftover
+watches on missing workspace directories. Shared parent watches stay active,
+as do watches on directories kept by `workspace forget` or by pruning only
+missing `.kk` metadata.
 
 ## Stale working copy
 
@@ -108,7 +129,7 @@ Almost all commands go through three main steps:
    the operation says that `@` should point to
 
 If step 3 doesn't happen for some reason, the working copy is considered
-"stale". We can detect that because the working copy (`.jj/working_copy/`)
+"stale". We can detect that because the working copy (`.kk/working_copy/`)
 keeps track of which operation it was last updated to. When the working copy is
 stale, use `jj workspace update-stale` to update the files in the working copy.
 

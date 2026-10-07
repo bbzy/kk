@@ -40,26 +40,26 @@ use crate::ui::Ui;
 
 /// Show differences between the diffs of two revsets
 ///
-/// This is like running `jj diff -r` on each side, then comparing those
+/// This is like running `kk diff -r` on each side, then comparing those
 /// results. It answers: "How do the modifications introduced by revision A
 /// differ from the modifications introduced by revision B?"
 ///
 /// For example, if two changes both add a feature but implement it
-/// differently, `jj interdiff --from @- --to other` shows what one
+/// differently, `kk interdiff --from @- --to other` shows what one
 /// implementation adds or removes that the other doesn't.
 ///
 /// A common use of this command is to compare how a change has changed
 /// since the last push to a remote:
 ///
 /// ```sh
-/// $ jj interdiff --from push-xyz@origin --to push-xyz
+/// $ kk interdiff --from push-xyz@origin --to push-xyz
 /// ```
 ///
-/// This command is different from `jj diff --from A --to B`, which compares
+/// This command is different from `kk diff --from A --to B`, which compares
 /// file contents directly. `interdiff` compares what the changes do in terms of
 /// their patches, rather than their file contents. This makes a difference when
-/// the two revisions have different parents: `jj diff --from A --to B` will
-/// include the changes between their parents while `jj interdiff --from A --to
+/// the two revisions have different parents: `kk diff --from A --to B` will
+/// include the changes between their parents while `kk interdiff --from A --to
 /// B` will not.
 ///
 /// Technically, this works by rebasing `--from` onto `--to`'s parents and
@@ -68,12 +68,12 @@ use crate::ui::Ui;
 /// `--from` and `--to` may also resolve to multiple revisions; each side is
 /// then treated as if its revisions were squashed into a single revision
 /// first. For example, if revisions `A::B` were rebased and modified to `C::D`,
-/// then `jj interdiff --from A::B --to C::D` shows how the changes evolved.
+/// then `kk interdiff --from A::B --to C::D` shows how the changes evolved.
 /// Multiple heads and/or roots are supported, but gaps in the revsets are not
 /// supported (e.g. `--from 'A|C'` in a linear chain `A::C`).
 ///
 /// To see the changes throughout the whole evolution of a single change
-/// instead, use `jj evolog --patch`.
+/// instead, use `kk evolog --patch`.
 #[derive(clap::Args, Clone, Debug)]
 #[command(group(ArgGroup::new("to_diff").args(&["from", "to"]).multiple(true).required(true)))]
 #[command(mut_arg("ignore_all_space", |a| a.short('w')))]

@@ -4,6 +4,18 @@ title: Working copy
 
 ## Introduction
 
+kk recognizes only `.kk` metadata for repositories, linked workspaces, and
+submodules. Discovery uses the nearest ancestor containing `.kk`; `.jj` does
+not select a workspace or its configuration. Foreign `.jj` metadata remains
+protected during snapshots and checkout, and initialization preserves existing
+Jujutsu destinations.
+
+To reuse an older kk repository, move its metadata directory from `.jj` to
+`.kk` and repair linked workspaces' `.kk/repo` pointers to the moved repository.
+Loaded and cached submodule working copies also need `.kk` metadata and valid
+repository pointers. These changes are manual; repository data and configuration
+namespaces retain their formats.
+
 The working copy is where the current working-copy commit's files are written so
 you can interact with them. It is also where files are read from in order to
 create new commits (though there are many other ways of creating new commits).
@@ -77,7 +89,7 @@ even if they match ignore patterns. You can untrack such files with the
 
 You can have multiple working copies backed by a single repo. Use
 `jj workspace add` to create a new working copy. The working copy will have a
-`.jj/` directory linked to the main repo. The working copy and the `.jj/`
+`.kk/` directory linked to the main repo. The working copy and the `.kk/`
 directory together is called a "workspace". Each workspace can have a different
 commit checked out.
 
@@ -99,7 +111,7 @@ Almost all commands go through three main steps:
    the operation says that `@` should point to
 
 If step 3 doesn't happen for some reason, the working copy is considered
-"stale". We can detect that because the working copy (`.jj/working_copy/`)
+"stale". We can detect that because the working copy (`.kk/working_copy/`)
 keeps track of which operation it was last updated to. When the working copy is
 stale, use `jj workspace update-stale` to update the files in the working copy.
 

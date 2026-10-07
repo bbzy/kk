@@ -31,7 +31,7 @@ use crate::ui::Ui;
 pub struct OperationRestoreArgs {
     /// The operation to restore to
     ///
-    /// Use `jj op log` to find an operation to restore to. Use e.g. `jj
+    /// Use `kk op log` to find an operation to restore to. Use e.g. `kk
     /// --at-op=<operation ID> log` before restoring to an operation to see the
     /// state of the repo at that operation.
     #[arg(add = ArgValueCandidates::new(complete::operations))]
@@ -58,6 +58,7 @@ pub async fn cmd_op_restore(
         &args.what,
     );
     tx.repo_mut().set_view(new_view);
+    tx.request_submodule_checkout();
     if let Some(mut formatter) = ui.status_formatter() {
         write!(formatter, "Restored to operation: ")?;
         let template = tx.base_workspace_helper().operation_summary_template();

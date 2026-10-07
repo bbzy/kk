@@ -27,6 +27,10 @@ Changes that have not been released yet are described in the
 
 ### Breaking changes
 
+* `kk shallow` now removes all eligible ancestors of immutable heads by default,
+  keeping one immutable snapshot per branch unless references or development
+  bases require more. Use `--before "7 days ago"` for a time cutoff.
+
 * `jj bookmark set` and `jj bookmark move` now move bookmarks backwards or
   sideways with a warning instead of failing. `--allow-backwards` is deprecated.
   [#8808](https://github.com/jj-vcs/jj/issues/8808)
@@ -62,6 +66,17 @@ Changes that have not been released yet are described in the
   bookmark move` is now a no-op.
 
 ### New features
+
+* Newly tracked files above `snapshot.max-new-file-size` automatically use LFS.
+  Already tracked ordinary files keep their storage format. kk maintains a
+  generated, versioned `.kklfs` list without editing `.gitattributes`. Explicit
+  filter attributes take precedence; deleted paths and entries covered by
+  repository attributes are removed.
+
+* `kk fetch --unshallow` restores available remote history after a shallow clone
+  or `kk shallow`, refreshing the commit graph even when remote refs do not move.
+  `--since "7 days ago"` or `--since 2026-10-01` limits restoration by date
+  without shortening existing history.
 
 * Added `AnnotationLine.hunk_index()` template method for `jj file annotate`.
 

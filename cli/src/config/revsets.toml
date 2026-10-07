@@ -36,11 +36,11 @@ latest(
 )
 '''
 
-# The default set of revisions shown by `jj log` if no revisions or paths are
+# The default set of revisions shown by `kk log` if no revisions or paths are
 # specified.
 'builtin_log()' = 'present(@) | ancestors(immutable_heads().., 2) | trunk()'
 
-# If immutable_heads() failed to evaluate, many jj commands wouldn't work. Use
+# If immutable_heads() failed to evaluate, many kk commands wouldn't work. Use
 # present(expr) if symbols in expr might not always exist.
 'builtin_immutable_heads()' = '''
 trunk() | tags() | untracked_remote_bookmarks() | untracked_remote_tags()

@@ -43,7 +43,7 @@ fn test_root_outside_a_repo() {
     let output = test_env.run_jj_in(Path::new("/"), ["root"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);

@@ -19,6 +19,8 @@ mod remove;
 mod rename;
 mod root;
 mod update_stale;
+#[cfg(feature = "watchman")]
+mod watchman;
 
 use clap::Subcommand;
 use tracing::instrument;
@@ -50,7 +52,7 @@ use crate::ui::Ui;
 ///
 /// Each workspace has its own working-copy commit. When you have more than one
 /// workspace attached to a repo, they are indicated by `<workspace name>@` in
-/// `jj log`.
+/// `kk log`.
 ///
 /// Each workspace also has own sparse patterns.
 #[derive(Subcommand, Clone, Debug)]

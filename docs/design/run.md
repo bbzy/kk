@@ -1,4 +1,4 @@
-# Introducing jj run
+# Introducing kk run
 
 Authors: [Philip Metzger](mailto:philipmetzger@bluewin.ch), [Martin von Zweigberk](mailto:martinvonz@google.com), [Danny Hooper](mailto:hooper@google.com), [Waleed Khan](mailto:me@waleedkhan.name)
 
@@ -97,7 +97,7 @@ a subset of the files in a revision.
 
 ### Base Design
 
-All the work will be done in the `.jj/` directory. This allows us to hide all
+All the work will be done in the `.kk/` directory. This allows us to hide all
 complexity from the users, while preserving the user's current workspace.
 
 We will copy the approach from git-branchless's `git test` of creating a

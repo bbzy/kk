@@ -17,7 +17,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_track_untrack() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "initial");
@@ -49,7 +49,7 @@ fn test_track_untrack() {
     error: the following required arguments were not provided:
       <FILESETS>...
 
-    Usage: jj file untrack <FILESETS>...
+    Usage: kk file untrack <FILESETS>...
 
     For more information, try '--help'.
     [EOF]
@@ -112,7 +112,7 @@ fn test_track_untrack() {
 #[test]
 fn test_track_untrack_sparse() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "contents");
@@ -152,7 +152,7 @@ fn test_track_untrack_sparse() {
 fn test_auto_track() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"snapshot.auto-track = 'glob:*.rs'"#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1.rs", "initial");
@@ -209,7 +209,7 @@ fn test_auto_track() {
 fn test_track_ignored() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"snapshot.auto-track = 'none()'"#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Trackable files exist but auto-tracking is not enabled
@@ -270,7 +270,7 @@ fn test_track_ignored() {
 #[test]
 fn test_track_ignored_with_flag() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file(".gitignore", "*.ignored\n");
@@ -300,70 +300,33 @@ fn test_track_ignored_with_flag() {
 #[test]
 fn test_track_large_file_with_flag() {
     let test_env = TestEnvironment::default();
-    test_env.add_config(r#"snapshot.max-new-file-size = "10""#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
-    let work_dir = test_env.work_dir("repo");
-
-    work_dir.write_file("small.txt", "small");
-    work_dir.write_file("large1.txt", "a".repeat(20).as_str());
-    work_dir.write_file("large2.txt", "b".repeat(20).as_str());
-
-    // Test the setup - both large files warned
-    let output = work_dir.run_jj(["file", "list"]);
-    insta::assert_snapshot!(output, @"
-    small.txt
-    [EOF]
-    ------- stderr -------
-    Warning: Refused to snapshot some files:
-      large1.txt: 20.0B (20 bytes); the maximum size allowed is 10.0B (10 bytes)
-      large2.txt: 20.0B (20 bytes); the maximum size allowed is 10.0B (10 bytes)
-    Hint: This is to prevent large files from being added by accident. To fix this:
-      * Add the file(s) to `.gitignore`
-      * Run `jj config set --repo snapshot.max-new-file-size 20`
-        This will increase the maximum file size allowed for new files, in this repository only.
-      * Run `jj --config snapshot.max-new-file-size=20 status`
-        This will increase the maximum file size allowed for new files, for this command only.
-    [EOF]
-    ");
-
-    // Track only large1.txt - large2.txt should still be warned about
-    let output = work_dir.run_jj(["file", "track", "--include-ignored", "large1.txt"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Warning: Refused to snapshot some files:
-      large2.txt: 20.0B (20 bytes); the maximum size allowed is 10.0B (10 bytes)
-    Hint: This is to prevent large files from being added by accident. To fix this:
-      * Add the file(s) to `.gitignore`
-      * Run `jj config set --repo snapshot.max-new-file-size 20`
-        This will increase the maximum file size allowed for new files, in this repository only.
-      * Run `jj --config snapshot.max-new-file-size=20 file track large2.txt`
-        This will increase the maximum file size allowed for new files, for this command only.
-      * Run `jj file track --include-ignored large2.txt`
-        This will track the file(s) regardless of size.
-    [EOF]
-    ");
-    let output = work_dir.run_jj(["file", "list"]);
-    insta::assert_snapshot!(output, @"
-    large1.txt
-    small.txt
-    [EOF]
-    ------- stderr -------
-    Warning: Refused to snapshot some files:
-      large2.txt: 20.0B (20 bytes); the maximum size allowed is 10.0B (10 bytes)
-    Hint: This is to prevent large files from being added by accident. To fix this:
-      * Add the file(s) to `.gitignore`
-      * Run `jj config set --repo snapshot.max-new-file-size 20`
-        This will increase the maximum file size allowed for new files, in this repository only.
-      * Run `jj --config snapshot.max-new-file-size=20 status`
-        This will increase the maximum file size allowed for new files, for this command only.
-    [EOF]
-    ");
+    test_env.add_config("snapshot.max-new-file-size = 10");
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work = test_env.work_dir("repo");
+    work.write_file(".gitignore", "large.txt\n");
+    work.write_file("small.txt", "small");
+    work.write_file("large.txt", "a".repeat(20));
+    assert_eq!(
+        work.run_jj(["file", "list"]).success().stdout.raw(),
+        ".gitignore\nsmall.txt\n"
+    );
+    work.run_jj(["file", "track", "--include-ignored", "large.txt"])
+        .success();
+    let output = work.run_jj(["file", "show", "large.txt"]).success();
+    assert!(jj_lib::lfs::Pointer::parse(output.stdout.raw().as_bytes()).is_some());
+    assert!(work.read_file(".kklfs").to_string().contains("large.txt"));
+    work.run_jj(["file", "untrack", "large.txt"]).success();
+    assert_eq!(
+        work.run_jj(["file", "list"]).success().stdout.raw(),
+        ".gitignore\nsmall.txt\n"
+    );
+    assert_eq!(work.read_file("large.txt"), "a".repeat(20));
 }
 
 #[test]
 fn test_track_ignored_directory() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file(".gitignore", "ignored_dir/\n");

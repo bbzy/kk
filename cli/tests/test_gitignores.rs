@@ -17,21 +17,21 @@ use std::io::Write as _;
 use jj_lib::file_util::check_symlink_support;
 use jj_lib::file_util::symlink_file;
 use testutils::TestResult;
+use testutils::git;
 
 use crate::common::TestEnvironment;
 
 #[test]
 fn test_gitignores() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "repo"])
-        .success();
     let work_dir = test_env.work_dir("repo");
+    git::init(work_dir.root());
+    work_dir.init_git_fixture().success();
 
     // Say in core.excludesFiles that we don't want file1, file2, or file3
     let mut file = std::fs::OpenOptions::new()
         .append(true)
-        .open(work_dir.root().join(".git").join("config"))?;
+        .open(work_dir.git_dir().join("config"))?;
     // Put the file in "~/my-ignores" so we also test that "~" expands to "$HOME"
     file.write_all(b"[core]\nexcludesFile=~/my-ignores\n")?;
     drop(file);
@@ -40,10 +40,10 @@ fn test_gitignores() -> TestResult {
         "file1\nfile2\nfile3",
     )?;
 
-    // Say in .git/info/exclude that we actually do want file2 and file3
+    // Hidden info/exclude overrides are ignored by kk.
     let mut file = std::fs::OpenOptions::new()
         .append(true)
-        .open(work_dir.root().join(".git").join("info").join("exclude"))?;
+        .open(work_dir.git_dir().join("info").join("exclude"))?;
     file.write_all(b"!file2\n!file3")?;
     drop(file);
 
@@ -61,7 +61,6 @@ fn test_gitignores() -> TestResult {
     insta::assert_snapshot!(output, @"
     A .gitignore
     A file0
-    A file3
     [EOF]
     ");
     Ok(())
@@ -71,13 +70,11 @@ fn test_gitignores() -> TestResult {
 fn test_gitignores_relative_excludes_file_path() -> TestResult {
     let test_env = TestEnvironment::default();
     let work_dir = test_env.work_dir("repo");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "repo"])
-        .success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
 
     let mut file = std::fs::OpenOptions::new()
         .append(true)
-        .open(work_dir.root().join(".git").join("config"))?;
+        .open(work_dir.git_dir().join("config"))?;
     file.write_all(b"[core]\nexcludesFile=../my-ignores\n")?;
     drop(file);
     std::fs::write(test_env.env_root().join("my-ignores"), "ignored\n")?;
@@ -109,16 +106,15 @@ fn test_gitignores_symlinked_ignore_files() -> TestResult {
     }
 
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "repo"])
-        .success();
     let work_dir = test_env.work_dir("repo");
+    git::init(work_dir.root());
+    work_dir.init_git_fixture().success();
 
     // Point core.excludesFile at a symlink to a file that ignores file1. Git
     // follows symlinks here, so file1 should be ignored.
     let mut file = std::fs::OpenOptions::new()
         .append(true)
-        .open(work_dir.root().join(".git").join("config"))?;
+        .open(work_dir.git_dir().join("config"))?;
     file.write_all(b"[core]\nexcludesFile=~/my-ignores\n")?;
     drop(file);
     let ignores_target_path = test_env.home_dir().join("my-ignores-target");
@@ -126,8 +122,8 @@ fn test_gitignores_symlinked_ignore_files() -> TestResult {
     symlink_file(ignores_target_path, test_env.home_dir().join("my-ignores"))?;
 
     // Make .git/info/exclude a symlink to a file that ignores file2. Git
-    // follows symlinks here too, so file2 should be ignored.
-    let exclude_path = work_dir.root().join(".git").join("info").join("exclude");
+    // ignores info/exclude entirely, so file2 remains unignored.
+    let exclude_path = work_dir.git_dir().join("info").join("exclude");
     let exclude_target_path = test_env.env_root().join("exclude-target");
     std::fs::write(&exclude_target_path, "file2\n")?;
     std::fs::remove_file(&exclude_path)?;
@@ -146,12 +142,13 @@ fn test_gitignores_symlinked_ignore_files() -> TestResult {
     work_dir.write_file("file3", "contents");
     sub_dir.write_file("file4", "contents");
 
-    // file1/file2 are ignored via the followed symlinks, file3 is not because
+    // Only file1 is ignored via the global file. file3 is not because
     // the in-tree .gitignore symlink isn't followed. The dangling symlink is
     // skipped without an error.
     let output = work_dir.run_jj(["diff", "-s"]);
     insta::assert_snapshot!(output.normalize_backslash(), @"
     A .gitignore
+    A file2
     A file3
     A gitignore-target
     A sub/.gitignore
@@ -164,10 +161,9 @@ fn test_gitignores_symlinked_ignore_files() -> TestResult {
 #[test]
 fn test_gitignores_ignored_file_in_target_commit() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "repo"])
-        .success();
     let work_dir = test_env.work_dir("repo");
+    git::init(work_dir.root());
+    work_dir.init_git_fixture().success();
 
     // Create a commit with file "ignored" in it
     work_dir.write_file("ignored", "committed contents\n");
@@ -193,8 +189,8 @@ fn test_gitignores_ignored_file_in_target_commit() {
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Added 1 files, modified 0 files, removed 0 files
     Warning: 1 of those updates were skipped because there were conflicting changes in the working copy.
-    Hint: Inspect the changes compared to the intended target with `jj diff --from 3cf51c1acf24`.
-    Discard the conflicting changes with `jj restore --from 3cf51c1acf24`.
+    Hint: Inspect the changes compared to the intended target with `kk diff --from 3cf51c1acf24`.
+    Discard the conflicting changes with `kk restore --from 3cf51c1acf24`.
     [EOF]
     ");
     let output = work_dir.run_jj(["diff", "--git", "--from", &target_commit_id]);

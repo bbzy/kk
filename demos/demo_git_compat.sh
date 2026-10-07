@@ -5,7 +5,7 @@ set -euo pipefail
 new_tmp_dir
 
 comment "Clone a Git repo:"
-run_command "jj git clone https://github.com/octocat/Hello-World"
+run_command "kk clone https://github.com/octocat/Hello-World"
 run_command "cd Hello-World"
 
 blank

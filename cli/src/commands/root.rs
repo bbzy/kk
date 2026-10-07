@@ -22,7 +22,7 @@ use crate::command_error::CommandError;
 use crate::command_error::user_error;
 use crate::ui::Ui;
 
-/// Show the current workspace root directory (shortcut for `jj workspace root`)
+/// Show the current workspace root directory (shortcut for `kk workspace root`)
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct RootArgs {}
 

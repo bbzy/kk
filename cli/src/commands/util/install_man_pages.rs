@@ -18,7 +18,7 @@ use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
 use crate::ui::Ui;
 
-/// Install Jujutsu's manpages to the provided path
+/// Install kk's manpages to the provided path
 #[derive(clap::Args, Clone, Debug)]
 pub struct UtilInstallManPagesArgs {
     /// The path where manpages will installed. An example path might be

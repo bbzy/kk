@@ -11,12 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 use clap_complete::ArgValueCandidates;
 use itertools::Itertools as _;
 use jj_lib::commit::Commit;
-#[cfg(feature = "git")]
-use jj_lib::git::GitSubprocessOptions;
 use jj_lib::ref_name::WorkspaceNameBuf;
 use jj_lib::repo::Repo as _;
 use jj_lib::workspace::Workspace;
@@ -30,13 +27,11 @@ use crate::command_error::print_error_sources;
 use crate::command_error::user_error;
 use crate::command_error::user_error_with_message;
 use crate::complete;
-#[cfg(feature = "git")]
-use crate::git_util::unlink_git_worktree;
 use crate::progress::snapshot_progress;
 use crate::ui::Ui;
 
 const USE_WORKSPACE_FORGET_HINT: &str =
-    "Use `jj workspace forget` to stop tracking a workspace without deleting files.";
+    "Use `kk workspace forget` to stop tracking a workspace without deleting files.";
 
 /// Remove a workspace and its working-copy files from disk
 ///
@@ -45,8 +40,9 @@ const USE_WORKSPACE_FORGET_HINT: &str =
 /// removed. The main workspace cannot be removed.
 #[derive(clap::Args, Clone, Debug)]
 pub struct WorkspaceRemoveArgs {
-    /// Names of the workspaces to remove.
-    #[arg(required = true, add = ArgValueCandidates::new(complete::workspaces))]
+    /// Names of the workspaces to remove. By default, removes only the current
+    /// workspace (selected by the current directory or --repository).
+    #[arg(add = ArgValueCandidates::new(complete::workspaces))]
     workspaces: Vec<WorkspaceNameBuf>,
 }
 
@@ -61,7 +57,11 @@ pub async fn cmd_workspace_remove(
         .check_working_copy_writable()
         .map_err(|err| CommandError::from(err).hinted(USE_WORKSPACE_FORGET_HINT))?;
 
-    let wss = args.workspaces.clone();
+    let wss = if args.workspaces.is_empty() {
+        vec![workspace_command.workspace_name().to_owned()]
+    } else {
+        args.workspaces.clone()
+    };
 
     let mut remove_ws = Vec::new();
     for ws in &wss {
@@ -105,9 +105,9 @@ pub async fn cmd_workspace_remove(
             )
             .hinted(USE_WORKSPACE_FORGET_HINT)
         })?;
-        // The repository itself lives under the main workspace (in `.jj/repo`),
+        // The repository itself lives under the main workspace (in `.kk/repo`),
         // so removing that directory would destroy the repository. Don't
-        // suggest `jj workspace forget` here: forgetting the main workspace
+        // suggest `kk workspace forget` here: forgetting the main workspace
         // isn't a useful thing to do either.
         if repo_path.starts_with(&ws_path) {
             return Err(user_error(format!(
@@ -147,6 +147,7 @@ pub async fn cmd_workspace_remove(
         let commit = tx.repo().store().get_commit_async(commit_id).await?;
         tx.repo_mut().add_head(&commit).await?;
     }
+    tx.expect_workspace_removal();
     for ws in &remove_ws {
         tx.repo_mut().remove_workspace(ws).await?;
     }
@@ -160,15 +161,14 @@ pub async fn cmd_workspace_remove(
 
     workspace_store.forget(&remove_ws.iter().map(|ws| ws.as_ref()).collect_vec())?;
 
-    #[cfg(feature = "git")]
-    {
-        let subprocess_options = GitSubprocessOptions::from_settings(workspace_command.settings())?;
-        let store = workspace_command.repo().store();
-        for path in &paths_to_remove {
-            unlink_git_worktree(ui, store, subprocess_options.clone(), path)?;
-        }
-    }
+    #[cfg(feature = "watchman")]
+    super::watchman::release_workspace_roots(ui, &paths_to_remove).await?;
 
+    let progress = ui.progress().start(
+        "Removing workspaces",
+        "directories",
+        Some(paths_to_remove.len() as u64),
+    );
     for path in &paths_to_remove {
         if let Err(err) = std::fs::remove_dir_all(path) {
             writeln!(
@@ -184,6 +184,7 @@ pub async fn cmd_workspace_remove(
                 path.display()
             )?;
         }
+        progress.advance(1);
     }
 
     Ok(())

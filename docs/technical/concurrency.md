@@ -55,8 +55,7 @@ corruption occurs, there is an easy recovery path: `jj debug reindex`
 (documented in the linked issue).
 
 Moreover, such use of Jujutsu is not currently thoroughly tested,
-especially in the context of [colocated
-repositories](../glossary.md#colocated-workspaces). While the contents of commits
+when repositories are shared across machines. While the contents of commits
 should be safe, concurrent modification of a repository from different computers
 might conceivably lose some bookmark pointers. Note that, unlike in pure
 Git, losing a bookmark pointer does not lead to losing commits.

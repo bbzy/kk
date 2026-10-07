@@ -70,6 +70,16 @@ impl RepoPathUiConverter {
     pub fn format_file_path(&self, file: &RepoPath) -> String {
         match self {
             Self::Fs { cwd, base } => {
+                #[cfg(unix)]
+                if cwd.as_os_str() == base.as_os_str()
+                    && !file.is_root()
+                    && file
+                        .components()
+                        .all(|part| !matches!(part.as_internal_str(), "." | ".."))
+                {
+                    // Ordinary repository paths already use the Unix display separator.
+                    return file.as_internal_file_string().to_owned();
+                }
                 file_util::relative_path(cwd, &file.to_fs_path_unchecked(base))
                     .display()
                     .to_string()
@@ -176,6 +186,34 @@ mod tests {
 
     fn repo_path(value: &str) -> &RepoPath {
         RepoPath::from_internal_string(value).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn display_paths_match_filesystem_relative_paths() {
+        let base = Path::new("/work/repo");
+        for cwd in [base, Path::new("/work/repo/src"), Path::new("/work/other")] {
+            let converter = RepoPathUiConverter::Fs {
+                cwd: cwd.to_owned(),
+                base: base.to_owned(),
+            };
+            for name in [
+                "",
+                "plain",
+                ".hidden",
+                "src/目录/a.rs",
+                "a\\b",
+                ".",
+                "./a",
+                "a/./b",
+                "a/.",
+                "../x",
+            ] {
+                let path = repo_path(name);
+                let expected = file_util::relative_path(cwd, &path.to_fs_path_unchecked(base));
+                assert_eq!(converter.format_file_path(path), expected.to_string_lossy());
+            }
+        }
     }
 
     #[test]

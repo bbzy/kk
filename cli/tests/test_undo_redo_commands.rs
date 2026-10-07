@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use testutils::git;
+
 use crate::common::TestEnvironment;
 
 #[test]
 fn test_undo_root_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["undo"]);
@@ -26,7 +28,7 @@ fn test_undo_root_operation() {
     Undid operation: f63ee16f9553 (2001-02-03 08:05:07) add workspace 'default'
     Restored to operation: 000000000000 root()
     Warning: The current workspace 'default' no longer exists after this operation. The working copy was left untouched.
-    Hint: Restore to an operation that contains the workspace (e.g. `jj undo` or `jj redo`).
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `kk undo` to undo the operation.
     [EOF]
     ");
 
@@ -42,7 +44,7 @@ fn test_undo_root_operation() {
 #[test]
 fn test_undo_merge_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new"]).success();
@@ -52,7 +54,7 @@ fn test_undo_merge_operation() {
     ------- stderr -------
     Concurrent modification detected, resolving automatically.
     Error: Cannot undo a merge operation
-    Hint: Consider using `jj op restore` instead
+    Hint: Consider using `kk op restore` instead
     [EOF]
     [exit status: 1]
     ");
@@ -62,32 +64,55 @@ fn test_undo_merge_operation() {
 fn test_undo_push_operation() {
     let test_env = TestEnvironment::default();
 
+    let origin = git::init_bare(test_env.env_root().join("origin"));
     test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
-    test_env
-        .run_jj_in(".", ["git", "clone", "origin", "repo"])
+        .run_jj_in(".", ["clone", "origin", "repo"])
         .success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("foo", "foo");
     work_dir.run_jj(["commit", "-mfoo"]).success();
-    work_dir.run_jj(["git", "push", "-c@-"]).success();
-    let output = work_dir.run_jj(["undo"]);
+    work_dir.run_jj(["push", "-c@-"]).success();
+    let bookmark = work_dir
+        .run_jj(["bookmark", "list", "-T", "name"])
+        .success()
+        .stdout
+        .into_raw();
+    let remote_ref = format!("refs/heads/{bookmark}");
+    let pushed_commit = origin.find_reference(&remote_ref).unwrap().id().detach();
+    let pushed_bookmarks = work_dir
+        .run_jj(["bookmark", "list", "--all"])
+        .success()
+        .stdout;
+    let output = work_dir.run_jj(["undo"]).success();
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Undoing a push operation often leads to conflicted bookmarks.
-    Hint: To avoid this, run `jj redo` now.
-    Undid operation: bf468ba1c198 (2001-02-03 08:05:10) push bookmark push-rlvkpnrzqnoo to git remote origin
-    Restored to operation: 27cf57bcf92a (2001-02-03 08:05:09) commit 3850397cf31988d0657948307ad5bbe873d76a38
+    Hint: To avoid this, run `kk redo` now.
+    Undid operation: f297084f9b07 (2001-02-03 08:05:09) push bookmark push-qpvuntsmwlqt to git remote origin
+    Restored to operation: d8c45118820b (2001-02-03 08:05:08) commit 0f7e5910bcbcc735b7e43d08d14db0e02c6d8aa8
     [EOF]
     ");
+
+    // Undo changes local state; it must not undo the remote push.
+    assert_eq!(
+        origin.find_reference(&remote_ref).unwrap().id().detach(),
+        pushed_commit
+    );
+    work_dir.run_jj(["redo"]).success();
+    assert_eq!(
+        work_dir
+            .run_jj(["bookmark", "list", "--all"])
+            .success()
+            .stdout,
+        pushed_bookmarks
+    );
 }
 
 #[test]
 fn test_jump_over_old_undo_stack() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // create a few normal operations
@@ -123,7 +148,7 @@ fn test_jump_over_old_undo_stack() {
 #[test]
 fn test_undo_ignores_op_revert() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // create a few normal operations
@@ -146,7 +171,7 @@ fn test_undo_ignores_op_revert() {
 #[test]
 fn test_undo_workspace_add() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     main_dir.run_jj(["workspace", "add", "../second"]).success();
 
@@ -155,7 +180,7 @@ fn test_undo_workspace_add() {
     let output = main_dir.run_jj(["undo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Undid operation: ba256c651f84 (2001-02-03 08:05:08) create initial working-copy commit in workspace second
+    Undid operation: 77e407259e52 (2001-02-03 08:05:08) create initial working-copy commit in workspace second
     Restored to operation: 62a09c39f88b (2001-02-03 08:05:08) add workspace 'second'
     [EOF]
     ");
@@ -176,7 +201,7 @@ fn test_undo_workspace_add() {
 #[test]
 fn test_undo_redo_cross_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let second_dir = test_env.work_dir("second");
     main_dir.run_jj(["workspace", "add", "../second"]).success();
@@ -187,8 +212,8 @@ fn test_undo_redo_cross_workspace() {
     let output = main_dir.run_jj(["undo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Refusing to undo operation b560ac028cf9 because it was performed in workspace second
-    Hint: Use `--allow-cross-workspace` to undo it anyway, or use `jj op revert` to revert a specific operation
+    Error: Refusing to undo operation 8a7977774203 because it was performed in workspace second
+    Hint: Use `--allow-cross-workspace` to undo it anyway, or use `kk op revert` to revert a specific operation
     [EOF]
     [exit status: 1]
     ");
@@ -197,8 +222,8 @@ fn test_undo_redo_cross_workspace() {
     let output = main_dir.run_jj(["undo", "--allow-cross-workspace"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Undid operation: b560ac028cf9 (2001-02-03 08:05:09) describe commit 94f41578a9e101e2c85877f3b4eaa9f5e915783f
-    Restored to operation: ba256c651f84 (2001-02-03 08:05:08) create initial working-copy commit in workspace second
+    Undid operation: 8a7977774203 (2001-02-03 08:05:09) describe commit 94f41578a9e101e2c85877f3b4eaa9f5e915783f
+    Restored to operation: 77e407259e52 (2001-02-03 08:05:08) create initial working-copy commit in workspace second
     [EOF]
     ");
 
@@ -206,8 +231,8 @@ fn test_undo_redo_cross_workspace() {
     let output = second_dir.run_jj(["redo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Refusing to redo operation ba101dd2628e because it was performed in workspace default
-    Hint: Use `--allow-cross-workspace` to redo it anyway, or use `jj op revert` to revert a specific undo operation
+    Error: Refusing to redo operation f5b2e6c603ca because it was performed in workspace default
+    Hint: Use `--allow-cross-workspace` to redo it anyway, or use `kk op revert` to revert a specific undo operation
     [EOF]
     [exit status: 1]
     ");
@@ -216,7 +241,7 @@ fn test_undo_redo_cross_workspace() {
     let output = second_dir.run_jj(["redo", "--allow-cross-workspace"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Restored to operation: b560ac028cf9 (2001-02-03 08:05:09) describe commit 94f41578a9e101e2c85877f3b4eaa9f5e915783f
+    Restored to operation: 8a7977774203 (2001-02-03 08:05:09) describe commit 94f41578a9e101e2c85877f3b4eaa9f5e915783f
     Working copy  (@) now at: uuqppmxq a7e048f9 (empty) second
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     [EOF]
@@ -226,7 +251,7 @@ fn test_undo_redo_cross_workspace() {
 #[test]
 fn test_redo_non_undo_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "-m", "a"]).success();
@@ -242,7 +267,7 @@ fn test_redo_non_undo_operation() {
 #[test]
 fn test_jump_over_old_redo_stack() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // create a few normal operations

@@ -18,8 +18,8 @@ use crate::common::TestWorkDir;
 
 fn create_test_environment() -> TestEnvironment {
     let mut test_env = TestEnvironment::default();
-    test_env.add_env_var("JJ_RANDOMNESS_SEED", "0");
-    test_env.add_env_var("JJ_TIMESTAMP", "2001-01-01T00:00:00+00:00");
+    test_env.add_env_var("KK_RANDOMNESS_SEED", "0");
+    test_env.add_env_var("KK_TIMESTAMP", "2001-01-01T00:00:00+00:00");
     test_env.add_config("experimental.record-predecessors-in-commit = false");
     test_env
 }
@@ -27,7 +27,7 @@ fn create_test_environment() -> TestEnvironment {
 #[test]
 fn test_identical_commits() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test"]).success();
@@ -52,7 +52,7 @@ fn test_identical_commits() {
 #[test]
 fn test_identical_commits_concurrently() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test1"]).success();
@@ -76,7 +76,7 @@ fn test_identical_commits_concurrently() {
 #[test]
 fn test_identical_commits_by_cycling_rewrite() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test1"]).success();
@@ -92,10 +92,10 @@ fn test_identical_commits_by_cycling_rewrite() {
     insta::assert_snapshot!(work_dir.run_jj(["evolog"]), @"
     @  oxmtprsl test.user@example.com 2001-01-01 11:00:00 c5abd225
     │  (empty) test2
-    │  -- operation 0b504315f7ba describe commit 053222c21fa06b9492e22346f8f70e732231ad4f
+    │  -- operation 010108fcdf84 describe commit 053222c21fa06b9492e22346f8f70e732231ad4f
     ○  oxmtprsl/1 test.user@example.com 2001-01-01 11:00:00 053222c2 (hidden)
        (empty) test1
-       -- operation 166b2bc3dc53 new empty commit
+       -- operation f7c5b8ee6890 new empty commit
     [EOF]
     ");
     // TODO: Test `jj op diff --from @--`
@@ -106,7 +106,7 @@ fn test_identical_commits_by_cycling_rewrite() {
 #[test]
 fn test_identical_commits_by_convergent_rewrite() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test1"]).success();
@@ -127,7 +127,7 @@ fn test_identical_commits_by_convergent_rewrite() {
     insta::assert_snapshot!(work_dir.run_jj(["evolog"]), @"
     @  oxmtprsl/1 test.user@example.com 2001-01-01 11:00:00 c5abd225 (divergent)
        (empty) test2
-       -- operation 4249d34636d2 new empty commit
+       -- operation 970c65396bae new empty commit
     [EOF]
     ");
 }
@@ -137,7 +137,7 @@ fn test_identical_commits_by_convergent_rewrite() {
 #[test]
 fn test_identical_commits_by_convergent_rewrite_one_operation() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test1"]).success();
@@ -163,7 +163,7 @@ fn test_identical_commits_by_convergent_rewrite_one_operation() {
     insta::assert_snapshot!(work_dir.run_jj(["evolog"]), @"
     @  oxmtprsl/0 test.user@example.com 2001-01-01 11:00:00 c5abd225 (divergent)
        (empty) test2
-       -- operation 4249d34636d2 new empty commit
+       -- operation 970c65396bae new empty commit
     [EOF]
     ");
 }
@@ -173,7 +173,7 @@ fn test_identical_commits_by_convergent_rewrite_one_operation() {
 #[test]
 fn test_identical_commits_swap_by_reordering() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test"]).success();
@@ -204,13 +204,13 @@ fn test_identical_commits_swap_by_reordering() {
     insta::assert_snapshot!(work_dir.run_jj(["evolog", "-r=@"]), @"
     @  oxmtprsl/0 test.user@example.com 2001-01-01 11:00:00 5bae90c9 (divergent)
        (empty) test
-       -- operation af5cee55f7e1 new empty commit
+       -- operation b7bfea35af4a new empty commit
     [EOF]
     ");
     insta::assert_snapshot!(work_dir.run_jj(["evolog", "-r=@-"]), @"
     ○  oxmtprsl/1 test.user@example.com 2001-01-01 11:00:00 e94ed463 (divergent)
        (empty) test
-       -- operation 9d92250a8782 new empty commit
+       -- operation e240ca1cdba7 new empty commit
     [EOF]
     ");
     // TODO: Test that `jj op show` displays something reasonable

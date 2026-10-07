@@ -92,6 +92,7 @@ use tempfile::TempDir;
 use crate::test_backend::TestBackendFactory;
 
 pub mod git;
+pub mod legacy_submodule;
 pub mod test_backend;
 pub mod working_copy;
 
@@ -154,9 +155,10 @@ pub fn hermetic_git() {
 
 pub fn new_temp_dir() -> TempDir {
     hermetic_git();
+    let parent = std::fs::canonicalize(std::env::temp_dir()).unwrap();
     tempfile::Builder::new()
         .prefix("jj-test-")
-        .tempdir()
+        .tempdir_in(parent)
         .unwrap()
 }
 
@@ -189,6 +191,8 @@ pub fn user_settings_from_config(config: StackedConfig) -> UserSettings {
 /// Creates [`SnapshotOptions`] for use in tests.
 pub fn empty_snapshot_options() -> SnapshotOptions<'static> {
     SnapshotOptions {
+        cancelled: None,
+        submodule_updates: &[],
         base_ignores: GitIgnoreFile::empty(),
         progress: None,
         start_tracking_matcher: &EverythingMatcher,
@@ -414,25 +418,6 @@ impl TestWorkspace {
         .block_on()
         .unwrap();
 
-        Self {
-            env,
-            workspace,
-            repo,
-        }
-    }
-
-    pub fn init_colocated_git() -> Self {
-        let env = TestEnvironment::init();
-        let workspace_root = env.root().join("repo");
-        fs::create_dir(&workspace_root).unwrap();
-        let (workspace, repo) = Workspace::init_colocated_git(
-            &user_settings(),
-            &workspace_root,
-            WorkspaceName::DEFAULT,
-            git::object_hash(),
-        )
-        .block_on()
-        .unwrap();
         Self {
             env,
             workspace,

@@ -25,7 +25,7 @@ use crate::common::fake_editor_path;
 #[test]
 fn test_run_simple() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -70,7 +70,7 @@ fn test_run_simple() {
 #[test]
 fn test_run_on_immutable() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
@@ -111,7 +111,7 @@ fn test_run_on_immutable() {
 #[test]
 fn test_run_noop() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -160,7 +160,7 @@ fn test_run_noop() {
 #[test]
 fn test_run_sets_env_vars() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("seed.txt", "seed");
     work_dir.run_jj(&["commit", "-m", "seed"]).success();
@@ -179,7 +179,7 @@ fn test_run_sets_env_vars() {
     "
     );
 
-    // Each subprocess echoes its JJ_CHANGE_ID and JJ_COMMIT_ID into files in
+    // Each subprocess echoes its KK_CHANGE_ID and KK_COMMIT_ID into files in
     // the per-commit working copy, modifying the tree so the commit gets
     // rewritten with those files.
     let jj_args: &[&str] = if cfg!(windows) {
@@ -190,7 +190,7 @@ fn test_run_sets_env_vars() {
             "--",
             "cmd",
             "/c",
-            "echo %JJ_CHANGE_ID%>change_id.txt && echo %JJ_COMMIT_ID%>commit_id.txt",
+            "echo %KK_CHANGE_ID%>change_id.txt && echo %KK_COMMIT_ID%>commit_id.txt",
         ]
     } else {
         &[
@@ -200,7 +200,7 @@ fn test_run_sets_env_vars() {
             "--",
             "sh",
             "-c",
-            "echo $JJ_CHANGE_ID > change_id.txt && echo $JJ_COMMIT_ID > commit_id.txt",
+            "echo $KK_CHANGE_ID > change_id.txt && echo $KK_COMMIT_ID > commit_id.txt",
         ]
     };
     work_dir.run_jj(jj_args).success();
@@ -236,7 +236,7 @@ fn test_run_sets_env_vars() {
 #[test]
 fn test_run_from_subdir_skips_commits_without_it() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // `fake-formatter --tee ran.txt` is a portable way to create an empty
     // `ran.txt`, equivalent to `touch ran.txt` but available on all platforms.
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
@@ -297,7 +297,7 @@ fn test_run_from_subdir_skips_commits_without_it() {
 #[test]
 fn test_run_root_flag() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // `fake-formatter --tee ran.txt` is a portable way to create an empty
     // `ran.txt`, equivalent to `touch ran.txt` but available on all platforms.
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
@@ -338,7 +338,7 @@ fn test_run_root_flag() {
 #[test]
 fn test_run_uses_revsets_run_as_default() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // `fake-formatter --tee ran.txt` is a portable way to create an empty
     // `ran.txt`, equivalent to `touch ran.txt` but available on all platforms.
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
@@ -421,7 +421,7 @@ fn test_run_uses_revsets_run_as_default() {
 #[test]
 fn test_run_failure_rewrites_nothing() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("A.txt", "A");
     work_dir.run_jj(&["commit", "-m", "A"]).success();
@@ -442,7 +442,7 @@ fn test_run_failure_rewrites_nothing() {
     // any subprocess fails, `jj run` must roll back: no commit gets rewritten,
     // even the ones whose commands ran to completion before B's failure
     // propagated.
-    let cmd = "if [ \"$JJ_CHANGE_ID\" = 'rlvkpnrzqnoowoytxnquwvuryrwnrmlp' ]; then exit 1; fi; \
+    let cmd = "if [ \"$KK_CHANGE_ID\" = 'rlvkpnrzqnoowoytxnquwvuryrwnrmlp' ]; then exit 1; fi; \
                touch ran.txt";
     let output = work_dir.run_jj(&["run", "-r", "..@", "--", "sh", "-c", cmd]);
     assert!(!output.status.success(), "expected `jj run` to fail");
@@ -455,7 +455,7 @@ fn test_run_failure_rewrites_nothing() {
 #[test]
 fn test_run_ignore_errors_rewrites_successes() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     create_commit_with_files(&work_dir, "a", &[], &[("a.txt", "a")]);
     create_commit_with_files(&work_dir, "b", &["a"], &[("b.txt", "b")]);
@@ -516,7 +516,7 @@ fn test_run_ignore_errors_rewrites_successes() {
 #[test]
 fn test_run_ignore_errors_all_fail() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -550,7 +550,7 @@ fn test_run_ignore_errors_all_fail() {
 #[test]
 fn test_run_keep_changes() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -610,7 +610,7 @@ fn test_run_keep_changes() {
 #[test]
 fn test_run_passthrough_stops_after_first_failure() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -680,7 +680,7 @@ fn test_run_passthrough_stops_after_first_failure() {
 #[test]
 fn test_run_stops_after_first_failure() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -753,7 +753,7 @@ fn test_run_stops_after_first_failure() {
 #[test]
 fn test_run_recovers_after_failure() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // `fake-formatter --fail` exits non-zero (like `false`) and
     // `fake-formatter --tee ran.txt` creates an empty `ran.txt` (like `touch`);
     // both are portable across platforms.
@@ -809,10 +809,10 @@ fn test_run_recovers_after_failure() {
 fn test_run_shell_command() {
     // The new positional-args interface means users have to invoke a shell
     // explicitly to use shell features. This verifies that path works
-    // end-to-end: each per-commit subprocess sees its `JJ_COMMIT_ID` and the
+    // end-to-end: each per-commit subprocess sees its `KK_COMMIT_ID` and the
     // shell echoes it to stdout.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("A.txt", "A");
     work_dir.run_jj(&["commit", "-m", "A"]).success();
@@ -840,7 +840,7 @@ fn test_run_shell_command() {
     );
 
     let jj_args: &[&str] = if cfg!(windows) {
-        &["run", "-r", "..@", "--", "cmd", "/c", "echo %JJ_COMMIT_ID%"]
+        &["run", "-r", "..@", "--", "cmd", "/c", "echo %KK_COMMIT_ID%"]
     } else {
         &[
             "run",
@@ -849,7 +849,7 @@ fn test_run_shell_command() {
             "--",
             "sh",
             "-c",
-            r#"echo "$JJ_COMMIT_ID""#,
+            r#"echo "$KK_COMMIT_ID""#,
         ]
     };
     let output = work_dir.run_jj(jj_args).success();
@@ -870,13 +870,13 @@ fn test_run_shell_command() {
 #[test]
 fn test_run_sets_workspace_root_env_var() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("seed.txt", "seed");
     work_dir.run_jj(&["commit", "-m", "seed"]).success();
 
-    // Each subprocess writes $JJ_WORKSPACE_ROOT into a file so we can assert
+    // Each subprocess writes $KK_WORKSPACE_ROOT into a file so we can assert
     // it equals the actual workspace root (not the per-commit working copy).
     let jj_args: &[&str] = if cfg!(windows) {
         &[
@@ -886,7 +886,7 @@ fn test_run_sets_workspace_root_env_var() {
             "--",
             "cmd",
             "/c",
-            "echo %JJ_WORKSPACE_ROOT%>workspace_root.txt",
+            "echo %KK_WORKSPACE_ROOT%>workspace_root.txt",
         ]
     } else {
         &[
@@ -896,7 +896,7 @@ fn test_run_sets_workspace_root_env_var() {
             "--",
             "sh",
             "-c",
-            "echo $JJ_WORKSPACE_ROOT > workspace_root.txt",
+            "echo $KK_WORKSPACE_ROOT > workspace_root.txt",
         ]
     };
     work_dir.run_jj(jj_args).success();
@@ -912,14 +912,14 @@ fn test_run_sets_workspace_root_env_var() {
             + "\n"
     };
     // $TEST_ENV is the normalized placeholder for the test environment's temp
-    // root directory. JJ_WORKSPACE_ROOT should point to the slot working copy
-    // under .jj/run/default/1/working_copy, not to the original workspace.
+    // root directory. KK_WORKSPACE_ROOT should point to the slot working copy
+    // under .kk/run/default/1/working_copy, not to the original workspace.
     insta::assert_snapshot!(
         work_dir
             .run_jj(&["file", "show", "-r", "@-", "workspace_root.txt"])
             .normalize_stdout_with(normalize_whitespace),
         @"
-    $TEST_ENV/repo/.jj/run/default/1/working_copy
+    $TEST_ENV/repo/.kk/run/default/1/working_copy
     [EOF]
     "
     );
@@ -930,7 +930,7 @@ fn test_run_sets_workspace_root_env_var() {
 #[test]
 fn test_run_pool_reuses_slot_after_failure() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -957,7 +957,7 @@ fn test_run_pool_reuses_slot_after_failure() {
     ]);
     assert!(!first.status.success(), "expected first run to fail");
 
-    let slot_state = work_dir.root().join(".jj/run/default/1/state/tree_state");
+    let slot_state = work_dir.root().join(".kk/run/default/1/state/tree_state");
     assert!(
         slot_state.exists(),
         "tree_state must be persisted even after failure"
@@ -1002,7 +1002,7 @@ fn test_run_pool_reuses_slot_after_failure() {
 #[test]
 fn test_run_pool_persists_between_runs() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("seed.txt", "seed");
     work_dir.run_jj(&["commit", "-m", "seed"]).success();
@@ -1021,7 +1021,7 @@ fn test_run_pool_persists_between_runs() {
         .success();
 
     // The pool slot directory survives the run.
-    let pool_slot = work_dir.root().join(".jj/run/default/1");
+    let pool_slot = work_dir.root().join(".kk/run/default/1");
     assert!(
         pool_slot.exists(),
         "expected pool slot 1 to persist between runs at {pool_slot:?}",
@@ -1049,7 +1049,7 @@ fn test_run_pool_persists_between_runs() {
 #[test]
 fn test_run_pool_size_from_config() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("a.txt", "a");
     work_dir.run_jj(&["commit", "-m", "A"]).success();
@@ -1070,11 +1070,11 @@ fn test_run_pool_size_from_config() {
             "--",
             "sh",
             "-c",
-            "touch ran-$JJ_CHANGE_ID.txt",
+            "touch ran-$KK_CHANGE_ID.txt",
         ])
         .success();
 
-    let pool_dir = work_dir.root().join(".jj/run/default");
+    let pool_dir = work_dir.root().join(".kk/run/default");
     assert!(pool_dir.join("1").exists(), "pool/1 should exist");
     assert!(pool_dir.join("2").exists(), "pool/2 should exist");
     assert!(
@@ -1110,7 +1110,7 @@ fn test_run_pool_size_from_config() {
 #[test]
 fn test_run_pool_size_from_jobs_flag() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("a.txt", "a");
     work_dir.run_jj(&["commit", "-m", "A"]).success();
@@ -1124,7 +1124,7 @@ fn test_run_pool_size_from_jobs_flag() {
         .run_jj(&["run", "--jobs", "2", "-r", "..@", "--", "touch", "ran.txt"])
         .success();
 
-    let pool_dir = work_dir.root().join(".jj/run/default");
+    let pool_dir = work_dir.root().join(".kk/run/default");
     assert!(pool_dir.join("1").exists(), "pool/1 should exist");
     assert!(pool_dir.join("2").exists(), "pool/2 should exist");
     assert!(
@@ -1136,7 +1136,7 @@ fn test_run_pool_size_from_jobs_flag() {
 #[test]
 fn test_run_pool_preserves_untracked_artifacts() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // The .gitignore keeps `cache/` out of the snapshot's tracking set, so
@@ -1194,7 +1194,7 @@ fn test_run_pool_preserves_untracked_artifacts() {
 #[test]
 fn test_run_pool_removes_file_absent_in_next_commit() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Commit A has only_in_a.txt.
@@ -1254,7 +1254,7 @@ fn test_run_pool_removes_file_absent_in_next_commit() {
 #[test]
 fn test_run_pool_removes_previously_ignored_files() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -1274,7 +1274,7 @@ fn test_run_pool_removes_previously_ignored_files() {
         .success();
     work_dir.run_jj(&["commit", "-m", "b"]).success();
 
-    let run_wc = work_dir.root().join(".jj/run/default/1/working_copy");
+    let run_wc = work_dir.root().join(".kk/run/default/1/working_copy");
 
     // Leave two ignored files in the run workspace
     work_dir
@@ -1352,7 +1352,7 @@ fn test_run_pool_removes_previously_ignored_files() {
 #[test]
 fn test_run_pool_recovers_from_missing_tree_state() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("seed.txt", "seed");
@@ -1364,7 +1364,7 @@ fn test_run_pool_recovers_from_missing_tree_state() {
         .success();
 
     // Simulate a crash: plant a stale file in the slot and delete tree_state.
-    let slot = work_dir.root().join(".jj/run/default/1");
+    let slot = work_dir.root().join(".kk/run/default/1");
     std::fs::write(slot.join("working_copy/stale.txt"), "crash leftovers").unwrap();
     std::fs::remove_file(slot.join("state/tree_state")).unwrap();
 
@@ -1397,7 +1397,7 @@ fn test_run_pool_recovers_from_missing_tree_state() {
 #[test]
 fn test_run_pool_failed_command_does_not_poison_slot() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("seed.txt", "seed");
@@ -1443,7 +1443,7 @@ fn test_run_pool_failed_command_does_not_poison_slot() {
 #[test]
 fn test_run_restore_descendants_preserves_content() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -1455,9 +1455,9 @@ fn test_run_restore_descendants_preserves_content() {
     create_commit_with_files(&work_dir, "c", &["b"], &[("file", "c\n")]);
 
     let command = if cfg!(windows) {
-        format!("{fake_formatter_path} --tee ran-%JJ_CHANGE_ID%.txt")
+        format!("{fake_formatter_path} --tee ran-%KK_CHANGE_ID%.txt")
     } else {
-        format!("{fake_formatter_path} --tee ran-$JJ_CHANGE_ID.txt")
+        format!("{fake_formatter_path} --tee ran-$KK_CHANGE_ID.txt")
     };
     let args: &[&str] = if cfg!(windows) {
         &[
@@ -1564,7 +1564,7 @@ fn test_run_restore_descendants_preserves_content() {
 #[test]
 fn test_run_failure_shows_output() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -1610,7 +1610,7 @@ fn test_run_failure_shows_output() {
 #[test]
 fn test_run_parallel_changes_propagate_to_descendants() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("a.txt", "a");
     work_dir.run_jj(&["commit", "-m", "A"]).success();
@@ -1628,7 +1628,7 @@ fn test_run_parallel_changes_propagate_to_descendants() {
             "--",
             "sh",
             "-c",
-            "touch newfile-$JJ_CHANGE_ID.txt",
+            "touch newfile-$KK_CHANGE_ID.txt",
         ])
         .success();
 
@@ -1658,7 +1658,7 @@ fn test_run_parallel_changes_propagate_to_descendants() {
 #[test]
 fn test_run_ignore_changes_does_not_rewrite() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -1713,7 +1713,7 @@ fn test_run_ignore_changes_does_not_leak_between_invocations() {
     // during run 1, so run 2 correctly removes artifact.txt from the slot
     // before checking out commit1.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("seed.txt", "seed");
@@ -1775,7 +1775,7 @@ fn test_run_ignore_changes_does_not_leak_between_invocations() {
 #[test]
 fn test_run_ignore_changes_works_on_immutable() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commits and bookmark BEFORE configuring immutable_heads, so
@@ -1808,7 +1808,7 @@ fn test_run_ignore_changes_works_on_immutable() {
 #[test]
 fn test_run_ignore_changes_conflicts_with_restore_descendants() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(&[
@@ -1822,7 +1822,7 @@ fn test_run_ignore_changes_conflicts_with_restore_descendants() {
     insta::assert_snapshot!(output.stderr, @"
     error: the argument '--ignore-changes' cannot be used with '--restore-descendants'
 
-    Usage: jj run --ignore-changes <COMMAND> [ARGS]...
+    Usage: kk run --ignore-changes <COMMAND> [ARGS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1840,7 +1840,7 @@ fn get_log_output(work_dir: &TestWorkDir) -> String {
 #[test]
 fn test_run_order() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file.txt", "a");
     work_dir.run_jj(&["commit", "-m", "A"]).success();
@@ -1850,9 +1850,9 @@ fn test_run_order() {
     work_dir.run_jj(&["commit", "-m", "C"]).success();
 
     let jj_args: &[&str] = if cfg!(windows) {
-        &["run", "-r=..@", "--", "cmd", "/c", "echo %JJ_CHANGE_ID%"]
+        &["run", "-r=..@", "--", "cmd", "/c", "echo %KK_CHANGE_ID%"]
     } else {
-        &["run", "-r=..@", "--", "sh", "-c", "echo $JJ_CHANGE_ID"]
+        &["run", "-r=..@", "--", "sh", "-c", "echo $KK_CHANGE_ID"]
     };
     assert_snapshot!(work_dir.run_jj(jj_args).success().stdout,@"
     qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu
@@ -1866,7 +1866,7 @@ fn test_run_order() {
 #[test]
 fn test_run_passthrough() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("A.txt", "A");
     work_dir.run_jj(&["commit", "-m", "A"]).success();
@@ -1922,7 +1922,7 @@ fn test_run_passthrough() {
 #[test]
 fn test_run_passthrough_failure_rewrites_nothing() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("A.txt", "A");
     work_dir.run_jj(&["commit", "-m", "A"]).success();
@@ -1948,7 +1948,7 @@ fn test_run_passthrough_failure_rewrites_nothing() {
 #[test]
 fn test_run_passthrough_rejects_multi_job() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(&[
@@ -1975,7 +1975,7 @@ fn test_run_on_conflicted_commit() {
     // snapshot of such a commit is a conflicted (unresolved) tree, and the code
     // assumed the result always resolved to a single tree.
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -2011,20 +2011,20 @@ fn test_run_on_conflicted_commit() {
     x[EOF]
     ------- stderr -------
     Rewrote 1 commits.
-    Working copy  (@) now at: vruxwmqv 74643194 conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv 24b33b72 conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 45537d53 a | a
     Parent commit (@-)      : royxmykx 89d1b299 b | b
     Added 1 files, modified 0 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv 74643194 conflict | (conflict) conflict
+      vruxwmqv 24b33b72 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new vruxwmqv
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new vruxwmqv
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
 
@@ -2045,7 +2045,7 @@ fn test_run_conflict_marker_style() {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
     test_env.add_config(r#"ui.conflict-marker-style = "git""#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -2083,7 +2083,7 @@ fn test_run_conflict_marker_style() {
 fn test_run_touches_file_without_diff() {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file.txt", "content\n");
     work_dir.run_jj(&["commit", "-m", "initial"]).success();
@@ -2114,7 +2114,7 @@ fn test_run_touches_file_without_diff() {
 #[test]
 fn test_run_multi_commit_partial_diff() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let fake_formatter = assert_cmd::cargo::cargo_bin("fake-formatter");
     assert!(fake_formatter.is_file());
     let fake_formatter_path = fake_formatter.to_string_lossy().into_owned();
@@ -2182,7 +2182,7 @@ fn test_run_multi_commit_partial_diff() {
 #[test]
 fn test_run_sparse() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("a", "");
     work_dir.run_jj(&["commit", "-m", "A"]).success();

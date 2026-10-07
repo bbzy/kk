@@ -19,7 +19,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path,PathBuf};
+use std::sync::Mutex;
+use jj_local_util::metadata::{MetadataError, MetadataSession, MetadataStore};
 use std::sync::Arc;
 
 use jj_config::settings::UserSettings;
@@ -45,7 +47,6 @@ use crate::repo::RepoLoader;
 use crate::signing_factory::SignInitError;
 use crate::signing_factory::signer_from_settings;
 use crate::simple_workspace_store::SimpleWorkspaceStore;
-use crate::submodule_store::SubmoduleStore;
 
 /// Sets up a new `Backend` store for the given `UserSettings` and `path`.
 pub type BackendInitializer<'a> =
@@ -74,10 +75,6 @@ pub type OpHeadsStoreInitializer<'a> =
 pub type IndexStoreInitializer<'a> =
     dyn Fn(&UserSettings, &Path) -> Result<Box<dyn IndexStore>, BackendInitError> + 'a;
 
-/// Sets up a new `SubmoduleStore` for the given `UserSettings` and `path`.
-pub type SubmoduleStoreInitializer<'a> =
-    dyn Fn(&UserSettings, &Path) -> Result<Box<dyn SubmoduleStore>, BackendInitError> + 'a;
-
 /// Loads an existing `Backend` for the given `UserSettings` and `path`.
 type BackendFactory =
     Box<dyn Fn(&UserSettings, &Path) -> Result<Box<dyn Backend>, BackendLoadError>>;
@@ -100,10 +97,6 @@ type OpHeadsStoreFactory =
 type IndexStoreFactory =
     Box<dyn Fn(&UserSettings, &Path) -> Result<Box<dyn IndexStore>, BackendLoadError>>;
 
-/// Loads an existing `SubmoduleStore` for the given `UserSettings` and `path`.
-type SubmoduleStoreFactory =
-    Box<dyn Fn(&UserSettings, &Path) -> Result<Box<dyn SubmoduleStore>, BackendLoadError>>;
-
 /// Merges `ext` into `base`. Panics if a name already is registered in `base`.
 pub fn merge_factories_map<F>(base: &mut HashMap<String, F>, ext: HashMap<String, F>) {
     for (name, factory) in ext {
@@ -120,12 +113,12 @@ pub fn merge_factories_map<F>(base: &mut HashMap<String, F>, ext: HashMap<String
 
 /// `StoreFactories` holds different factories and uses them to load stores with.
 pub struct StoreFactories {
+    owner_sessions: Mutex<HashMap<PathBuf, Arc<MetadataSession>>>,
     backend_factories: HashMap<String, BackendFactory>,
     workspace_store_factories: HashMap<String, WorkspaceStoreFactory>,
     op_store_factories: HashMap<String, OpStoreFactory>,
     op_heads_store_factories: HashMap<String, OpHeadsStoreFactory>,
     index_store_factories: HashMap<String, IndexStoreFactory>,
-    submodule_store_factories: HashMap<String, SubmoduleStoreFactory>,
 }
 
 /// An error which occurs when trying to load a specific store from `StoreFactories`.
@@ -159,12 +152,12 @@ impl StoreFactories {
     /// Creates a `StoreFactories` without any values.
     pub fn empty() -> Self {
         Self {
+            owner_sessions: Mutex::new(HashMap::new()),
             backend_factories: HashMap::new(),
             workspace_store_factories: HashMap::new(),
             op_store_factories: HashMap::new(),
             op_heads_store_factories: HashMap::new(),
             index_store_factories: HashMap::new(),
-            submodule_store_factories: HashMap::new(),
         }
     }
 
@@ -172,12 +165,12 @@ impl StoreFactories {
     /// sides.
     pub fn merge(&mut self, ext: Self) {
         let Self {
+            owner_sessions,
             backend_factories,
             workspace_store_factories,
             op_store_factories,
             op_heads_store_factories,
             index_store_factories,
-            submodule_store_factories,
         } = ext;
 
         merge_factories_map(&mut self.backend_factories, backend_factories);
@@ -188,10 +181,13 @@ impl StoreFactories {
         merge_factories_map(&mut self.op_store_factories, op_store_factories);
         merge_factories_map(&mut self.op_heads_store_factories, op_heads_store_factories);
         merge_factories_map(&mut self.index_store_factories, index_store_factories);
-        merge_factories_map(
-            &mut self.submodule_store_factories,
-            submodule_store_factories,
-        );
+        let mut sessions = self.owner_sessions.lock().unwrap();
+        for (path, owner) in owner_sessions.into_inner().unwrap() {
+            assert!(
+                sessions.insert(path, owner).is_none(),
+                "Conflicting owner metadata sessions"
+            );
+        }
     }
 
     /// Registers a new `Backend` for the given `name` and `factory`.
@@ -199,17 +195,137 @@ impl StoreFactories {
         self.backend_factories.insert(name.to_string(), factory);
     }
 
-    /// Loads a registered `Backend` for the given `settings` and `store_path`.
+    /// Returns the one owner session shared by every loader in this command.
+    pub fn owner_session(&self, repository: &Path) -> Result<Arc<MetadataSession>, MetadataError> {
+        self.owner_session_with_access(repository, true)
+    }
+
+    /// Opens a new owner session without upgrading or writing the database.
+    /// An existing session is reused so readers see this command's pending work.
+    pub fn owner_session_readonly(
+        &self,
+        repository: &Path,
+    ) -> Result<Arc<MetadataSession>, MetadataError> {
+        self.owner_session_with_access(repository, false)
+    }
+
+    fn owner_session_with_access(
+        &self,
+        repository: &Path,
+        writable: bool,
+    ) -> Result<Arc<MetadataSession>, MetadataError> {
+        let repository = std::fs::canonicalize(repository)?;
+        let mut sessions = self.owner_sessions.lock().unwrap();
+        if let Some(owner) = sessions.get(&repository) {
+            return Ok(owner.clone());
+        }
+        let path = repository.join("metadata.db");
+        // A read-only filesystem must still support reading existing metadata.
+        // Both attempts open the SAME authority; there is no legacy-data fallback.
+        let metadata = if writable {
+            MetadataStore::load(&path, true)
+                .or_else(|primary| MetadataStore::load(&path, false).map_err(|_| primary))?
+        } else {
+            MetadataStore::load(&path, false)?
+        };
+        let mut owner = metadata.session()?;
+        owner.enable_scoped_concurrency()?;
+        if metadata.is_writable() {
+            owner.enable_lazy_preparation()?;
+        }
+        let owner = Arc::new(owner);
+        sessions.insert(repository, owner.clone());
+        Ok(owner)
+    }
+
+    /// Starts a new locked command phase after external processes may have
+    /// published metadata. Pending local writes are never discarded.
+    pub fn refresh_owner_session(&self, repository: &Path) -> Result<(), MetadataError> {
+        let repository = fs::canonicalize(repository)?;
+        if let Some(owner) = self.owner_sessions.lock().unwrap().get(&repository) {
+            owner.refresh_read_view()?;
+        }
+        Ok(())
+    }
+
+    /// Discards pending writes for a clone destination about to be removed.
+    pub fn discard_owner_session(&self, repository: &Path) {
+        if let Some(owner) = self.owner_sessions.lock().unwrap().remove(repository) {
+            owner.abort();
+        }
+    }
+
+    /// Registers the root initializer's session so later loaders cannot open a
+    /// second independent publication controller in the same command.
+    pub fn adopt_owner_session(
+        &self,
+        repository: &Path,
+        owner: Arc<MetadataSession>,
+    ) -> Result<(), MetadataError> {
+        use jj_local_util::metadata::ROOT;
+        let repository = fs::canonicalize(repository)?;
+        if owner.scope(ROOT, ROOT).database_path()? != repository.join("metadata.db") {
+            return Err(MetadataError::OperationState);
+        }
+        let mut sessions = self.owner_sessions.lock().unwrap();
+        if let Some(existing) = sessions.get(&repository) {
+            if !Arc::ptr_eq(existing, &owner) {
+                return Err(MetadataError::OperationState);
+            }
+        } else {
+            sessions.insert(repository, owner);
+        }
+        Ok(())
+    }
+
+    /// Finishes pending root metadata after command dispatch. Parent snapshots
+    /// publish earlier, before a command can perform long external operations.
+    pub fn finish_owner_metadata(&self, success: bool) -> Result<(), MetadataError> {
+        let owners: Vec<_> = self
+            .owner_sessions
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        if !success {
+            for owner in owners {
+                owner.abort();
+            }
+            return Ok(());
+        }
+        for owner in &owners {
+            if owner.has_pending_changes()
+                && let Err(err) = owner.commit()
+            {
+                for owner in &owners {
+                    owner.abort();
+                }
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
     pub fn load_backend(
         &self,
         settings: &UserSettings,
         store_path: &Path,
     ) -> Result<Box<dyn Backend>, StoreLoadError> {
         let backend_type = read_store_type("commit", store_path.join("type"))?;
-        let backend_factory = self.backend_factories.get(&backend_type).ok_or_else(|| {
+        self.load_backend_by_type(settings, store_path, &backend_type)
+    }
+
+    fn load_backend_by_type(
+        &self,
+        settings: &UserSettings,
+        store_path: &Path,
+        backend_type: &str,
+    ) -> Result<Box<dyn Backend>, StoreLoadError> {
+        let backend_factory = self.backend_factories.get(backend_type).ok_or_else(|| {
             StoreLoadError::UnsupportedType {
                 store: "commit",
-                store_type: backend_type.clone(),
+                store_type: backend_type.to_owned(),
             }
         })?;
         Ok(backend_factory(settings, store_path)?)
@@ -227,7 +343,7 @@ impl StoreFactories {
         settings: &UserSettings,
         store_path: &Path,
     ) -> Result<Box<dyn WorkspaceStore>, StoreLoadError> {
-        // TODO: The .jj/repo/workspace_store/type file is a recent addition, older
+        // TODO: The .kk/repo/workspace_store/type file is a recent addition, older
         // repos do not have this file. In jj 0.51+ switch from read_store_type_compat
         // to read_store_type.
         let workspace_store_type = read_store_type_compat(
@@ -312,43 +428,30 @@ impl StoreFactories {
         Ok(index_store_factory(settings, store_path)?)
     }
 
-    /// Registers a `SubmoduleStore` for the given `name` and `factory`.
-    pub fn add_submodule_store(&mut self, name: &str, factory: SubmoduleStoreFactory) {
-        self.submodule_store_factories
-            .insert(name.to_string(), factory);
-    }
-
-    /// Loads a registered `SubmoduleStore` for the given `settings` and `store_path`.
-    pub fn load_submodule_store(
-        &self,
-        settings: &UserSettings,
-        store_path: &Path,
-    ) -> Result<Box<dyn SubmoduleStore>, StoreLoadError> {
-        let submodule_store_type = read_store_type("submodule_store", store_path.join("type"))?;
-        let submodule_store_factory = self
-            .submodule_store_factories
-            .get(&submodule_store_type)
-            .ok_or_else(|| StoreLoadError::UnsupportedType {
-                store: "submodule_store",
-                store_type: submodule_store_type.clone(),
-            })?;
-
-        Ok(submodule_store_factory(settings, store_path)?)
-    }
 
     /// Creates a `RepoLoader` for the repo at `repo_path` by reading the
-    /// various `.jj/repo/<backend>/type` files and loading the right
+    /// various `.kk/repo/<backend>/type` files and loading the right
     /// backends from the registered factories.
     pub fn load_repo(
         &self,
         settings: &UserSettings,
         repo_path: &Path,
     ) -> Result<RepoLoader, StoreLoadError> {
+        let backend_type = read_store_type("commit", repo_path.join("store/type"))?;
+        #[cfg(feature = "git")]
+        if backend_type == crate::git_backend::GitBackend::MANAGED_NAME {
+            return RepoLoader::load_managed(settings, repo_path, self);
+        }
+        #[cfg(all(feature = "git", feature = "testing"))]
+        if backend_type == crate::secret_backend::SecretBackend::MANAGED_NAME {
+            return RepoLoader::load_managed(settings, repo_path, self);
+        }
         let merge_options = settings.merge_options().map_err(BackendLoadError::new)?;
-        let store = Store::new(
-            self.load_backend(settings, &repo_path.join("store"))?,
+        let store = Store::new_with_progress(
+            self.load_backend_by_type(settings, &repo_path.join("store"), &backend_type)?,
             signer_from_settings(settings)?,
             merge_options,
+            settings.progress().clone(),
         );
         let workspace_store =
             Arc::from(self.load_workspace_store(settings, &repo_path.join("workspace_store"))?);
@@ -360,8 +463,6 @@ impl StoreFactories {
         let op_heads_store =
             Arc::from(self.load_op_heads_store(settings, &repo_path.join("op_heads"))?);
         let index_store = Arc::from(self.load_index_store(settings, &repo_path.join("index"))?);
-        let submodule_store =
-            Arc::from(self.load_submodule_store(settings, &repo_path.join("submodule_store"))?);
         Ok(RepoLoader::new(
             settings.clone(),
             store,
@@ -369,7 +470,6 @@ impl StoreFactories {
             op_store,
             op_heads_store,
             index_store,
-            submodule_store,
         ))
     }
 }
@@ -401,8 +501,6 @@ pub struct StoreInitializers<'a> {
     pub op_heads_store: &'a OpHeadsStoreInitializer<'a>,
     /// Initializes the index store.
     pub index_store: &'a IndexStoreInitializer<'a>,
-    /// Initializes the submodule store.
-    pub submodule_store: &'a SubmoduleStoreInitializer<'a>,
 }
 
 impl StoreInitializers<'_> {
@@ -417,13 +515,17 @@ impl StoreInitializers<'_> {
     ) -> Result<Arc<ReadonlyRepo>, RepoInitError> {
         let repo_path = file_util::canonicalize(repo_path).context(repo_path)?;
 
+        let maintenance_lock = repo_path.join("maintenance.lock");
+        fs::write(&maintenance_lock, b"").context(&maintenance_lock)?;
+
         let store_path = repo_path.join("store");
         fs::create_dir(&store_path).context(&store_path)?;
         let backend = (self.backend)(settings, &store_path)?;
         let backend_path = store_path.join("type");
         fs::write(&backend_path, backend.name()).context(&backend_path)?;
         let merge_options = settings.merge_options().map_err(BackendInitError::new)?;
-        let store = Store::new(backend, signer, merge_options);
+        let store =
+            Store::new_with_progress(backend, signer, merge_options, settings.progress().clone());
 
         let workspace_store_path = repo_path.join("workspace_store");
         fs::create_dir(&workspace_store_path).context(&workspace_store_path)?;
@@ -458,13 +560,6 @@ impl StoreInitializers<'_> {
         fs::write(&index_type_path, index_store.name()).context(&index_type_path)?;
         let index_store: Arc<dyn IndexStore> = Arc::from(index_store);
 
-        let submodule_store_path = repo_path.join("submodule_store");
-        fs::create_dir(&submodule_store_path).context(&submodule_store_path)?;
-        let submodule_store = (self.submodule_store)(settings, &submodule_store_path)?;
-        let submodule_store_type_path = submodule_store_path.join("type");
-        fs::write(&submodule_store_type_path, submodule_store.name())
-            .context(&submodule_store_type_path)?;
-        let submodule_store = Arc::from(submodule_store);
 
         let loader = RepoLoader::new(
             settings.clone(),
@@ -473,7 +568,6 @@ impl StoreInitializers<'_> {
             op_store,
             op_heads_store,
             index_store,
-            submodule_store,
         );
 
         let root_operation = loader.root_operation().await;

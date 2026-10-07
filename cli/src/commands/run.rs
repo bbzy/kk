@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::io::IsTerminal as _;
 use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -27,6 +28,7 @@ use std::process::ExitStatus;
 use std::process::Output;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -136,6 +138,35 @@ impl RunWorkspace {
     }
 }
 
+/// Inherited descriptors and merged stdout bypass the Rust stderr lock.
+/// After suspending, wait for a log line already selected by the worker.
+fn drain_progress(guard: crate::progress::Suspension) -> crate::progress::Suspension {
+    drop(io::stderr().lock());
+    guard
+}
+
+/// stdout can share stderr even when both are redirected with 2>&1.
+fn shared_output_streams() -> io::Result<bool> {
+    use jj_lib::file_util::FileIdentity;
+    #[cfg(unix)]
+    let (out, err) = {
+        use std::os::fd::AsFd as _;
+        (
+            io::stdout().as_fd().try_clone_to_owned()?,
+            io::stderr().as_fd().try_clone_to_owned()?,
+        )
+    };
+    #[cfg(windows)]
+    let (out, err) = {
+        use std::os::windows::io::AsHandle as _;
+        (
+            io::stdout().as_handle().try_clone_to_owned()?,
+            io::stderr().as_handle().try_clone_to_owned()?,
+        )
+    };
+    Ok(FileIdentity::from_file(out.into())? == FileIdentity::from_file(err.into())?)
+}
+
 /// A command, its arguments, and the workspace-relative directory it should
 /// run in.
 struct CommandSpec {
@@ -144,6 +175,8 @@ struct CommandSpec {
     /// Working directory for the subprocess, relative to the workspace root.
     /// Empty means run from the workspace root.
     subdir: Option<PathBuf>,
+    /// Claim the output streams immediately before the first inherited spawn.
+    enter_passthrough: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl fmt::Display for CommandSpec {
@@ -157,13 +190,13 @@ impl fmt::Display for CommandSpec {
     }
 }
 
-/// Manages a fixed-size pool of workspaces under `.jj/run/default/`.
+/// Manages a fixed-size pool of workspaces under `.kk/run/default/`.
 ///
-/// Each workspace lives at `.jj/run/default/N/` with subdirs `working_copy/`
-/// and `state/`. Its lockfile is the sibling `.jj/run/default/N.lock`.
-/// Workspaces persist between `jj run` invocations so build artifacts can be
+/// Each workspace lives at `.kk/run/default/N/` with subdirs `working_copy/`
+/// and `state/`. Its lockfile is the sibling `.kk/run/default/N.lock`.
+/// Workspaces persist between `kk run` invocations so build artifacts can be
 /// reused. Acquisition picks the first free workspace, so multiple concurrent
-/// `jj run` processes cooperatively share the pool.
+/// `kk run` processes cooperatively share the pool.
 struct WorkspacePool {
     base_path: PathBuf,
     size: NonZeroUsize,
@@ -171,6 +204,7 @@ struct WorkspacePool {
     /// rewritten commit. Loaded once from `snapshot.auto-track`; essentially
     /// the user's `.gitignore` story for what counts as a build artifact.
     auto_tracking_matcher: Box<dyn Matcher>,
+    max_new_file_size: u64,
     /// When true, wipe each slot's working copy on acquisition so every commit
     /// starts from a freshly checked-out tree (no artifact reuse).
     clean: bool,
@@ -187,22 +221,26 @@ impl WorkspacePool {
         repo_path: &Path,
         size: NonZeroUsize,
         auto_tracking_matcher: Box<dyn Matcher>,
+        max_new_file_size: u64,
         clean: bool,
         sparsity: Option<Vec<RepoPathBuf>>,
         conflict_marker_style: ConflictMarkerStyle,
     ) -> Result<Self, RunError> {
-        // The parent() call is needed to not write under `.jj/repo/`.
+        // The parent() call is needed to not write under `.kk/repo/`.
         let base_path = repo_path.parent().unwrap().join("run").join("default");
         fs::create_dir_all(&base_path)?;
         Ok(Self {
             base_path,
             size,
             auto_tracking_matcher,
+            max_new_file_size,
             clean,
             sparsity,
             tree_state_settings: TreeStateSettings {
                 conflict_marker_style,
                 eol_conversion_mode: EolConversionMode::None,
+                checkout_eol: jj_lib::eol::CheckoutEol::Native,
+                max_new_file_size: None,
                 exec_change_setting: ExecChangeSetting::Auto,
                 fsmonitor_settings: FsmonitorSettings::None,
             },
@@ -311,7 +349,7 @@ impl WorkspacePool {
         // If we checked out a revision with a completely empty tree,
         // TreeState::check_out() deletes the working_copy directory because it
         // recursively deletes empty directories until it reaches an error. In
-        // normal workspaces, the .jj directory prevents the root directory from
+        // normal workspaces, the .kk directory prevents the root directory from
         // being deleted, but our slots don't have that. It might be better to
         // make check_out explicitly avoid deleting the root directory, but that
         // needs to be a carefully considered change.
@@ -372,11 +410,12 @@ impl WorkspacePool {
 
     fn snapshot_options(&self, base_ignores: Arc<GitIgnoreFile>) -> SnapshotOptions<'_> {
         SnapshotOptions {
+            cancelled: None,
+            submodule_updates: &[],
             base_ignores,
             start_tracking_matcher: self.auto_tracking_matcher.as_ref(),
             progress: None,
-            // TODO: read from current wc/settings
-            max_new_file_size: 64_000_u64, // 64 MB for now
+            max_new_file_size: self.max_new_file_size,
             force_tracking_matcher: &NothingMatcher,
         }
     }
@@ -421,7 +460,7 @@ struct RunJob {
     /// Bytes the subprocess wrote to its stderr, captured in full.
     stderr: Vec<u8>,
     /// True if the command wasn't run because the per-commit working directory
-    /// (the subdirectory `jj run` was invoked from) didn't exist in this
+    /// (the subdirectory `kk run` was invoked from) didn't exist in this
     /// commit's tree.
     skipped: bool,
     /// Exit status of the command, if it ran.
@@ -438,7 +477,6 @@ async fn run_inner(
     pool: Arc<WorkspacePool>,
     commits: &[Commit],
     jobs: usize,
-    passthrough: bool,
     ignore_errors: bool,
     keep_changes: bool,
 ) -> Result<(), RunError> {
@@ -457,10 +495,7 @@ async fn run_inner(
             let commit = commit.clone();
             let spec = spec.clone();
             command_futures.spawn_on(
-                async move {
-                    rewrite_commit(base_ignores, pool, commit, spec, passthrough, keep_changes)
-                        .await
-                },
+                async move { rewrite_commit(base_ignores, pool, commit, spec, keep_changes).await },
                 handle,
             );
         }
@@ -499,7 +534,6 @@ async fn rewrite_commit(
     pool: Arc<WorkspacePool>,
     commit: Commit,
     spec: Arc<CommandSpec>,
-    passthrough: bool,
     keep_changes: bool,
 ) -> Result<RunJob, RunError> {
     let mut workspace = pool.acquire(&commit, base_ignores.clone()).await?;
@@ -549,12 +583,13 @@ async fn rewrite_commit(
     command
         .args(&spec.args)
         .current_dir(&exec_dir)
-        .env("JJ_WORKSPACE_ROOT", &working_copy_dir)
-        .env("JJ_CHANGE_ID", commit.change_id().reverse_hex())
-        .env("JJ_COMMIT_ID", commit.id().hex())
+        .env("KK_WORKSPACE_ROOT", &working_copy_dir)
+        .env("KK_CHANGE_ID", commit.change_id().reverse_hex())
+        .env("KK_COMMIT_ID", commit.id().hex())
         .stdin(Stdio::null())
         .kill_on_drop(true);
-    let output = if passthrough {
+    let output = if let Some(enter) = &spec.enter_passthrough {
+        enter();
         // Connect stdout/stderr directly to the terminal so TTY-aware
         // programs work as expected. Capture is not possible; we wait
         // for the process to exit and return empty stdout/stderr.
@@ -612,7 +647,7 @@ async fn rewrite_commit(
 
     let new_tree = if output.status.success() || keep_changes {
         // Keep the snapshot as-is. The command may have left (or introduced) a
-        // conflict, and jj stores conflicts in the tree, so preserve the whole
+        // conflict, and kk stores conflicts in the tree, so preserve the whole
         // `MergedTree` rather than assuming it resolved to a single tree.
         Some(workspace.tree_state.current_tree().clone())
 
@@ -643,15 +678,15 @@ async fn rewrite_commit(
 ///
 /// The command is executed with the following environment variables set:
 ///
-/// - JJ_CHANGE_ID
-/// - JJ_COMMIT_ID
-/// - JJ_WORKSPACE_ROOT
+/// - KK_CHANGE_ID
+/// - KK_COMMIT_ID
+/// - KK_WORKSPACE_ROOT
 ///
 /// ### Example
 ///
 /// ```shell
 /// # Run pre-commit on your local work
-/// $ jj run -j 4 -- pre-commit run .github/pre-commit.yaml
+/// $ kk run -j 4 -- pre-commit run .github/pre-commit.yaml
 /// ```
 #[derive(clap::Args, Clone, Debug)]
 #[command(verbatim_doc_comment)]
@@ -663,7 +698,7 @@ pub struct RunArgs {
     /// Arguments to pass to the command
     ///
     /// Hint: Use a `--` separator to allow passing arguments starting with `-`.
-    /// For example `jj run --revisions=... -- cargo build --release`.
+    /// For example `kk run --revisions=... -- cargo build --release`.
     #[arg(value_name = "ARGS")]
     args: Vec<String>,
 
@@ -683,13 +718,13 @@ pub struct RunArgs {
     jobs: Option<usize>,
 
     /// Run the command from the working-copy root in each commit instead of
-    /// from the subdirectory `jj run` was invoked from.
+    /// from the subdirectory `kk run` was invoked from.
     #[arg(long)]
     root: bool,
 
     /// Delete each working copy before running the command
     ///
-    /// By default `jj run` reuses working copies between invocations so build
+    /// By default `kk run` reuses working copies between invocations so build
     /// artifacts are preserved. With `--clean`, every commit starts from a
     /// freshly checked-out tree.
     #[arg(long)]
@@ -728,7 +763,7 @@ pub struct RunArgs {
     /// at the end.
     ///
     /// If a command fails, keep its changes and continue with the remaining
-    /// revisions. `jj run` exits with an error if any command failed, unless
+    /// revisions. `kk run` exits with an error if any command failed, unless
     /// --ignore-errors is also specified.
     #[arg(long)]
     ignore_errors: bool,
@@ -737,12 +772,12 @@ pub struct RunArgs {
     ///
     /// Any changes made by a failed command will be kept as if the command
     /// succeeded. However, the exit code of the failed command will still impact
-    /// the exit code of `jj run`.
+    /// the exit code of `kk run`.
     #[arg(long)]
     keep_changes: bool,
 
     /// How to handle sparse patterns when running the command. This is
-    /// controlled per `jj run` invocation.
+    /// controlled per `kk run` invocation.
     ///
     /// If sparse patterns were inherited in a run and a subsequent run is
     /// passed `--sparse-args full`, but no `--clean`, then the command will
@@ -825,9 +860,9 @@ pub async fn cmd_run(
         ));
     }
 
-    tracing::debug!(?jobs, "starting `jj run`");
+    tracing::debug!(?jobs, "starting `kk run`");
 
-    // Run each command from the subdirectory the user invoked `jj run` from,
+    // Run each command from the subdirectory the user invoked `kk run` from,
     // unless `--root` overrides that. The subdir is relative to the workspace
     // root, which is canonical (per `CommandHelper::cwd` docs).
     let subdir = if args.root {
@@ -845,6 +880,9 @@ pub async fn cmd_run(
     let store = workspace_command.repo().store().clone();
     let auto_tracking_matcher = workspace_command.env().auto_tracking_matcher(ui)?;
     let conflict_marker_style = workspace_command.env().conflict_marker_style();
+    let max_new_file_size = workspace_command
+        .snapshot_options_with_start_tracking_matcher(auto_tracking_matcher.as_ref())?
+        .max_new_file_size;
 
     let sparsity = match args.sparse_patterns {
         SparseInheritance::Full => None,
@@ -869,6 +907,7 @@ pub async fn cmd_run(
         &repo_path,
         jobs,
         auto_tracking_matcher,
+        max_new_file_size,
         args.clean,
         sparsity,
         conflict_marker_style,
@@ -878,6 +917,15 @@ pub async fn cmd_run(
         program: args.command.clone(),
         args: args.args.clone(),
         subdir,
+        enter_passthrough: args.passthrough.then(|| {
+            let suspend = ui.progress_suspender();
+            // Inherited streams can end with an unterminated line, even when
+            // rewriting descendants after the last subprocess has exited.
+            let guard = OnceLock::new();
+            Box::new(move || {
+                guard.get_or_init(|| drain_progress(suspend()));
+            }) as Box<dyn Fn() + Send + Sync>
+        }),
     });
     let mut rewritten_commits = HashMap::new();
 
@@ -886,6 +934,17 @@ pub async fn cmd_run(
     // Drive the producer (run_inner) and consumer (receive loop) concurrently
     // so that each subprocess's output is emitted as soon as it finishes rather
     // than after all subprocesses complete.
+    // A child can leave a partial line for the next child to complete.
+    let mut partial_line = None;
+    let shared = !args.passthrough
+        && ui.progress().is_enabled()
+        && ((io::stdout().is_terminal() && ui.use_progress_indicator())
+            || shared_output_streams().unwrap_or(false));
+    let progress = ui.progress().start(
+        "Running commands",
+        "commits",
+        Some(resolved_commits.len() as u64),
+    );
     futures::try_join!(
         async {
             run_inner(
@@ -896,7 +955,6 @@ pub async fn cmd_run(
                 pool.clone(),
                 &resolved_commits,
                 jobs.get(),
-                args.passthrough,
                 args.ignore_errors,
                 args.keep_changes,
             )
@@ -905,6 +963,7 @@ pub async fn cmd_run(
         },
         async {
             while let Some(res) = receiver.recv().await {
+                progress.advance(1);
                 if res.skipped {
                     writeln!(
                         ui.status(),
@@ -912,6 +971,7 @@ pub async fn cmd_run(
                         res.old_id.hex(),
                         spec.subdir.as_deref().unwrap_or(Path::new("")).display()
                     )?;
+                    partial_line = None;
                 } else {
                     if let Some(status) = res.status {
                         // Emit the subprocess's captured streams. Acquiring
@@ -919,12 +979,24 @@ pub async fn cmd_run(
                         // write keeps each commit's output from interleaving with
                         // another's.
                         if !res.stdout.is_empty() {
+                            if shared {
+                                partial_line
+                                    .get_or_insert_with(|| drain_progress(ui.suspend_progress()));
+                            }
                             let mut out = ui.stdout();
                             out.write_all(&res.stdout)?;
+                            out.flush()?;
+                            if shared && res.stdout.ends_with(b"\n") && res.stderr.is_empty() {
+                                partial_line = None;
+                            }
                         }
                         if !res.stderr.is_empty() {
+                            partial_line.get_or_insert_with(|| ui.suspend_progress());
                             let mut err = ui.stderr();
                             err.write_all(&res.stderr)?;
+                            if res.stderr.ends_with(b"\n") {
+                                partial_line = None;
+                            }
                         }
                         if !status.success() && !args.ignore_errors {
                             let commit = store.get_commit_async(&res.old_id).await?;
@@ -939,6 +1011,7 @@ pub async fn cmd_run(
                             }
 
                             print_command_warning(ui, &error)?;
+                            partial_line = None;
                             command_error_count += 1;
                         }
                     }
@@ -953,14 +1026,15 @@ pub async fn cmd_run(
         },
     )?;
 
+    drop(progress);
+    let failure = (command_error_count > 0)
+        .then(|| RunError::MultipleCommandsFailure(spec.to_string(), command_error_count));
     // The operation was a no-op, bail.
     if args.ignore_changes || rewritten_commits.is_empty() {
         tx.finish(ui, "run: nothing changed").await?;
 
-        if command_error_count > 0 {
-            return Err(
-                RunError::MultipleCommandsFailure(spec.to_string(), command_error_count).into(),
-            );
+        if let Some(error) = failure {
+            return Err(error.into());
         }
         return Ok(());
     }
@@ -1014,6 +1088,10 @@ pub async fn cmd_run(
         )
         .await?;
     writeln!(ui.status(), "Rewrote {count} commits.")?;
+    // The status newline ends even an inherited partial line. Restore
+    // progress before checkout, which may block on the working-copy lock.
+    drop(partial_line);
+    drop(spec);
     if num_rebased > 0 {
         if restore_descendants {
             writeln!(
@@ -1027,10 +1105,8 @@ pub async fn cmd_run(
     tx.finish(ui, format!("run: rewrite {count} commits"))
         .await?;
 
-    if command_error_count > 0 {
-        return Err(
-            RunError::MultipleCommandsFailure(spec.to_string(), command_error_count).into(),
-        );
+    if let Some(error) = failure {
+        return Err(error.into());
     }
     Ok(())
 }

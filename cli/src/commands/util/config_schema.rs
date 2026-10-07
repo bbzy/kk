@@ -19,7 +19,7 @@ use crate::command_error::CommandError;
 use crate::config::CONFIG_SCHEMA;
 use crate::ui::Ui;
 
-/// Print the JSON schema for the jj TOML config format.
+/// Print the JSON schema for the kk TOML config format.
 #[derive(clap::Args, Clone, Debug)]
 pub struct UtilConfigSchemaArgs {}
 

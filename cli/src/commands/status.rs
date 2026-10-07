@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::TryStreamExt as _;
@@ -20,7 +21,6 @@ use itertools::Itertools as _;
 use jj_lib::commit::Commit;
 use jj_lib::copies::CopyRecords;
 use jj_lib::matchers::Matcher;
-use jj_lib::merge::Diff;
 use jj_lib::merged_tree::MergedTree;
 use jj_lib::repo::Repo;
 use jj_lib::repo_path::RepoPath;
@@ -36,8 +36,8 @@ use crate::cli_util::print_conflicted_paths;
 use crate::cli_util::print_snapshot_stats;
 use crate::cli_util::print_unmatched_explicit_paths;
 use crate::command_error::CommandError;
-use crate::diff_util::DiffFormat;
 use crate::diff_util::get_copy_records;
+use crate::diff_util::show_diff_summary;
 use crate::formatter::FormatterExt as _;
 use crate::ui::Ui;
 
@@ -52,7 +52,7 @@ use crate::ui::Ui;
 ///
 /// * [Conflicted bookmarks]
 ///
-/// Note: You can use `jj diff --summary -r <rev>` to see the changed files for
+/// Note: You can use `kk diff --summary -r <rev>` to see the changed files for
 /// a specific revision.
 ///
 /// [Conflicted bookmarks]:
@@ -70,7 +70,17 @@ pub(crate) async fn cmd_status(
     command: &CommandHelper,
     args: &StatusArgs,
 ) -> Result<(), CommandError> {
-    let (workspace_command, snapshot_stats, _) = command.workspace_helper_with_stats(ui).await?;
+    let workspace_command = command.workspace_helper_no_snapshot(ui).await?;
+    let store = workspace_command.repo().store().clone();
+    let tree_cache_expansion = command
+        .is_working_copy_writable()
+        .then(|| store.expand_tree_cache());
+    let (workspace_command, snapshot_stats, _) = command
+        .snapshot_loaded_workspace(ui, workspace_command)
+        .await?;
+    let _tree_cache_expansion =
+        tree_cache_expansion.filter(|_| Arc::ptr_eq(&store, workspace_command.repo().store()));
+    drop(store);
     print_snapshot_stats(
         ui,
         &snapshot_stats,
@@ -100,19 +110,20 @@ pub(crate) async fn cmd_status(
                             .await?;
                     copy_records.add_records(records);
                 }
-                let diff_renderer = workspace_command.diff_renderer(vec![DiffFormat::Summary]);
-                let width = ui.term_width();
                 let mut diff_output = vec![];
-                diff_renderer
-                    .show_diff(
-                        ui,
-                        ui.new_formatter(&mut diff_output).as_mut(),
-                        Diff::new(&status.parent_tree, &status.tree),
-                        &matcher,
-                        &copy_records,
-                        width,
+                {
+                    let mut diff_formatter = ui.new_formatter(&mut diff_output);
+                    let mut diff_formatter = diff_formatter.labeled("diff");
+                    show_diff_summary(
+                        *diff_formatter.labeled("summary"),
+                        status
+                            .parent_tree
+                            .diff_with_copies(&status.tree, &matcher, &copy_records),
+                        workspace_command.path_converter(),
                     )
                     .await?;
+                }
+
                 if !diff_output.is_empty() {
                     writeln!(formatter, "Working copy changes:")?;
                     formatter.raw()?.write_all(&diff_output)?;
@@ -220,7 +231,7 @@ pub(crate) async fn cmd_status(
         }
         writeln!(
             formatter.labeled("hint").with_heading("Hint: "),
-            "Use `jj bookmark list` to see details. Use `jj bookmark set <name> -r <rev>` to \
+            "Use `kk bookmark list` to see details. Use `kk bookmark set <name> -r <rev>` to \
              resolve."
         )?;
     }
@@ -236,7 +247,7 @@ pub(crate) async fn cmd_status(
         }
         writeln!(
             formatter.labeled("hint").with_heading("Hint: "),
-            "Use `jj bookmark list` to see details. Resolve by fetching an updated bookmark from \
+            "Use `kk bookmark list` to see details. Resolve by fetching an updated bookmark from \
              the remote."
         )?;
     }

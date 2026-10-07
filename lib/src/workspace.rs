@@ -37,8 +37,6 @@ use jj_core::signing::Signer;
 use jj_core::workspace_store::WorkspaceStoreError;
 #[cfg(feature = "git")]
 use jj_git_backend::git_backend::GitBackend;
-#[cfg(feature = "git")]
-use jj_git_backend::git_backend::canonicalize_git_repo_path;
 use jj_local_util::file_util;
 use jj_local_util::file_util::BadPathEncoding;
 use jj_local_util::file_util::IoResultExt as _;
@@ -77,6 +75,8 @@ use crate::transaction::TransactionCommitError;
 /// Error from initializing a workspace.
 #[derive(Error, Debug)]
 pub enum WorkspaceInitError {
+    #[error("Cannot initialize kk in a directory containing .git.")]
+    GitWorkingDirectory,
     /// The `.jj/` directory already exists.
     #[error("The destination repo ({0}) already exists")]
     DestinationExists(PathBuf),
@@ -112,11 +112,13 @@ pub enum WorkspaceInitError {
 /// Error from loading a workspace.
 #[derive(Error, Debug)]
 pub enum WorkspaceLoadError {
+    #[error("kk does not support sharing its internal Git store with a Git working directory")]
+    GitWorkingDirectory,
     /// The repo the workspace points to does not exist.
     #[error("The repo appears to no longer be at {0}")]
     RepoDoesNotExist(PathBuf),
-    /// There is no `.jj/` directory in the given path.
-    #[error("There is no Jujutsu repo in {0}")]
+    /// There is no `.kk/` directory in the given path.
+    #[error("There is no kk repo in {0}")]
     NoWorkspaceHere(PathBuf),
     /// Error from loading the repo's stores.
     #[error("Cannot read the repo")]
@@ -132,27 +134,74 @@ pub enum WorkspaceLoadError {
     Path(#[from] PathError),
 }
 
+pub const METADATA_DIR: &str = ".kk";
+
+/// Whether a kk workspace marker exists, including invalid metadata.
+pub fn has_workspace_metadata(root: &Path) -> bool {
+    workspace_metadata_dir(root).symlink_metadata().is_ok()
+}
+
+/// Returns the metadata directory for a kk workspace.
+pub fn workspace_metadata_dir(root: &Path) -> PathBuf {
+    root.join(METADATA_DIR)
+}
+
 /// The combination of a repo and a working copy.
 ///
 /// Represents the combination of a repo and working copy, i.e. what's typically
-/// the .jj/ directory and its parent. See
+/// the .kk/ directory and its parent. See
 /// <https://github.com/jj-vcs/jj/blob/main/docs/working-copy.md#workspaces>
 /// for more information.
 pub struct Workspace {
-    // Path to the workspace root (typically the parent of a .jj/ directory), which is where
+    // Path to the workspace root (typically the parent of a .kk/ directory), which is where
     // working copy files live.
     workspace_root: PathBuf,
+    metadata_dir: PathBuf,
     repo_path: PathBuf,
     repo_loader: RepoLoader,
     working_copy: Box<dyn WorkingCopy>,
 }
 
-fn create_jj_dir(workspace_root: &Path) -> Result<PathBuf, WorkspaceInitError> {
-    let jj_dir = workspace_root.join(".jj");
-    match std::fs::create_dir(&jj_dir).context(&jj_dir) {
-        Ok(()) => Ok(jj_dir),
+/// Whether Git metadata is a legacy KK compatibility view.
+pub fn has_virtual_git(root: &Path) -> bool {
+    is_virtual_git_metadata(&root.join(".git"))
+}
+
+/// Recognize legacy views without following symlinks.
+pub fn is_virtual_git_metadata(metadata: &Path) -> bool {
+    if !metadata.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let marker = metadata.join("kk-virtual.toml");
+    marker.symlink_metadata().is_ok_and(|m| m.is_file())
+}
+
+/// Whether a workspace contains Git metadata.
+pub fn has_git_repository(workspace_root: &Path) -> bool {
+    let git_path = workspace_root.join(".git");
+    if git_path.is_dir() {
+        return git_path.join("HEAD").symlink_metadata().is_ok();
+    }
+
+    git_path.symlink_metadata().is_ok()
+}
+
+fn create_metadata_dir(workspace_root: &Path) -> Result<PathBuf, WorkspaceInitError> {
+    // Preserve foreign Jujutsu metadata when initializing a destination.
+    for name in [METADATA_DIR, ".jj"] {
+        let path = workspace_root.join(name);
+        match path.symlink_metadata().context(&path) {
+            Ok(_) => return Err(WorkspaceInitError::DestinationExists(path)),
+            Err(err) if err.source.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+
+    let metadata_dir = workspace_metadata_dir(workspace_root);
+    match std::fs::create_dir(&metadata_dir).context(&metadata_dir) {
+        Ok(()) => Ok(metadata_dir),
         Err(e) if e.source.kind() == io::ErrorKind::AlreadyExists => {
-            Err(WorkspaceInitError::DestinationExists(jj_dir))
+            Err(WorkspaceInitError::DestinationExists(metadata_dir))
         }
         Err(e) => Err(e.into()),
     }
@@ -163,12 +212,12 @@ fn create_jj_dir(workspace_root: &Path) -> Result<PathBuf, WorkspaceInitError> {
 async fn init_working_copy(
     repo: &Arc<ReadonlyRepo>,
     workspace_root: &Path,
-    jj_dir: &Path,
+    metadata_dir: &Path,
     working_copy_factory: &dyn WorkingCopyFactory,
     workspace_name: WorkspaceNameBuf,
     operation_workspace_name: Option<&WorkspaceName>,
 ) -> Result<(Box<dyn WorkingCopy>, Arc<ReadonlyRepo>), WorkspaceInitError> {
-    let working_copy_state_path = jj_dir.join("working_copy");
+    let working_copy_state_path = metadata_dir.join("working_copy");
     std::fs::create_dir(&working_copy_state_path).context(&working_copy_state_path)?;
 
     let mut tx = repo.start_transaction();
@@ -182,30 +231,109 @@ async fn init_working_copy(
         .commit(format!("add workspace '{}'", workspace_name.as_symbol()))
         .await?;
 
-    let working_copy = working_copy_factory.init_working_copy(
-        repo.store().clone(),
-        workspace_root.to_path_buf(),
-        working_copy_state_path.clone(),
-        repo.op_id().clone(),
-        workspace_name,
-        repo.settings(),
-    )?;
+    let working_copy: Box<dyn WorkingCopy> = if let Some(owner) = repo.loader().owner_metadata() {
+        use jj_local_util::metadata::ROOT;
+        let scope = owner.scope(ROOT, ROOT);
+        let database = scope.database_path().map_err(|err| WorkingCopyStateError {
+            message: "Failed to locate owner metadata".to_owned(),
+            err: err.into(),
+        })?;
+        let names = crate::managed_workspace_store::ManagedWorkspaceStore::new(
+            database.parent().expect("database has a parent").to_owned(),
+            scope,
+        );
+        let id = names.ensure_workspace_id(&workspace_name, None)?;
+        let working_copy = crate::local_working_copy::LocalWorkingCopy::init_managed(
+            repo.store().clone(),
+            workspace_root.to_owned(),
+            working_copy_state_path.clone(),
+            repo.op_id().clone(),
+            workspace_name,
+            repo.settings(),
+            owner.scope(ROOT, id),
+        )?;
+        let locator = working_copy_state_path.join("owner");
+        fs::write(&locator, id).context(&locator)?;
+        Box::new(working_copy)
+    } else {
+        working_copy_factory.init_working_copy(
+            repo.store().clone(),
+            workspace_root.to_path_buf(),
+            working_copy_state_path.clone(),
+            repo.op_id().clone(),
+            workspace_name,
+            repo.settings(),
+        )?
+    };
     let working_copy_type_path = working_copy_state_path.join("type");
     fs::write(&working_copy_type_path, working_copy.name()).context(&working_copy_type_path)?;
     Ok((working_copy, repo))
 }
 
 impl Workspace {
+    /// Bootstraps the complete owner format in one metadata publication. This
+    /// explicit entry point is used before switching the default CLI format.
+    #[cfg(feature = "git")]
+    pub async fn init_owned_internal_git(
+        settings: &UserSettings,
+        workspace_root: &Path,
+        workspace_name: &WorkspaceName,
+        hash: gix::hash::Kind,
+        factories: &StoreFactories,
+    ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
+        let metadata_dir = create_metadata_dir(workspace_root)?;
+        async {
+            let repository = metadata_dir.join("repo");
+            fs::create_dir(&repository).context(&repository)?;
+            let repo = ReadonlyRepo::init_owned_git(settings, &repository, hash, factories)
+                .await
+                .map_err(|err| match err {
+                    RepoInitError::Backend(err) => WorkspaceInitError::Backend(err),
+                    RepoInitError::OpHeadsStore(err) => WorkspaceInitError::OpHeadsStore(err),
+                    RepoInitError::Path(err) => WorkspaceInitError::Path(err),
+                })?;
+            let (working_copy, repo) = init_working_copy(
+                &repo,
+                workspace_root,
+                &metadata_dir,
+                default_working_copy_factory().as_ref(),
+                workspace_name.to_owned(),
+                None,
+            )
+            .await?;
+            let workspace = Self::new(
+                workspace_root,
+                metadata_dir.clone(),
+                repository,
+                working_copy,
+                repo.loader().clone(),
+            )?;
+            repo.loader()
+                .workspace_store()
+                .add(workspace_name, workspace.workspace_root())?;
+            let owner = repo.loader().owner_metadata().expect("owner initializer");
+            owner.commit().map_err(BackendInitError::new)?;
+            Ok((workspace, repo))
+        }
+        .await
+        .inspect_err(|_| {
+            fs::remove_dir_all(&metadata_dir).ok();
+        })
+    }
+
     /// Creates a workspace from its parts, canonicalizing `workspace_root`.
     pub fn new(
         workspace_root: &Path,
+        metadata_dir: PathBuf,
         repo_path: PathBuf,
         working_copy: Box<dyn WorkingCopy>,
         repo_loader: RepoLoader,
     ) -> Result<Self, PathError> {
         let workspace_root = file_util::canonicalize(workspace_root).context(workspace_root)?;
+        let metadata_dir = file_util::canonicalize(&metadata_dir).context(&metadata_dir)?;
         Ok(Self::new_no_canonicalize(
             workspace_root,
+            metadata_dir,
             repo_path,
             working_copy,
             repo_loader,
@@ -216,12 +344,14 @@ impl Workspace {
     /// `workspace_root`.
     pub fn new_no_canonicalize(
         workspace_root: PathBuf,
+        metadata_dir: PathBuf,
         repo_path: PathBuf,
         working_copy: Box<dyn WorkingCopy>,
         repo_loader: RepoLoader,
     ) -> Self {
         Self {
             workspace_root,
+            metadata_dir,
             repo_path,
             repo_loader,
             working_copy,
@@ -247,7 +377,7 @@ impl Workspace {
     }
 
     /// Initializes a workspace with a new Git backend and bare Git repo in
-    /// `.jj/repo/store/git`.
+    /// `.kk/repo/store/git`.
     #[cfg(feature = "git")]
     pub async fn init_internal_git(
         user_settings: &UserSettings,
@@ -269,86 +399,30 @@ impl Workspace {
         .await
     }
 
-    /// Initializes a workspace with a new Git backend and Git repo that shares
-    /// the same working copy.
+    /// Initializes shared internal Git storage without registering a working copy.
     #[cfg(feature = "git")]
-    pub async fn init_colocated_git(
+    pub async fn init_internal_git_repository(
         user_settings: &UserSettings,
-        workspace_root: &Path,
-        workspace_name: &WorkspaceName,
+        repository_path: &Path,
         object_hash: gix::hash::Kind,
-    ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
-        let backend_initializer = git_backend_initializer(|git_settings, store_path| {
-            // TODO: Clean up path normalization. store_path is canonicalized by
-            // `StoreInitializers::init_repo()`. workspace_root will be
-            // canonicalized by `Workspace::new()`, but it's not yet here.
-            let store_relative_workspace_root =
-                if let Ok(workspace_root) = file_util::canonicalize(workspace_root) {
-                    file_util::relative_path(store_path, &workspace_root)
-                } else {
-                    workspace_root.to_owned()
-                };
-            GitBackend::init_colocated(
-                git_settings,
-                store_path,
-                &store_relative_workspace_root,
-                object_hash,
-            )
+    ) -> Result<Arc<ReadonlyRepo>, WorkspaceInitError> {
+        let backend = git_backend_initializer(|settings, store_path| {
+            GitBackend::init_internal(settings, store_path, object_hash)
         });
-        let signer = signer_from_settings(user_settings)?;
-        Self::init_with_backend(
-            user_settings,
-            workspace_root,
-            workspace_name,
-            &backend_initializer,
-            signer,
-        )
+        fs::create_dir(repository_path).context(repository_path)?;
+        StoreInitializers {
+            backend: &backend,
+            ..default_store_initializers()
+        }
+        .init_repo(user_settings, repository_path, signer_from_settings(user_settings)?)
         .await
+        .map_err(|err| match err {
+            RepoInitError::Backend(err) => WorkspaceInitError::Backend(err),
+            RepoInitError::OpHeadsStore(err) => WorkspaceInitError::OpHeadsStore(err),
+            RepoInitError::Path(err) => WorkspaceInitError::Path(err),
+        })
     }
 
-    /// Initializes a workspace with an existing Git repo at the specified path.
-    ///
-    /// The `git_repo_path` usually ends with `.git`. It's the path to the Git
-    /// repo directory, not the working directory.
-    #[cfg(feature = "git")]
-    pub async fn init_external_git(
-        user_settings: &UserSettings,
-        workspace_root: &Path,
-        workspace_name: &WorkspaceName,
-        git_repo_path: &Path,
-    ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
-        let backend_initializer = git_backend_initializer(|git_settings, store_path| {
-            // If the git repo is inside the workspace, use a relative path to it so the
-            // whole workspace can be moved without breaking.
-            // TODO: Clean up path normalization. store_path is canonicalized by
-            // `StoreInitializers::init_repo()`. workspace_root will be
-            // canonicalized by `Workspace::new()`, but it's not yet here.
-            let store_relative_git_repo_path = match (
-                file_util::canonicalize(workspace_root),
-                canonicalize_git_repo_path(git_repo_path),
-            ) {
-                (Ok(workspace_root), Ok(git_repo_path))
-                    if git_repo_path.starts_with(&workspace_root) =>
-                {
-                    file_util::relative_path(store_path, &git_repo_path)
-                }
-                _ => git_repo_path.to_owned(),
-            };
-            GitBackend::init_external(git_settings, store_path, &store_relative_git_repo_path)
-        });
-        let signer = signer_from_settings(user_settings)?;
-        Self::init_with_backend(
-            user_settings,
-            workspace_root,
-            workspace_name,
-            &backend_initializer,
-            signer,
-        )
-        .await
-    }
-
-    /// Initializes a workspace with a new repo, using the given store
-    /// initializers and working-copy factory.
     pub async fn init_with_factories(
         user_settings: &UserSettings,
         workspace_root: &Path,
@@ -357,10 +431,35 @@ impl Workspace {
         signer: Signer,
         working_copy_factory: &dyn WorkingCopyFactory,
     ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
-        let jj_dir = create_jj_dir(workspace_root)?;
+        Self::init_with_factories_at_repo(
+            user_settings,
+            workspace_root,
+            None,
+            workspace_name,
+            store_initializers,
+            signer,
+            working_copy_factory,
+        )
+        .await
+    }
+
+    async fn init_with_factories_at_repo(
+        user_settings: &UserSettings,
+        workspace_root: &Path,
+        repository_path: Option<&Path>,
+        workspace_name: &WorkspaceName,
+        store_initializers: &StoreInitializers<'_>,
+        signer: Signer,
+        working_copy_factory: &dyn WorkingCopyFactory,
+    ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
+        let metadata_dir = create_metadata_dir(workspace_root)?;
+        let repo_dir = repository_path
+            .map(Path::to_owned)
+            .unwrap_or_else(|| metadata_dir.join("repo"));
+        let mut repository_created = false;
         async {
-            let repo_dir = jj_dir.join("repo");
             std::fs::create_dir(&repo_dir).context(&repo_dir)?;
+            repository_created = true;
             let repo = store_initializers
                 .init_repo(user_settings, &repo_dir, signer)
                 .await
@@ -369,10 +468,20 @@ impl Workspace {
                     RepoInitError::OpHeadsStore(err) => WorkspaceInitError::OpHeadsStore(err),
                     RepoInitError::Path(err) => WorkspaceInitError::Path(err),
                 })?;
+            if repository_path.is_some() {
+                let pointer = file_util::relative_path(&metadata_dir, &repo_dir);
+                let pointer = file_util::slash_path(&pointer);
+                fs::write(
+                    metadata_dir.join("repo"),
+                    file_util::path_to_bytes(&pointer)
+                        .map_err(WorkspaceInitError::EncodeRepoPath)?,
+                )
+                .context(metadata_dir.join("repo"))?;
+            }
             let (working_copy, repo) = init_working_copy(
                 &repo,
                 workspace_root,
-                &jj_dir,
+                &metadata_dir,
                 working_copy_factory,
                 workspace_name.to_owned(),
                 None,
@@ -380,7 +489,13 @@ impl Workspace {
             .await?;
             let repo_loader = repo.loader().clone();
             let repo_dir = file_util::canonicalize(&repo_dir).context(&repo_dir)?;
-            let workspace = Self::new(workspace_root, repo_dir, working_copy, repo_loader)?;
+            let workspace = Self::new(
+                workspace_root,
+                metadata_dir.clone(),
+                repo_dir,
+                working_copy,
+                repo_loader,
+            )?;
             repo.loader()
                 .workspace_store()
                 .add(workspace.workspace_name(), workspace.workspace_root())?;
@@ -388,7 +503,10 @@ impl Workspace {
         }
         .await
         .inspect_err(|_err| {
-            std::fs::remove_dir_all(jj_dir).ok();
+            std::fs::remove_dir_all(metadata_dir).ok();
+            if repository_path.is_some() && repository_created {
+                std::fs::remove_dir_all(&repo_dir).ok();
+            }
         })
     }
 
@@ -425,11 +543,11 @@ impl Workspace {
         workspace_name: WorkspaceNameBuf,
         operation_workspace_name: Option<&WorkspaceName>,
     ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
-        let jj_dir = create_jj_dir(workspace_root)?;
+        let metadata_dir = create_metadata_dir(workspace_root)?;
 
         let repo_dir = file_util::canonicalize(repo_path).context(repo_path)?;
-        let jj_dir_abs = file_util::canonicalize(&jj_dir).context(&jj_dir)?;
-        let path_to_store = file_util::relative_path(&jj_dir_abs, &repo_dir);
+        let metadata_dir_abs = file_util::canonicalize(&metadata_dir).context(&metadata_dir)?;
+        let path_to_store = file_util::relative_path(&metadata_dir_abs, &repo_dir);
         let path_to_store = if path_to_store.is_relative() {
             file_util::slash_path(&path_to_store).into_owned()
         } else {
@@ -437,14 +555,14 @@ impl Workspace {
         };
         let repo_dir_bytes =
             file_util::path_to_bytes(&path_to_store).map_err(WorkspaceInitError::EncodeRepoPath)?;
-        let repo_file_path = jj_dir.join("repo");
+        let repo_file_path = metadata_dir.join("repo");
         fs::write(&repo_file_path, repo_dir_bytes).context(&repo_file_path)?;
 
         let workspace_store = repo.loader().workspace_store();
         let (working_copy, repo) = init_working_copy(
             repo,
             workspace_root,
-            &jj_dir,
+            &metadata_dir,
             working_copy_factory,
             workspace_name,
             operation_workspace_name,
@@ -452,6 +570,7 @@ impl Workspace {
         .await?;
         let workspace = Self::new(
             workspace_root,
+            metadata_dir,
             repo_dir,
             working_copy,
             repo.loader().clone(),
@@ -460,10 +579,85 @@ impl Workspace {
         Ok((workspace, repo))
     }
 
-    /// Returns the root of the workspace, where the working-copy files live.
+    /// Recreates local metadata for a registered workspace without creating a revision or operation.
+    ///
+    /// The caller materializes its recorded working-copy commit with `check_out`.
+    pub async fn init_recorded_workspace(
+        workspace_root: &Path,
+        repo_path: &Path,
+        repo: &Arc<ReadonlyRepo>,
+        working_copy_factory: &dyn WorkingCopyFactory,
+        workspace_name: WorkspaceNameBuf,
+    ) -> Result<Self, WorkspaceInitError> {
+        let metadata_dir = create_metadata_dir(workspace_root)?;
+        let repo_dir = file_util::canonicalize(repo_path).context(repo_path)?;
+        let pointer = file_util::relative_path(&metadata_dir, &repo_dir);
+        let pointer = file_util::slash_path(&pointer);
+        fs::write(
+            metadata_dir.join("repo"),
+            file_util::path_to_bytes(&pointer).map_err(WorkspaceInitError::EncodeRepoPath)?,
+        )
+        .context(metadata_dir.join("repo"))?;
+        let state_path = metadata_dir.join("working_copy");
+        fs::create_dir(&state_path).context(&state_path)?;
+        let working_copy = working_copy_factory.init_working_copy(
+            repo.store().clone(),
+            workspace_root.to_owned(),
+            state_path.clone(),
+            repo.op_id().clone(),
+            workspace_name,
+            repo.settings(),
+        )?;
+        fs::write(state_path.join("type"), working_copy.name()).context(state_path.join("type"))?;
+        let workspace = Self::new(
+            workspace_root,
+            metadata_dir,
+            repo_dir.clone(),
+            working_copy,
+            repo.loader().clone(),
+        )?;
+        repo.loader()
+            .workspace_store()
+            .add(workspace.workspace_name(), workspace_root)?;
+        Ok(workspace)
+    }
+
+    /// Loads existing working-copy metadata against an explicitly selected repo.
+    ///
+    /// This bypasses `.kk/repo` so that a broken pointer can be repaired. The
+    /// caller must verify the working copy's operation in the selected repo
+    /// before updating either its registration or its pointer.
+    pub fn load_for_repair(
+        user_settings: &UserSettings,
+        workspace_root: &Path,
+        repo_path: &Path,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+    ) -> Result<Self, WorkspaceLoadError> {
+        let workspace_root = dunce::canonicalize(workspace_root).context(workspace_root)?;
+        let metadata_dir = workspace_metadata_dir(&workspace_root);
+        let metadata = fs::symlink_metadata(&metadata_dir).context(&metadata_dir)?;
+        if !metadata.is_dir() {
+            return Err(WorkspaceLoadError::NoWorkspaceHere(workspace_root));
+        }
+        let repo_path = dunce::canonicalize(repo_path).context(repo_path)?;
+        let loader = DefaultWorkspaceLoader {
+            working_copy_state_path: metadata_dir.join("working_copy"),
+            workspace_root,
+            metadata_dir,
+            repo_path,
+        };
+        loader.load(user_settings, store_factories, working_copy_factories)
+    }
+
     pub fn workspace_root(&self) -> &Path {
         &self.workspace_root
     }
+
+    pub fn metadata_dir(&self) -> &Path {
+        &self.metadata_dir
+    }
+
 
     /// Returns the name of this workspace.
     pub fn workspace_name(&self) -> &WorkspaceName {
@@ -507,10 +701,7 @@ impl Workspace {
         &mut self,
     ) -> Result<LockedWorkspace<'_>, WorkingCopyStateError> {
         let locked_wc = self.working_copy.start_mutation().await?;
-        Ok(LockedWorkspace {
-            base: self,
-            locked_wc,
-        })
+        Ok(LockedWorkspace::new(self, locked_wc))
     }
 
     /// Checks out `commit` in the working copy and records `operation_id` as
@@ -553,6 +744,13 @@ pub struct LockedWorkspace<'a> {
     locked_wc: Box<dyn LockedWorkingCopy>,
 }
 
+impl<'a> LockedWorkspace<'a> {
+    /// Wraps a mutation acquired from this workspace's working copy.
+    pub fn new(base: &'a mut Workspace, locked_wc: Box<dyn LockedWorkingCopy>) -> Self {
+        Self { base, locked_wc }
+    }
+}
+
 impl LockedWorkspace<'_> {
     /// Returns the locked working copy.
     pub fn locked_wc(&mut self) -> &mut dyn LockedWorkingCopy {
@@ -581,12 +779,27 @@ pub fn get_working_copy_factory<'a>(
 ) -> Result<&'a dyn WorkingCopyFactory, StoreLoadError> {
     let working_copy_type = workspace_loader.get_working_copy_type()?;
 
-    if let Some(factory) = working_copy_factories.get(&working_copy_type) {
+    // Owner-managed workspace initialization binds the local implementation to
+    // its owner scope in init_working_copy(). Existing copies load separately.
+    let factory_type =
+        if working_copy_type == crate::local_working_copy::LocalWorkingCopy::MANAGED_NAME {
+            crate::local_working_copy::LocalWorkingCopy::NAME
+        } else {
+            &working_copy_type
+        };
+    get_working_copy_factory_by_type(factory_type, working_copy_factories)
+}
+
+fn get_working_copy_factory_by_type<'a>(
+    working_copy_type: &str,
+    working_copy_factories: &'a WorkingCopyFactories,
+) -> Result<&'a dyn WorkingCopyFactory, StoreLoadError> {
+    if let Some(factory) = working_copy_factories.get(working_copy_type) {
         Ok(factory.as_ref())
     } else {
         Err(StoreLoadError::UnsupportedType {
             store: "working copy",
-            store_type: working_copy_type.clone(),
+            store_type: working_copy_type.to_owned(),
         })
     }
 }
@@ -596,6 +809,10 @@ pub fn get_working_copy_factory<'a>(
 pub trait WorkspaceLoader {
     /// Returns the root of the workspace to be loaded.
     fn workspace_root(&self) -> &Path;
+
+    fn metadata_dir(&self) -> &Path;
+
+    // The path to the repo/ dir for this Workspace.
 
     /// Returns the path to the `repo/` directory for this workspace.
     fn repo_path(&self) -> &Path;
@@ -607,6 +824,29 @@ pub trait WorkspaceLoader {
         store_factories: &StoreFactories,
         working_copy_factories: &WorkingCopyFactories,
     ) -> Result<Workspace, WorkspaceLoadError>;
+
+    /// Allows owner snapshot recovery while loading a receiver.
+    /// The caller must hold the repository's exclusive maintenance lock.
+    fn load_for_snapshot_import(
+        &self,
+        user_settings: &UserSettings,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+    ) -> Result<Workspace, WorkspaceLoadError> {
+        self.load(user_settings, store_factories, working_copy_factories)
+    }
+
+    /// Allows an explicit shallow retry to restore its staged owner metadata.
+    /// The caller must hold the exclusive maintenance lock. Preview must pass false.
+    fn load_for_shallow(
+        &self,
+        user_settings: &UserSettings,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+        _resume: bool,
+    ) -> Result<Workspace, WorkspaceLoadError> {
+        self.load(user_settings, store_factories, working_copy_factories)
+    }
 
     /// Returns the type identifier of the [`WorkingCopy`] in this workspace.
     fn get_working_copy_type(&self) -> Result<String, StoreLoadError>;
@@ -624,11 +864,12 @@ impl WorkspaceLoaderFactory for DefaultWorkspaceLoaderFactory {
     }
 }
 
-/// Helps create a `Workspace` instance by reading `.jj/repo/` and
-/// `.jj/working_copy/` from the file system.
+/// Helps create a `Workspace` instance by reading `.kk/repo/` and
+/// `.kk/working_copy/` from the file system.
 #[derive(Clone, Debug)]
 struct DefaultWorkspaceLoader {
     workspace_root: PathBuf,
+    metadata_dir: PathBuf,
     repo_path: PathBuf,
     working_copy_state_path: PathBuf,
 }
@@ -638,36 +879,256 @@ pub type WorkingCopyFactories = HashMap<String, Box<dyn WorkingCopyFactory>>;
 
 impl DefaultWorkspaceLoader {
     pub fn new(workspace_root: &Path) -> Result<Self, WorkspaceLoadError> {
-        let jj_dir = workspace_root.join(".jj");
-        if !jj_dir.is_dir() {
+        let metadata_dir = workspace_metadata_dir(workspace_root);
+        if !metadata_dir.is_dir() {
             return Err(WorkspaceLoadError::NoWorkspaceHere(
                 workspace_root.to_owned(),
             ));
         }
-        let mut repo_dir = jj_dir.join("repo");
-        // If .jj/repo is a file, then we interpret its contents as a relative path to
+        let mut repo_dir = metadata_dir.join("repo");
+        // If .kk/repo is a file, then we interpret its contents as a relative path to
         // the actual repo directory (typically in another workspace).
         if repo_dir.is_file() {
             let buf = fs::read(&repo_dir).context(&repo_dir)?;
             let repo_path =
                 file_util::path_from_bytes(&buf).map_err(WorkspaceLoadError::DecodeRepoPath)?;
-            repo_dir = file_util::canonicalize(jj_dir.join(repo_path)).context(repo_path)?;
+            repo_dir = file_util::canonicalize(metadata_dir.join(repo_path)).context(repo_path)?;
             if !repo_dir.is_dir() {
                 return Err(WorkspaceLoadError::RepoDoesNotExist(repo_dir));
             }
         }
-        let working_copy_state_path = jj_dir.join("working_copy");
+        let working_copy_state_path = metadata_dir.join("working_copy");
         Ok(Self {
             workspace_root: workspace_root.to_owned(),
+            metadata_dir,
             repo_path: repo_dir,
             working_copy_state_path,
         })
+    }
+
+    fn load_impl(
+        &self,
+        user_settings: &UserSettings,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+        _allow_snapshot_recovery: bool,
+        _shallow_recovery: Option<bool>,
+    ) -> Result<Workspace, WorkspaceLoadError> {
+        let repo_loader = store_factories.load_repo(user_settings, &self.repo_path)?;
+        #[cfg(feature = "git")]
+        if let Ok(backend) = crate::git::get_git_backend(repo_loader.store())
+            && let Some(common) =
+                jj_git_backend::metadata::common_dir(&self.workspace_root.join(".git"))
+            && common == backend.git_repo_path()
+        {
+            return Err(WorkspaceLoadError::GitWorkingDirectory);
+        }
+        #[cfg(feature = "git")]
+        if let Some(owner) = repo_loader.owner_metadata() {
+            let recovery_error =
+                |err: Box<dyn std::error::Error + Send + Sync>| WorkingCopyStateError {
+                    message: "Failed to recover owner filesystem operation".to_owned(),
+                    err,
+                };
+            let pending = owner
+                .pending_preparation()
+                .map_err(|err| recovery_error(err.into()))?;
+            let snapshot_import = pending.is_some()
+                && crate::bundle::snapshot::is_owner_import_pending(owner)
+                    .map_err(|err| recovery_error(err.into()))?;
+            let module_shallow = pending.is_some()
+                && crate::submodule::managed_shallow::is_pending(owner)
+                    .map_err(|err| recovery_error(err.into()))?;
+            let shallow = module_shallow
+                || (pending.is_some()
+                    && crate::shallow::owner_journal(owner)
+                        .map_err(|err| recovery_error(err.into()))?
+                        .is_some());
+            if pending.is_some() && !shallow && _shallow_recovery == Some(false) {
+                return Err(recovery_error(
+                    std::io::Error::other(
+                        "Cannot preview shallow maintenance during a pending owner operation",
+                    )
+                    .into(),
+                )
+                .into());
+            }
+            if shallow && _shallow_recovery != Some(true) {
+                let message = if _shallow_recovery == Some(false) {
+                    "Cannot preview interrupted shallow maintenance; run `kk shallow` to resume"
+                } else {
+                    "Interrupted shallow maintenance; run `kk shallow` to resume"
+                };
+                return Err(recovery_error(std::io::Error::other(message).into()).into());
+            }
+            if shallow && !owner.has_pending_changes() {
+                if module_shallow {
+                    crate::submodule::managed_shallow::resume(owner)
+                        .map_err(|err| recovery_error(err.into()))?;
+                } else {
+                    crate::shallow::resume_owner_shallow(&self.repo_path, owner)
+                        .map_err(|err| recovery_error(err.into()))?;
+                }
+            }
+            if snapshot_import && !_allow_snapshot_recovery {
+                return Err(recovery_error(
+                    std::io::Error::other(
+                        "Interrupted snapshot import; retry bundle apply or bundle sync to resume",
+                    )
+                    .into(),
+                )
+                .into());
+            }
+            if pending.is_some() && !shallow && !(snapshot_import && owner.has_pending_changes()) {
+                if snapshot_import {
+                    pollster::block_on(crate::bundle::snapshot::recover_owner_import(
+                        &self.repo_path,
+                        &repo_loader,
+                        user_settings,
+                        store_factories,
+                    ))
+                    .map_err(|err| recovery_error(err.into()))?;
+                } else if crate::submodule::managed_adoption::transfer::NativeTransfer::is_pending(
+                    owner,
+                )
+                .map_err(|err| recovery_error(err.into()))?
+                {
+                    if let Some(transfer) =
+                        crate::submodule::managed_adoption::transfer::NativeTransfer::resume(
+                            owner.clone(),
+                        )
+                        .map_err(|err| recovery_error(err.into()))?
+                    {
+                        pollster::block_on(transfer.finish(user_settings, &repo_loader))
+                            .map_err(|err| recovery_error(err.into()))?;
+                    }
+                } else if crate::submodule::managed_update::ManagedModuleUpdate::is_pending(owner)
+                    .map_err(|err| recovery_error(err.into()))?
+                {
+                    let locator = std::fs::read(self.workspace_root.join(".kk/working_copy/owner"))
+                        .map_err(|err| recovery_error(err.into()))?;
+                    let workspace_id = locator.as_slice().try_into().map_err(|_| {
+                        recovery_error(
+                            std::io::Error::other("Invalid owner workspace identity").into(),
+                        )
+                    })?;
+                    let mut operation =
+                        crate::submodule::managed_update::ManagedModuleUpdate::lock(
+                            &self.workspace_root,
+                            self.repo_path.clone(),
+                            workspace_id,
+                            owner.clone(),
+                        )
+                        .map_err(|err| recovery_error(err.into()))?;
+                    if operation
+                        .resume()
+                        .map_err(|err| recovery_error(err.into()))?
+                    {
+                        pollster::block_on(operation.recover_owner(user_settings, &repo_loader))
+                            .map_err(|err| recovery_error(err.into()))?;
+                        operation
+                            .publish()
+                            .map_err(|err| recovery_error(err.into()))?;
+                    }
+                } else {
+                    let root = if crate::submodule::managed_filesystem::ManagedFilesystem::is_store_retirement_pending(owner)
+                        .map_err(|err| recovery_error(err.into()))?
+                    {
+                        &self.repo_path
+                    } else {
+                        &self.workspace_root
+                    };
+                    let mut operation =
+                        crate::submodule::managed_filesystem::ManagedFilesystem::lock(
+                            root,
+                            owner.clone(),
+                        )
+                        .map_err(|err| recovery_error(err.into()))?;
+                    if operation
+                        .resume()
+                        .map_err(|err| recovery_error(err.into()))?
+                    {
+                        operation
+                            .apply()
+                            .map_err(|err| recovery_error(err.into()))?;
+                        operation
+                            .publish()
+                            .map_err(|err| recovery_error(err.into()))?;
+                    }
+                }
+                owner
+                    .refresh_read_view()
+                    .map_err(|err| recovery_error(err.into()))?;
+            }
+        }
+        let working_copy_type = self.get_working_copy_type()?;
+        let working_copy: Box<dyn WorkingCopy> = if working_copy_type
+            == crate::local_working_copy::LocalWorkingCopy::MANAGED_NAME
+        {
+            use crate::local_working_copy::LocalWorkingCopy;
+            use crate::managed_workspace_store::ManagedWorkspaceStore;
+            use jj_local_util::metadata::Identity;
+            use jj_local_util::metadata::ROOT;
+
+            let invalid = |message: &str| WorkingCopyStateError {
+                message: "Failed to load owner working copy".to_owned(),
+                err: std::io::Error::new(std::io::ErrorKind::InvalidData, message).into(),
+            };
+            let owner = repo_loader
+                .owner_metadata()
+                .ok_or_else(|| invalid("Owner repository metadata is missing"))?;
+            let locator = self.working_copy_state_path.join("owner");
+            let bytes = fs::read(&locator).context(&locator)?;
+            let id: Identity = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid("Invalid owner workspace locator"))?;
+            let names = ManagedWorkspaceStore::new(self.repo_path.clone(), owner.scope(ROOT, ROOT));
+            let name = names
+                .workspace_name(id)
+                .map_err(|err| WorkingCopyStateError {
+                    message: "Failed to resolve owner workspace".to_owned(),
+                    err: err.into(),
+                })?;
+            let working_copy = LocalWorkingCopy::load_managed(
+                repo_loader.store().clone(),
+                self.workspace_root.clone(),
+                self.working_copy_state_path.clone(),
+                user_settings,
+                owner.scope(ROOT, id),
+            )?;
+            if working_copy.workspace_name() != name {
+                return Err(invalid("Owner checkout and workspace registry disagree").into());
+            }
+            Box::new(working_copy)
+        } else {
+            let working_copy_factory =
+                get_working_copy_factory_by_type(&working_copy_type, working_copy_factories)?;
+            working_copy_factory.load_working_copy(
+                repo_loader.store().clone(),
+                self.workspace_root.clone(),
+                self.working_copy_state_path.clone(),
+                user_settings,
+            )?
+        };
+        let workspace = Workspace::new(
+            &self.workspace_root,
+            self.metadata_dir.clone(),
+            self.repo_path.clone(),
+            working_copy,
+            repo_loader,
+        )?;
+        Ok(workspace)
     }
 }
 
 impl WorkspaceLoader for DefaultWorkspaceLoader {
     fn workspace_root(&self) -> &Path {
         &self.workspace_root
+    }
+
+    fn metadata_dir(&self) -> &Path {
+        &self.metadata_dir
     }
 
     fn repo_path(&self) -> &Path {
@@ -680,21 +1141,44 @@ impl WorkspaceLoader for DefaultWorkspaceLoader {
         store_factories: &StoreFactories,
         working_copy_factories: &WorkingCopyFactories,
     ) -> Result<Workspace, WorkspaceLoadError> {
-        let repo_loader = store_factories.load_repo(user_settings, &self.repo_path)?;
-        let working_copy_factory = get_working_copy_factory(self, working_copy_factories)?;
-        let working_copy = working_copy_factory.load_working_copy(
-            repo_loader.store().clone(),
-            self.workspace_root.clone(),
-            self.working_copy_state_path.clone(),
+        self.load_impl(
             user_settings,
-        )?;
-        let workspace = Workspace::new(
-            &self.workspace_root,
-            self.repo_path.clone(),
-            working_copy,
-            repo_loader,
-        )?;
-        Ok(workspace)
+            store_factories,
+            working_copy_factories,
+            false,
+            None,
+        )
+    }
+
+    fn load_for_snapshot_import(
+        &self,
+        user_settings: &UserSettings,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+    ) -> Result<Workspace, WorkspaceLoadError> {
+        self.load_impl(
+            user_settings,
+            store_factories,
+            working_copy_factories,
+            true,
+            None,
+        )
+    }
+
+    fn load_for_shallow(
+        &self,
+        user_settings: &UserSettings,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+        resume: bool,
+    ) -> Result<Workspace, WorkspaceLoadError> {
+        self.load_impl(
+            user_settings,
+            store_factories,
+            working_copy_factories,
+            false,
+            Some(resume),
+        )
     }
 
     fn get_working_copy_type(&self) -> Result<String, StoreLoadError> {

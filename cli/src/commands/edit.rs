@@ -26,7 +26,7 @@ use crate::ui::Ui;
 
 /// Sets the specified revision as the working-copy revision
 ///
-/// Note: it is [generally recommended] to instead use `jj new` and `jj
+/// Note: it is [generally recommended] to instead use `kk new` and `kk
 /// squash`.
 ///
 /// [generally recommended]:
@@ -63,6 +63,10 @@ pub(crate) async fn cmd_edit(
         .check_rewritable([new_commit.id()])
         .await?;
     if workspace_command.get_wc_commit_id() == Some(new_commit.id()) {
+        #[cfg(feature = "git")]
+        workspace_command
+            .recheck_out_submodules(ui, &new_commit)
+            .await?;
         writeln!(ui.status(), "Already editing that commit.")?;
     } else {
         let mut tx = workspace_command.start_transaction();

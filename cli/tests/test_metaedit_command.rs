@@ -19,7 +19,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_metaedit() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -324,8 +324,8 @@ fn test_metaedit() {
     ");
 
     // change test author config for changing committer
-    test_env.add_env_var("JJ_USER", "Test Committer");
-    test_env.add_env_var("JJ_EMAIL", "test.committer@example.com");
+    test_env.add_env_var("KK_USER", "Test Committer");
+    test_env.add_env_var("KK_EMAIL", "test.committer@example.com");
     let work_dir = test_env.work_dir("repo");
 
     // update existing commit with restored test author config
@@ -443,7 +443,7 @@ fn test_metaedit() {
 #[test]
 fn test_metaedit_no_matching_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj(["metaedit", "--update-change-id", "none()"]);
     insta::assert_snapshot!(output, @"
@@ -456,7 +456,7 @@ fn test_metaedit_no_matching_revisions() {
 #[test]
 fn test_metaedit_multiple_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -576,7 +576,7 @@ fn test_metaedit_multiple_revisions() {
 #[test]
 fn test_new_change_id() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -641,25 +641,25 @@ fn test_new_change_id() {
     insta::assert_snapshot!(work_dir.run_jj(["evolog", "-r", "yqosqzytrlswkspswpqrmlplxylrzsnz"]), @"
     ○  yqosqzyt test.user@example.com 2001-02-03 08:05:13 b 01d6741e
     │  (no description set)
-    │  -- operation ae935f447fc3 edit commit metadata for commit 75591b1896b4990e7695701fd7cdbb32dba3ff50
+    │  -- operation ed988ac710ba edit commit metadata for commit 75591b1896b4990e7695701fd7cdbb32dba3ff50
     ○  kkmpptxz/0 test.user@example.com 2001-02-03 08:05:11 75591b18 (hidden)
     │  (no description set)
-    │  -- operation 40edb1af22f3 snapshot working copy
+    │  -- operation 69f02e0a9f3f snapshot working copy
     ○  kkmpptxz/1 test.user@example.com 2001-02-03 08:05:09 acebf2bd (hidden)
        (empty) (no description set)
-       -- operation 9cda02fa4d24 new empty commit
+       -- operation eab0d72e0a08 new empty commit
     [EOF]
     ");
     insta::assert_snapshot!(work_dir.run_jj(["evolog", "-r", "mzvwut"]), @"
     @  mzvwutvl test.user@example.com 2001-02-03 08:05:13 c 0c3fe2d8
     │  (no description set)
-    │  -- operation ae935f447fc3 edit commit metadata for commit 75591b1896b4990e7695701fd7cdbb32dba3ff50
+    │  -- operation ed988ac710ba edit commit metadata for commit 75591b1896b4990e7695701fd7cdbb32dba3ff50
     ○  mzvwutvl/1 test.user@example.com 2001-02-03 08:05:13 22be6c4e (hidden)
     │  (no description set)
-    │  -- operation 8eb7de08e61f snapshot working copy
+    │  -- operation 8a152e55717c snapshot working copy
     ○  mzvwutvl/2 test.user@example.com 2001-02-03 08:05:11 b9f5490a (hidden)
        (empty) (no description set)
-       -- operation d4a1aacb95fb new empty commit
+       -- operation 9fac8f246608 new empty commit
     [EOF]
     ");
 }
@@ -667,7 +667,7 @@ fn test_new_change_id() {
 #[test]
 fn test_metaedit_option_mutual_exclusion() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m=a"]).success();
     work_dir.run_jj(["describe", "-m=b"]).success();
@@ -679,7 +679,7 @@ fn test_metaedit_option_mutual_exclusion() {
     ------- stderr -------
     error: the argument '--author <AUTHOR>' cannot be used with '--update-author'
 
-    Usage: jj metaedit --author <AUTHOR> [REVSETS]...
+    Usage: kk metaedit --author <AUTHOR> [REVSETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -692,14 +692,14 @@ fn test_update_empty_author_or_email() {
     let mut test_env = TestEnvironment::default();
 
     // get rid of test author config
-    test_env.add_env_var("JJ_USER", "");
-    test_env.add_env_var("JJ_EMAIL", "");
+    test_env.add_env_var("KK_USER", "");
+    test_env.add_env_var("KK_EMAIL", "");
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
 
     // show that commit has no author set
     insta::assert_snapshot!(test_env.work_dir("repo").run_jj(["show"]), @"
-    Commit ID: 42c91a3e183efb4499038d0d9aa3d14b5deafde0
+    Commit ID: be46b5a2c19819023d6f6fcbac0fcecae5cc9c0c
     Change ID: qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu
     Author   : (no name set) <(no email set)> (2001-02-03 08:05:07)
     Committer: (no name set) <(no email set)> (2001-02-03 08:05:07)
@@ -710,8 +710,8 @@ fn test_update_empty_author_or_email() {
     ");
 
     // restore test author config, exercise --quiet
-    test_env.add_env_var("JJ_USER", "Test User");
-    test_env.add_env_var("JJ_EMAIL", "test.user@example.com");
+    test_env.add_env_var("KK_USER", "Test User");
+    test_env.add_env_var("KK_EMAIL", "test.user@example.com");
     let work_dir = test_env.work_dir("repo");
 
     // update existing commit with restored test author config
@@ -729,21 +729,21 @@ fn test_update_empty_author_or_email() {
 
     // confirm user / email can be cleared/restored separately
     // leave verbose to see no-email warning + hint
-    test_env.add_env_var("JJ_EMAIL", "");
+    test_env.add_env_var("KK_EMAIL", "");
     let work_dir = test_env.work_dir("repo");
     insta::assert_snapshot!(work_dir.run_jj(["metaedit", "--update-author"]), @r#"
     ------- stderr -------
     Modified 1 commits:
-      qpvuntsm 234908d4 (empty) (no description set)
-    Working copy  (@) now at: qpvuntsm 234908d4 (empty) (no description set)
+      qpvuntsm a7604565 (empty) (no description set)
+    Working copy  (@) now at: qpvuntsm a7604565 (empty) (no description set)
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Email not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
-      jj config set --user user.email "someone@example.com"
+      kk config set --user user.email "someone@example.com"
     [EOF]
     "#);
     insta::assert_snapshot!(work_dir.run_jj(["show"]), @"
-    Commit ID: 234908d4748ff3224a87888d8b52a4923e1a89a5
+    Commit ID: a76045653f69140596a12ddf364bf26cda771c07
     Change ID: qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu
     Author   : Test User <(no email set)> (2001-02-03 08:05:09)
     Committer: Test User <(no email set)> (2001-02-03 08:05:11)
@@ -754,22 +754,22 @@ fn test_update_empty_author_or_email() {
     ");
 
     // confirm no-name warning + hint
-    test_env.add_env_var("JJ_USER", "");
-    test_env.add_env_var("JJ_EMAIL", "test.user@example.com");
+    test_env.add_env_var("KK_USER", "");
+    test_env.add_env_var("KK_EMAIL", "test.user@example.com");
     let work_dir = test_env.work_dir("repo");
     insta::assert_snapshot!(work_dir.run_jj(["metaedit", "--update-author"]), @r#"
     ------- stderr -------
     Modified 1 commits:
-      qpvuntsm ac5048cf (empty) (no description set)
-    Working copy  (@) now at: qpvuntsm ac5048cf (empty) (no description set)
+      qpvuntsm 48e3ce74 (empty) (no description set)
+    Working copy  (@) now at: qpvuntsm 48e3ce74 (empty) (no description set)
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Name not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
-      jj config set --user user.name "Some One"
+      kk config set --user user.name "Some One"
     [EOF]
     "#);
     insta::assert_snapshot!(work_dir.run_jj(["show"]), @"
-    Commit ID: ac5048cf35372ddc30e2590271781a3eab0bcaf8
+    Commit ID: 48e3ce74badbc335f24e1b843f4b01abc9f12481
     Change ID: qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu
     Author   : (no name set) <test.user@example.com> (2001-02-03 08:05:09)
     Committer: (no name set) <test.user@example.com> (2001-02-03 08:05:13)
@@ -784,7 +784,7 @@ fn test_update_empty_author_or_email() {
 /// Test that setting the same timestamp twice does nothing (issue #7602)
 fn test_metaedit_set_same_timestamp_twice() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set the author-timestamp to the same value twice

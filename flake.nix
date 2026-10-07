@@ -1,5 +1,5 @@
 {
-  description = "Jujutsu VCS, a Git-compatible DVCS that is both simple and powerful";
+  description = "kk VCS, a Git-compatible DVCS that is both simple and powerful";
 
   inputs = {
     # For listing and iterating nix systems
@@ -20,7 +20,7 @@
   }:
     {
       overlays.default = final: prev: {
-        jujutsu = final.callPackage ./default.nix {
+        kk = final.callPackage ./default.nix {
           gitRev = self.rev or self.dirtyRev or null;
         };
       };
@@ -64,14 +64,14 @@
       formatter = pkgs.alejandra;
 
       packages = {
-        jujutsu = pkgs.callPackage ./default.nix {
+        kk = pkgs.callPackage ./default.nix {
           rustPlatform = rustMinimalPlatform;
           gitRev = self.rev or self.dirtyRev or null;
         };
-        default = self.packages.${system}.jujutsu;
+        default = self.packages.${system}.kk;
       };
 
-      checks.jujutsu = self.packages.${system}.jujutsu.overrideAttrs ({...}: {
+      checks.kk = self.packages.${system}.kk.overrideAttrs ({...}: {
         # The default Rust infrastructure runs all builds in the release
         # profile, which is significantly slower. Run this under the `test`
         # profile instead, which matches all our other CI systems, Cargo, etc.
@@ -143,11 +143,11 @@
           export RUSTFLAGS="-Zthreads=0 ${rustLinkFlagsString}"
         '';
 
-        jujutsu = self.packages.${system}.jujutsu;
+        kk = self.packages.${system}.kk;
       in
         pkgs.mkShell {
-          name = "jujutsu";
-          packages = packages ++ jujutsu.nativeBuildInputs ++ jujutsu.buildInputs;
+          name = "kk";
+          packages = packages ++ kk.nativeBuildInputs ++ kk.buildInputs;
           inherit shellHook;
         };
     }));

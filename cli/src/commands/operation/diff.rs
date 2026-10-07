@@ -23,7 +23,6 @@ use futures::TryStreamExt as _;
 use futures::future::try_join_all;
 use futures::stream;
 use itertools::Itertools as _;
-use jj_frontend::revset_util::default_ignored_remote_name;
 use jj_lib::backend::BackendResult;
 use jj_lib::backend::ChangeId;
 use jj_lib::backend::CommitId;
@@ -514,7 +513,6 @@ pub async fn show_op_diff(
         }
     }
 
-    let ignored_remote = default_ignored_remote_name(current_repo.store());
     let get_remote_ref_prefix = |remote_ref: &RemoteRef| match remote_ref.state {
         RemoteRefState::New => "untracked",
         RemoteRefState::Tracked => "tracked",
@@ -524,9 +522,6 @@ pub async fn show_op_diff(
         from_repo.view().all_remote_bookmarks(),
         to_repo.view().all_remote_bookmarks(),
     )
-    // Skip updates to the local git repo, since they should typically be covered in
-    // local branches.
-    .filter(|(symbol, _)| ignored_remote.is_none_or(|ignored| symbol.remote != ignored))
     .collect_vec();
     if !changed_remote_bookmarks.is_empty() {
         writeln!(formatter)?;
@@ -566,9 +561,6 @@ pub async fn show_op_diff(
         from_repo.view().all_remote_tags(),
         to_repo.view().all_remote_tags(),
     )
-    // Skip updates to the local git repo, since they should typically be covered in
-    // local tags.
-    .filter(|(symbol, _)| ignored_remote.is_none_or(|ignored| symbol.remote != ignored))
     .collect_vec();
     if !changed_remote_tags.is_empty() {
         writeln!(formatter)?;

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use futures::TryStreamExt as _;
 use itertools::Itertools as _;
 use jj_config::config::ConfigLayer;
 use jj_config::config::ConfigSource;
@@ -33,6 +34,7 @@ use jj_lib::id_prefix::IdPrefixIndex;
 use jj_lib::repo::MutableRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::revset::RevsetExpression;
+use jj_lib::revset::SymbolResolver;
 use pollster::FutureExt as _;
 use testutils::CommitBuilderExt as _;
 use testutils::TestRepo;
@@ -47,6 +49,116 @@ fn stable_settings() -> UserSettings {
         .unwrap();
     config.add_layer(layer);
     testutils::user_settings_from_config(config)
+}
+
+#[test]
+fn test_id_prefix_from_shared_revset() -> TestResult {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<IdPrefixContext>();
+    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let base = &test_repo.repo;
+    let mut tx = base.start_transaction();
+    let mut commits = Vec::new();
+    for i in 0..24 {
+        let commit = tx
+            .repo_mut()
+            .new_commit(
+                vec![base.store().root_commit_id().clone()],
+                base.store().empty_merged_tree(),
+            )
+            .set_description(format!("commit {i}"))
+            .set_change_id(ChangeId::from_hex(if i < 2 {
+                "12340000000000000000000000000000"
+            } else {
+                "12350000000000000000000000000000"
+            }))
+            .write_unwrap();
+        commits.push(commit);
+    }
+
+    let repo = tx.commit("test").block_on()?;
+    let expression = RevsetExpression::commits(commits.iter().map(|c| c.id().clone()).collect());
+    let extensions = jj_lib::revset::RevsetExtensions::default();
+    let resolver = SymbolResolver::new(repo.as_ref(), extensions.symbol_resolvers());
+    let mut revset = expression
+        .resolve_user_expression(repo.as_ref(), &resolver).block_on()?
+        .evaluate()?;
+    revset.enable_result_cache();
+    let shared_context = IdPrefixContext::default().disambiguate_within(expression.clone());
+    assert!(shared_context.cached_commit_ids().is_none());
+    let expected_context = IdPrefixContext::default().disambiguate_within(expression);
+    let shared = shared_context.populate_with_revset(repo.as_ref(), revset.as_ref()).block_on()?;
+    let ids = shared_context.cached_commit_ids().unwrap();
+    let mut replay_ids = commits
+        .iter()
+        .map(|commit| commit.id().clone())
+        .collect_vec();
+    replay_ids.sort();
+    let mut cached_ids = ids.clone();
+    cached_ids.sort();
+    assert_eq!(cached_ids, replay_ids);
+    let replay_query = RevsetExpression::commits(ids.clone());
+    let resolved_replay = replay_query.resolve_user_expression(repo.as_ref(), &resolver).block_on()?;
+    assert_eq!(
+        resolved_replay
+            .evaluate_from_commit_ids(ids)?
+            .stream()
+            .try_collect::<Vec<_>>()
+            .block_on()?,
+        revset.stream().try_collect::<Vec<_>>().block_on()?
+    );
+    let expected = expected_context.populate(repo.as_ref()).block_on()?;
+    for commit in &commits {
+        assert_eq!(
+            shared.shortest_commit_prefix_len(repo.as_ref(), commit.id()).block_on()?,
+            expected.shortest_commit_prefix_len(repo.as_ref(), commit.id()).block_on()?
+        );
+        assert_eq!(
+            shared
+                .shortest_change_prefix_len(repo.as_ref(), commit.change_id())
+                .block_on()?,
+            expected
+                .shortest_change_prefix_len(repo.as_ref(), commit.change_id())
+                .block_on()?
+        );
+        let prefix = HexPrefix::try_from_hex(&commit.id().hex()[..1]).unwrap();
+        assert_eq!(
+            shared.resolve_commit_prefix(repo.as_ref(), &prefix).block_on()?,
+            expected.resolve_commit_prefix(repo.as_ref(), &prefix).block_on()?
+        );
+    }
+
+    // The normal loader sees the already populated index as well.
+    let replay = shared_context.populate(repo.as_ref()).block_on()?;
+    assert_eq!(
+        replay.shortest_commit_prefix_len(repo.as_ref(), commits[0].id()).block_on()?,
+        shared.shortest_commit_prefix_len(repo.as_ref(), commits[0].id()).block_on()?
+    );
+    Ok(())
+}
+
+#[test]
+fn test_imported_ids_disambiguate_outside_owner_history() -> TestResult {
+    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let repo = test_repo.repo.as_ref();
+    let first = CommitId::from_hex("a123000000000000000000000000000000000000");
+    let second = CommitId::from_hex("a124000000000000000000000000000000000000");
+    let first_change = ChangeId::from_hex("b4560000000000000000000000000000");
+    let second_change = ChangeId::from_hex("b4570000000000000000000000000000");
+    assert!(!repo.index().has_id(&first).block_on()?);
+    assert!(!repo.index().has_id(&second).block_on()?);
+    let context = IdPrefixContext::from_commit_change_ids(vec![
+        (first.clone(), first_change.clone()),
+        (second.clone(), second_change.clone()),
+    ]);
+    let index = context.populate(repo).block_on()?;
+    for id in [&first, &second] {
+        assert_eq!(index.shortest_commit_prefix_len(repo, id).block_on()?, 4);
+    }
+    for id in [&first_change, &second_change] {
+        assert_eq!(index.shortest_change_prefix_len(repo, id).block_on()?, 4);
+    }
+    Ok(())
 }
 
 #[test]
@@ -612,6 +724,19 @@ fn test_id_prefix_shadowed_by_ref() {
         .set_local_bookmark_target(change_id_sym[..1].as_ref(), dummy_target.clone());
     assert_eq!(shortest_commit_prefix_len(tx.repo(), commit.id()), 3);
     assert_eq!(shortest_change_prefix_len(tx.repo(), commit.change_id()), 3);
+    assert_eq!(
+        index
+            .format_commit_id_with_prefix_len(tx.repo(), commit.id()).block_on()
+            .unwrap(),
+        (commit_id_sym.clone(), 3)
+    );
+    assert_eq!(
+        index
+            .format_change_id_with_prefix_len(tx.repo(), commit.change_id())
+            .block_on()
+            .unwrap(),
+        (change_id_sym.clone(), 3)
+    );
 
     // Many-char conflicts
     for n in 3..commit_id_sym.len() {

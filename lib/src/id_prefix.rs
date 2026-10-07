@@ -18,6 +18,7 @@ use std::iter;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use once_cell::sync::OnceCell;
 
 use futures::TryStreamExt as _;
 use jj_core::backend::ChangeId;
@@ -28,6 +29,7 @@ use jj_core::index::ResolvedChangeTargets;
 use jj_core::object_id::HexPrefix;
 use jj_core::object_id::ObjectId;
 use jj_core::object_id::PrefixResolution;
+use jj_core::revset_backend::Revset;
 use jj_core::revset_backend::RevsetEvaluationError;
 use jj_core::view::View;
 use thiserror::Error;
@@ -48,10 +50,13 @@ pub enum IdPrefixIndexLoadError {
     /// Failed to evaluate the disambiguation revset.
     #[error("Failed to evaluate short-prefixes disambiguation revset")]
     Evaluation(#[from] RevsetEvaluationError),
+    #[error("Failed to load imported commit IDs")]
+    Imported(#[source] jj_core::backend::BackendError),
 }
 
 struct DisambiguationData {
     expression: Arc<UserRevsetExpression>,
+    prefer_global_lookup: bool,
     indexes: OnceLock<Indexes>,
     /// Held while computing `indexes` so concurrent callers wait for a single
     /// computation instead of each computing their own.
@@ -62,6 +67,34 @@ struct Indexes {
     commit_change_ids: Vec<(CommitId, ChangeId)>,
     commit_index: IdIndex<CommitId, u32, 4>,
     change_index: IdIndex<ChangeId, u32, 4>,
+}
+
+impl Indexes {
+    fn from_ids(commit_change_ids: Vec<(CommitId, ChangeId)>) -> Self {
+        let mut commit_index = IdIndex::with_capacity(commit_change_ids.len());
+        let mut change_index = IdIndex::with_capacity(commit_change_ids.len());
+        for (i, (commit_id, change_id)) in commit_change_ids.iter().enumerate() {
+            let i: u32 = i.try_into().unwrap();
+            commit_index.insert(commit_id, i);
+            change_index.insert(change_id, i);
+        }
+        Self {
+            commit_change_ids,
+            commit_index: commit_index.build(),
+            change_index: change_index.build(),
+        }
+    }
+}
+
+enum Disambiguation {
+    Expression(DisambiguationData),
+    Ids(Indexes),
+    Imported {
+        load: Box<
+            dyn Fn() -> jj_core::backend::BackendResult<Vec<(CommitId, ChangeId)>> + Send + Sync,
+        >,
+        indexes: OnceCell<Indexes>,
+    },
 }
 
 impl DisambiguationData {
@@ -84,20 +117,8 @@ impl DisambiguationData {
             .await?
             .evaluate()?;
 
-        let commit_change_ids: Vec<_> = revset.commit_change_ids().try_collect().await?;
-        let mut commit_index = IdIndex::with_capacity(commit_change_ids.len());
-        let mut change_index = IdIndex::with_capacity(commit_change_ids.len());
-        for (i, (commit_id, change_id)) in commit_change_ids.iter().enumerate() {
-            let i: u32 = i.try_into().unwrap();
-            commit_index.insert(commit_id, i);
-            change_index.insert(change_id, i);
-        }
-        let indexes = Indexes {
-            commit_change_ids,
-            commit_index: commit_index.build(),
-            change_index: change_index.build(),
-        };
-        Ok(self.indexes.get_or_init(|| indexes))
+        let ids = revset.commit_change_ids().try_collect().await?;
+        Ok(self.indexes.get_or_init(|| Indexes::from_ids(ids)))
     }
 }
 
@@ -126,7 +147,7 @@ impl IdIndexSourceEntry<ChangeId> for &'_ (CommitId, ChangeId) {
 /// Manages configuration and cache of commit/change ID disambiguation index.
 #[derive(Default)]
 pub struct IdPrefixContext {
-    disambiguation: Option<DisambiguationData>,
+    disambiguation: Option<Disambiguation>,
     extensions: Arc<RevsetExtensions>,
 }
 
@@ -141,29 +162,119 @@ impl IdPrefixContext {
 
     /// Makes prefixes of commits in `expression` resolve to them in preference
     /// to other commits, allowing those prefixes to be shorter.
-    pub fn disambiguate_within(mut self, expression: Arc<UserRevsetExpression>) -> Self {
-        self.disambiguation = Some(DisambiguationData {
+    pub fn disambiguate_within(self, expression: Arc<UserRevsetExpression>) -> Self {
+        self.with_expression(expression, false)
+    }
+
+    /// The implicit log scope is only needed to break ties. Explicit scopes
+    /// still have to report resolution errors for abbreviated input.
+    pub fn disambiguate_within_log(self, expression: Arc<UserRevsetExpression>) -> Self {
+        let prefer_global_lookup = !expression.uses_other_operations();
+        self.with_expression(expression, prefer_global_lookup)
+    }
+
+    fn with_expression(
+        mut self,
+        expression: Arc<UserRevsetExpression>,
+        prefer_global_lookup: bool,
+    ) -> Self {
+        self.disambiguation = Some(Disambiguation::Expression(DisambiguationData {
             expression,
+            prefer_global_lookup,
             indexes: OnceLock::new(),
             init_lock: futures::lock::Mutex::new(()),
-        });
+        }));
         self
+    }
+
+    pub(crate) fn try_global_lookup_first(&self, full_id: bool) -> bool {
+        match &self.disambiguation {
+            None => full_id,
+            Some(Disambiguation::Expression(data)) => {
+                (full_id || data.prefer_global_lookup) && data.indexes.get().is_none()
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// Populates the formatting index from an already evaluated query.
+    /// The caller must ensure it has the same scope as this context's expression.
+    pub async fn populate_with_revset(
+        &self,
+        repo: &dyn Repo,
+        revset: &dyn Revset,
+    ) -> Result<IdPrefixIndex<'_>, IdPrefixIndexLoadError> {
+        if let Some(Disambiguation::Expression(data)) = &self.disambiguation {
+            let _guard = data.init_lock.lock().await;
+            let indexes = if let Some(indexes) = data.indexes.get() {
+                indexes
+            } else {
+                let ids = revset.commit_change_ids().try_collect().await?;
+                data.indexes.get_or_init(|| Indexes::from_ids(ids))
+            };
+            Ok(IdPrefixIndex {
+                indexes: Some(indexes),
+            })
+        } else {
+            self.populate(repo).await
+        }
+    }
+
+    /// Returns an expression's completed result without triggering evaluation.
+    /// Contexts are scoped to one repository view; callers must match the scope.
+    pub fn cached_commit_ids(&self) -> Option<Vec<CommitId>> {
+        let Some(Disambiguation::Expression(data)) = &self.disambiguation else {
+            return None;
+        };
+        data.indexes.get().map(|indexes| {
+            indexes
+                .commit_change_ids
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect()
+        })
+    }
+
+    /// Builds a formatting index from imported commits outside the owner history.
+    pub fn from_commit_change_ids(ids: Vec<(CommitId, ChangeId)>) -> Self {
+        Self {
+            disambiguation: Some(Disambiguation::Ids(Indexes::from_ids(ids))),
+            extensions: Arc::default(),
+        }
+    }
+
+    /// Defers imported history reads until a shortest-prefix expression needs them.
+    pub fn from_commit_change_ids_loader(
+        load: impl Fn() -> jj_core::backend::BackendResult<Vec<(CommitId, ChangeId)>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            disambiguation: Some(Disambiguation::Imported {
+                load: Box::new(load),
+                indexes: OnceCell::new(),
+            }),
+            extensions: Arc::default(),
+        }
     }
 
     /// Loads disambiguation index once, returns a borrowed index to
     /// disambiguate commit/change IDs.
-    pub async fn populate(
-        &self,
-        repo: &dyn Repo,
-    ) -> Result<IdPrefixIndex<'_>, IdPrefixIndexLoadError> {
-        let indexes = if let Some(disambiguation) = &self.disambiguation {
-            Some(
-                disambiguation
-                    .indexes(repo, self.extensions.symbol_resolvers())
-                    .await?,
-            )
-        } else {
-            None
+    pub async fn populate(&self, repo: &dyn Repo) -> Result<IdPrefixIndex<'_>, IdPrefixIndexLoadError> {
+        let indexes = match &self.disambiguation {
+            Some(Disambiguation::Expression(data)) => {
+                Some(data.indexes(repo, self.extensions.symbol_resolvers()).await?)
+            }
+            Some(Disambiguation::Ids(indexes)) => Some(indexes),
+            Some(Disambiguation::Imported { load, indexes }) => {
+                Some(indexes.get_or_try_init(|| {
+                    load()
+                        .map(Indexes::from_ids)
+                        .map_err(IdPrefixIndexLoadError::Imported)
+                })?)
+            }
+            None => None,
         };
         Ok(IdPrefixIndex { indexes })
     }
@@ -218,14 +329,20 @@ impl IdPrefixIndex<'_> {
         repo: &dyn Repo,
         commit_id: &CommitId,
     ) -> IndexResult<usize> {
-        let len = self
-            .shortest_commit_prefix_len_exact(repo, commit_id)
-            .await?;
-        Ok(disambiguate_prefix_with_refs(
-            repo.view(),
-            &commit_id.to_string(),
-            len,
-        ))
+        self.format_commit_id_with_prefix_len(repo, commit_id).await
+            .map(|(_, len)| len)
+    }
+
+    /// Formats the commit ID and returns the length of its shortest resolvable prefix.
+    pub async fn format_commit_id_with_prefix_len(
+        &self,
+        repo: &dyn Repo,
+        commit_id: &CommitId,
+    ) -> IndexResult<(String, usize)> {
+        let len = self.shortest_commit_prefix_len_exact(repo, commit_id).await?;
+        let encoded = commit_id.hex();
+        let len = disambiguate_prefix_with_refs(repo.view(), &encoded, len);
+        Ok((encoded, len))
     }
 
     /// Returns the shortest length of a prefix of `commit_id` that can still be
@@ -285,14 +402,23 @@ impl IdPrefixIndex<'_> {
         repo: &dyn Repo,
         change_id: &ChangeId,
     ) -> IndexResult<usize> {
+        self.format_change_id_with_prefix_len(repo, change_id)
+            .await
+            .map(|(_, len)| len)
+    }
+
+    /// Formats the change ID and returns the length of its shortest resolvable prefix.
+    pub async fn format_change_id_with_prefix_len(
+        &self,
+        repo: &dyn Repo,
+        change_id: &ChangeId,
+    ) -> IndexResult<(String, usize)> {
         let len = self
             .shortest_change_prefix_len_exact(repo, change_id)
             .await?;
-        Ok(disambiguate_prefix_with_refs(
-            repo.view(),
-            &change_id.to_string(),
-            len,
-        ))
+        let encoded = change_id.reverse_hex();
+        let len = disambiguate_prefix_with_refs(repo.view(), &encoded, len);
+        Ok((encoded, len))
     }
 
     async fn shortest_change_prefix_len_exact(

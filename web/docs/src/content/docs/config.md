@@ -2,7 +2,10 @@
 title: Configuration
 ---
 
-These are the config settings available to jj/Jujutsu.
+These are the config settings available to kk.
+
+Environment variables use `KK_*`, including `KK_CONFIG`, `KK_USER`, `KK_EMAIL`,
+`KK_EDITOR`, and `KK_PAGER`. Upstream environment variables do not configure kk.
 
 ## Config files and TOML
 
@@ -16,10 +19,10 @@ settings are located in [the user config files], which can be found with `jj
 config path --user`.
 
 - The repo settings. These can be edited with `jj config edit --repo` and are
-located in `.jj/repo/config.toml`.
+located in `.kk/repo/config.toml`.
 
 - The workspace settings. These can be edited with `jj config edit --workspace`
-and are located in `.jj/workspace-config.toml` in the workspace root.
+and are located in `.kk/workspace-config.toml` in the workspace root.
 
 - Settings [specified in the command-line](#specifying-config-on-the-command-line).
 
@@ -889,7 +892,7 @@ The default editor is set via `ui.editor`, though there are several places to
 set it. The priority is as follows (environment variables are marked with
 a `$`):
 
-`$JJ_EDITOR` > `ui.editor` > `$VISUAL` > `$EDITOR`
+`$KK_EDITOR` > `ui.editor` > `$VISUAL` > `$EDITOR`
 
 Nano is the default editor (Notepad on Windows) in the absence of any other
 setting, but you could set it explicitly too.
@@ -1048,9 +1051,9 @@ with `$left` and `$right` in `merge-tools.TOOL.edit-args`. `jj` will replace
 result of the user's edits. Initially, the contents of `$output` will be the
 same as the contents of `$right`.
 
-### `JJ-INSTRUCTIONS`
+### `KK-INSTRUCTIONS`
 
-When editing a diff, jj will include a synthetic file called `JJ-INSTRUCTIONS`
+When editing a diff, jj will include a synthetic file called `KK-INSTRUCTIONS`
 in the diff with instructions on how to edit the diff. Any changes you make to
 this file will be ignored. To suppress the creation of this file, set
 `ui.diff-instructions = false`.
@@ -1216,7 +1219,7 @@ the values have the following properties:
    path to an executable file. Arguments can contain these variables that will
    be replaced:
    - `$root` will be replaced with the workspace root path (the directory
-     containing the .jj directory).
+     containing the .kk directory).
    - `$path` will be replaced with the repo-relative path of the file being
      fixed. It is useful to provide the path to tools that include the path
      in error messages, or behave differently based on the directory or file
@@ -1453,7 +1456,7 @@ to do with signing commits on modification of a change (e.g., rebasing or edits)
 
 Instead of signing all commits during creation when `signing.behavior` is
 set to `own`, the `git.sign-on-push` configuration can be used to sign
-commits only upon running `jj git push`. All mutable unsigned commits
+commits only upon running `kk push`. All mutable unsigned commits
 being pushed will be signed prior to pushing. This might be preferred if the
 signing backend requires user interaction or is slow, so that signing is
 performed in a single batch operation.
@@ -1483,24 +1486,15 @@ signature details.
 
 ## Git settings
 
-### Default colocation
+### Repository layout
 
-When creating a Git-backed Jujutsu repository, they use "colocated" mode by
-default, which places the `.git` directory next to the `.jj` directory.
-Colocation allows some amount of two-way interoperability, but it can perform
-worse in large repos.
+kk stores Git data in an internal bare repository at `.kk/repo/store/git`.
+Colocation and external backing repositories are unsupported. The legacy
+`git.colocate` setting has no effect.
 
-The setting `git.colocate` is a boolean option that controls whether or not the
-`jj git init` and `jj git clone` commands should create colocated workspace by
-default. Set `git.colocate` to `false` to disable it.
+### Default remotes for `kk fetch` and `kk push`
 
-See [Colocated Jujutsu/Git workspaces](git-compatibility.md#colocated-jujutsugit-repos)
-for more information.
-
-### Default remotes for `jj git fetch` and `jj git push`
-
-By default, if a single remote exists it is used for `jj git fetch` and `jj git
-push`; however if multiple remotes exist, the default remote is assumed to be
+By default, if a single remote exists it is used for `kk fetch` and `kk push`; however if multiple remotes exist, the default remote is assumed to be
 named `"origin"`, just like in Git. Sometimes this is undesirable, e.g. when you
 want to fetch from a different remote than you push to, such as a GitHub fork.
 
@@ -1521,7 +1515,7 @@ jj config set --repo git.fetch "regex:'^(remote|upstream)'"
 jj config set --repo git.fetch '["remote*", "upstream*"]'
 ```
 
-Similarly, you can also set the variable `git.push` to cause `jj git push` to
+Similarly, you can also set the variable `git.push` to cause `kk push` to
 push to a different remote:
 
 ```sh
@@ -1602,7 +1596,7 @@ reasons to restrict which bookmarks to track:
   to different (groups of) repositories. Read about how to do that in the
   section ["Conditional variables"](#conditional-variables).
 
-### Automatic local bookmark creation on `jj git clone`
+### Automatic local bookmark creation on `kk clone`
 
 When cloning a new Git repository, `jj` by default creates a local bookmark
 tracking the default remote bookmark (such as `main` for `main@origin`.) If you
@@ -1633,7 +1627,7 @@ abandon-unreachable-commits = false
 
 ### Generated bookmark names on push
 
-`jj git push --change` generates bookmark names with a prefix of "push-" by
+`kk push --change` generates bookmark names with a prefix of "push-" by
 default. You can pick a different prefix and formatting by setting the
 `templates.git_push_bookmark` template. For example:
 
@@ -1754,25 +1748,30 @@ tracked again.
 
 ### Maximum size for new files
 
-By default, as an anti-footgun measure, `jj` will refuse to add new files to the
-snapshot that are larger than a certain size; the default is 1MiB. This can be
-changed by setting `snapshot.max-new-file-size` to a different value. For
-example:
+On Git-backed repositories, newly tracked ordinary files larger than the
+configured threshold are automatically stored as LFS pointers. The default
+threshold is 1MiB. Already tracked ordinary files keep their storage format,
+including when they grow beyond the threshold or the threshold is lowered.
+Only paths participating in the snapshot are considered; ignore, auto-track and
+sparse rules still apply.
 
 ```toml
 [snapshot]
 max-new-file-size = "10MiB"
-# the following is equivalent
+# The following is equivalent:
 max-new-file-size = 10485760
 ```
 
-The value can be specified using a human readable string with typical suffixes;
-`B`, `MiB`, `GB`, etc. By default, if no suffix is provided, or the value is a
-raw integer literal, the value is interpreted as if it were specified in bytes.
+The value accepts human-readable byte units or an integer byte count. Setting
+it to zero disables new size-based conversions; existing LFS files stay LFS.
+A file exactly at the threshold remains ordinary unless already marked as LFS.
 
-Files that already exist in the working copy are not subject to this limit.
-
-Setting this value to zero will disable the limit entirely.
+kk maintains a versioned, generated `.kklfs` file for paths without matching
+repository LFS attributes. Do not edit this file manually. Its records and file
+pointers are captured together. Deleted or untracked paths are removed, and an
+empty generated list is deleted. Files excluded by sparse checkout retain their
+records. Files that shrink remain LFS until an explicit non-LFS filter rule
+selects ordinary storage.
 
 ### Automatic update of stale working copies
 
@@ -1794,36 +1793,57 @@ documentation](working-copy.md#stale-working-copy).
 
 ## Working copy settings
 
-### EOL conversion settings
+### EOL conversion setting
 
-This settings serves the same purpose as the [`core.autocrlf`][git-autocrlf] git
-config.
-
-The line endings conversion won't be applied to files detected as binary files
-via a heuristics[^1] regardless of the settings. This is similar to git.
+By default, kk follows Git's `core.autocrlf` and `core.eol` configuration,
+including `text`, `-text`, `text=auto`, and `eol=lf`/`eol=crlf` attributes.
+Rules follow Git precedence, including nested `.gitattributes`, attribute macros,
+global/system attributes, and the backing Git repository's `info/attributes`.
+`core.eol` only selects checkout endings for files treated as text; it does not
+make every file text. `core.autocrlf=true` or `input` overrides `core.eol`, while
+per-path attributes can select different endings.
 
 ```toml
 [working-copy]
-# No EOL conversion. Similar to core.autocrlf = false.
-eol-conversion = "none"
-# Apply CRLF to LF EOL conversion when we check files in the backend store from
-# the local file system but not apply EOL conversion when we check out the code
-# from the backend store to the local file system. Similar to core.autocrlf =
-# input.
-eol-conversion = "input"
-# Setting this to "input-output" if you want to have CRLF line endings in your
-# working directory and the repository has LF line endings. Similar to
-# core.autocrlf = true.
-eol-conversion = "input-output"
+eol-conversion = "git" # Default: use Git rules.
 ```
 
-[git-autocrlf]: https://git-scm.com/book/en/v2/Customizing-Git-Git-Configuration#_core_autocrlf
-[gitoxide-is-binary]: https://github.com/GitoxideLabs/gitoxide/blob/073487b38ed40bcd7eb45dc110ae1ce84f9275a9/gix-filter/src/eol/utils.rs#L98-L100
-[git-is-binary]: https://github.com/git/git/blob/f1ca98f609f9a730b9accf24e5558a10a0b41b6c/convert.c#L94-L103
-[^1]: To detect if a file is binary, Jujutsu currently checks if there is NULL
-      byte in the file which is different from the algorithm of
-      [`gitoxide`][gitoxide-is-binary] or [`git`][git-is-binary]. Jujutsu
-      doesn't plan to align the binary detection logic with git.
+Explicit legacy modes override Git EOL configuration and attributes:
+
+```toml
+[working-copy]
+eol-conversion = "none"         # Preserve bytes.
+# eol-conversion = "input"      # Normalize CRLF to LF on snapshot only.
+# eol-conversion = "input-output" # Normalize on snapshot; checkout CRLF.
+```
+
+Git mode uses Gitoxide's binary detection and preserves existing CRLF blobs
+under automatic conversion, like ordinary `git add`. Explicit `text` can force
+normalization. Changes to rules re-evaluate affected tracked files at the next
+snapshot, even if their contents and timestamps have not changed. Snapshots do
+not rewrite working files or existing history. Checkout uses attributes from
+the destination revision; sparse snapshots fall back to recorded attributes.
+Missing working attribute files use Git's recorded-tree fallback. When a tracked
+`.gitattributes` file is deleted, its fallback disappears after the deletion is
+snapshotted; the following snapshot re-evaluates affected files.
+Native LFS payloads retain their exact bytes under every EOL mode.
+
+`core.safecrlf`, `working-tree-encoding`, and additional Git filters are not
+implemented. The legacy modes retain their existing [binary heuristic](#binary-file-detection).
+
+[git-autocrlf]: https://git-scm.com/docs/git-config#Documentation/git-config.txt-coreautocrlf
+
+#### Binary file detection
+
+Git mode uses Gitoxide's full-content binary detection, including NUL bytes,
+lone carriage returns, and the proportion of non-printable bytes. A definitive
+binary prefix avoids buffering the rest of the file for EOL conversion.
+Explicit `text` forces conversion; `-text` preserves bytes.
+
+Legacy `input` and `input-output` modes retain the inherited probe of the first
+8 KiB for NUL bytes and lone carriage returns. Files with binary data beyond
+that prefix can be misclassified. These modes intentionally preserve their
+existing behavior; select `git` to use Git-compatible detection and attributes.
 
 ### Respect or ignore executable bit permission changes
 
@@ -1898,7 +1918,7 @@ with [Conditional Variables](#conditional-variables).
 | Windows         | `{FOLDERID_RoamingAppData}`           | `C:\Users\Alice\AppData\Roaming\jj\config.toml`           |
 
 The location of the `jj` user config files/directories can also be overridden with the
-`JJ_CONFIG` environment variable. If it is not empty, it will be used instead
+`KK_CONFIG` environment variable. If it is not empty, it will be used instead
 of any configuration files in the default locations. If it is a path to a TOML
 file, then that file will be loaded instead. If it is a path to a directory,
 then all the TOML files in that directory will be loaded in lexicographic order
@@ -1908,7 +1928,7 @@ platform-specific path separator (`:` on Unix-like systems, `;` on Windows).
 For example, the following could be used to run `jj` without loading any user configs:
 
 ```bash
-JJ_CONFIG= jj log       # Ignores any settings specified in the config file.
+KK_CONFIG= jj log       # Ignores any settings specified in the config file.
 ```
 
 ### System config files
@@ -1920,7 +1940,7 @@ the following precedence order (with later configs overriding earlier ones).
 - `/etc/jj/conf.d/*.toml`
 
 These configs can be overridden by [the user config files], and will be disabled
-in favor of the `JJ_CONFIG` environment variable if it is set.
+in favor of the `KK_CONFIG` environment variable if it is set.
 
 ### JSON Schema Support
 

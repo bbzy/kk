@@ -5,150 +5,149 @@ description: "AUTO-GENERATED FILE, DO NOT EDIT. This cli reference is generated 
 
 <!-- BEGIN MARKDOWN-->
 
-# Command-Line Help for `jj`
+# Command-Line Help for `kk`
 
-This document contains the help content for the `jj` command-line program.
+This document contains the help content for the `kk` command-line program.
 
 **Command Overview:**
 
-* [`jj`↴](#jj)
-* [`jj abandon`↴](#jj-abandon)
-* [`jj absorb`↴](#jj-absorb)
-* [`jj arrange`↴](#jj-arrange)
-* [`jj bisect`↴](#jj-bisect)
-* [`jj bisect run`↴](#jj-bisect-run)
-* [`jj bookmark`↴](#jj-bookmark)
-* [`jj bookmark advance`↴](#jj-bookmark-advance)
-* [`jj bookmark create`↴](#jj-bookmark-create)
-* [`jj bookmark delete`↴](#jj-bookmark-delete)
-* [`jj bookmark forget`↴](#jj-bookmark-forget)
-* [`jj bookmark list`↴](#jj-bookmark-list)
-* [`jj bookmark move`↴](#jj-bookmark-move)
-* [`jj bookmark rename`↴](#jj-bookmark-rename)
-* [`jj bookmark set`↴](#jj-bookmark-set)
-* [`jj bookmark track`↴](#jj-bookmark-track)
-* [`jj bookmark untrack`↴](#jj-bookmark-untrack)
-* [`jj commit`↴](#jj-commit)
-* [`jj config`↴](#jj-config)
-* [`jj config edit`↴](#jj-config-edit)
-* [`jj config gc`↴](#jj-config-gc)
-* [`jj config get`↴](#jj-config-get)
-* [`jj config list`↴](#jj-config-list)
-* [`jj config path`↴](#jj-config-path)
-* [`jj config set`↴](#jj-config-set)
-* [`jj config unset`↴](#jj-config-unset)
-* [`jj converge`↴](#jj-converge)
-* [`jj describe`↴](#jj-describe)
-* [`jj diff`↴](#jj-diff)
-* [`jj diffedit`↴](#jj-diffedit)
-* [`jj duplicate`↴](#jj-duplicate)
-* [`jj edit`↴](#jj-edit)
-* [`jj evolog`↴](#jj-evolog)
-* [`jj file`↴](#jj-file)
-* [`jj file annotate`↴](#jj-file-annotate)
-* [`jj file chmod`↴](#jj-file-chmod)
-* [`jj file delete`↴](#jj-file-delete)
-* [`jj file edit`↴](#jj-file-edit)
-* [`jj file list`↴](#jj-file-list)
-* [`jj file search`↴](#jj-file-search)
-* [`jj file show`↴](#jj-file-show)
-* [`jj file track`↴](#jj-file-track)
-* [`jj file untrack`↴](#jj-file-untrack)
-* [`jj fix`↴](#jj-fix)
-* [`jj gerrit`↴](#jj-gerrit)
-* [`jj gerrit upload`↴](#jj-gerrit-upload)
-* [`jj git`↴](#jj-git)
-* [`jj git clone`↴](#jj-git-clone)
-* [`jj git colocation`↴](#jj-git-colocation)
-* [`jj git colocation disable`↴](#jj-git-colocation-disable)
-* [`jj git colocation enable`↴](#jj-git-colocation-enable)
-* [`jj git colocation status`↴](#jj-git-colocation-status)
-* [`jj git export`↴](#jj-git-export)
-* [`jj git fetch`↴](#jj-git-fetch)
-* [`jj git import`↴](#jj-git-import)
-* [`jj git init`↴](#jj-git-init)
-* [`jj git push`↴](#jj-git-push)
-* [`jj git remote`↴](#jj-git-remote)
-* [`jj git remote add`↴](#jj-git-remote-add)
-* [`jj git remote list`↴](#jj-git-remote-list)
-* [`jj git remote remove`↴](#jj-git-remote-remove)
-* [`jj git remote rename`↴](#jj-git-remote-rename)
-* [`jj git remote set-url`↴](#jj-git-remote-set-url)
-* [`jj git root`↴](#jj-git-root)
-* [`jj help`↴](#jj-help)
-* [`jj interdiff`↴](#jj-interdiff)
-* [`jj log`↴](#jj-log)
-* [`jj metaedit`↴](#jj-metaedit)
-* [`jj new`↴](#jj-new)
-* [`jj next`↴](#jj-next)
-* [`jj operation`↴](#jj-operation)
-* [`jj operation abandon`↴](#jj-operation-abandon)
-* [`jj operation diff`↴](#jj-operation-diff)
-* [`jj operation integrate`↴](#jj-operation-integrate)
-* [`jj operation log`↴](#jj-operation-log)
-* [`jj operation restore`↴](#jj-operation-restore)
-* [`jj operation revert`↴](#jj-operation-revert)
-* [`jj operation show`↴](#jj-operation-show)
-* [`jj parallelize`↴](#jj-parallelize)
-* [`jj prev`↴](#jj-prev)
-* [`jj rebase`↴](#jj-rebase)
-* [`jj redo`↴](#jj-redo)
-* [`jj resolve`↴](#jj-resolve)
-* [`jj restore`↴](#jj-restore)
-* [`jj revert`↴](#jj-revert)
-* [`jj root`↴](#jj-root)
-* [`jj run`↴](#jj-run)
-* [`jj show`↴](#jj-show)
-* [`jj sign`↴](#jj-sign)
-* [`jj simplify-parents`↴](#jj-simplify-parents)
-* [`jj sparse`↴](#jj-sparse)
-* [`jj sparse edit`↴](#jj-sparse-edit)
-* [`jj sparse list`↴](#jj-sparse-list)
-* [`jj sparse reset`↴](#jj-sparse-reset)
-* [`jj sparse set`↴](#jj-sparse-set)
-* [`jj split`↴](#jj-split)
-* [`jj squash`↴](#jj-squash)
-* [`jj status`↴](#jj-status)
-* [`jj tag`↴](#jj-tag)
-* [`jj tag delete`↴](#jj-tag-delete)
-* [`jj tag list`↴](#jj-tag-list)
-* [`jj tag set`↴](#jj-tag-set)
-* [`jj tag track`↴](#jj-tag-track)
-* [`jj tag untrack`↴](#jj-tag-untrack)
-* [`jj undo`↴](#jj-undo)
-* [`jj unsign`↴](#jj-unsign)
-* [`jj util`↴](#jj-util)
-* [`jj util backend`↴](#jj-util-backend)
-* [`jj util backend name`↴](#jj-util-backend-name)
-* [`jj util completion`↴](#jj-util-completion)
-* [`jj util config-schema`↴](#jj-util-config-schema)
-* [`jj util diff`↴](#jj-util-diff)
-* [`jj util exec`↴](#jj-util-exec)
-* [`jj util gc`↴](#jj-util-gc)
-* [`jj util install-man-pages`↴](#jj-util-install-man-pages)
-* [`jj util markdown-help`↴](#jj-util-markdown-help)
-* [`jj util snapshot`↴](#jj-util-snapshot)
-* [`jj version`↴](#jj-version)
-* [`jj workspace`↴](#jj-workspace)
-* [`jj workspace add`↴](#jj-workspace-add)
-* [`jj workspace forget`↴](#jj-workspace-forget)
-* [`jj workspace list`↴](#jj-workspace-list)
-* [`jj workspace remove`↴](#jj-workspace-remove)
-* [`jj workspace rename`↴](#jj-workspace-rename)
-* [`jj workspace root`↴](#jj-workspace-root)
-* [`jj workspace update-stale`↴](#jj-workspace-update-stale)
+* [`kk`↴](#kk)
+* [`kk abandon`↴](#kk-abandon)
+* [`kk absorb`↴](#kk-absorb)
+* [`kk arrange`↴](#kk-arrange)
+* [`kk bisect`↴](#kk-bisect)
+* [`kk bisect run`↴](#kk-bisect-run)
+* [`kk bookmark`↴](#kk-bookmark)
+* [`kk bookmark advance`↴](#kk-bookmark-advance)
+* [`kk bookmark create`↴](#kk-bookmark-create)
+* [`kk bookmark delete`↴](#kk-bookmark-delete)
+* [`kk bookmark forget`↴](#kk-bookmark-forget)
+* [`kk bookmark list`↴](#kk-bookmark-list)
+* [`kk bookmark move`↴](#kk-bookmark-move)
+* [`kk bookmark rename`↴](#kk-bookmark-rename)
+* [`kk bookmark set`↴](#kk-bookmark-set)
+* [`kk bookmark track`↴](#kk-bookmark-track)
+* [`kk bookmark untrack`↴](#kk-bookmark-untrack)
+* [`kk clone`↴](#kk-clone)
+* [`kk commit`↴](#kk-commit)
+* [`kk config`↴](#kk-config)
+* [`kk config edit`↴](#kk-config-edit)
+* [`kk config gc`↴](#kk-config-gc)
+* [`kk config get`↴](#kk-config-get)
+* [`kk config list`↴](#kk-config-list)
+* [`kk config path`↴](#kk-config-path)
+* [`kk config set`↴](#kk-config-set)
+* [`kk config unset`↴](#kk-config-unset)
+* [`kk converge`↴](#kk-converge)
+* [`kk describe`↴](#kk-describe)
+* [`kk diff`↴](#kk-diff)
+* [`kk diffedit`↴](#kk-diffedit)
+* [`kk duplicate`↴](#kk-duplicate)
+* [`kk edit`↴](#kk-edit)
+* [`kk evolog`↴](#kk-evolog)
+* [`kk fetch`↴](#kk-fetch)
+* [`kk file`↴](#kk-file)
+* [`kk file annotate`↴](#kk-file-annotate)
+* [`kk file chmod`↴](#kk-file-chmod)
+* [`kk file delete`↴](#kk-file-delete)
+* [`kk file edit`↴](#kk-file-edit)
+* [`kk file list`↴](#kk-file-list)
+* [`kk file search`↴](#kk-file-search)
+* [`kk file show`↴](#kk-file-show)
+* [`kk file track`↴](#kk-file-track)
+* [`kk file untrack`↴](#kk-file-untrack)
+* [`kk fix`↴](#kk-fix)
+* [`kk gerrit`↴](#kk-gerrit)
+* [`kk gerrit upload`↴](#kk-gerrit-upload)
+* [`kk help`↴](#kk-help)
+* [`kk init`↴](#kk-init)
+* [`kk interdiff`↴](#kk-interdiff)
+* [`kk log`↴](#kk-log)
+* [`kk metaedit`↴](#kk-metaedit)
+* [`kk new`↴](#kk-new)
+* [`kk next`↴](#kk-next)
+* [`kk operation`↴](#kk-operation)
+* [`kk operation abandon`↴](#kk-operation-abandon)
+* [`kk operation diff`↴](#kk-operation-diff)
+* [`kk operation integrate`↴](#kk-operation-integrate)
+* [`kk operation log`↴](#kk-operation-log)
+* [`kk operation restore`↴](#kk-operation-restore)
+* [`kk operation revert`↴](#kk-operation-revert)
+* [`kk operation show`↴](#kk-operation-show)
+* [`kk parallelize`↴](#kk-parallelize)
+* [`kk prev`↴](#kk-prev)
+* [`kk push`↴](#kk-push)
+* [`kk rebase`↴](#kk-rebase)
+* [`kk redo`↴](#kk-redo)
+* [`kk remote`↴](#kk-remote)
+* [`kk remote add`↴](#kk-remote-add)
+* [`kk remote list`↴](#kk-remote-list)
+* [`kk remote remove`↴](#kk-remote-remove)
+* [`kk remote rename`↴](#kk-remote-rename)
+* [`kk remote set-url`↴](#kk-remote-set-url)
+* [`kk resolve`↴](#kk-resolve)
+* [`kk restore`↴](#kk-restore)
+* [`kk revert`↴](#kk-revert)
+* [`kk root`↴](#kk-root)
+* [`kk run`↴](#kk-run)
+* [`kk shallow`↴](#kk-shallow)
+* [`kk show`↴](#kk-show)
+* [`kk sign`↴](#kk-sign)
+* [`kk simplify-parents`↴](#kk-simplify-parents)
+* [`kk sparse`↴](#kk-sparse)
+* [`kk sparse edit`↴](#kk-sparse-edit)
+* [`kk sparse list`↴](#kk-sparse-list)
+* [`kk sparse reset`↴](#kk-sparse-reset)
+* [`kk sparse set`↴](#kk-sparse-set)
+* [`kk split`↴](#kk-split)
+* [`kk squash`↴](#kk-squash)
+* [`kk status`↴](#kk-status)
+* [`kk submodule`↴](#kk-submodule)
+* [`kk submodule add`↴](#kk-submodule-add)
+* [`kk submodule unload`↴](#kk-submodule-unload)
+* [`kk submodule load`↴](#kk-submodule-load)
+* [`kk submodule list`↴](#kk-submodule-list)
+* [`kk submodule remove`↴](#kk-submodule-remove)
+* [`kk tag`↴](#kk-tag)
+* [`kk tag delete`↴](#kk-tag-delete)
+* [`kk tag list`↴](#kk-tag-list)
+* [`kk tag set`↴](#kk-tag-set)
+* [`kk tag track`↴](#kk-tag-track)
+* [`kk tag untrack`↴](#kk-tag-untrack)
+* [`kk undo`↴](#kk-undo)
+* [`kk unsign`↴](#kk-unsign)
+* [`kk util`↴](#kk-util)
+* [`kk util backend`↴](#kk-util-backend)
+* [`kk util backend name`↴](#kk-util-backend-name)
+* [`kk util completion`↴](#kk-util-completion)
+* [`kk util config-schema`↴](#kk-util-config-schema)
+* [`kk util diff`↴](#kk-util-diff)
+* [`kk util exec`↴](#kk-util-exec)
+* [`kk util gc`↴](#kk-util-gc)
+* [`kk util install-man-pages`↴](#kk-util-install-man-pages)
+* [`kk util markdown-help`↴](#kk-util-markdown-help)
+* [`kk util snapshot`↴](#kk-util-snapshot)
+* [`kk version`↴](#kk-version)
+* [`kk workspace`↴](#kk-workspace)
+* [`kk workspace add`↴](#kk-workspace-add)
+* [`kk workspace forget`↴](#kk-workspace-forget)
+* [`kk workspace list`↴](#kk-workspace-list)
+* [`kk workspace remove`↴](#kk-workspace-remove)
+* [`kk workspace rename`↴](#kk-workspace-rename)
+* [`kk workspace root`↴](#kk-workspace-root)
+* [`kk workspace update-stale`↴](#kk-workspace-update-stale)
 
-## `jj`
+## `kk`
 
-Jujutsu (An experimental VCS)
+kk (An experimental VCS)
 
-To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
+To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 
 [tutorial]: https://docs.jj-vcs.dev/latest/tutorial/
 
-**Usage:** `jj [OPTIONS] [COMMAND]`
+**Usage:** `kk [OPTIONS] [COMMAND]`
 
-'jj help --help' lists available keywords. Use 'jj help -k' to show help for one of these keywords.
+'kk help --help' lists available keywords. Use 'kk help -k' to show help for one of these keywords.
 
 
 ###### **Subcommands:**
@@ -158,6 +157,7 @@ To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
 * `arrange` — Interactively arrange the commit graph
 * `bisect` — Find a bad revision by bisection
 * `bookmark` — Manage bookmarks [default alias: b]
+* `clone` — Create a new repo backed by a clone of a Git repo
 * `commit` — Update the description and create a new change on top [default alias: ci]
 * `config` — Manage config options
 * `converge` — Converge divergent changes
@@ -167,11 +167,12 @@ To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
 * `duplicate` — Create new changes with the same content as existing ones
 * `edit` — Sets the specified revision as the working-copy revision
 * `evolog` — Show how a change has evolved over time
+* `fetch` — Fetch from a Git remote
 * `file` — File operations
 * `fix` — Update files with formatting fixes or other changes
 * `gerrit` — Interact with Gerrit Code Review
-* `git` — Commands for working with Git remotes and the underlying Git repo
 * `help` — Print this message or the help of the given subcommand(s)
+* `init` — Create a new repository with internal bare Git storage
 * `interdiff` — Show differences between the diffs of two revsets
 * `log` — Show revision history
 * `metaedit` — Modify the metadata of a revision without changing its content
@@ -180,13 +181,16 @@ To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
 * `operation` — Commands for working with the operation log
 * `parallelize` — Parallelize revisions by making them siblings
 * `prev` — Change the working copy revision relative to the parent revision
+* `push` — Push to a Git remote
 * `rebase` — Move revisions to different parent(s)
 * `redo` — Redo the most recently undone operation
+* `remote` — Manage Git remotes
 * `resolve` — Resolve conflicted files with an external merge tool
 * `restore` — Restore paths from another revision
 * `revert` — Apply the reverse of the given revision(s)
-* `root` — Show the current workspace root directory (shortcut for `jj workspace root`)
+* `root` — Show the current workspace root directory (shortcut for `kk workspace root`)
 * `run` — Run a command across a set of revisions.
+* `shallow` — Remove eligible published immutable history
 * `show` — Show revision metadata and diff
 * `sign` — Cryptographically sign a revision
 * `simplify-parents` — Simplify parent edges for the specified revision(s)
@@ -194,6 +198,7 @@ To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
 * `split` — Split a revision in two
 * `squash` — Move changes from a revision into another revision
 * `status` — Show high-level repo status [default alias: st]
+* `submodule` — Manage Git-compatible submodules using kk child repositories
 * `tag` — Manage tags
 * `undo` — Undo the last operation
 * `unsign` — Drop a cryptographic signature
@@ -205,31 +210,31 @@ To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
 
 * `-R`, `--repository <REPOSITORY>` — Path to repository to operate on
 
-   By default, Jujutsu searches for the closest .jj/ directory in an ancestor of the current working directory.
+   By default, kk searches for the closest .kk/ directory in an ancestor of the current working directory.
 * `--ignore-working-copy` — Don't snapshot the working copy, and don't update it
 
-   By default, Jujutsu snapshots the working copy at the beginning of every command. The working copy is also updated at the end of the command, if the command modified the working-copy commit (`@`). If you want to avoid snapshotting the working copy and instead see a possibly stale working-copy commit, you can use `--ignore-working-copy`. This may be useful e.g. in a command prompt, especially if you have another process that commits the working copy.
+   By default, kk snapshots the working copy at the beginning of every command. The working copy is also updated at the end of the command, if the command modified the working-copy commit (`@`). If you want to avoid snapshotting the working copy and instead see a possibly stale working-copy commit, you can use `--ignore-working-copy`. This may be useful e.g. in a command prompt, especially if you have another process that commits the working copy.
 
    Loading the repository at a specific operation with `--at-operation` implies `--ignore-working-copy`.
 * `--no-integrate-operation` — Run the command as usual but don't integrate any operations
 
    When this option is given, the operations will still be created as usual but they will not be integrated to the operation log. The working copy will also not be updated.
 
-   The command will print the resulting operation ID. You can pass that to e.g. `jj --at-op` to inspect the resulting repo state, or you can pass it to `jj op restore` to restore the repo to that state. You can also pass the ID to `jj op integrate` to integrate the operation.
+   The command will print the resulting operation ID. You can pass that to e.g. `kk --at-op` to inspect the resulting repo state, or you can pass it to `kk op restore` to restore the repo to that state. You can also pass the ID to `kk op integrate` to integrate the operation.
 
-   Note that this does *not* prevent side effects outside the repo. For example, `jj git push --no-integrate-operation` will still perform the push.
+   Note that this does *not* prevent side effects outside the repo. For example, `kk push --no-integrate-operation` will still perform the push.
 * `--ignore-immutable` — Allow rewriting immutable commits
 
-   By default, Jujutsu prevents rewriting commits in the configured set of immutable commits. This option disables that check and lets you rewrite any commit but the root commit.
+   By default, kk prevents rewriting commits in the configured set of immutable commits. This option disables that check and lets you rewrite any commit but the root commit.
 
    This option only affects the check. It does not affect the `immutable_heads()` revset or the `immutable` template keyword.
 * `--at-operation <AT_OPERATION>` [alias: `at-op`] — Operation to load the repo at
 
-   Operation to load the repo at. By default, Jujutsu loads the repo at the most recent operation, or at the merge of the divergent operations if any.
+   Operation to load the repo at. By default, kk loads the repo at the most recent operation, or at the merge of the divergent operations if any.
 
-   You can use `--at-op=<operation ID>` to see what the repo looked like at an earlier operation. For example `jj --at-op=<operation ID> st` will show you what `jj st` would have shown you when the given operation had just finished. `--at-op=@` is pretty much the same as the default except that divergent operations will never be merged.
+   You can use `--at-op=<operation ID>` to see what the repo looked like at an earlier operation. For example `kk --at-op=<operation ID> st` will show you what `kk st` would have shown you when the given operation had just finished. `--at-op=@` is pretty much the same as the default except that divergent operations will never be merged.
 
-   Use `jj op log` to find the operation ID you want. Any unambiguous prefix of the operation ID is enough.
+   Use `kk op log` to find the operation ID you want. Any unambiguous prefix of the operation ID is enough.
 
    When loading the repo at an earlier operation, the working copy will be ignored, as if `--ignore-working-copy` had been specified.
 
@@ -241,9 +246,10 @@ To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
 
 * `--quiet` — Silence non-primary command output
 
-   For example, `jj file list` will still list files, but it won't tell you if the working copy was snapshotted or if descendants were rebased.
+   For example, `kk file list` will still list files, but it won't tell you if the working copy was snapshotted or if descendants were rebased.
 
    Warnings and errors will still be printed.
+* `--no-progress` — Hide progress updates and keep result summaries
 * `--no-pager` — Disable the pager
 * `--config <NAME=VALUE>` — Additional configuration options (can be repeated)
 
@@ -252,15 +258,15 @@ To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
 
 
 
-## `jj abandon`
+## `kk abandon`
 
 Abandon a revision
 
-Abandon a revision, rebasing descendants onto its parent(s). The behavior is similar to `jj restore --changes-in`; the difference is that `jj abandon` gives you a new change, while `jj restore` updates the existing change.
+Abandon a revision, rebasing descendants onto its parent(s). The behavior is similar to `kk restore --changes-in`; the difference is that `kk abandon` gives you a new change, while `kk restore` updates the existing change.
 
 If a working-copy commit gets abandoned, it will be given a new, empty commit. This is true in general; it is not specific to this command.
 
-**Usage:** `jj abandon [OPTIONS] [REVSETS]...`
+**Usage:** `kk abandon [OPTIONS] [REVSETS]...`
 
 ###### **Arguments:**
 
@@ -275,7 +281,7 @@ If a working-copy commit gets abandoned, it will be given a new, empty commit. T
 
 
 
-## `jj absorb`
+## `kk absorb`
 
 Move changes from a revision into the stack of mutable revisions
 
@@ -285,9 +291,9 @@ With the `--interactive` option, only the selected changes will be considered fo
 
 The source revision will be abandoned if all changes are absorbed into the destination revisions, and if the source revision has no description.
 
-The modification made by `jj absorb` can be reviewed by `jj op show -p`.
+The modification made by `kk absorb` can be reviewed by `kk op show -p`.
 
-**Usage:** `jj absorb [OPTIONS] [FILESETS]...`
+**Usage:** `kk absorb [OPTIONS] [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -308,11 +314,11 @@ The modification made by `jj absorb` can be reviewed by `jj op show -p`.
 
 
 
-## `jj arrange`
+## `kk arrange`
 
 Interactively arrange the commit graph
 
-**Usage:** `jj arrange [REVSETS]...`
+**Usage:** `kk arrange [REVSETS]...`
 
 ###### **Arguments:**
 
@@ -322,11 +328,11 @@ Interactively arrange the commit graph
 
 
 
-## `jj bisect`
+## `kk bisect`
 
 Find a bad revision by bisection
 
-**Usage:** `jj bisect <COMMAND>`
+**Usage:** `kk bisect <COMMAND>`
 
 ###### **Subcommands:**
 
@@ -334,7 +340,7 @@ Find a bad revision by bisection
 
 
 
-## `jj bisect run`
+## `kk bisect run`
 
 Run a given command to find the first bad revision
 
@@ -345,7 +351,7 @@ details).
 It is assumed that if a given revision is "bad", then all its descendants
 in the input range are also "bad". Pass `--find-good` to invert this
 assumption: if a given revision is "good", all of its descendants are
-assumed to be "good". `jj bisect run` will then look for the first "good"
+assumed to be "good". `kk bisect run` will then look for the first "good"
 revision.
 
 Hint: You can pass your shell as the command, then run manual tests in a
@@ -355,11 +361,11 @@ revision as "good").
 
 Example: To run `cargo test` with the changes from revision `xyz` applied:
 ```shell
-jj bisect run --range v1.0..main -- bash -c "jj duplicate xyz -B @ &&
+kk bisect run --range v1.0..main -- bash -c "kk duplicate xyz -B @ &&
 cargo test"
 ```
 
-**Usage:** `jj bisect run [OPTIONS] --range <REVSETS> [COMMAND] [ARGS]...`
+**Usage:** `kk bisect run [OPTIONS] --range <REVSETS> [COMMAND] [ARGS]...`
 
 ###### **Arguments:**
 
@@ -367,12 +373,12 @@ cargo test"
 
    Each revision being checked will be directly edited (will become the current working copy) before running this command. The exit status of the command will be used to mark revisions as "good" or "bad": status 0 means "good", 125 means to skip the revision, 127 (command not found) will abort the bisection, and any other non-zero exit status means the revision is "bad".
 
-   In order for bisection to be meaningful, `COMMAND` must succeed for every revision in `heads(REVSETS)`, and it must fail for every revision in `parents(connected(REVSETS)) ~ connected(REVSETS)`; if you are using `--find-good`, these checks are reversed. (Visit <https://docs.jj-vcs.dev/latest/revsets/> for more information about the jj revset language.)
+   In order for bisection to be meaningful, `COMMAND` must succeed for every revision in `heads(REVSETS)`, and it must fail for every revision in `parents(connected(REVSETS)) ~ connected(REVSETS)`; if you are using `--find-good`, these checks are reversed. (Visit <https://docs.jj-vcs.dev/latest/revsets/> for more information about the kk revset language.)
 
-   The target's commit ID is available to the command in the `$JJ_BISECT_TARGET` environment variable.
+   The target's commit ID is available to the command in the `$KK_BISECT_TARGET` environment variable.
 * `<ARGS>` — Arguments to pass to the command
 
-   Hint: Use a `--` separator to allow passing arguments starting with `-`. For example: `jj bisect run --range=... -- test -f some-file`.
+   Hint: Use a `--` separator to allow passing arguments starting with `-`. For example: `kk bisect run --range=... -- test -f some-file`.
 
 ###### **Options:**
 
@@ -383,26 +389,26 @@ cargo test"
    The union of all given ranges are used as the input for the bisection.
 * `--find-good` — Find the first good revision instead
 
-   Normally, `jj bisect run` looks for a revision in the provided `REVSETS` that's bad and whose parents are good. With `--find-good`, `jj bisect run` instead finds a commit that's good and whose parents are bad.
+   Normally, `kk bisect run` looks for a revision in the provided `REVSETS` that's bad and whose parents are good. With `--find-good`, `kk bisect run` instead finds a commit that's good and whose parents are bad.
 
    `COMMAND` is still expected to exit with code 0 if and only if the revision is good.
 
   Default value: `false`
 * `--trust-endpoints` — Skip the pre-bisection checks
 
-   By default, `COMMAND` will be run on every revision `jj bisect run` assumes to be good or bad before bisection actually begins, as detailed under the documentation for `COMMAND`. This flag disables these checks.
+   By default, `COMMAND` will be run on every revision `kk bisect run` assumes to be good or bad before bisection actually begins, as detailed under the documentation for `COMMAND`. This flag disables these checks.
 
 
 
-## `jj bookmark`
+## `kk bookmark`
 
 Manage bookmarks [default alias: b]
 
-See [`jj help -k bookmarks`][bookmarks] for more information.
+See [`kk help -k bookmarks`][bookmarks] for more information.
 
 [bookmarks]: https://docs.jj-vcs.dev/latest/bookmarks
 
-**Usage:** `jj bookmark <COMMAND>`
+**Usage:** `kk bookmark <COMMAND>`
 
 ###### **Subcommands:**
 
@@ -419,7 +425,7 @@ See [`jj help -k bookmarks`][bookmarks] for more information.
 
 
 
-## `jj bookmark advance`
+## `kk bookmark advance`
 
 Advance the closest bookmarks to a target revision
 
@@ -433,9 +439,9 @@ Positional bookmark name arguments can target specific bookmarks to advance to t
 
 Example:
 
-`jj bookmark advance --to x` - Does the equivalent of `jj bookmark move --from 'heads(::x & bookmarks())' --to x`.
+`kk bookmark advance --to x` - Does the equivalent of `kk bookmark move --from 'heads(::x & bookmarks())' --to x`.
 
-**Usage:** `jj bookmark advance [OPTIONS] [NAMES]...`
+**Usage:** `kk bookmark advance [OPTIONS] [NAMES]...`
 
 **Command Alias:** `a`
 
@@ -455,11 +461,11 @@ Example:
 
 
 
-## `jj bookmark create`
+## `kk bookmark create`
 
 Create a new bookmark
 
-**Usage:** `jj bookmark create [OPTIONS] <NAMES>...`
+**Usage:** `kk bookmark create [OPTIONS] <NAMES>...`
 
 **Command Alias:** `c`
 
@@ -475,15 +481,15 @@ Create a new bookmark
 
 
 
-## `jj bookmark delete`
+## `kk bookmark delete`
 
 Delete an existing bookmark and propagate the deletion to remotes on the next push
 
-Revisions referred to by the deleted bookmarks are not abandoned. To delete revisions as well as bookmarks, use `jj abandon`. For example, `jj abandon main..<bookmark>` will abandon revisions belonging to the `<bookmark>` branch (relative to the `main` branch.)
+Revisions referred to by the deleted bookmarks are not abandoned. To delete revisions as well as bookmarks, use `kk abandon`. For example, `kk abandon main..<bookmark>` will abandon revisions belonging to the `<bookmark>` branch (relative to the `main` branch.)
 
-If you don't want the deletion of the local bookmark to propagate to any tracked remote bookmarks, use `jj bookmark forget` instead.
+If you don't want the deletion of the local bookmark to propagate to any tracked remote bookmarks, use `kk bookmark forget` instead.
 
-**Usage:** `jj bookmark delete <NAMES>...`
+**Usage:** `kk bookmark delete <NAMES>...`
 
 **Command Alias:** `d`
 
@@ -497,13 +503,13 @@ If you don't want the deletion of the local bookmark to propagate to any tracked
 
 
 
-## `jj bookmark forget`
+## `kk bookmark forget`
 
 Forget a bookmark without marking it as a deletion to be pushed
 
 If a local bookmark is forgotten, any corresponding remote bookmarks will become untracked to ensure that the forgotten bookmark will not impact remotes on future pushes.
 
-**Usage:** `jj bookmark forget [OPTIONS] <NAMES>...`
+**Usage:** `kk bookmark forget [OPTIONS] <NAMES>...`
 
 **Command Alias:** `f`
 
@@ -523,17 +529,17 @@ If a local bookmark is forgotten, any corresponding remote bookmarks will become
 
 
 
-## `jj bookmark list`
+## `kk bookmark list`
 
 List bookmarks and their targets
 
 By default, a tracked remote bookmark will be included only if its target is different from the local target. An untracked remote bookmark won't be listed. For a conflicted bookmark (both local and remote), old target revisions are preceded by a "-" and new target revisions are preceded by a "+".
 
-See [`jj help -k bookmarks`][bookmarks] for more information.
+See [`kk help -k bookmarks`][bookmarks] for more information.
 
 [bookmarks]: https://docs.jj-vcs.dev/latest/bookmarks
 
-**Usage:** `jj bookmark list [OPTIONS] [NAMES]...`
+**Usage:** `kk bookmark list [OPTIONS] [NAMES]...`
 
 **Command Alias:** `l`
 
@@ -564,7 +570,7 @@ See [`jj help -k bookmarks`][bookmarks] for more information.
    Note that `-r deleted_bookmark` will not work since `deleted_bookmark` wouldn't have a local target.
 * `-T`, `--template <TEMPLATE>` — Render each bookmark using the given template
 
-   All 0-argument methods of the [`CommitRef` type][CommitRef] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
+   All 0-argument methods of the [`CommitRef` type][CommitRef] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
 
    The default template can be set by the `templates.bookmark_list` setting.
 
@@ -582,17 +588,17 @@ See [`jj help -k bookmarks`][bookmarks] for more information.
 
 
 
-## `jj bookmark move`
+## `kk bookmark move`
 
 Move existing bookmarks to target revision
 
-Unlike `jj bookmark set`, this command cannot create new bookmarks.
+Unlike `kk bookmark set`, this command cannot create new bookmarks.
 
 If bookmark names are given, the specified bookmarks will be updated to point to the target revision.
 
 If `--from` options are given, bookmarks currently pointing to the specified revisions will be updated. The bookmarks can also be filtered by names.
 
-**Usage:** `jj bookmark move [OPTIONS] <NAMES|--from <REVSETS>>`
+**Usage:** `kk bookmark move [OPTIONS] <NAMES|--from <REVSETS>>`
 
 **Command Alias:** `m`
 
@@ -613,13 +619,13 @@ If `--from` options are given, bookmarks currently pointing to the specified rev
 
 
 
-## `jj bookmark rename`
+## `kk bookmark rename`
 
 Rename `old` bookmark name to `new` bookmark name
 
 The new bookmark name points at the same commit as the old bookmark name.
 
-**Usage:** `jj bookmark rename [OPTIONS] <OLD> <NEW>`
+**Usage:** `kk bookmark rename [OPTIONS] <OLD> <NEW>`
 
 **Command Alias:** `r`
 
@@ -634,13 +640,13 @@ The new bookmark name points at the same commit as the old bookmark name.
 
 
 
-## `jj bookmark set`
+## `kk bookmark set`
 
 Create a new bookmark, or update an existing one by name
 
-If you want to move bookmarks based on their current location rather than by name, use `jj bookmark move --from <REVSETS>`.
+If you want to move bookmarks based on their current location rather than by name, use `kk bookmark move --from <REVSETS>`.
 
-**Usage:** `jj bookmark set [OPTIONS] <NAMES>...`
+**Usage:** `kk bookmark set [OPTIONS] <NAMES>...`
 
 **Command Alias:** `s`
 
@@ -656,13 +662,13 @@ If you want to move bookmarks based on their current location rather than by nam
 
 
 
-## `jj bookmark track`
+## `kk bookmark track`
 
 Start tracking given remote bookmarks
 
 A tracked remote bookmark will be imported as a local bookmark of the same name. Changes to it will propagate to the existing local bookmark on future pulls.
 
-**Usage:** `jj bookmark track [OPTIONS] <BOOKMARK[@REMOTE]>...`
+**Usage:** `kk bookmark track [OPTIONS] <BOOKMARK[@REMOTE]>...`
 
 **Command Alias:** `t`
 
@@ -688,15 +694,15 @@ A tracked remote bookmark will be imported as a local bookmark of the same name.
 
 
 
-## `jj bookmark untrack`
+## `kk bookmark untrack`
 
 Stop tracking given remote bookmarks
 
 An untracked remote bookmark is just a pointer to the last-fetched remote bookmark. It won't be imported as a local bookmark on future pulls.
 
-If you want to forget a local bookmark while also untracking the corresponding remote bookmarks, use `jj bookmark forget` instead.
+If you want to forget a local bookmark while also untracking the corresponding remote bookmarks, use `kk bookmark forget` instead.
 
-**Usage:** `jj bookmark untrack [OPTIONS] <BOOKMARK[@REMOTE]>...`
+**Usage:** `kk bookmark untrack [OPTIONS] <BOOKMARK[@REMOTE]>...`
 
 ###### **Arguments:**
 
@@ -720,23 +726,73 @@ If you want to forget a local bookmark while also untracking the corresponding r
 
 
 
-## `jj commit`
+## `kk clone`
+
+Create a new repo backed by a clone of a Git repo
+
+**Usage:** `kk clone [OPTIONS] <SOURCE> [DESTINATION]`
+
+###### **Arguments:**
+
+* `<SOURCE>` — URL or path of the Git repo to clone
+
+   Local path will be resolved to absolute form.
+* `<DESTINATION>` — Specifies the target directory for the kk repository clone. If not provided, defaults to a directory named after the last component of the source URL. The full directory path will be created if it doesn't exist
+
+###### **Options:**
+
+* `--remote <REMOTE_NAME>` — Name of the newly created remote
+
+  Default value: `origin`
+* `--depth <DEPTH>` — Create a shallow clone of the given depth
+
+   By default, fetch only the remote's default branch and no tags. Later fetches update tracked bookmarks and tags, even when the requested depth covers the entire history. Use `-b '*'` for all branches or `-b '*' -t '*'` for all branches and tags.
+* `-b`, `--branch <BRANCH>` — Name of the branch to fetch and use as the parent of the working-copy change (can be repeated)
+
+   Without branch or tag filters, a full clone fetches all branches and tags. A shallow clone fetches only the remote's default branch. Both use the default branch as the working-copy parent.
+
+   By default, the specified pattern matches branch names with glob syntax, but only `*` is expanded. Other wildcard characters such as `?` are *not* supported. Patterns can be repeated or combined with [logical operators] to specify multiple branches, but only union and negative intersection are supported. If there are multiple matching branches, the first exact branch name is used as the working-copy parent.
+
+   Examples: `push-*`, `(push-* | foo/*) ~ foo/unwanted`
+
+   [logical operators]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
+* `-t`, `--tag <TAG>` — Fetch only some of the tags (can be repeated)
+
+   By default, the specified pattern matches tag names with glob syntax, but only `*` is expanded. Other wildcard characters such as `?` are *not* supported. Patterns can be repeated or combined with [logical operators] to specify multiple tags, but only union and negative intersection are supported.
+
+   [logical operators]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
+* `--object-hash <OBJECT_HASH>` — Object hash algorithm for the local Git repository.
+
+   If not given, the remote's hash algorithm is used. Git can't report the hash algorithm of an empty remote yet, so in that case the [git.object-hash config] is used, which defaults to SHA-1.
+
+   If given, it must match the remote's hash algorithm, or the clone fails.
+
+   See also Git's [hash-function-transition] document for an in-depth explanation of the migration towards stronger hash functions.
+
+   [git.object-hash config]: https://docs.jj-vcs.dev/latest/config/#default-object-hash-format [hash-function-transition]: https://git-scm.com/docs/hash-function-transition
+
+  Possible values: `sha1`, `sha256`
+
+
+
+
+## `kk commit`
 
 Update the description and create a new change on top [default alias: ci]
 
-When called without path arguments or `--interactive`, `jj commit` is equivalent to `jj describe` followed by `jj new`.
+When called without path arguments or `--interactive`, `kk commit` is equivalent to `kk describe` followed by `kk new`.
 
-When using `--interactive` or path arguments, the selected changes stay in the current commit while the remaining changes are moved to a new working-copy commit on top. This is very similar to `jj split`. Differences include:
+When using `--interactive` or path arguments, the selected changes stay in the current commit while the remaining changes are moved to a new working-copy commit on top. This is very similar to `kk split`. Differences include:
 
-* `jj commit` is not interactive by default (it selects all changes).
+* `kk commit` is not interactive by default (it selects all changes).
 
-* `jj commit` doesn't have a `-r` option. It always acts on the working-copy commit (@).
+* `kk commit` doesn't have a `-r` option. It always acts on the working-copy commit (@).
 
-* `jj split` (without `-o`/`-A`/`-B`) will move bookmarks forward from the old change to the child change. `jj commit` doesn't move bookmarks forward.
+* `kk split` (without `-o`/`-A`/`-B`) will move bookmarks forward from the old change to the child change. `kk commit` doesn't move bookmarks forward.
 
-* `jj split` allows you to move the selected changes to a different destination with `-o`/`-A`/`-B`.
+* `kk split` allows you to move the selected changes to a different destination with `-o`/`-A`/`-B`.
 
-**Usage:** `jj commit [OPTIONS] [FILESETS]...`
+**Usage:** `kk commit [OPTIONS] [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -753,21 +809,21 @@ When using `--interactive` or path arguments, the selected changes stay in the c
 
 
 
-## `jj config`
+## `kk config`
 
 Manage config options
 
-Operates on jj configuration, which comes from the config file and environment variables.
+Operates on kk configuration, which comes from the config file and environment variables.
 
-See [`jj help -k config`][config] to know more about file locations, supported config options, and other details about `jj config`.
+See [`kk help -k config`][config] to know more about file locations, supported config options, and other details about `kk config`.
 
 [config]: https://docs.jj-vcs.dev/latest/config/
 
-**Usage:** `jj config <COMMAND>`
+**Usage:** `kk config <COMMAND>`
 
 ###### **Subcommands:**
 
-* `edit` — Start an editor on a jj config file
+* `edit` — Start an editor on a kk config file
 * `gc` — Find and optionally delete repo and workspace config directories whose paths no longer exist
 * `get` — Get the value of a given config option.
 * `list` — List variables set in config files, along with their values
@@ -777,13 +833,13 @@ See [`jj help -k config`][config] to know more about file locations, supported c
 
 
 
-## `jj config edit`
+## `kk config edit`
 
-Start an editor on a jj config file.
+Start an editor on a kk config file.
 
 Creates the file if it doesn't already exist regardless of what the editor does.
 
-**Usage:** `jj config edit <--user|--repo|--workspace|--file <PATH>>`
+**Usage:** `kk config edit <--user|--repo|--workspace|--file <PATH>>`
 
 **Command Alias:** `e`
 
@@ -794,7 +850,7 @@ Creates the file if it doesn't already exist regardless of what the editor does.
 * `--workspace` — Target the workspace-level config
 * `--file <PATH>` — Target the config file specified by the given path
 
-   The path must point to a valid configuration file location recognized by Jujutsu (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$JJ_CONFIG`, or `--config-file`).
+   The path must point to a valid configuration file location recognized by kk (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$KK_CONFIG`, or `--config-file`).
 
    Unlike the global `--config-file` option (which loads an extra config file when running commands), this option specifies which file to inspect, edit, or modify on disk.
 
@@ -802,27 +858,27 @@ Creates the file if it doesn't already exist regardless of what the editor does.
 
 
 
-## `jj config gc`
+## `kk config gc`
 
 Find and optionally delete repo and workspace config directories whose paths no longer exist
 
-**Usage:** `jj config gc`
+**Usage:** `kk config gc`
 
 
 
-## `jj config get`
+## `kk config get`
 
 Get the value of a given config option.
 
-Unlike `jj config list`, the result of `jj config get` is printed without
+Unlike `kk config list`, the result of `kk config get` is printed without
 extra formatting and therefore is usable in scripting. For example:
 
-$ jj config list user.name
+$ kk config list user.name
 user.name="Martin von Zweigbergk"
-$ jj config get user.name
+$ kk config get user.name
 Martin von Zweigbergk
 
-**Usage:** `jj config get <NAME>`
+**Usage:** `kk config get <NAME>`
 
 **Command Alias:** `g`
 
@@ -832,11 +888,11 @@ Martin von Zweigbergk
 
 
 
-## `jj config list`
+## `kk config list`
 
 List variables set in config files, along with their values
 
-**Usage:** `jj config list [OPTIONS] [NAME]`
+**Usage:** `kk config list [OPTIONS] [NAME]`
 
 **Command Alias:** `l`
 
@@ -865,7 +921,7 @@ List variables set in config files, along with their values
    see a detailed config list, use the `builtin_config_list_detailed`
    template.
 
-   See [`jj help -k templates`][templates] for more information.
+   See [`kk help -k templates`][templates] for more information.
 
    [TOML's "dotted key" format]: https://toml.io/en/v1.0.0#keys
 
@@ -873,17 +929,17 @@ List variables set in config files, along with their values
 
 
 
-## `jj config path`
+## `kk config path`
 
 Print the paths to the config files
 
 A config file at that path may or may not exist.
 
-If `--repo` or `--workspace` is specified and the config file does not exist, jj will generate a new config directory for this repo/workspace and print the path to the config file in that directory.
+If `--repo` or `--workspace` is specified and the config file does not exist, kk will generate a new config directory for this repo/workspace and print the path to the config file in that directory.
 
-See `jj config edit` if you'd like to immediately edit a file.
+See `kk config edit` if you'd like to immediately edit a file.
 
-**Usage:** `jj config path <--user|--repo|--workspace>`
+**Usage:** `kk config path <--user|--repo|--workspace>`
 
 **Command Alias:** `p`
 
@@ -895,11 +951,11 @@ See `jj config edit` if you'd like to immediately edit a file.
 
 
 
-## `jj config set`
+## `kk config set`
 
 Update a config file to set the given option to a given value
 
-**Usage:** `jj config set <--user|--repo|--workspace|--file <PATH>> <NAME> <VALUE>`
+**Usage:** `kk config set <--user|--repo|--workspace|--file <PATH>> <NAME> <VALUE>`
 
 **Command Alias:** `s`
 
@@ -908,9 +964,9 @@ Update a config file to set the given option to a given value
 * `<NAME>`
 * `<VALUE>` — New value to set
 
-   The value should be specified as a TOML expression. If string value isn't enclosed by any TOML constructs (such as apostrophes or array notation), quotes can be omitted. Note that the value may also need shell quoting. TOML multi-line strings can be useful if the value contains apostrophes. For example, to set `foo.bar` to the string "{don't}" use `jj config set --user foo.bar "'''{don't}'''"`. This is valid in both Bash and Fish.
+   The value should be specified as a TOML expression. If string value isn't enclosed by any TOML constructs (such as apostrophes or array notation), quotes can be omitted. Note that the value may also need shell quoting. TOML multi-line strings can be useful if the value contains apostrophes. For example, to set `foo.bar` to the string "{don't}" use `kk config set --user foo.bar "'''{don't}'''"`. This is valid in both Bash and Fish.
 
-   Alternative, e.g. to avoid dealing with shell quoting, use `jj config edit` to edit the TOML file directly.
+   Alternative, e.g. to avoid dealing with shell quoting, use `kk config edit` to edit the TOML file directly.
 
 ###### **Options:**
 
@@ -919,7 +975,7 @@ Update a config file to set the given option to a given value
 * `--workspace` — Target the workspace-level config
 * `--file <PATH>` — Target the config file specified by the given path
 
-   The path must point to a valid configuration file location recognized by Jujutsu (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$JJ_CONFIG`, or `--config-file`).
+   The path must point to a valid configuration file location recognized by kk (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$KK_CONFIG`, or `--config-file`).
 
    Unlike the global `--config-file` option (which loads an extra config file when running commands), this option specifies which file to inspect, edit, or modify on disk.
 
@@ -927,11 +983,11 @@ Update a config file to set the given option to a given value
 
 
 
-## `jj config unset`
+## `kk config unset`
 
 Update a config file to unset the given option
 
-**Usage:** `jj config unset <--user|--repo|--workspace|--file <PATH>> <NAME>`
+**Usage:** `kk config unset <--user|--repo|--workspace|--file <PATH>> <NAME>`
 
 **Command Alias:** `u`
 
@@ -946,7 +1002,7 @@ Update a config file to unset the given option
 * `--workspace` — Target the workspace-level config
 * `--file <PATH>` — Target the config file specified by the given path
 
-   The path must point to a valid configuration file location recognized by Jujutsu (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$JJ_CONFIG`, or `--config-file`).
+   The path must point to a valid configuration file location recognized by kk (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$KK_CONFIG`, or `--config-file`).
 
    Unlike the global `--config-file` option (which loads an extra config file when running commands), this option specifies which file to inspect, edit, or modify on disk.
 
@@ -954,13 +1010,13 @@ Update a config file to unset the given option
 
 
 
-## `jj converge`
+## `kk converge`
 
 Converge divergent changes
 
-Attempts to resolve divergence by replacing two or more visible revisions for a given change with a single revision. `jj converge` evaluates the revset(s) given by the `--revisions` arg (or the `revsets.converge` setting if none are specified) and groups the resulting revisions by change ID. Change IDs with more than one revision are divergent.
+Attempts to resolve divergence by replacing two or more visible revisions for a given change with a single revision. `kk converge` evaluates the revset(s) given by the `--revisions` arg (or the `revsets.converge` setting if none are specified) and groups the resulting revisions by change ID. Change IDs with more than one revision are divergent.
 
-If there is no divergence it returns successfully. If there is more than one divergent change it prompts the user to choose one. The command then applies heuristics to try to automatically come up with a good solution (i.e. a new revision) that replaces the divergent revisions. If the heuristics are inconclusive `jj converge` falls back to prompting the user. Use `--no-interactive` to print a warning instead of prompting the user.
+If there is no divergence it returns successfully. If there is more than one divergent change it prompts the user to choose one. The command then applies heuristics to try to automatically come up with a good solution (i.e. a new revision) that replaces the divergent revisions. If the heuristics are inconclusive `kk converge` falls back to prompting the user. Use `--no-interactive` to print a warning instead of prompting the user.
 
 The user may be prompted for any of the following: to merge revision descriptions, to choose parents for the solution, and/or (very rarely) to choose a revision author.
 
@@ -968,9 +1024,9 @@ When a solution is found, the new revision replaces the divergent revisions of t
 
 Note that there may be file conflicts in the solution whether or not there were conflicts to begin with.
 
-The modifications made by `jj converge` can be reviewed by `jj op show -p`. You can inspect the change evolution with `jj evolog`. If not satisfied with the result you can run `jj undo`.
+The modifications made by `kk converge` can be reviewed by `kk op show -p`. You can inspect the change evolution with `kk evolog`. If not satisfied with the result you can run `kk undo`.
 
-**Usage:** `jj converge [OPTIONS]`
+**Usage:** `kk converge [OPTIONS]`
 
 ###### **Options:**
 
@@ -983,15 +1039,15 @@ The modifications made by `jj converge` can be reviewed by `jj op show -p`. You 
 
 
 
-## `jj describe`
+## `kk describe`
 
 Update the change description or other metadata [default alias: desc]
 
-Starts an editor to let you edit the description of changes. Set `ui.editor` to customize your editor. See `jj help -k config` or the [editor docs] for more information on how the editor is chosen.
+Starts an editor to let you edit the description of changes. Set `ui.editor` to customize your editor. See `kk help -k config` or the [editor docs] for more information on how the editor is chosen.
 
 [editor docs]: https://docs.jj-vcs.dev/latest/config/#editor
 
-**Usage:** `jj describe [OPTIONS] [REVSETS]...`
+**Usage:** `kk describe [OPTIONS] [REVSETS]...`
 
 ###### **Arguments:**
 
@@ -1011,17 +1067,17 @@ Starts an editor to let you edit the description of changes. Set `ui.editor` to 
 
 
 
-## `jj diff`
+## `kk diff`
 
 Compare file contents between two revisions
 
 With the `-r` option, shows the changes compared to the parent revision. If there are several parent revisions (i.e., the given revision is a merge), then they will be merged and the changes from the result to the given revision will be shown.
 
-With the `--from` and/or `--to` options, shows the difference from/to the given revisions. If either is left out, it defaults to the working-copy commit. For example, `jj diff --from main` shows the changes from "main" (perhaps a bookmark name) to the working-copy commit.
+With the `--from` and/or `--to` options, shows the difference from/to the given revisions. If either is left out, it defaults to the working-copy commit. For example, `kk diff --from main` shows the changes from "main" (perhaps a bookmark name) to the working-copy commit.
 
 If no option is specified, it defaults to `-r @`.
 
-**Usage:** `jj diff [OPTIONS] [FILESETS]...`
+**Usage:** `kk diff [OPTIONS] [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -1031,7 +1087,7 @@ If no option is specified, it defaults to `-r @`.
 
 * `-r`, `--revisions <REVSETS>` — Show changes in these revisions
 
-   If there are multiple revisions, then the total diff for all of them will be shown. For example, if you have a linear chain of revisions A..D, then `jj diff -r B::D` equals `jj diff --from A --to D`. Multiple heads and/or roots are supported, but gaps in the revset are not supported (e.g. `jj diff -r 'A|C'` in a linear chain A..C).
+   If there are multiple revisions, then the total diff for all of them will be shown. For example, if you have a linear chain of revisions A..D, then `kk diff -r B::D` equals `kk diff --from A --to D`. Multiple heads and/or roots are supported, but gaps in the revset are not supported (e.g. `kk diff -r 'A|C'` in a linear chain A..C).
 
    If a revision is a merge commit, this shows changes *from* the automatic merge of the contents of all of its parents *to* the contents of the revision itself.
 
@@ -1044,7 +1100,7 @@ If no option is specified, it defaults to `-r @`.
    If none of `-r`, `-f`, or `-t` is provided, then the default is `-r @`.
 * `-T`, `--template <TEMPLATE>` — Render each file diff entry using the given template
 
-   All 0-argument methods of the [`TreeDiffEntry` type][TreeDiffEntry] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
+   All 0-argument methods of the [`TreeDiffEntry` type][TreeDiffEntry] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
 
    [TreeDiffEntry]: https://docs.jj-vcs.dev/latest/templates/#treediffentry-type
 
@@ -1056,7 +1112,7 @@ If no option is specified, it defaults to `-r @`.
    The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
 * `--name-only` — For each path, show only its path
 
-   Typically useful for shell commands like: `jj diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
+   Typically useful for shell commands like: `kk diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
 * `--git` — Show a Git-format diff
 * `--color-words` — Show a word-level diff with changes indicated only by color
 * `--tool <TOOL>` — Generate diff by external command
@@ -1068,7 +1124,7 @@ If no option is specified, it defaults to `-r @`.
 
 
 
-## `jj diffedit`
+## `kk diffedit`
 
 Touch up the content changes in a revision with a diff editor
 
@@ -1080,9 +1136,9 @@ With the `--from` and/or `--to` options, starts a [diff editor] comparing the "f
 
 Edit the right side of the diff until it looks the way you want. Once you close the editor, the revision specified with `-r` or `--to` will be updated. Unless `--restore-descendants` is used, descendants will be rebased on top as usual, which may result in conflicts.
 
-See `jj restore` if you want to move entire files from one revision to another. For moving changes between revisions, see `jj squash -i`.
+See `kk restore` if you want to move entire files from one revision to another. For moving changes between revisions, see `kk squash -i`.
 
-**Usage:** `jj diffedit [OPTIONS] [FILESETS]...`
+**Usage:** `kk diffedit [OPTIONS] [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -1106,7 +1162,7 @@ See `jj restore` if you want to move entire files from one revision to another. 
 
 
 
-## `jj duplicate`
+## `kk duplicate`
 
 Create new changes with the same content as existing ones
 
@@ -1116,7 +1172,7 @@ When any of the `--onto`, `--insert-after`, or `--insert-before` arguments are p
 
 By default, the duplicated commits retain the descriptions of the originals. This can be customized with the `templates.duplicate_description` setting.
 
-**Usage:** `jj duplicate [OPTIONS] [REVSETS]...`
+**Usage:** `kk duplicate [OPTIONS] [REVSETS]...`
 
 ###### **Arguments:**
 
@@ -1130,15 +1186,15 @@ By default, the duplicated commits retain the descriptions of the originals. Thi
 
 
 
-## `jj edit`
+## `kk edit`
 
 Sets the specified revision as the working-copy revision
 
-Note: it is [generally recommended] to instead use `jj new` and `jj squash`.
+Note: it is [generally recommended] to instead use `kk new` and `kk squash`.
 
 [generally recommended]: https://docs.jj-vcs.dev/latest/FAQ#how-do-i-resume-working-on-an-existing-change
 
-**Usage:** `jj edit <REVSET|-r <REVSET>>`
+**Usage:** `kk edit <REVSET|-r <REVSET>>`
 
 ###### **Arguments:**
 
@@ -1146,13 +1202,13 @@ Note: it is [generally recommended] to instead use `jj new` and `jj squash`.
 
 
 
-## `jj evolog`
+## `kk evolog`
 
 Show how a change has evolved over time
 
 Lists the previous commits which a change has pointed to. The current commit of a change evolves when the change is updated, rebased, etc.
 
-**Usage:** `jj evolog [OPTIONS]`
+**Usage:** `kk evolog [OPTIONS]`
 
 **Command Alias:** `evolution-log`
 
@@ -1168,7 +1224,7 @@ Lists the previous commits which a change has pointed to. The current commit of 
 * `-G`, `--no-graph` — Show a flat list of revisions instead of a graph
 * `-T`, `--template <TEMPLATE>` — Render each revision using the given template
 
-   All 0-argument methods of the [`CommitEvolutionEntry` type][CommitEvolutionEntry] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
+   All 0-argument methods of the [`CommitEvolutionEntry` type][CommitEvolutionEntry] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
 
    If not specified, this defaults to the `templates.evolog` setting.
 
@@ -1185,7 +1241,7 @@ Lists the previous commits which a change has pointed to. The current commit of 
    The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
 * `--name-only` — For each path, show only its path
 
-   Typically useful for shell commands like: `jj diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
+   Typically useful for shell commands like: `kk diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
 * `--git` — Show a Git-format diff
 * `--color-words` — Show a word-level diff with changes indicated only by color
 * `--tool <TOOL>` — Generate diff by external command
@@ -1197,11 +1253,62 @@ Lists the previous commits which a change has pointed to. The current commit of 
 
 
 
-## `jj file`
+## `kk fetch`
+
+Fetch from a Git remote
+
+If no remotes are specified, fetches the remotes specified by the `git.fetch` setting. If that is not configured and there are multiple remotes, the remote named "origin" will be used.
+
+In a shallow repository, ordinary fetch defaults to `--tracked`. Use `-b` or `-t` to select other refs. Fetch keeps paths to existing history and takes only the tip snapshot of a disconnected ref.
+
+Otherwise, without branch or tag arguments, fetch uses the `remotes.<name>.fetch-bookmarks` and `fetch-tags` settings. Without `fetch-bookmarks`, it reads the default refspecs from Git configuration.
+
+Commits that are no longer reachable from any branch on the remote will be considered abandoned by the remote, and will be abandoned in the local repo to match the remote. Set `git.abandon-unreachable-commits` to `false` to disable this behavior.
+
+If a working-copy commit gets abandoned, it will be given a new, empty commit. This is true in general; it is not specific to this command.
+
+**Usage:** `kk fetch [OPTIONS]`
+
+###### **Options:**
+
+* `-b`, `--branch <BRANCH>` — Name of the branch to fetch (can be repeated)
+
+   By default, the specified pattern matches branch names with glob syntax, but only `*` is expanded. Other wildcard characters such as `?` are *not* supported. Patterns can be repeated or combined with [logical operators] to specify multiple branches, but only union and negative intersection are supported.
+
+   Examples: `push-*`, `(push-* | foo/*) ~ foo/unwanted`
+
+   [logical operators]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
+* `-t`, `--tag <TAG>` — Fetch only some of the tags (can be repeated)
+
+   By default, the specified pattern matches tag names with glob syntax, but only `*` is expanded. Other wildcard characters such as `?` are *not* supported. Patterns can be repeated or combined with [logical operators] to specify multiple tags, but only union and negative intersection are supported.
+
+   [logical operators]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
+* `--tracked` — Fetch only tracked bookmarks and tags
+
+   This fetches only bookmarks and tags that are already tracked from the specified remote(s).
+* `--remote <REMOTE>` — The remote to fetch from (only named remotes are supported, can be repeated)
+
+   By default, the specified pattern matches remote names with glob syntax, e.g. `--remote '*'`. You can also use other [string pattern syntax].
+
+   [string pattern syntax]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
+* `--all-remotes` — Fetch from all remotes
+* `--unshallow` — Restore the history available on the remote
+
+   Restores history removed by `kk shallow`. A shallow remote may leave some history unavailable. A successful restore without `--since` exits shallow mode when no boundaries remain.
+* `--since <DATE>` — Restore history since this date (for example, "7 days ago")
+
+   Requires --unshallow. Uses committer timestamps and the local time zone. Preserves existing older history. Without this option, --unshallow restores all history available on the selected remotes.
+* `--snapshot` — Fetch only the selected target's complete snapshot
+* `--commit <FULL_ID>` — Fetch an exact Git commit ID (can be repeated)
+* `--depth <N>` — Fetch this many ancestor layers, including the target itself
+
+
+
+## `kk file`
 
 File operations
 
-**Usage:** `jj file <COMMAND>`
+**Usage:** `kk file <COMMAND>`
 
 ###### **Subcommands:**
 
@@ -1217,13 +1324,13 @@ File operations
 
 
 
-## `jj file annotate`
+## `kk file annotate`
 
 Show the source change for each line of the target file.
 
 Annotates a revision line by line. Each line includes the source change that introduced the associated line. A path to the desired file must be provided.
 
-**Usage:** `jj file annotate [OPTIONS] <PATH>`
+**Usage:** `kk file annotate [OPTIONS] <PATH>`
 
 ###### **Arguments:**
 
@@ -1234,7 +1341,7 @@ Annotates a revision line by line. Each line includes the source change that int
 * `-r`, `--revision <REVSET>` — an optional revision to start at
 * `-T`, `--template <TEMPLATE>` — Render each line using the given template
 
-   All 0-argument methods of the [`AnnotationLine` type][AnnotationLine] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
+   All 0-argument methods of the [`AnnotationLine` type][AnnotationLine] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
 
    If not specified, this defaults to the `templates.file_annotate` setting.
 
@@ -1244,13 +1351,13 @@ Annotates a revision line by line. Each line includes the source change that int
 
 
 
-## `jj file chmod`
+## `kk file chmod`
 
 Sets or removes the executable bit for paths in the repo
 
-Unlike the POSIX `chmod`, `jj file chmod` also works on Windows, on conflicted files, and on arbitrary revisions.
+Unlike the POSIX `chmod`, `kk file chmod` also works on Windows, on conflicted files, and on arbitrary revisions.
 
-**Usage:** `jj file chmod [OPTIONS] <MODE> <FILESETS>...`
+**Usage:** `kk file chmod [OPTIONS] <MODE> <FILESETS>...`
 
 ###### **Arguments:**
 
@@ -1272,13 +1379,13 @@ Unlike the POSIX `chmod`, `jj file chmod` also works on Windows, on conflicted f
 
 
 
-## `jj file delete`
+## `kk file delete`
 
 Delete files from the given revision
 
 Removes all files matched by the given filesets from the specified revision. Descendants are rebased on top of the rewritten commit.
 
-**Usage:** `jj file delete [OPTIONS] <FILESETS>...`
+**Usage:** `kk file delete [OPTIONS] <FILESETS>...`
 
 ###### **Arguments:**
 
@@ -1293,7 +1400,7 @@ Removes all files matched by the given filesets from the specified revision. Des
 
 
 
-## `jj file edit`
+## `kk file edit`
 
 Edit the contents of a file in a revision
 
@@ -1303,7 +1410,7 @@ If the file does not yet exist in the revision, a new file will be created.
 
 If the file is conflicted, the conflict markers are materialized in the editor. Editing the conflict markers can resolve the conflict.
 
-**Usage:** `jj file edit [OPTIONS] <FILE>`
+**Usage:** `kk file edit [OPTIONS] <FILE>`
 
 ###### **Arguments:**
 
@@ -1318,11 +1425,11 @@ If the file is conflicted, the conflict markers are materialized in the editor. 
 
 
 
-## `jj file list`
+## `kk file list`
 
 List files in a revision
 
-**Usage:** `jj file list [OPTIONS] [FILESETS]...`
+**Usage:** `kk file list [OPTIONS] [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -1335,23 +1442,24 @@ List files in a revision
   Default value: `@`
 * `-T`, `--template <TEMPLATE>` — Render each file entry using the given template
 
-   All 0-argument methods of the [`TreeEntry` type][TreeEntry] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
+   All 0-argument methods of the [`TreeEntry` type][TreeEntry] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
 
    The default template can be set by the `templates.file_list` setting.
 
    [TreeEntry]: https://docs.jj-vcs.dev/latest/templates/#treeentry-type
 
    [templates]: https://docs.jj-vcs.dev/latest/templates/
+* `--eol` — Show recorded and working-copy line endings, conversion policies, and rule sources without snapshotting or modifying the repository
 
 
 
-## `jj file search`
+## `kk file search`
 
 Search for content in files
 
 Prints each line that matches the specified pattern, prefixed by the file path. Use `--name-only` to print only the file paths.
 
-**Usage:** `jj file search [OPTIONS] --pattern <PATTERN> [FILESETS]...`
+**Usage:** `kk file search [OPTIONS] --pattern <PATTERN> [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -1376,13 +1484,13 @@ Prints each line that matches the specified pattern, prefixed by the file path. 
 
 
 
-## `jj file show`
+## `kk file show`
 
 Print contents of files in a revision
 
 If the given path is a directory, files in the directory will be visited recursively.
 
-**Usage:** `jj file show [OPTIONS] <FILESETS>...`
+**Usage:** `kk file show [OPTIONS] <FILESETS>...`
 
 ###### **Arguments:**
 
@@ -1395,7 +1503,7 @@ If the given path is a directory, files in the directory will be visited recursi
   Default value: `@`
 * `-T`, `--template <TEMPLATE>` — Render each file metadata using the given template
 
-   All 0-argument methods of the [`TreeEntry` type][TreeEntry] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
+   All 0-argument methods of the [`TreeEntry` type][TreeEntry] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
 
    If not specified, this defaults to the `templates.file_show` setting.
 
@@ -1405,7 +1513,7 @@ If the given path is a directory, files in the directory will be visited recursi
 
 
 
-## `jj file track`
+## `kk file track`
 
 Start tracking specified paths in the working copy
 
@@ -1413,7 +1521,7 @@ Without arguments, all paths that are not ignored will be tracked.
 
 By default, new files in the working copy are automatically tracked, so this command has no effect. You can configure which paths to automatically track by setting `snapshot.auto-track` (e.g. to `"none()"` or `"glob:**/*.rs"`). Files that don't match the pattern can be manually tracked using this command. The default pattern is `all()`.
 
-**Usage:** `jj file track [OPTIONS] <FILESETS>...`
+**Usage:** `kk file track [OPTIONS] <FILESETS>...`
 
 ###### **Arguments:**
 
@@ -1421,27 +1529,27 @@ By default, new files in the working copy are automatically tracked, so this com
 
 ###### **Options:**
 
-* `--include-ignored` — Track paths even if they're ignored or too large
+* `--include-ignored` — Track paths even if they're ignored
 
-   By default, `jj file track` will not track files that are ignored by .gitignore or exceed the maximum file size. This flag overrides those restrictions, explicitly tracking the specified paths.
+   By default, `kk file track` will not track files that are ignored by .gitignore. This flag overrides that restriction, explicitly tracking the specified paths. Large files use LFS automatically.
 
 
 
-## `jj file untrack`
+## `kk file untrack`
 
 Stop tracking specified paths in the working copy
 
-**Usage:** `jj file untrack <FILESETS>...`
+**Usage:** `kk file untrack <FILESETS>...`
 
 ###### **Arguments:**
 
 * `<FILESETS>` — Paths to untrack. They must already be ignored.
 
-   The paths could be ignored via a .gitignore or .git/info/exclude (in colocated workspaces).
+   The paths can be ignored via .gitignore or the configured global ignore file.
 
 
 
-## `jj fix`
+## `kk fix`
 
 Update files with formatting fixes or other changes
 
@@ -1449,7 +1557,7 @@ The primary use case for this command is to apply the results of automatic
 code formatting tools to revisions that may not be properly formatted yet.
 It can also be used to modify files with other tools like `sed` or `sort`.
 
-The modification made by `jj fix` can be reviewed by `jj op show -p`.
+The modification made by `kk fix` can be reviewed by `kk op show -p`.
 
 ### How it works
 
@@ -1471,12 +1579,12 @@ single revision (`--revision`/`-r`).
 
 When fixing multiple commits, if the same file content appears at the same
 path in different commits, the tool is run only once and the result is
-reused. This means that tools used with `jj fix` must produce deterministic
+reused. This means that tools used with `kk fix` must produce deterministic
 output.
 
 ### Configuration
 
-See `jj help -k config` chapter `Code formatting and other file content
+See `kk help -k config` chapter `Code formatting and other file content
 transformations` to understand how to configure your tools.
 
 ### Execution example
@@ -1497,7 +1605,7 @@ patterns = ["glob:'**/*.py'"]
 ```
 
 Now, let's see what would happen to the following history, when executing
-`jj fix`.
+`kk fix`.
 
 ```text
 C (mutable)
@@ -1512,8 +1620,8 @@ A (mutable)
 X (immutable)
 ```
 
-By default, `jj fix` will modify revisions that match the revset
-`reachable(@, mutable())` (see `jj help -k revsets`), which corresponds to
+By default, `kk fix` will modify revisions that match the revset
+`reachable(@, mutable())` (see `kk help -k revsets`), which corresponds to
 the revisions `A`, `B` and `C` here.
 
 The following operations will then happen:
@@ -1553,7 +1661,7 @@ X (immutable)                      X
 The revisions are now all correctly formatted according to the
 configuration.
 
-**Usage:** `jj fix [OPTIONS] [FILESETS]...`
+**Usage:** `kk fix [OPTIONS] [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -1569,11 +1677,11 @@ configuration.
 
 
 
-## `jj gerrit`
+## `kk gerrit`
 
 Interact with Gerrit Code Review
 
-**Usage:** `jj gerrit <COMMAND>`
+**Usage:** `kk gerrit <COMMAND>`
 
 ###### **Subcommands:**
 
@@ -1581,7 +1689,7 @@ Interact with Gerrit Code Review
 
 
 
-## `jj gerrit upload`
+## `kk gerrit upload`
 
 Upload changes to Gerrit for code review, or update existing changes
 
@@ -1595,14 +1703,14 @@ same `Change-Id`), this command will update the contents of the existing
 change to match.
 
 Note: Any commit in the given revset that does not have a `Change-Id`
-trailer will have one generated based on the Jujutsu change ID. This trailer
+trailer will have one generated based on the kk change ID. This trailer
 is only added to the uploaded commit, which means the resulting commit ID
 uploaded to Gerrit may not match your local commit ID. As a result, you may
 encounter divergence when you fetch a merged change into your local repo. To
 address this, you can abandon your local change or rebase it on top of trunk
-with `jj rebase --skip-emptied ...`, which will resolve the divergence.
-Alternatively, you can add the following to your Jujutsu config to add
-`Change-Id` trailers to your local commits automatically before `jj gerrit
+with `kk rebase --skip-emptied ...`, which will resolve the divergence.
+Alternatively, you can add the following to your kk config to add
+`Change-Id` trailers to your local commits automatically before `kk gerrit
 upload` does:
 ```toml
 [templates]
@@ -1614,17 +1722,17 @@ if(
 '''
 ```
 
-Also see the [Jujutsu docs on Gerrit].
+Also see the [upstream Gerrit documentation].
 
-[Jujutsu docs on Gerrit]: https://docs.jj-vcs.dev/latest/gerrit
+[upstream Gerrit documentation]: https://docs.jj-vcs.dev/latest/gerrit
 
-**Usage:** `jj gerrit upload [OPTIONS]`
+**Usage:** `kk gerrit upload [OPTIONS]`
 
 ###### **Options:**
 
 * `-r`, `--revision <REVSETS>` — The revisions to upload to Gerrit
 
-   All mutable ancestors of specified revisions will also be pushed. This means that `jj gerrit upload -r foo` is equivalent to `jj gerrit upload -r 'mutable()::foo'`.
+   All mutable ancestors of specified revisions will also be pushed. This means that `kk gerrit upload -r foo` is equivalent to `kk gerrit upload -r 'mutable()::foo'`.
 
    If this is not provided, `@` will be uploaded if it has a description, and `@-` will be uploaded otherwise.
 * `-b`, `--remote-branch <REMOTE_BRANCH>` — The location where your changes are intended to land
@@ -1700,259 +1808,712 @@ Also see the [Jujutsu docs on Gerrit].
 
 
 
-## `jj git`
+## `kk help`
 
-Commands for working with Git remotes and the underlying Git repo
+Print this message or the help of the given subcommand(s)
 
-See this [comparison], including a [table of commands].
-
-[comparison]: https://docs.jj-vcs.dev/latest/git-comparison/.
-
-[table of commands]: https://docs.jj-vcs.dev/latest/git-command-table
-
-**Usage:** `jj git <COMMAND>`
-
-###### **Subcommands:**
-
-* `clone` — Create a new repo backed by a clone of a Git repo
-* `colocation` — Manage Jujutsu repository colocation with Git
-* `export` — Update the underlying Git repo with changes made in the repo
-* `fetch` — Fetch from a Git remote
-* `import` — Update repo with changes made in the underlying Git repo
-* `init` — Create a new Git backed repo
-* `push` — Push to a Git remote
-* `remote` — Manage Git remotes
-* `root` — Show the underlying Git directory of a repository using the Git backend
-
-
-
-## `jj git clone`
-
-Create a new repo backed by a clone of a Git repo
-
-**Usage:** `jj git clone [OPTIONS] <SOURCE> [DESTINATION]`
+**Usage:** `kk help [OPTIONS] [COMMAND]...`
 
 ###### **Arguments:**
 
-* `<SOURCE>` — URL or path of the Git repo to clone
-
-   Local path will be resolved to absolute form.
-* `<DESTINATION>` — Specifies the target directory for the Jujutsu repository clone. If not provided, defaults to a directory named after the last component of the source URL. The full directory path will be created if it doesn't exist
+* `<COMMAND>` — Print help for the subcommand(s)
 
 ###### **Options:**
 
-* `--remote <REMOTE_NAME>` — Name of the newly created remote
+* `-k`, `--keyword <KEYWORD>` — Show help for keywords instead of commands
 
-  Default value: `origin`
-* `--colocate` — Colocate the Jujutsu repo with the git repo
+  Possible values:
+  - `bookmarks`:
+    Named pointers to revisions (similar to Git's branches)
+  - `config`:
+    How and where to set configuration options
+  - `filesets`:
+    A functional language for selecting a set of files
+  - `glossary`:
+    Definitions of various terms
+  - `revsets`:
+    A functional language for selecting a set of revision
+  - `templates`:
+    A functional language to customize command output
+  - `tutorial`:
+    Show a tutorial to get started with kk
 
-   Specifies that the `jj` repo should also be a valid `git` repo, allowing the use of both `jj` and `git` commands in the same directory.
 
-   The repository will contain a `.git` dir in the top-level. Regular Git tools will be able to operate on the repo.
 
-   **This is the default**, and this option has no effect, unless the [git.colocate config] is set to `false`.
 
-   [git.colocate config]: https://docs.jj-vcs.dev/latest/config/#default-colocation
-* `--no-colocate` — Disable colocation of the Jujutsu repo with the git repo
+## `kk init`
 
-   Prevent Git tools that are unaware of `jj` and regular Git commands from operating on the repo. The Git repository that stores most of the repo data will be hidden inside a sub-directory of the `.jj` directory.
+Create a new repository with internal bare Git storage
 
-   See [colocation docs] for some minor advantages of non-colocated workspaces.
-
-   [colocation docs]: https://docs.jj-vcs.dev/latest/git-compatibility/#colocated-jujutsugit-workspaces
-* `--depth <DEPTH>` — Create a shallow clone of the given depth
-* `-b`, `--branch <BRANCH>` — Name of the branch to fetch and use as the parent of the working-copy change (can be repeated)
-
-   If not present, all branches are fetched and the repository's default branch is used as parent of the working-copy change.
-
-   By default, the specified pattern matches branch names with glob syntax, but only `*` is expanded. Other wildcard characters such as `?` are *not* supported. Patterns can be repeated or combined with [logical operators] to specify multiple branches, but only union and negative intersection are supported. If there are multiple matching branches, the first exact branch name is used as the working-copy parent.
-
-   Examples: `push-*`, `(push-* | foo/*) ~ foo/unwanted`
-
-   [logical operators]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
-* `-t`, `--tag <TAG>` — Fetch only some of the tags (can be repeated)
-
-   By default, the specified pattern matches tag names with glob syntax, but only `*` is expanded. Other wildcard characters such as `?` are *not* supported. Patterns can be repeated or combined with [logical operators] to specify multiple tags, but only union and negative intersection are supported.
-
-   [logical operators]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
-* `--object-hash <OBJECT_HASH>` — Object hash algorithm for the local Git repository.
-
-   If not given, the remote's hash algorithm is used. Git can't report the hash algorithm of an empty remote yet, so in that case the [git.object-hash config] is used, which defaults to SHA-1.
-
-   If given, it must match the remote's hash algorithm, or the clone fails.
-
-   See also Git's [hash-function-transition] document for an in-depth explanation of the migration towards stronger hash functions.
-
-   [git.object-hash config]: https://docs.jj-vcs.dev/latest/config/#default-object-hash-format [hash-function-transition]: https://git-scm.com/docs/hash-function-transition
-
-  Possible values: `sha1`, `sha256`
-
-
-
-
-## `jj git colocation`
-
-Manage Jujutsu repository colocation with Git
-
-**Usage:** `jj git colocation <COMMAND>`
-
-###### **Subcommands:**
-
-* `disable` — Convert into a non-colocated Jujutsu/Git repository
-* `enable` — Convert into a colocated Jujutsu/Git repository
-* `status` — Show the current colocation status
-
-
-
-## `jj git colocation disable`
-
-Convert into a non-colocated Jujutsu/Git repository
-
-This moves the Git repository that is at the root of the Jujutsu workspace into the .jj directory. Once this is done you will no longer be able to use Git commands directly in the Jujutsu workspace.
-
-**Usage:** `jj git colocation disable`
-
-
-
-## `jj git colocation enable`
-
-Convert into a colocated Jujutsu/Git repository
-
-This moves the underlying Git repository that is found inside the .jj directory to the root of the Jujutsu workspace. This allows you to use Git commands directly in the Jujutsu workspace.
-
-**Usage:** `jj git colocation enable`
-
-
-
-## `jj git colocation status`
-
-Show the current colocation status
-
-**Usage:** `jj git colocation status`
-
-
-
-## `jj git export`
-
-Update the underlying Git repo with changes made in the repo
-
-By default, this command does nothing in colocated workspaces because the export happens automatically. Use `--ignore-working-copy` to forcibly export changes.
-
-**Usage:** `jj git export`
-
-
-
-## `jj git fetch`
-
-Fetch from a Git remote
-
-If no remotes are specified, fetches the remotes specified by the `git.fetch` setting. If that is not configured and there are multiple remotes, the remote named "origin" will be used.
-
-If no branches nor tags are specified, fetches bookmarks and tags specified by the `remotes.<name>.fetch-bookmarks`/`fetch-tags` settings. If `remotes.<name>.fetch-bookmarks` is not configured, the default fetch refspecs for the selected remotes are read from the Git configuration.
-
-Commits that are no longer reachable from any branch on the remote will be considered abandoned by the remote, and will be abandoned in the local repo to match the remote. Set `git.abandon-unreachable-commits` to `false` to disable this behavior.
-
-If a working-copy commit gets abandoned, it will be given a new, empty commit. This is true in general; it is not specific to this command.
-
-**Usage:** `jj git fetch [OPTIONS]`
-
-###### **Options:**
-
-* `-b`, `--branch <BRANCH>` — Name of the branch to fetch (can be repeated)
-
-   By default, the specified pattern matches branch names with glob syntax, but only `*` is expanded. Other wildcard characters such as `?` are *not* supported. Patterns can be repeated or combined with [logical operators] to specify multiple branches, but only union and negative intersection are supported.
-
-   Examples: `push-*`, `(push-* | foo/*) ~ foo/unwanted`
-
-   [logical operators]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
-* `-t`, `--tag <TAG>` — Fetch only some of the tags (can be repeated)
-
-   By default, the specified pattern matches tag names with glob syntax, but only `*` is expanded. Other wildcard characters such as `?` are *not* supported. Patterns can be repeated or combined with [logical operators] to specify multiple tags, but only union and negative intersection are supported.
-
-   [logical operators]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
-* `--tracked` — Fetch only tracked bookmarks and tags
-
-   This fetches only bookmarks and tags that are already tracked from the specified remote(s).
-* `--remote <REMOTE>` — The remote to fetch from (only named remotes are supported, can be repeated)
-
-   By default, the specified pattern matches remote names with glob syntax, e.g. `--remote '*'`. You can also use other [string pattern syntax].
-
-   [string pattern syntax]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
-* `--all-remotes` — Fetch from all remotes
-
-
-
-## `jj git import`
-
-Update repo with changes made in the underlying Git repo
-
-Commits that are no longer reachable from any branch in the Git repo will be considered abandoned in the Git repo, and will be abandoned in the jj repo to match the Git repo. Set `git.abandon-unreachable-commits` to `false` to disable this behavior.
-
-If a working-copy commit gets abandoned, it will be given a new, empty commit. This is true in general; it is not specific to this command.
-
-By default, this command does nothing in colocated workspaces because the import happens automatically. Use `--ignore-working-copy` to forcibly import changes.
-
-**Usage:** `jj git import`
-
-
-
-## `jj git init`
-
-Create a new Git backed repo.
-
-To use an existing Git repository as the backing store, run `jj git init` from that repository's root directory. This is the usual way to start using Jujutsu in an existing Git checkout. See [colocation docs].
-
-If the setting `git.colocate` has the value `false`, then new repositories will not be colocated. Pass `--colocate` to override this.
-
-[colocation docs]: https://docs.jj-vcs.dev/latest/git-compatibility/#creating-a-repo-backed-by-an-existing-git-repo
-
-**Usage:** `jj git init [OPTIONS] [DESTINATION]`
+**Usage:** `kk init [OPTIONS] [DESTINATION]`
 
 ###### **Arguments:**
 
-* `<DESTINATION>` — The destination directory where the `jj` repo will be created. If the directory does not exist, it will be created. If no directory is given, the current directory is used
+* `<DESTINATION>` — The destination directory where the kk repository will be created. If the directory does not exist, it will be created. If no directory is given, the current directory is used.
+
+   Git data is stored in `$destination/.kk/repo/store/git`. An independent Git repository may coexist in the destination.
 
   Default value: `.`
 
 ###### **Options:**
 
-* `--colocate` — Colocate the workspace of the Jujutsu repo with the Git repo
-
-   Specifies that the workspace of the `jj` repo should also be a valid `git` repo, allowing the use of both `jj` and `git` commands in the same directory. The workspace will contain a `.git` dir in the top-level, so regular Git tools will be able to operate on the repo.
-
-   **This is the default** (and this option has no effect) unless the [`git.colocate` config] is set to `false`.
-
-   The `--colocate` option is equivalent to `--git-repo=DESTINATION`. These options are mutually exclusive.
-
-   [`git.colocate` config]: https://docs.jj-vcs.dev/latest/config/#default-colocation
-* `--no-colocate` — Disable colocation for the workspace of the Jujutsu repo with the Git repo
-
-   Prevent Git tools that are unaware of `jj` and regular Git commands from operating on the repo. The Git repository that stores most of the repo data will be hidden inside a sub-directory of the `.jj` directory.
-
-   See [colocation docs] for some minor advantages of non-colocated workspaces.
-
-   [colocation docs]: https://docs.jj-vcs.dev/latest/git-compatibility/#colocated-jujutsugit-workspaces
 * `--object-hash <OBJECT_HASH>` — Object hash algorithm for the newly created Git repository.
 
-   Corresponds to `git init`'s `--object-format` option. If not given, the [git.object-hash config] determines the default value.
-
-   Note that the object hash cannot currently be changed for an existing repo, and not all code forges support SHA-256 repositories yet. See also Git's [hash-function-transition] document for an in-depth explanation of the migration towards stronger hash functions.
-
-   [git.object-hash config]: https://docs.jj-vcs.dev/latest/config/#default-object-hash-format [hash-function-transition]: https://git-scm.com/docs/hash-function-transition
+   Corresponds to `git init`'s `--object-format` option. If not given, the `git.object-hash` configuration determines the default value.
 
   Possible values: `sha1`, `sha256`
 
-* `--git-repo <GIT_REPO>` — Specifies a path to an **existing** git repository to be used as the backing git repo for the newly created `jj` repo.
-
-   If the specified `--git-repo` path is the same as `DESTINATION`, then a [colocated workspace] will be created, and both `jj` and `git` commands will work on the repo. The `git.colocate` setting is ignored in this case.
-
-   If the specified `--git-repo` path is outside of the given `DESTINATION`, then the Jujutsu workspace will store a reference to the external Git repository (not a colocated workspace). This option is mutually exclusive with `--colocate`.
-
-   [colocated workspace]: https://docs.jj-vcs.dev/latest/git-compatibility/#colocated-jujutsugit-workspaces
 
 
 
-## `jj git push`
+## `kk interdiff`
+
+Show differences between the diffs of two revsets
+
+This is like running `kk diff -r` on each side, then comparing those results. It answers: "How do the modifications introduced by revision A differ from the modifications introduced by revision B?"
+
+For example, if two changes both add a feature but implement it differently, `kk interdiff --from @- --to other` shows what one implementation adds or removes that the other doesn't.
+
+A common use of this command is to compare how a change has changed since the last push to a remote:
+
+```sh $ kk interdiff --from push-xyz@origin --to push-xyz ```
+
+This command is different from `kk diff --from A --to B`, which compares file contents directly. `interdiff` compares what the changes do in terms of their patches, rather than their file contents. This makes a difference when the two revisions have different parents: `kk diff --from A --to B` will include the changes between their parents while `kk interdiff --from A --to B` will not.
+
+Technically, this works by rebasing `--from` onto `--to`'s parents and comparing the result to `--to`.
+
+`--from` and `--to` may also resolve to multiple revisions; each side is then treated as if its revisions were squashed into a single revision first. For example, if revisions `A::B` were rebased and modified to `C::D`, then `kk interdiff --from A::B --to C::D` shows how the changes evolved. Multiple heads and/or roots are supported, but gaps in the revsets are not supported (e.g. `--from 'A|C'` in a linear chain `A::C`).
+
+To see the changes throughout the whole evolution of a single change instead, use `kk evolog --patch`.
+
+**Usage:** `kk interdiff [OPTIONS] <--from <REVSET>|--to <REVSET>> [FILESETS]...`
+
+###### **Arguments:**
+
+* `<FILESETS>` — Restrict the diff to these paths
+
+###### **Options:**
+
+* `-f`, `--from <REVSET>` — The first revision(s) to compare (default: @)
+* `-t`, `--to <REVSET>` — The second revision(s) to compare (default: @)
+* `-s`, `--summary` — For each path, show only whether it was modified, added, or deleted
+* `--stat` — Show a histogram of the changes
+* `--types` — For each path, show only its type before and after
+
+   The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
+* `--name-only` — For each path, show only its path
+
+   Typically useful for shell commands like: `kk diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
+* `--git` — Show a Git-format diff
+* `--color-words` — Show a word-level diff with changes indicated only by color
+* `--tool <TOOL>` — Generate diff by external command
+
+   A builtin format can also be specified as `:<name>`. For example, `--tool=:git` is equivalent to `--git`.
+* `--context <CONTEXT>` — Number of lines of context to show
+* `-w`, `--ignore-all-space` — Ignore whitespace when comparing lines
+* `-b`, `--ignore-space-change` — Ignore changes in amount of whitespace when comparing lines
+
+
+
+## `kk log`
+
+Show revision history
+
+Renders a graphical view of the project's history, ordered with children before parents. By default, the output only includes mutable revisions, along with some additional revisions for context. Use `kk log -r ::` to see all revisions. See [`kk help -k revsets`][revsets] for information about the syntax.
+
+[revsets]: https://docs.jj-vcs.dev/latest/revsets/
+
+Spans of revisions that are not included in the graph by `--revision` are rendered as a synthetic node labeled "(elided revisions)".
+
+The working-copy commit is indicated by a `@` symbol in the graph. [Immutable revisions] have a `◆` symbol. Other commits have a `○` symbol. All of these symbols can be [customized][log node style].
+
+[Immutable revisions]: https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
+
+[log node style]: https://docs.jj-vcs.dev/latest/config/#node-style
+
+**Usage:** `kk log [OPTIONS] [FILESETS]...`
+
+###### **Arguments:**
+
+* `<FILESETS>` — Show revisions modifying the given paths
+
+###### **Options:**
+
+* `-r`, `--revision <REVSETS>` — Which revisions to show
+
+   If no paths nor revisions are specified, this defaults to the `revsets.log` setting.
+* `-n`, `--limit <LIMIT>` — Limit number of revisions to show
+
+   Applied after revisions are filtered and reordered topologically, but before being reversed.
+* `--reversed` — Show revisions in the opposite order (older revisions first)
+* `-G`, `--no-graph` — Show a flat list of revisions instead of a graph
+* `-T`, `--template <TEMPLATE>` — Render each revision using the given template
+
+   Run `kk log -T` to list the built-in templates.
+
+   For shareable bug reports, use `kk log -T builtin_log_redacted`.
+
+   All 0-argument methods of the [`Commit` type][Commit] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
+
+   If not specified, this defaults to the `templates.log` setting.
+
+   [Commit]: https://docs.jj-vcs.dev/latest/templates/#commit-type
+
+   [templates]: https://docs.jj-vcs.dev/latest/templates/
+* `-p`, `--patch` — Show patch
+* `--count` — Print the number of commits instead of showing them
+* `-s`, `--summary` — For each path, show only whether it was modified, added, or deleted
+* `--stat` — Show a histogram of the changes
+* `--types` — For each path, show only its type before and after
+
+   The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
+* `--name-only` — For each path, show only its path
+
+   Typically useful for shell commands like: `kk diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
+* `--git` — Show a Git-format diff
+* `--color-words` — Show a word-level diff with changes indicated only by color
+* `--tool <TOOL>` — Generate diff by external command
+
+   A builtin format can also be specified as `:<name>`. For example, `--tool=:git` is equivalent to `--git`.
+* `--context <CONTEXT>` — Number of lines of context to show
+* `--ignore-all-space` — Ignore whitespace when comparing lines
+* `--ignore-space-change` — Ignore changes in amount of whitespace when comparing lines
+
+
+
+## `kk metaedit`
+
+Modify the metadata of a revision without changing its content
+
+Whenever any metadata is updated, the committer name, email, and timestamp are also updated for all rebased commits. The name and email may come from the `KK_USER` and `KK_EMAIL` environment variables, as well as by passing `--config user.name` and `--config user.email`.
+
+**Usage:** `kk metaedit [OPTIONS] [REVSETS]...`
+
+###### **Arguments:**
+
+* `<REVSETS>` — The revision(s) to modify (default: @) [aliases: -r]
+
+###### **Options:**
+
+* `--update-change-id` — Generate a new change-id
+
+   This generates a new change-id for the revision.
+* `-m`, `--message <MESSAGE>` — Update the change description
+
+   This updates the change description, without opening the editor.
+
+   Use `kk describe` if you want to use an editor.
+* `--update-author-timestamp` — Update the author timestamp
+
+   This updates the author date to the current time, without modifying the author.
+* `--update-author` — Update the author to the configured user
+
+   This updates the author name and email. The author timestamp is not modified – use --update-author-timestamp to update the author timestamp.
+
+   You can use it in combination with the KK_USER and KK_EMAIL environment variables to set a different author:
+
+   $ KK_USER='Foo Bar' KK_EMAIL=foo@bar.com kk metaedit --update-author
+* `--author <AUTHOR>` — Set author to the provided string
+
+   This changes author name and email while retaining author timestamp for non-discardable commits.
+
+   ```shell $ kk metaedit --author "Foo Bar <foo@bar.com>" ```
+* `--author-timestamp <AUTHOR_TIMESTAMP>` — Set the author date to the given date
+
+   The date can either be human readable ([RFC2822], eg 'Sun, 23 Jan 2000 01:23:45 PST') or a time stamp ([RFC3339], eg '2000-01-23T01:23:45-08:00').
+
+   [RFC2822]: https://datatracker.ietf.org/doc/html/rfc2822
+
+   [RFC3339]: https://datatracker.ietf.org/doc/html/rfc3339
+* `--force-rewrite` — Rewrite the commit, even if no other metadata changed
+
+   This updates the committer timestamp to the current time, as well as the committer name and email.
+
+   Even if this option is not passed, the committer name, email, and timestamp will be updated if other metadata is updated. This option just forces every commit to be rewritten whether or not there are other changes.
+
+   You can use it in combination with the `KK_USER` and `KK_EMAIL` environment variables to set a different committer:
+
+   $ KK_USER='Foo Bar' KK_EMAIL=foo@bar.com kk metaedit --force-rewrite
+
+
+
+## `kk new`
+
+Create a new, empty change and (by default) edit it in the working copy
+
+By default, `kk` will edit the new change, making the [working copy] represent the new commit. This can be avoided with `--no-edit`.
+
+Note that you can create a merge commit by specifying multiple revisions as argument. For example, `kk new @ main` will create a new commit with the working copy and the `main` bookmark as parents.
+
+[working copy]: https://docs.jj-vcs.dev/latest/working-copy/
+
+**Usage:** `kk new [OPTIONS] [REVSETS]...`
+
+###### **Arguments:**
+
+* `<REVSETS>` — Parent(s) of the new change [default: @] [aliases: -o, -r]
+
+###### **Options:**
+
+* `-m`, `--message <MESSAGE>` — The change description to use
+* `--no-edit` — Do not edit the newly created change
+* `-A`, `--insert-after <REVSETS>` [alias: `after`] — Insert the new change after the given commit(s)
+
+   Example: `kk new --insert-after A` creates a new change between `A` and
+   its children:
+
+   ```text
+                   B   C
+                    \ /
+       B   C   =>    @
+        \ /          |
+         A           A
+   ```
+
+   Specifying `--insert-after` multiple times will relocate all children of
+   the given commits.
+
+   Example: `kk new --insert-after A --insert-after X` creates a change
+   with `A` and `X` as parents, and rebases all children on top of the new
+   change:
+
+   ```text
+                   B   Y
+                    \ /
+       B  Y    =>    @
+       |  |         / \
+       A  X        A   X
+   ```
+* `-B`, `--insert-before <REVSETS>` [alias: `before`] — Insert the new change before the given commit(s)
+
+   Example: `kk new --insert-before C` creates a new change between `C` and
+   its parents:
+
+   ```text
+                      C
+                      |
+         C     =>     @
+        / \          / \
+       A   B        A   B
+   ```
+
+   `--insert-after` and `--insert-before` can be combined.
+
+   Example: `kk new --insert-after A --insert-before D`:
+
+   ```text
+       D            D
+       |           / \
+       C          |   C
+       |    =>    @   |
+       B          |   B
+       |           \ /
+       A            A
+   ```
+
+   Similar to `--insert-after`, you can specify `--insert-before` multiple
+   times.
+
+
+
+## `kk next`
+
+Move the working-copy commit to the child revision
+
+The command creates a new empty working copy revision that is the child of a
+descendant `offset` revisions ahead of the parent of the current working
+copy.
+
+For example, when the offset is 1:
+
+```text
+D        D @
+|        |/
+C @  =>  C
+|/       |
+B        B
+```
+
+If `--edit` is passed, the working copy revision is changed to the child of
+the current working copy revision.
+
+```text
+D        D
+|        |
+C        C
+|        |
+B   =>   @
+|        |
+@        A
+```
+
+**Usage:** `kk next [OPTIONS] [OFFSET]`
+
+###### **Arguments:**
+
+* `<OFFSET>` — How many revisions to move forward. Advances to the next child by default
+
+  Default value: `1`
+
+###### **Options:**
+
+* `-e`, `--edit` — Instead of creating a new working-copy commit on top of the target commit (like `kk new`), edit the target commit directly (like `kk edit`)
+
+   Takes precedence over config in `ui.movement.edit`; i.e. will negate `ui.movement.edit = false`
+* `-n`, `--no-edit` — The inverse of `--edit`
+
+   Takes precedence over config in `ui.movement.edit`; i.e. will negate `ui.movement.edit = true`
+* `--conflict` — Jump to the next conflicted descendant
+
+
+
+## `kk operation`
+
+Commands for working with the operation log
+
+See the [operation log documentation] for more information.
+
+[operation log documentation]: https://docs.jj-vcs.dev/latest/operation-log/
+
+**Usage:** `kk operation <COMMAND>`
+
+**Command Alias:** `op`
+
+###### **Subcommands:**
+
+* `abandon` — Abandon operation history
+* `diff` — Compare changes to the repository between two operations
+* `integrate` — Make an operation part of the operation log
+* `log` — Show the operation log
+* `restore` — Create a new operation that restores the repo to an earlier state
+* `revert` — Create a new operation that reverts an earlier operation
+* `show` — Show changes to the repository in an operation
+
+
+
+## `kk operation abandon`
+
+Abandon operation history
+
+To discard old operation history, use `kk op abandon ..<operation ID>`. It will abandon the specified operation and all its ancestors. The descendants will be reparented onto the root operation.
+
+To discard recent operations, use `kk op restore <operation ID>` followed by `kk op abandon <operation ID>..@-`.
+
+Previous versions of a change (or predecessors) are also discarded if they become unreachable from the operation history. The abandoned operations, commits, and other unreachable objects can later be garbage collected by using `kk util gc` command.
+
+**Usage:** `kk operation abandon <OPERATION>`
+
+###### **Arguments:**
+
+* `<OPERATION>` — The operation or operation range to abandon
+
+
+
+## `kk operation diff`
+
+Compare changes to the repository between two operations
+
+**Usage:** `kk operation diff [OPTIONS]`
+
+###### **Options:**
+
+* `--operation <OPERATION>` [alias: `op`] — Show repository changes in this operation, compared to its parent
+* `-f`, `--from <FROM>` — Show repository changes from this operation
+* `-t`, `--to <TO>` — Show repository changes to this operation
+* `-G`, `--no-graph` — Show a flat list of modified changes instead of a graph
+* `-p`, `--patch` — Show patch of modifications to changes
+
+   If the previous version has different parents, it will be temporarily rebased to the parents of the new version, so the diff is not contaminated by unrelated changes.
+* `-s`, `--summary` — For each path, show only whether it was modified, added, or deleted
+* `--stat` — Show a histogram of the changes
+* `--types` — For each path, show only its type before and after
+
+   The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
+* `--name-only` — For each path, show only its path
+
+   Typically useful for shell commands like: `kk diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
+* `--git` — Show a Git-format diff
+* `--color-words` — Show a word-level diff with changes indicated only by color
+* `--tool <TOOL>` — Generate diff by external command
+
+   A builtin format can also be specified as `:<name>`. For example, `--tool=:git` is equivalent to `--git`.
+* `--context <CONTEXT>` — Number of lines of context to show
+* `--ignore-all-space` — Ignore whitespace when comparing lines
+* `--ignore-space-change` — Ignore changes in amount of whitespace when comparing lines
+* `--show-changes-in <REVSETS>` — Show only changed revisions matching the given revset expression
+
+   If no revisions are specified, this defaults to the `revsets.op-diff-changes-in` setting.
+
+
+
+## `kk operation integrate`
+
+Make an operation part of the operation log
+
+By default, operations are automatically integrated into the operation log, but `--no-integrate-operation` or internal errors may cause that to not happen. This command can then be used for making such operations part of the operation log.
+
+Running this command on an operation that is already in the operation log (`kk op log`) has no effect.
+
+**Usage:** `kk operation integrate <OPERATION>`
+
+###### **Arguments:**
+
+* `<OPERATION>` — The operation to integrate
+
+
+
+## `kk operation log`
+
+Show the operation log
+
+Like other commands, `kk op log` snapshots the current working-copy changes and reconciles divergent operations. Use `--at-op=@ --ignore-working-copy` to inspect the current state without mutation.
+
+**Usage:** `kk operation log [OPTIONS]`
+
+###### **Options:**
+
+* `-n`, `--limit <LIMIT>` — Limit number of operations to show
+
+   Applied after operations are reordered topologically, but before being reversed.
+* `--reversed` — Show operations in the opposite order (older operations first)
+* `-G`, `--no-graph` — Show a flat list of operations instead of a graph
+* `-T`, `--template <TEMPLATE>` — Render each operation using the given template
+
+   All 0-argument methods of the [`Operation` type][Operation] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
+
+   If not specified, this defaults to the `templates.op_log` setting.
+
+   [Operation]: https://docs.jj-vcs.dev/latest/templates/#operation-type
+
+   [templates]: https://docs.jj-vcs.dev/latest/templates/
+* `-d`, `--op-diff` — Show changes to the repository at each operation
+* `-p`, `--patch` — Show patch of modifications to changes (implies --op-diff)
+
+   If the previous version has different parents, it will be temporarily rebased to the parents of the new version, so the diff is not contaminated by unrelated changes.
+* `-s`, `--summary` — For each path, show only whether it was modified, added, or deleted
+* `--stat` — Show a histogram of the changes
+* `--types` — For each path, show only its type before and after
+
+   The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
+* `--name-only` — For each path, show only its path
+
+   Typically useful for shell commands like: `kk diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
+* `--git` — Show a Git-format diff
+* `--color-words` — Show a word-level diff with changes indicated only by color
+* `--tool <TOOL>` — Generate diff by external command
+
+   A builtin format can also be specified as `:<name>`. For example, `--tool=:git` is equivalent to `--git`.
+* `--context <CONTEXT>` — Number of lines of context to show
+* `--ignore-all-space` — Ignore whitespace when comparing lines
+* `--ignore-space-change` — Ignore changes in amount of whitespace when comparing lines
+* `--show-changes-in <REVSETS>` — Show only changed revisions matching the given revset expression
+
+   If no revisions are specified, this defaults to the `revsets.op-diff-changes-in` setting.
+
+
+
+## `kk operation restore`
+
+Create a new operation that restores the repo to an earlier state
+
+This restores the repo to the state at the specified operation, effectively undoing all later operations. It does so by creating a new operation.
+
+**Usage:** `kk operation restore [OPTIONS] <OPERATION>`
+
+###### **Arguments:**
+
+* `<OPERATION>` — The operation to restore to
+
+   Use `kk op log` to find an operation to restore to. Use e.g. `kk --at-op=<operation ID> log` before restoring to an operation to see the state of the repo at that operation.
+
+###### **Options:**
+
+* `--what <WHAT>` — What portions of the local state to restore (can be repeated)
+
+   This option is EXPERIMENTAL.
+
+  Default values: `repo`, `remote-tracking`
+
+  Possible values:
+  - `repo`:
+    The kk repo state and local bookmarks
+  - `remote-tracking`:
+    The remote-tracking bookmarks. Do not restore these if you'd like to push after the undo
+
+
+
+
+## `kk operation revert`
+
+Create a new operation that reverts an earlier operation
+
+This reverts an individual operation by applying the inverse of the operation.
+
+**Usage:** `kk operation revert [OPTIONS] [OPERATION]`
+
+###### **Arguments:**
+
+* `<OPERATION>` — The operation to revert
+
+   Use `kk op log` to find an operation to revert.
+
+  Default value: `@`
+
+###### **Options:**
+
+* `--what <WHAT>` — What portions of the local state to restore (can be repeated)
+
+   This option is EXPERIMENTAL.
+
+  Default values: `repo`, `remote-tracking`
+
+  Possible values:
+  - `repo`:
+    The kk repo state and local bookmarks
+  - `remote-tracking`:
+    The remote-tracking bookmarks. Do not restore these if you'd like to push after the undo
+
+
+
+
+## `kk operation show`
+
+Show changes to the repository in an operation
+
+**Usage:** `kk operation show [OPTIONS] [OPERATION]`
+
+###### **Arguments:**
+
+* `<OPERATION>` — Show repository changes in this operation, compared to its parent(s)
+
+  Default value: `@`
+
+###### **Options:**
+
+* `-G`, `--no-graph` — Show a flat list of modified changes instead of a graph
+* `-T`, `--template <TEMPLATE>` — Render the operation using the given template
+
+   All 0-argument methods of the [`Operation` type][Operation] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
+
+   If not specified, this defaults to the `templates.op_show` setting.
+
+   [Operation]: https://docs.jj-vcs.dev/latest/templates/#operation-type
+
+   [templates]: https://docs.jj-vcs.dev/latest/templates/
+* `-p`, `--patch` — Show patch of modifications to changes
+
+   If the previous version has different parents, it will be temporarily rebased to the parents of the new version, so the diff is not contaminated by unrelated changes.
+* `--no-op-diff` — Do not show operation diff
+* `-s`, `--summary` — For each path, show only whether it was modified, added, or deleted
+* `--stat` — Show a histogram of the changes
+* `--types` — For each path, show only its type before and after
+
+   The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
+* `--name-only` — For each path, show only its path
+
+   Typically useful for shell commands like: `kk diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
+* `--git` — Show a Git-format diff
+* `--color-words` — Show a word-level diff with changes indicated only by color
+* `--tool <TOOL>` — Generate diff by external command
+
+   A builtin format can also be specified as `:<name>`. For example, `--tool=:git` is equivalent to `--git`.
+* `--context <CONTEXT>` — Number of lines of context to show
+* `--ignore-all-space` — Ignore whitespace when comparing lines
+* `--ignore-space-change` — Ignore changes in amount of whitespace when comparing lines
+* `--show-changes-in <REVSETS>` — Show only changed revisions matching the given revset expression
+
+   If no revisions are specified, this defaults to the `revsets.op-diff-changes-in` setting.
+
+
+
+## `kk parallelize`
+
+Parallelize revisions by making them siblings
+
+Running `kk parallelize 1::2` will transform the history like this:
+```text
+3
+|             3
+2            / \
+|    ->     1   2
+1            \ /
+|             0
+0
+```
+
+The command effectively says "these revisions are actually independent",
+meaning that they should no longer be ancestors/descendants of each other.
+However, revisions outside the set that were previously ancestors of a
+revision in the set will remain ancestors of it. For example, revision 0
+above remains an ancestor of both 1 and 2. Similarly,
+revisions outside the set that were previously descendants of a revision
+in the set will remain descendants of it. For example, revision 3 above
+remains a descendant of both 1 and 2.
+
+Therefore, `kk parallelize '1 | 3'` is a no-op. That's because 2, which is
+not in the target set, was a descendant of 1 before, so it remains a
+descendant, and it was an ancestor of 3 before, so it remains an ancestor.
+
+**Usage:** `kk parallelize [REVSETS]...`
+
+###### **Arguments:**
+
+* `<REVSETS>` — The revisions to parallelize [aliases: -r]
+
+
+
+## `kk prev`
+
+Change the working copy revision relative to the parent revision
+
+The command creates a new empty working copy revision that is the child of
+an ancestor `offset` revisions behind the parent of the current working
+copy.
+
+For example, when the offset is 1:
+
+```text
+D @      D
+|/       |
+A   =>   A @
+|        |/
+B        B
+```
+
+If `--edit` is passed, the working copy revision is changed to the parent of
+the current working copy revision.
+
+```text
+D @      D
+|/       |
+C   =>   @
+|        |
+B        B
+|        |
+A        A
+```
+
+**Usage:** `kk prev [OPTIONS] [OFFSET]`
+
+###### **Arguments:**
+
+* `<OFFSET>` — How many revisions to move backward. Moves to the parent by default
+
+  Default value: `1`
+
+###### **Options:**
+
+* `-e`, `--edit` — Edit the parent directly, instead of moving the working-copy commit
+
+   Takes precedence over config in `ui.movement.edit`; i.e. will negate `ui.movement.edit = false`
+* `-n`, `--no-edit` — The inverse of `--edit`
+
+   Takes precedence over config in `ui.movement.edit`; i.e. will negate `ui.movement.edit = true`
+* `--conflict` — Jump to the previous conflicted ancestor
+
+
+
+## `kk push`
 
 Push to a Git remote
 
@@ -1960,17 +2521,19 @@ By default, pushes tracking bookmarks and tags pointing to `remote_bookmarks(rem
 
 When pushing a bookmark or tag, the command pushes all commits in the range from the remote's current position up to and including its target commit. Any descendant commits beyond the reference are not pushed.
 
-If the local reference has changed from the last fetch, push will update the remote reference to the new position after passing safety checks. This is similar to `git push --force-with-lease` - the remote is updated only if its current state matches what Jujutsu last fetched.
+If the local reference has changed from the last fetch, push will update the remote reference to the new position after passing safety checks. This is similar to `git push --force-with-lease` - the remote is updated only if its current state matches what kk last fetched.
 
-Unlike in Git, the remote to push to is not derived from the tracked remote bookmarks. Use `--remote` to select the remote Git repositories.
+Large-file contents are uploaded before updating any remote references. This includes newly published history. Unchanged references do not trigger LFS transfers or repair previously published remote contents.
 
-Before the command actually moves, creates, or deletes a remote bookmark, it makes several [safety checks]. If there is a problem, you may need to run `jj git fetch --remote <remote name>` and/or resolve some [bookmark conflicts].
+Unlike in Git, the remote to push to is not derived from the tracked remote bookmarks. Use `--remote` to select the remote Git repository by name. Multiple remote names or patterns may be selected.
+
+Before the command actually moves, creates, or deletes a remote bookmark, it makes several [safety checks]. If there is a problem, you may need to run `kk fetch --remote <remote name>` and/or resolve some [bookmark conflicts].
 
 [safety checks]: https://docs.jj-vcs.dev/latest/bookmarks/#pushing-bookmarks-safety-checks
 
 [bookmark conflicts]: https://docs.jj-vcs.dev/latest/bookmarks/#conflicts
 
-**Usage:** `jj git push [OPTIONS]`
+**Usage:** `kk push [OPTIONS]`
 
 ###### **Options:**
 
@@ -2004,6 +2567,9 @@ Before the command actually moves, creates, or deletes a remote bookmark, it mak
 * `--deleted` — Push all deleted bookmarks and tags
 
    Only tracked bookmarks and tags can be successfully deleted on the remote. A warning will be printed if any untracked bookmarks or tags on the remote correspond to missing local bookmarks or tags.
+* `--delete <BRANCH>` — Delete an exact remote branch name, keeping the local bookmark (can be repeated)
+
+   Queries the push destination without fetching or tracking the branch. The deletion is rejected if the branch moves after the query. An absent branch is a successful no-op. Patterns are not supported. Each selected remote must have exactly one push URL.
 * `--allow-empty-description` — Allow pushing commits with empty descriptions
 * `--allow-private` — Allow pushing commits that are private
 
@@ -2021,793 +2587,7 @@ Before the command actually moves, creates, or deletes a remote bookmark, it mak
 
 
 
-## `jj git remote`
-
-Manage Git remotes
-
-The Git repo will be a bare git repo stored inside the `.jj/` directory.
-
-**Usage:** `jj git remote <COMMAND>`
-
-###### **Subcommands:**
-
-* `add` — Add a Git remote
-* `list` — List Git remotes
-* `remove` — Remove a Git remote and forget its bookmarks
-* `rename` — Rename a Git remote
-* `set-url` — Set the URL of a Git remote
-
-
-
-## `jj git remote add`
-
-Add a Git remote
-
-**Usage:** `jj git remote add [OPTIONS] <REMOTE> <URL>`
-
-###### **Arguments:**
-
-* `<REMOTE>` — The remote's name
-* `<URL>` — The remote's URL or path
-
-   Local path will be resolved to absolute form.
-
-###### **Options:**
-
-* `--push-url <PUSH_URL>` — The URL used for push
-
-   Local path will be resolved to absolute form
-
-
-
-## `jj git remote list`
-
-List Git remotes
-
-**Usage:** `jj git remote list`
-
-
-
-## `jj git remote remove`
-
-Remove a Git remote and forget its bookmarks
-
-**Usage:** `jj git remote remove <REMOTE>`
-
-###### **Arguments:**
-
-* `<REMOTE>` — The remote's name
-
-
-
-## `jj git remote rename`
-
-Rename a Git remote
-
-**Usage:** `jj git remote rename <OLD> <NEW>`
-
-###### **Arguments:**
-
-* `<OLD>` — The name of an existing remote
-* `<NEW>` — The desired name for `old`
-
-
-
-## `jj git remote set-url`
-
-Set the URL of a Git remote
-
-**Usage:** `jj git remote set-url <REMOTE> <URL|--push <PUSH>|--fetch <FETCH>>`
-
-###### **Arguments:**
-
-* `<REMOTE>` — The remote's name
-* `<URL>` — The URL or path to fetch from
-
-   This is a short form, equivalent to using the explicit --fetch.
-
-   Local path will be resolved to absolute form.
-
-###### **Options:**
-
-* `--push <PUSH>` — The URL or path to push to
-
-   Local path will be resolved to absolute form.
-* `--fetch <FETCH>` — The URL or path to fetch from
-
-   Local path will be resolved to absolute form.
-
-
-
-## `jj git root`
-
-Show the underlying Git directory of a repository using the Git backend
-
-**Usage:** `jj git root`
-
-
-
-## `jj help`
-
-Print this message or the help of the given subcommand(s)
-
-**Usage:** `jj help [OPTIONS] [COMMAND]...`
-
-###### **Arguments:**
-
-* `<COMMAND>` — Print help for the subcommand(s)
-
-###### **Options:**
-
-* `-k`, `--keyword <KEYWORD>` — Show help for keywords instead of commands
-
-  Possible values:
-  - `bookmarks`:
-    Named pointers to revisions (similar to Git's branches)
-  - `config`:
-    How and where to set configuration options
-  - `filesets`:
-    A functional language for selecting a set of files
-  - `glossary`:
-    Definitions of various terms
-  - `revsets`:
-    A functional language for selecting a set of revision
-  - `templates`:
-    A functional language to customize command output
-  - `tutorial`:
-    Show a tutorial to get started with jj
-
-
-
-
-## `jj interdiff`
-
-Show differences between the diffs of two revsets
-
-This is like running `jj diff -r` on each side, then comparing those results. It answers: "How do the modifications introduced by revision A differ from the modifications introduced by revision B?"
-
-For example, if two changes both add a feature but implement it differently, `jj interdiff --from @- --to other` shows what one implementation adds or removes that the other doesn't.
-
-A common use of this command is to compare how a change has changed since the last push to a remote:
-
-```sh $ jj interdiff --from push-xyz@origin --to push-xyz ```
-
-This command is different from `jj diff --from A --to B`, which compares file contents directly. `interdiff` compares what the changes do in terms of their patches, rather than their file contents. This makes a difference when the two revisions have different parents: `jj diff --from A --to B` will include the changes between their parents while `jj interdiff --from A --to B` will not.
-
-Technically, this works by rebasing `--from` onto `--to`'s parents and comparing the result to `--to`.
-
-`--from` and `--to` may also resolve to multiple revisions; each side is then treated as if its revisions were squashed into a single revision first. For example, if revisions `A::B` were rebased and modified to `C::D`, then `jj interdiff --from A::B --to C::D` shows how the changes evolved. Multiple heads and/or roots are supported, but gaps in the revsets are not supported (e.g. `--from 'A|C'` in a linear chain `A::C`).
-
-To see the changes throughout the whole evolution of a single change instead, use `jj evolog --patch`.
-
-**Usage:** `jj interdiff [OPTIONS] <--from <REVSET>|--to <REVSET>> [FILESETS]...`
-
-###### **Arguments:**
-
-* `<FILESETS>` — Restrict the diff to these paths
-
-###### **Options:**
-
-* `-f`, `--from <REVSET>` — The first revision(s) to compare (default: @)
-* `-t`, `--to <REVSET>` — The second revision(s) to compare (default: @)
-* `-s`, `--summary` — For each path, show only whether it was modified, added, or deleted
-* `--stat` — Show a histogram of the changes
-* `--types` — For each path, show only its type before and after
-
-   The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
-* `--name-only` — For each path, show only its path
-
-   Typically useful for shell commands like: `jj diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
-* `--git` — Show a Git-format diff
-* `--color-words` — Show a word-level diff with changes indicated only by color
-* `--tool <TOOL>` — Generate diff by external command
-
-   A builtin format can also be specified as `:<name>`. For example, `--tool=:git` is equivalent to `--git`.
-* `--context <CONTEXT>` — Number of lines of context to show
-* `-w`, `--ignore-all-space` — Ignore whitespace when comparing lines
-* `-b`, `--ignore-space-change` — Ignore changes in amount of whitespace when comparing lines
-
-
-
-## `jj log`
-
-Show revision history
-
-Renders a graphical view of the project's history, ordered with children before parents. By default, the output only includes mutable revisions, along with some additional revisions for context. Use `jj log -r ::` to see all revisions. See [`jj help -k revsets`][revsets] for information about the syntax.
-
-[revsets]: https://docs.jj-vcs.dev/latest/revsets/
-
-Spans of revisions that are not included in the graph by `--revision` are rendered as a synthetic node labeled "(elided revisions)".
-
-The working-copy commit is indicated by a `@` symbol in the graph. [Immutable revisions] have a `◆` symbol. Other commits have a `○` symbol. All of these symbols can be [customized][log node style].
-
-[Immutable revisions]: https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-
-[log node style]: https://docs.jj-vcs.dev/latest/config/#node-style
-
-**Usage:** `jj log [OPTIONS] [FILESETS]...`
-
-###### **Arguments:**
-
-* `<FILESETS>` — Show revisions modifying the given paths
-
-###### **Options:**
-
-* `-r`, `--revision <REVSETS>` — Which revisions to show
-
-   If no paths nor revisions are specified, this defaults to the `revsets.log` setting.
-* `-n`, `--limit <LIMIT>` — Limit number of revisions to show
-
-   Applied after revisions are filtered and reordered topologically, but before being reversed.
-* `--reversed` — Show revisions in the opposite order (older revisions first)
-* `-G`, `--no-graph` — Show a flat list of revisions instead of a graph
-* `-T`, `--template <TEMPLATE>` — Render each revision using the given template
-
-   Run `jj log -T` to list the built-in templates.
-
-   For shareable bug reports, use `jj log -T builtin_log_redacted`.
-
-   All 0-argument methods of the [`Commit` type][Commit] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
-
-   If not specified, this defaults to the `templates.log` setting.
-
-   [Commit]: https://docs.jj-vcs.dev/latest/templates/#commit-type
-
-   [templates]: https://docs.jj-vcs.dev/latest/templates/
-* `-p`, `--patch` — Show patch
-* `--count` — Print the number of commits instead of showing them
-* `-s`, `--summary` — For each path, show only whether it was modified, added, or deleted
-* `--stat` — Show a histogram of the changes
-* `--types` — For each path, show only its type before and after
-
-   The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
-* `--name-only` — For each path, show only its path
-
-   Typically useful for shell commands like: `jj diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
-* `--git` — Show a Git-format diff
-* `--color-words` — Show a word-level diff with changes indicated only by color
-* `--tool <TOOL>` — Generate diff by external command
-
-   A builtin format can also be specified as `:<name>`. For example, `--tool=:git` is equivalent to `--git`.
-* `--context <CONTEXT>` — Number of lines of context to show
-* `--ignore-all-space` — Ignore whitespace when comparing lines
-* `--ignore-space-change` — Ignore changes in amount of whitespace when comparing lines
-
-
-
-## `jj metaedit`
-
-Modify the metadata of a revision without changing its content
-
-Whenever any metadata is updated, the committer name, email, and timestamp are also updated for all rebased commits. The name and email may come from the `JJ_USER` and `JJ_EMAIL` environment variables, as well as by passing `--config user.name` and `--config user.email`.
-
-**Usage:** `jj metaedit [OPTIONS] [REVSETS]...`
-
-###### **Arguments:**
-
-* `<REVSETS>` — The revision(s) to modify (default: @) [aliases: -r]
-
-###### **Options:**
-
-* `--update-change-id` — Generate a new change-id
-
-   This generates a new change-id for the revision.
-* `-m`, `--message <MESSAGE>` — Update the change description
-
-   This updates the change description, without opening the editor.
-
-   Use `jj describe` if you want to use an editor.
-* `--update-author-timestamp` — Update the author timestamp
-
-   This updates the author date to the current time, without modifying the author.
-* `--update-author` — Update the author to the configured user
-
-   This updates the author name and email. The author timestamp is not modified – use --update-author-timestamp to update the author timestamp.
-
-   You can use it in combination with the JJ_USER and JJ_EMAIL environment variables to set a different author:
-
-   $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com jj metaedit --update-author
-* `--author <AUTHOR>` — Set author to the provided string
-
-   This changes author name and email while retaining author timestamp for non-discardable commits.
-
-   ```shell $ jj metaedit --author "Foo Bar <foo@bar.com>" ```
-* `--author-timestamp <AUTHOR_TIMESTAMP>` — Set the author date to the given date
-
-   The date can either be human readable ([RFC2822], eg 'Sun, 23 Jan 2000 01:23:45 PST') or a time stamp ([RFC3339], eg '2000-01-23T01:23:45-08:00').
-
-   [RFC2822]: https://datatracker.ietf.org/doc/html/rfc2822
-
-   [RFC3339]: https://datatracker.ietf.org/doc/html/rfc3339
-* `--force-rewrite` — Rewrite the commit, even if no other metadata changed
-
-   This updates the committer timestamp to the current time, as well as the committer name and email.
-
-   Even if this option is not passed, the committer name, email, and timestamp will be updated if other metadata is updated. This option just forces every commit to be rewritten whether or not there are other changes.
-
-   You can use it in combination with the `JJ_USER` and `JJ_EMAIL` environment variables to set a different committer:
-
-   $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com jj metaedit --force-rewrite
-
-
-
-## `jj new`
-
-Create a new, empty change and (by default) edit it in the working copy
-
-By default, `jj` will edit the new change, making the [working copy] represent the new commit. This can be avoided with `--no-edit`.
-
-Note that you can create a merge commit by specifying multiple revisions as argument. For example, `jj new @ main` will create a new commit with the working copy and the `main` bookmark as parents.
-
-[working copy]: https://docs.jj-vcs.dev/latest/working-copy/
-
-**Usage:** `jj new [OPTIONS] [REVSETS]...`
-
-###### **Arguments:**
-
-* `<REVSETS>` — Parent(s) of the new change [default: @] [aliases: -o, -r]
-
-###### **Options:**
-
-* `-m`, `--message <MESSAGE>` — The change description to use
-* `--no-edit` — Do not edit the newly created change
-* `-A`, `--insert-after <REVSETS>` [alias: `after`] — Insert the new change after the given commit(s)
-
-   Example: `jj new --insert-after A` creates a new change between `A` and
-   its children:
-
-   ```text
-                   B   C
-                    \ /
-       B   C   =>    @
-        \ /          |
-         A           A
-   ```
-
-   Specifying `--insert-after` multiple times will relocate all children of
-   the given commits.
-
-   Example: `jj new --insert-after A --insert-after X` creates a change
-   with `A` and `X` as parents, and rebases all children on top of the new
-   change:
-
-   ```text
-                   B   Y
-                    \ /
-       B  Y    =>    @
-       |  |         / \
-       A  X        A   X
-   ```
-* `-B`, `--insert-before <REVSETS>` [alias: `before`] — Insert the new change before the given commit(s)
-
-   Example: `jj new --insert-before C` creates a new change between `C` and
-   its parents:
-
-   ```text
-                      C
-                      |
-         C     =>     @
-        / \          / \
-       A   B        A   B
-   ```
-
-   `--insert-after` and `--insert-before` can be combined.
-
-   Example: `jj new --insert-after A --insert-before D`:
-
-   ```text
-       D            D
-       |           / \
-       C          |   C
-       |    =>    @   |
-       B          |   B
-       |           \ /
-       A            A
-   ```
-
-   Similar to `--insert-after`, you can specify `--insert-before` multiple
-   times.
-
-
-
-## `jj next`
-
-Move the working-copy commit to the child revision
-
-The command creates a new empty working copy revision that is the child of a
-descendant `offset` revisions ahead of the parent of the current working
-copy.
-
-For example, when the offset is 1:
-
-```text
-D        D @
-|        |/
-C @  =>  C
-|/       |
-B        B
-```
-
-If `--edit` is passed, the working copy revision is changed to the child of
-the current working copy revision.
-
-```text
-D        D
-|        |
-C        C
-|        |
-B   =>   @
-|        |
-@        A
-```
-
-**Usage:** `jj next [OPTIONS] [OFFSET]`
-
-###### **Arguments:**
-
-* `<OFFSET>` — How many revisions to move forward. Advances to the next child by default
-
-  Default value: `1`
-
-###### **Options:**
-
-* `-e`, `--edit` — Instead of creating a new working-copy commit on top of the target commit (like `jj new`), edit the target commit directly (like `jj edit`)
-
-   Takes precedence over config in `ui.movement.edit`; i.e. will negate `ui.movement.edit = false`
-* `-n`, `--no-edit` — The inverse of `--edit`
-
-   Takes precedence over config in `ui.movement.edit`; i.e. will negate `ui.movement.edit = true`
-* `--conflict` — Jump to the next conflicted descendant
-
-
-
-## `jj operation`
-
-Commands for working with the operation log
-
-See the [operation log documentation] for more information.
-
-[operation log documentation]: https://docs.jj-vcs.dev/latest/operation-log/
-
-**Usage:** `jj operation <COMMAND>`
-
-**Command Alias:** `op`
-
-###### **Subcommands:**
-
-* `abandon` — Abandon operation history
-* `diff` — Compare changes to the repository between two operations
-* `integrate` — Make an operation part of the operation log
-* `log` — Show the operation log
-* `restore` — Create a new operation that restores the repo to an earlier state
-* `revert` — Create a new operation that reverts an earlier operation
-* `show` — Show changes to the repository in an operation
-
-
-
-## `jj operation abandon`
-
-Abandon operation history
-
-To discard old operation history, use `jj op abandon ..<operation ID>`. It will abandon the specified operation and all its ancestors. The descendants will be reparented onto the root operation.
-
-To discard recent operations, use `jj op restore <operation ID>` followed by `jj op abandon <operation ID>..@-`.
-
-Previous versions of a change (or predecessors) are also discarded if they become unreachable from the operation history. The abandoned operations, commits, and other unreachable objects can later be garbage collected by using `jj util gc` command.
-
-**Usage:** `jj operation abandon <OPERATION>`
-
-###### **Arguments:**
-
-* `<OPERATION>` — The operation or operation range to abandon
-
-
-
-## `jj operation diff`
-
-Compare changes to the repository between two operations
-
-**Usage:** `jj operation diff [OPTIONS]`
-
-###### **Options:**
-
-* `--operation <OPERATION>` [alias: `op`] — Show repository changes in this operation, compared to its parent
-* `-f`, `--from <FROM>` — Show repository changes from this operation
-* `-t`, `--to <TO>` — Show repository changes to this operation
-* `-G`, `--no-graph` — Show a flat list of modified changes instead of a graph
-* `-p`, `--patch` — Show patch of modifications to changes
-
-   If the previous version has different parents, it will be temporarily rebased to the parents of the new version, so the diff is not contaminated by unrelated changes.
-* `-s`, `--summary` — For each path, show only whether it was modified, added, or deleted
-* `--stat` — Show a histogram of the changes
-* `--types` — For each path, show only its type before and after
-
-   The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
-* `--name-only` — For each path, show only its path
-
-   Typically useful for shell commands like: `jj diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
-* `--git` — Show a Git-format diff
-* `--color-words` — Show a word-level diff with changes indicated only by color
-* `--tool <TOOL>` — Generate diff by external command
-
-   A builtin format can also be specified as `:<name>`. For example, `--tool=:git` is equivalent to `--git`.
-* `--context <CONTEXT>` — Number of lines of context to show
-* `--ignore-all-space` — Ignore whitespace when comparing lines
-* `--ignore-space-change` — Ignore changes in amount of whitespace when comparing lines
-* `--show-changes-in <REVSETS>` — Show only changed revisions matching the given revset expression
-
-   If no revisions are specified, this defaults to the `revsets.op-diff-changes-in` setting.
-
-
-
-## `jj operation integrate`
-
-Make an operation part of the operation log
-
-By default, operations are automatically integrated into the operation log, but `--no-integrate-operation` or internal errors may cause that to not happen. This command can then be used for making such operations part of the operation log.
-
-Running this command on an operation that is already in the operation log (`jj op log`) has no effect.
-
-**Usage:** `jj operation integrate <OPERATION>`
-
-###### **Arguments:**
-
-* `<OPERATION>` — The operation to integrate
-
-
-
-## `jj operation log`
-
-Show the operation log
-
-Like other commands, `jj op log` snapshots the current working-copy changes and reconciles divergent operations. Use `--at-op=@ --ignore-working-copy` to inspect the current state without mutation.
-
-**Usage:** `jj operation log [OPTIONS]`
-
-###### **Options:**
-
-* `-n`, `--limit <LIMIT>` — Limit number of operations to show
-
-   Applied after operations are reordered topologically, but before being reversed.
-* `--reversed` — Show operations in the opposite order (older operations first)
-* `-G`, `--no-graph` — Show a flat list of operations instead of a graph
-* `-T`, `--template <TEMPLATE>` — Render each operation using the given template
-
-   All 0-argument methods of the [`Operation` type][Operation] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
-
-   If not specified, this defaults to the `templates.op_log` setting.
-
-   [Operation]: https://docs.jj-vcs.dev/latest/templates/#operation-type
-
-   [templates]: https://docs.jj-vcs.dev/latest/templates/
-* `-d`, `--op-diff` — Show changes to the repository at each operation
-* `-p`, `--patch` — Show patch of modifications to changes (implies --op-diff)
-
-   If the previous version has different parents, it will be temporarily rebased to the parents of the new version, so the diff is not contaminated by unrelated changes.
-* `-s`, `--summary` — For each path, show only whether it was modified, added, or deleted
-* `--stat` — Show a histogram of the changes
-* `--types` — For each path, show only its type before and after
-
-   The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
-* `--name-only` — For each path, show only its path
-
-   Typically useful for shell commands like: `jj diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
-* `--git` — Show a Git-format diff
-* `--color-words` — Show a word-level diff with changes indicated only by color
-* `--tool <TOOL>` — Generate diff by external command
-
-   A builtin format can also be specified as `:<name>`. For example, `--tool=:git` is equivalent to `--git`.
-* `--context <CONTEXT>` — Number of lines of context to show
-* `--ignore-all-space` — Ignore whitespace when comparing lines
-* `--ignore-space-change` — Ignore changes in amount of whitespace when comparing lines
-* `--show-changes-in <REVSETS>` — Show only changed revisions matching the given revset expression
-
-   If no revisions are specified, this defaults to the `revsets.op-diff-changes-in` setting.
-
-
-
-## `jj operation restore`
-
-Create a new operation that restores the repo to an earlier state
-
-This restores the repo to the state at the specified operation, effectively undoing all later operations. It does so by creating a new operation.
-
-**Usage:** `jj operation restore [OPTIONS] <OPERATION>`
-
-###### **Arguments:**
-
-* `<OPERATION>` — The operation to restore to
-
-   Use `jj op log` to find an operation to restore to. Use e.g. `jj --at-op=<operation ID> log` before restoring to an operation to see the state of the repo at that operation.
-
-###### **Options:**
-
-* `--what <WHAT>` — What portions of the local state to restore (can be repeated)
-
-   This option is EXPERIMENTAL.
-
-  Default values: `repo`, `remote-tracking`
-
-  Possible values:
-  - `repo`:
-    The jj repo state and local bookmarks
-  - `remote-tracking`:
-    The remote-tracking bookmarks. Do not restore these if you'd like to push after the undo
-
-
-
-
-## `jj operation revert`
-
-Create a new operation that reverts an earlier operation
-
-This reverts an individual operation by applying the inverse of the operation.
-
-**Usage:** `jj operation revert [OPTIONS] [OPERATION]`
-
-###### **Arguments:**
-
-* `<OPERATION>` — The operation to revert
-
-   Use `jj op log` to find an operation to revert.
-
-  Default value: `@`
-
-###### **Options:**
-
-* `--what <WHAT>` — What portions of the local state to restore (can be repeated)
-
-   This option is EXPERIMENTAL.
-
-  Default values: `repo`, `remote-tracking`
-
-  Possible values:
-  - `repo`:
-    The jj repo state and local bookmarks
-  - `remote-tracking`:
-    The remote-tracking bookmarks. Do not restore these if you'd like to push after the undo
-
-
-
-
-## `jj operation show`
-
-Show changes to the repository in an operation
-
-**Usage:** `jj operation show [OPTIONS] [OPERATION]`
-
-###### **Arguments:**
-
-* `<OPERATION>` — Show repository changes in this operation, compared to its parent(s)
-
-  Default value: `@`
-
-###### **Options:**
-
-* `-G`, `--no-graph` — Show a flat list of modified changes instead of a graph
-* `-T`, `--template <TEMPLATE>` — Render the operation using the given template
-
-   All 0-argument methods of the [`Operation` type][Operation] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
-
-   If not specified, this defaults to the `templates.op_show` setting.
-
-   [Operation]: https://docs.jj-vcs.dev/latest/templates/#operation-type
-
-   [templates]: https://docs.jj-vcs.dev/latest/templates/
-* `-p`, `--patch` — Show patch of modifications to changes
-
-   If the previous version has different parents, it will be temporarily rebased to the parents of the new version, so the diff is not contaminated by unrelated changes.
-* `--no-op-diff` — Do not show operation diff
-* `-s`, `--summary` — For each path, show only whether it was modified, added, or deleted
-* `--stat` — Show a histogram of the changes
-* `--types` — For each path, show only its type before and after
-
-   The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
-* `--name-only` — For each path, show only its path
-
-   Typically useful for shell commands like: `jj diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
-* `--git` — Show a Git-format diff
-* `--color-words` — Show a word-level diff with changes indicated only by color
-* `--tool <TOOL>` — Generate diff by external command
-
-   A builtin format can also be specified as `:<name>`. For example, `--tool=:git` is equivalent to `--git`.
-* `--context <CONTEXT>` — Number of lines of context to show
-* `--ignore-all-space` — Ignore whitespace when comparing lines
-* `--ignore-space-change` — Ignore changes in amount of whitespace when comparing lines
-* `--show-changes-in <REVSETS>` — Show only changed revisions matching the given revset expression
-
-   If no revisions are specified, this defaults to the `revsets.op-diff-changes-in` setting.
-
-
-
-## `jj parallelize`
-
-Parallelize revisions by making them siblings
-
-Running `jj parallelize 1::2` will transform the history like this:
-```text
-3
-|             3
-2            / \
-|    ->     1   2
-1            \ /
-|             0
-0
-```
-
-The command effectively says "these revisions are actually independent",
-meaning that they should no longer be ancestors/descendants of each other.
-However, revisions outside the set that were previously ancestors of a
-revision in the set will remain ancestors of it. For example, revision 0
-above remains an ancestor of both 1 and 2. Similarly,
-revisions outside the set that were previously descendants of a revision
-in the set will remain descendants of it. For example, revision 3 above
-remains a descendant of both 1 and 2.
-
-Therefore, `jj parallelize '1 | 3'` is a no-op. That's because 2, which is
-not in the target set, was a descendant of 1 before, so it remains a
-descendant, and it was an ancestor of 3 before, so it remains an ancestor.
-
-**Usage:** `jj parallelize [REVSETS]...`
-
-###### **Arguments:**
-
-* `<REVSETS>` — The revisions to parallelize [aliases: -r]
-
-
-
-## `jj prev`
-
-Change the working copy revision relative to the parent revision
-
-The command creates a new empty working copy revision that is the child of
-an ancestor `offset` revisions behind the parent of the current working
-copy.
-
-For example, when the offset is 1:
-
-```text
-D @      D
-|/       |
-A   =>   A @
-|        |/
-B        B
-```
-
-If `--edit` is passed, the working copy revision is changed to the parent of
-the current working copy revision.
-
-```text
-D @      D
-|/       |
-C   =>   @
-|        |
-B        B
-|        |
-A        A
-```
-
-**Usage:** `jj prev [OPTIONS] [OFFSET]`
-
-###### **Arguments:**
-
-* `<OFFSET>` — How many revisions to move backward. Moves to the parent by default
-
-  Default value: `1`
-
-###### **Options:**
-
-* `-e`, `--edit` — Edit the parent directly, instead of moving the working-copy commit
-
-   Takes precedence over config in `ui.movement.edit`; i.e. will negate `ui.movement.edit = false`
-* `-n`, `--no-edit` — The inverse of `--edit`
-
-   Takes precedence over config in `ui.movement.edit`; i.e. will negate `ui.movement.edit = true`
-* `--conflict` — Jump to the previous conflicted ancestor
-
-
-
-## `jj rebase`
+## `kk rebase`
 
 Move revisions to different parent(s)
 
@@ -2842,7 +2622,7 @@ revision. This is true in general; it is not specific to this command.
 ### Specifying which revisions to rebase
 
 With `--source/-s`, the command rebases the specified revision and its
-descendants to the destination. For example, `jj rebase -s M -o O` would
+descendants to the destination. For example, `kk rebase -s M -o O` would
 transform your history like this (letters followed by an apostrophe are
 post-rebase versions):
 
@@ -2861,7 +2641,7 @@ J           J
 ```
 
 Each revision passed to `-s` will become a direct child of the destination,
-so if you instead run `jj rebase -s M -s N -o O` (or `jj rebase -s 'M|N' -o
+so if you instead run `kk rebase -s M -s N -o O` (or `kk rebase -s 'M|N' -o
 O`) in the example above, then N' would instead be a direct child of O.
 
 With `--branch/-b`, the command rebases the whole "branch" containing the
@@ -2871,9 +2651,9 @@ specified revision. A "branch" is the set of revisions that includes:
   destination
 * all descendants of those revisions
 
-In other words, `jj rebase -b X -o Y` rebases revisions in the revset
-`(Y..X)::` (which is equivalent to `jj rebase -s 'roots(Y..X)' -o Y` for a
-single root). For example, either `jj rebase -b L -o O` or `jj rebase -b M
+In other words, `kk rebase -b X -o Y` rebases revisions in the revset
+`(Y..X)::` (which is equivalent to `kk rebase -s 'roots(Y..X)' -o Y` for a
+single root). For example, either `kk rebase -b L -o O` or `kk rebase -b M
 -o O` would transform your history like this (because `L` and `M` are on the
 same "branch", relative to the destination):
 
@@ -2894,7 +2674,7 @@ J           J
 With `--revisions/-r`, the command rebases only the specified revisions to
 the destination. Any "hole" left behind will be filled by rebasing
 descendants onto the specified revisions' parent(s). For example,
-`jj rebase -r K -o M` would transform your history like this:
+`kk rebase -r K -o M` would transform your history like this:
 
 ```text
 M          K'
@@ -2907,7 +2687,7 @@ J          J
 ```
 
 Multiple revisions can be specified, and any dependencies (graph edges)
-within the set will be preserved. For example, `jj rebase -r 'K|N' -o O`
+within the set will be preserved. For example, `kk rebase -r 'K|N' -o O`
 would transform your history like this:
 
 ```text
@@ -2924,15 +2704,15 @@ O           N'
 J           J
 ```
 
-`jj rebase -s X` is similar to `jj rebase -r X::` and will behave the same
+`kk rebase -s X` is similar to `kk rebase -r X::` and will behave the same
 if X is a single revision. However, if X is a set of multiple revisions,
-or if you passed multiple `-s` arguments, then `jj rebase -s` will make each
+or if you passed multiple `-s` arguments, then `kk rebase -s` will make each
 of the specified revisions an immediate child of the destination, while
-`jj rebase -r` will preserve dependencies within the set.
+`kk rebase -r` will preserve dependencies within the set.
 
 Note that you can create a merge revision by repeating the `-o` argument.
 For example, if you realize that revision L actually depends on revision M
-in order to work (in addition to its current parent K), you can run `jj
+in order to work (in addition to its current parent K), you can run `kk
 rebase -s L -o K -o M`:
 
 ```text
@@ -2955,7 +2735,7 @@ With `--insert-after/-A`, the selected revisions will be inserted after the
 targets. This is similar to `-o`, but if the targets have any existing
 descendants, then those will be rebased onto the rebased selected revisions.
 
-For example, `jj rebase -r K -A L` will rewrite history like this:
+For example, `kk rebase -r K -A L` will rewrite history like this:
 ```text
 N           N'
 |           |
@@ -2969,7 +2749,7 @@ J           J
 ```
 
 The `-A` (and `-B`) argument can also be used for reordering revisions. For
-example, `jj rebase -r M -A J` will rewrite history like this:
+example, `kk rebase -r M -A J` will rewrite history like this:
 ```text
 M          L'
 |          |
@@ -2985,7 +2765,7 @@ the targets. This is achieved by rebasing the selected revisions onto the
 target revisions' parents, and then rebasing the target revisions and their
 descendants onto the rebased revisions.
 
-For example, `jj rebase -r K -B L` will rewrite history like this:
+For example, `kk rebase -r K -B L` will rewrite history like this:
 ```text
 N           N'
 |           |
@@ -2999,8 +2779,8 @@ J           J
 ```
 
 The `-A` and `-B` arguments can also be combined, which can be useful around
-merges. For example, you can use `jj rebase -r K -A J -B M` to create a new
-merge (but `jj rebase -r M -o L -o K` might be simpler in this particular
+merges. For example, you can use `kk rebase -r K -A J -B M` to create a new
+merge (but `kk rebase -r M -o L -o K` might be simpler in this particular
 case):
 ```text
 M           M'
@@ -3012,7 +2792,7 @@ L           L |
 J           J
 ```
 
-To insert a commit inside an existing merge with `jj rebase -r O -A K -B M`:
+To insert a commit inside an existing merge with `kk rebase -r O -A K -B M`:
 ```text
 O           N'
 |           |\
@@ -3027,13 +2807,13 @@ K |         K |
 J           J
 ```
 
-**Usage:** `jj rebase [OPTIONS] <--onto <REVSETS>|--insert-after <REVSETS>|--insert-before <REVSETS>>`
+**Usage:** `kk rebase [OPTIONS] <--onto <REVSETS>|--insert-after <REVSETS>|--insert-before <REVSETS>>`
 
 ###### **Options:**
 
 * `-b`, `--branch <REVSETS>` — Rebase the whole branch relative to destination's ancestors (can be repeated)
 
-   `jj rebase -b=br -o=dst` is equivalent to `jj rebase '-s=roots(dst..br)' -o=dst`.
+   `kk rebase -b=br -o=dst` is equivalent to `kk rebase '-s=roots(dst..br)' -o=dst`.
 
    If none of `-b`, `-s`, or `-r` is provided, then the default is `-b @`.
 * `-s`, `--source <REVSETS>` — Rebase specified revision(s) together with their trees of descendants (can be repeated)
@@ -3043,7 +2823,7 @@ J           J
    If none of `-b`, `-s`, or `-r` is provided, then the default is `-b @`.
 * `-r`, `--revision <REVSETS>` — Rebase the given revisions, rebasing descendants onto this revision's parent(s)
 
-   Unlike `-s` or `-b`, you may `jj rebase -r` a revision `A` onto a descendant of `A`.
+   Unlike `-s` or `-b`, you may `kk rebase -r` a revision `A` onto a descendant of `A`.
 
    If none of `-b`, `-s`, or `-r` is provided, then the default is `-b @`.
 * `-o`, `--onto <REVSETS>` [alias: `destination`] — The revision(s) to rebase onto (can be repeated to create a merge commit)
@@ -3053,21 +2833,21 @@ J           J
 * `--keep-divergent` — Keep divergent commits while rebasing
 
    Without this flag, divergent commits are abandoned while rebasing if another commit with the same change ID is already present in the destination with identical changes.
-* `--simplify-parents` — Simplify parents of rebased commits, like `jj simplify-parents`, while rebasing them. Any parents that are ancestors of other parents will be removed
+* `--simplify-parents` — Simplify parents of rebased commits, like `kk simplify-parents`, while rebasing them. Any parents that are ancestors of other parents will be removed
 
 
 
-## `jj redo`
+## `kk redo`
 
 Redo the most recently undone operation
 
-This is the natural counterpart of `jj undo`. Repeated invocations of `jj undo` and `jj redo` act similarly to Undo/Redo commands in a text editor.
+This is the natural counterpart of `kk undo`. Repeated invocations of `kk undo` and `kk redo` act similarly to Undo/Redo commands in a text editor.
 
-Use `jj op log` to visualize the log of past operations, including a detailed description of any past undo/redo operations. See also `jj op restore` to explicitly restore an older operation by its id (available in the operation log).
+Use `kk op log` to visualize the log of past operations, including a detailed description of any past undo/redo operations. See also `kk op restore` to explicitly restore an older operation by its id (available in the operation log).
 
-By default, `jj redo` refuses to redo an undo-operation that was performed in another workspace, since that is usually not what you meant to redo. Pass `--allow-cross-workspace` to redo it anyway, or use `jj op revert` to revert a specific undo operation.
+By default, `kk redo` refuses to redo an undo-operation that was performed in another workspace, since that is usually not what you meant to redo. Pass `--allow-cross-workspace` to redo it anyway, or use `kk op revert` to revert a specific undo operation.
 
-**Usage:** `jj redo [OPTIONS]`
+**Usage:** `kk redo [OPTIONS]`
 
 ###### **Options:**
 
@@ -3075,7 +2855,105 @@ By default, `jj redo` refuses to redo an undo-operation that was performed in an
 
 
 
-## `jj resolve`
+## `kk remote`
+
+Manage Git remotes
+
+The Git repo will be a bare git repo stored inside the `.kk/` directory.
+
+**Usage:** `kk remote <COMMAND>`
+
+###### **Subcommands:**
+
+* `add` — Add a Git remote
+* `list` — List Git remotes
+* `remove` — Remove a Git remote and forget its bookmarks
+* `rename` — Rename a Git remote
+* `set-url` — Set the URL of a Git remote
+
+
+
+## `kk remote add`
+
+Add a Git remote
+
+**Usage:** `kk remote add [OPTIONS] <REMOTE> <URL>`
+
+###### **Arguments:**
+
+* `<REMOTE>` — The remote's name
+* `<URL>` — The remote's URL or path
+
+   Local path will be resolved to absolute form.
+
+###### **Options:**
+
+* `--push-url <PUSH_URL>` — The URL used for push
+
+   Local path will be resolved to absolute form
+
+
+
+## `kk remote list`
+
+List Git remotes
+
+**Usage:** `kk remote list`
+
+
+
+## `kk remote remove`
+
+Remove a Git remote and forget its bookmarks
+
+**Usage:** `kk remote remove <REMOTE>`
+
+###### **Arguments:**
+
+* `<REMOTE>` — The remote's name
+
+
+
+## `kk remote rename`
+
+Rename a Git remote
+
+**Usage:** `kk remote rename <OLD> <NEW>`
+
+###### **Arguments:**
+
+* `<OLD>` — The name of an existing remote
+* `<NEW>` — The desired name for `old`
+
+
+
+## `kk remote set-url`
+
+Set the URL of a Git remote
+
+**Usage:** `kk remote set-url <REMOTE> <URL|--push <PUSH>|--fetch <FETCH>>`
+
+###### **Arguments:**
+
+* `<REMOTE>` — The remote's name
+* `<URL>` — The URL or path to fetch from
+
+   This is a short form, equivalent to using the explicit --fetch.
+
+   Local path will be resolved to absolute form.
+
+###### **Options:**
+
+* `--push <PUSH>` — The URL or path to push to
+
+   Local path will be resolved to absolute form.
+* `--fetch <FETCH>` — The URL or path to fetch from
+
+   Local path will be resolved to absolute form.
+
+
+
+## `kk resolve`
 
 Resolve conflicted files with an external merge tool
 
@@ -3085,7 +2963,7 @@ The built-in `:editor` tool opens the conflicted file with conflict markers in y
 
 Note that conflicts can also be resolved without using this command. You may edit the conflict markers in the conflicted file directly with a text editor.
 
-**Usage:** `jj resolve [OPTIONS] [FILESETS]...`
+**Usage:** `kk resolve [OPTIONS] [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -3103,19 +2981,19 @@ Note that conflicts can also be resolved without using this command. You may edi
 
 
 
-## `jj restore`
+## `kk restore`
 
 Restore paths from another revision
 
-That means that the paths get the same content in the destination (`--into`) as they had in the source (`--from`). This is typically used for undoing changes to some paths in the working copy (`jj restore <paths>`).
+That means that the paths get the same content in the destination (`--into`) as they had in the source (`--from`). This is typically used for undoing changes to some paths in the working copy (`kk restore <paths>`).
 
 If only one of `--from` or `--into` is specified, the other one defaults to the working copy.
 
-When neither `--from` nor `--into` is specified, the command restores into the working copy from its parent(s). `jj restore` without arguments is similar to `jj abandon`, except that it leaves an empty revision with its description and other metadata preserved.
+When neither `--from` nor `--into` is specified, the command restores into the working copy from its parent(s). `kk restore` without arguments is similar to `kk abandon`, except that it leaves an empty revision with its description and other metadata preserved.
 
-See `jj diffedit` if you'd like to restore portions of files rather than entire files.
+See `kk diffedit` if you'd like to restore portions of files rather than entire files.
 
-**Usage:** `jj restore [OPTIONS] [FILESETS]...`
+**Usage:** `kk restore [OPTIONS] [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -3127,16 +3005,16 @@ See `jj diffedit` if you'd like to restore portions of files rather than entire 
 * `-t`, `--into <REVSET>` [alias: `to`] — Revision to restore into (destination)
 * `-c`, `--changes-in <REVSET>` — Undo the changes in a revision as compared to the merge of its parents.
 
-   This undoes the changes that can be seen with `jj diff -r REVSET`. If `REVSET` only has a single parent, this option is equivalent to `jj restore --into REVSET --from REVSET-`.
+   This undoes the changes that can be seen with `kk diff -r REVSET`. If `REVSET` only has a single parent, this option is equivalent to `kk restore --into REVSET --from REVSET-`.
 
-   The default behavior of `jj restore` is equivalent to `jj restore --changes-in @`.
+   The default behavior of `kk restore` is equivalent to `kk restore --changes-in @`.
 * `-i`, `--interactive` — Interactively choose which parts to restore
 * `--tool <NAME>` — Specify diff editor to be used (implies --interactive)
 * `--restore-descendants` — Preserve the content (not the diff) when rebasing descendants
 
 
 
-## `jj revert`
+## `kk revert`
 
 Apply the reverse of the given revision(s)
 
@@ -3144,7 +3022,7 @@ The reverse of each of the given revisions is applied sequentially in reverse to
 
 The description of the new revisions can be customized with the `templates.revert_description` config variable.
 
-**Usage:** `jj revert --revision <REVSETS> <--onto <REVSETS>|--insert-after <REVSETS>|--insert-before <REVSETS>>`
+**Usage:** `kk revert --revision <REVSETS> <--onto <REVSETS>|--insert-after <REVSETS>|--insert-before <REVSETS>>`
 
 ###### **Options:**
 
@@ -3155,15 +3033,15 @@ The description of the new revisions can be customized with the `templates.rever
 
 
 
-## `jj root`
+## `kk root`
 
-Show the current workspace root directory (shortcut for `jj workspace root`)
+Show the current workspace root directory (shortcut for `kk workspace root`)
 
-**Usage:** `jj root`
+**Usage:** `kk root`
 
 
 
-## `jj run`
+## `kk run`
 
 Run a command across a set of revisions.
 
@@ -3175,25 +3053,25 @@ are rebased on top of the amended revisions, propagating the diff. Use
 
 The command is executed with the following environment variables set:
 
-- JJ_CHANGE_ID
-- JJ_COMMIT_ID
-- JJ_WORKSPACE_ROOT
+- KK_CHANGE_ID
+- KK_COMMIT_ID
+- KK_WORKSPACE_ROOT
 
 ### Example
 
 ```shell
 # Run pre-commit on your local work
-$ jj run -j 4 -- pre-commit run .github/pre-commit.yaml
+$ kk run -j 4 -- pre-commit run .github/pre-commit.yaml
 ```
 
-**Usage:** `jj run [OPTIONS] <COMMAND> [ARGS]...`
+**Usage:** `kk run [OPTIONS] <COMMAND> [ARGS]...`
 
 ###### **Arguments:**
 
 * `<COMMAND>` — Command to run across all selected revisions
 * `<ARGS>` — Arguments to pass to the command
 
-   Hint: Use a `--` separator to allow passing arguments starting with `-`. For example `jj run --revisions=... -- cargo build --release`.
+   Hint: Use a `--` separator to allow passing arguments starting with `-`. For example `kk run --revisions=... -- cargo build --release`.
 
 ###### **Options:**
 
@@ -3201,10 +3079,10 @@ $ jj run -j 4 -- pre-commit run .github/pre-commit.yaml
 * `-j`, `--jobs <JOBS>` — How many processes should run in parallel
 
    Overrides the `run.jobs` config setting. Defaults to 1 if neither is set.
-* `--root` — Run the command from the working-copy root in each commit instead of from the subdirectory `jj run` was invoked from
+* `--root` — Run the command from the working-copy root in each commit instead of from the subdirectory `kk run` was invoked from
 * `--clean` — Delete each working copy before running the command
 
-   By default `jj run` reuses working copies between invocations so build artifacts are preserved. With `--clean`, every commit starts from a freshly checked-out tree.
+   By default `kk run` reuses working copies between invocations so build artifacts are preserved. With `--clean`, every commit starts from a freshly checked-out tree.
 * `--restore-descendants` — Preserve the content (not the diff) when rebasing descendants
 * `--passthrough` — Pass through stdout and stderr directly to the terminal
 
@@ -3218,11 +3096,11 @@ $ jj run -j 4 -- pre-commit run .github/pre-commit.yaml
 
    Any changes made by a failed command will not be saved (unless --keep-changes is specified), but changes from successful commands are still applied atomically at the end.
 
-   If a command fails, keep its changes and continue with the remaining revisions. `jj run` exits with an error if any command failed, unless --ignore-errors is also specified.
+   If a command fails, keep its changes and continue with the remaining revisions. `kk run` exits with an error if any command failed, unless --ignore-errors is also specified.
 * `--keep-changes` — Keep any changes made by the command, even on failure
 
-   Any changes made by a failed command will be kept as if the command succeeded. However, the exit code of the failed command will still impact the exit code of `jj run`.
-* `--sparse-patterns <SPARSE_PATTERNS>` — How to handle sparse patterns when running the command. This is controlled per `jj run` invocation.
+   Any changes made by a failed command will be kept as if the command succeeded. However, the exit code of the failed command will still impact the exit code of `kk run`.
+* `--sparse-patterns <SPARSE_PATTERNS>` — How to handle sparse patterns when running the command. This is controlled per `kk run` invocation.
 
    If sparse patterns were inherited in a run and a subsequent run is passed `--sparse-args full`, but no `--clean`, then the command will run in fully materialized workspace together with all artifacts left from the previous run.
 
@@ -3239,11 +3117,28 @@ $ jj run -j 4 -- pre-commit run .github/pre-commit.yaml
 
 
 
-## `jj show`
+## `kk shallow`
+
+Remove eligible published immutable history
+
+Forgets local records of untracked remote bookmarks and tags. Keeps tracked refs, local refs, boundary snapshots and mutable or unpublished commits. Use `--dry-run` to preview removals and operation history reset. Processes initialized submodules recursively and preserves LFS payloads. Subsequent fetches default to tracked refs. Use `kk fetch --unshallow` to restore available history.
+
+**Usage:** `kk shallow [OPTIONS]`
+
+###### **Options:**
+
+* `--before <DATE>` — Only remove commits older than this date (for example, "7 days ago")
+
+   Without this option, removes all eligible ancestors of immutable heads. Dates use committer timestamps and the local time zone.
+* `-n`, `--dry-run` — Show what would be removed without changing history
+
+
+
+## `kk show`
 
 Show revision metadata and diff
 
-**Usage:** `jj show [OPTIONS] [REVSETS]...`
+**Usage:** `kk show [OPTIONS] [REVSETS]...`
 
 ###### **Arguments:**
 
@@ -3254,7 +3149,7 @@ Show revision metadata and diff
 * `--reversed` — Show revisions in the opposite order (older revisions first)
 * `-T`, `--template <TEMPLATE>` — Render each revision using the given template
 
-   All 0-argument methods of the [`Commit` type][Commit] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
+   All 0-argument methods of the [`Commit` type][Commit] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
 
    If not specified, this defaults to the `templates.show` setting.
 
@@ -3268,7 +3163,7 @@ Show revision metadata and diff
    The diff is shown as two letters. The first letter indicates the type before and the second letter indicates the type after. '-' indicates that the path was not present, 'F' represents a regular file, `L' represents a symlink, 'C' represents a conflict, and 'G' represents a Git submodule.
 * `--name-only` — For each path, show only its path
 
-   Typically useful for shell commands like: `jj diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
+   Typically useful for shell commands like: `kk diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
 * `--git` — Show a Git-format diff
 * `--color-words` — Show a word-level diff with changes indicated only by color
 * `--tool <TOOL>` — Generate diff by external command
@@ -3281,7 +3176,7 @@ Show revision metadata and diff
 
 
 
-## `jj sign`
+## `kk sign`
 
 Cryptographically sign a revision
 
@@ -3289,7 +3184,7 @@ This command requires configuring a [commit signing] backend.
 
 [commit signing]: https://docs.jj-vcs.dev/latest/config/#commit-signing
 
-**Usage:** `jj sign [OPTIONS]`
+**Usage:** `kk sign [OPTIONS]`
 
 ###### **Options:**
 
@@ -3306,7 +3201,7 @@ This command requires configuring a [commit signing] backend.
 
 
 
-## `jj simplify-parents`
+## `kk simplify-parents`
 
 Simplify parent edges for the specified revision(s).
 
@@ -3314,7 +3209,7 @@ Removes all parents of each of the specified revisions that are also indirect an
 
 In other words, for all (A, B, C) where A has (B, C) as parents and C is an ancestor of B, A will be rewritten to have only B as a parent instead of B+C.
 
-**Usage:** `jj simplify-parents [OPTIONS]`
+**Usage:** `kk simplify-parents [OPTIONS]`
 
 ###### **Options:**
 
@@ -3325,11 +3220,11 @@ In other words, for all (A, B, C) where A has (B, C) as parents and C is an ance
 
 
 
-## `jj sparse`
+## `kk sparse`
 
 Manage which paths from the working-copy commit are present in the working copy
 
-**Usage:** `jj sparse <COMMAND>`
+**Usage:** `kk sparse <COMMAND>`
 
 ###### **Subcommands:**
 
@@ -3340,39 +3235,39 @@ Manage which paths from the working-copy commit are present in the working copy
 
 
 
-## `jj sparse edit`
+## `kk sparse edit`
 
 Start an editor to update the patterns that are present in the working copy
 
-**Usage:** `jj sparse edit`
+**Usage:** `kk sparse edit`
 
 
 
-## `jj sparse list`
+## `kk sparse list`
 
 List the patterns that are currently present in the working copy
 
 By default, a newly cloned or initialized repo will have have a pattern matching all files from the repo root. That pattern is rendered as `.` (a single period).
 
-**Usage:** `jj sparse list`
+**Usage:** `kk sparse list`
 
 
 
-## `jj sparse reset`
+## `kk sparse reset`
 
 Reset the patterns to include all files in the working copy
 
-**Usage:** `jj sparse reset`
+**Usage:** `kk sparse reset`
 
 
 
-## `jj sparse set`
+## `kk sparse set`
 
 Update the patterns that are present in the working copy
 
-For example, if all you need is the `README.md` and the `lib/` directory, use `jj sparse set --clear --add README.md --add lib`. If you no longer need the `lib` directory, use `jj sparse set --remove lib`.
+For example, if all you need is the `README.md` and the `lib/` directory, use `kk sparse set --clear --add README.md --add lib`. If you no longer need the `lib` directory, use `kk sparse set --remove lib`.
 
-**Usage:** `jj sparse set [OPTIONS]`
+**Usage:** `kk sparse set [OPTIONS]`
 
 ###### **Options:**
 
@@ -3382,7 +3277,7 @@ For example, if all you need is the `README.md` and the `lib/` directory, use `j
 
 
 
-## `jj split`
+## `kk split`
 
 Split a revision in two
 
@@ -3436,9 +3331,9 @@ J                 J'
 You will be asked to enter change descriptions for the split commits.
 
 Splitting an empty commit is not supported because the same effect can be
-achieved with `jj new`.
+achieved with `kk new`.
 
-**Usage:** `jj split [OPTIONS] [FILESETS]...`
+**Usage:** `kk split [OPTIONS] [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -3472,7 +3367,7 @@ achieved with `jj new`.
 
 
 
-## `jj squash`
+## `kk squash`
 
 Move changes from a revision into another revision
 
@@ -3480,7 +3375,7 @@ Without any options, moves the changes from the working-copy revision to the par
 
 With the `-r` option, moves the changes from the specified revision to the parent revision. Fails if there are several parent revisions (i.e., the given revision is a merge).
 
-With the `--from` and/or `--into` options, moves changes from/to the given revisions. If either is left out, it defaults to the working-copy commit. For example, `jj squash --into @--` moves changes from the working-copy commit to the grandparent.
+With the `--from` and/or `--into` options, moves changes from/to the given revisions. If either is left out, it defaults to the working-copy commit. For example, `kk squash --into @--` moves changes from the working-copy commit to the grandparent.
 
 If, after moving changes out, the source revision is empty compared to its parent(s), and `--keep-emptied` is not given, it will be abandoned. Without `--interactive` or paths, the source revision will always be empty.
 
@@ -3494,7 +3389,7 @@ EXPERIMENTAL FEATURES
 
 An alternative squashing UI is available via the `-o`, `-A`, and `-B` options. Using any of these options creates a new commit. They can be used together with one or more `--from` options (if no `--from` is specified, `--from @` is assumed).
 
-**Usage:** `jj squash [OPTIONS] [FILESETS]...`
+**Usage:** `kk squash [OPTIONS] [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -3529,7 +3424,7 @@ An alternative squashing UI is available via the `-o`, `-A`, and `-B` options. U
 
 
 
-## `jj status`
+## `kk status`
 
 Show high-level repo status [default alias: st]
 
@@ -3541,11 +3436,11 @@ This includes:
 
 * [Conflicted bookmarks]
 
-Note: You can use `jj diff --summary -r <rev>` to see the changed files for a specific revision.
+Note: You can use `kk diff --summary -r <rev>` to see the changed files for a specific revision.
 
 [Conflicted bookmarks]: https://docs.jj-vcs.dev/latest/bookmarks/#conflicts
 
-**Usage:** `jj status [FILESETS]...`
+**Usage:** `kk status [FILESETS]...`
 
 ###### **Arguments:**
 
@@ -3553,11 +3448,106 @@ Note: You can use `jj diff --summary -r <rev>` to see the changed files for a sp
 
 
 
-## `jj tag`
+## `kk submodule`
+
+Manage Git-compatible submodules using kk child repositories
+
+**Usage:** `kk submodule <COMMAND>`
+
+###### **Subcommands:**
+
+* `add` — Add a kk repository as a submodule
+* `unload` — Unload submodule working copies and leave empty directories
+* `load` — Create or restore missing submodule working copies
+* `list` — List recorded and actual submodule revisions
+* `remove` — Remove declarations and clean, published working copies, retaining shared repositories
+
+
+
+## `kk submodule add`
+
+Add a kk repository as a submodule
+
+**Usage:** `kk submodule add <URL> <PATH>`
+
+###### **Arguments:**
+
+* `<URL>` — Git repository URL or bare repository path
+* `<PATH>` — Destination within this workspace
+
+
+
+## `kk submodule unload`
+
+Unload submodule working copies and leave empty directories
+
+Keeps declarations, gitlinks and shared repositories. Local files and working-copy metadata are cached for this workspace; `kk submodule load` restores them.
+
+**Usage:** `kk submodule unload [OPTIONS] [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Submodule paths to unload, including their nested contents
+
+###### **Options:**
+
+* `--all` — Unload all direct submodules, including their nested contents
+
+
+
+## `kk submodule load`
+
+Create or restore missing submodule working copies
+
+**Usage:** `kk submodule load [OPTIONS] [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Submodule paths; omitted means all direct submodules
+
+###### **Options:**
+
+* `--recursive` — Include nested submodules
+* `--all` — Load all direct submodules (also the default when no paths are given)
+* `--revision <REVISION>` — Load one submodule at a full Git commit ID, origin branch, or tag and update its pin
+
+   Requires exactly one PATH. Use refs/heads/NAME or refs/tags/NAME to disambiguate names. With --recursive, descendants use their recorded pins.
+
+
+
+## `kk submodule list`
+
+List recorded and actual submodule revisions
+
+**Usage:** `kk submodule list [OPTIONS] [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Submodule paths; omitted means all direct submodules
+
+###### **Options:**
+
+* `--recursive` — Include nested submodules
+
+
+
+## `kk submodule remove`
+
+Remove declarations and clean, published working copies, retaining shared repositories
+
+**Usage:** `kk submodule remove <PATH>...`
+
+###### **Arguments:**
+
+* `<PATH>` — Submodule paths to remove
+
+
+
+## `kk tag`
 
 Manage tags
 
-**Usage:** `jj tag <COMMAND>`
+**Usage:** `kk tag <COMMAND>`
 
 ###### **Subcommands:**
 
@@ -3569,13 +3559,13 @@ Manage tags
 
 
 
-## `jj tag delete`
+## `kk tag delete`
 
 Delete existing tags
 
 Revisions referred to by the deleted tags are not abandoned.
 
-**Usage:** `jj tag delete <NAMES>...`
+**Usage:** `kk tag delete <NAMES>...`
 
 **Command Alias:** `d`
 
@@ -3589,7 +3579,7 @@ Revisions referred to by the deleted tags are not abandoned.
 
 
 
-## `jj tag list`
+## `kk tag list`
 
 List tags and their targets
 
@@ -3597,11 +3587,11 @@ By default, a tracked remote tag will be included only if its target is differen
 
 The `-r` flag combined with revset expressions can be used for filtering. For example:
 
-* `jj tag list -r 'REV::'` shows tags whose targets are descendants of REV (similar to `git tag --contains REV`).
+* `kk tag list -r 'REV::'` shows tags whose targets are descendants of REV (similar to `git tag --contains REV`).
 
-* `jj tag list -r '::REV'` shows tags whose targets are ancestors of REV (similar to `git tag --merged REV`).
+* `kk tag list -r '::REV'` shows tags whose targets are ancestors of REV (similar to `git tag --merged REV`).
 
-**Usage:** `jj tag list [OPTIONS] [NAMES]...`
+**Usage:** `kk tag list [OPTIONS] [NAMES]...`
 
 **Command Alias:** `l`
 
@@ -3632,7 +3622,7 @@ The `-r` flag combined with revset expressions can be used for filtering. For ex
    Note that `-r deleted_tag` will not work since `deleted_tag` wouldn't have a local target.
 * `-T`, `--template <TEMPLATE>` — Render each tag using the given template
 
-   All 0-argument methods of the [`CommitRef` type][CommitRef] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
+   All 0-argument methods of the [`CommitRef` type][CommitRef] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
 
    The default template can be set by the `templates.tag_list` setting.
 
@@ -3650,11 +3640,11 @@ The `-r` flag combined with revset expressions can be used for filtering. For ex
 
 
 
-## `jj tag set`
+## `kk tag set`
 
 Create or update tags
 
-**Usage:** `jj tag set [OPTIONS] <NAMES>...`
+**Usage:** `kk tag set [OPTIONS] <NAMES>...`
 
 **Command Alias:** `s`
 
@@ -3671,13 +3661,13 @@ Create or update tags
 
 
 
-## `jj tag track`
+## `kk tag track`
 
 Start tracking given remote tags
 
 A tracked remote tag will be imported as a local tag of the same name. Changes to it will propagate to the existing local tag on future pulls.
 
-**Usage:** `jj tag track [OPTIONS] <TAG[@REMOTE]>...`
+**Usage:** `kk tag track [OPTIONS] <TAG[@REMOTE]>...`
 
 ###### **Arguments:**
 
@@ -3701,13 +3691,13 @@ A tracked remote tag will be imported as a local tag of the same name. Changes t
 
 
 
-## `jj tag untrack`
+## `kk tag untrack`
 
 Stop tracking given remote tags
 
 An untracked remote tag is just a pointer to the last-fetched remote tag. It won't be imported as a local tag on future pulls.
 
-**Usage:** `jj tag untrack [OPTIONS] <TAG[@REMOTE]>...`
+**Usage:** `kk tag untrack [OPTIONS] <TAG[@REMOTE]>...`
 
 ###### **Arguments:**
 
@@ -3731,19 +3721,19 @@ An untracked remote tag is just a pointer to the last-fetched remote tag. It won
 
 
 
-## `jj undo`
+## `kk undo`
 
 Undo the last operation
 
-If used once after a normal (non-`undo`) operation, this will undo that last operation by restoring its parent. If `jj undo` is used repeatedly, it will restore increasingly older operations, going further back into the past.
+If used once after a normal (non-`undo`) operation, this will undo that last operation by restoring its parent. If `kk undo` is used repeatedly, it will restore increasingly older operations, going further back into the past.
 
-There is also a complementary `jj redo` command that would instead move in the direction of the future after one or more `jj undo`s.
+There is also a complementary `kk redo` command that would instead move in the direction of the future after one or more `kk undo`s.
 
-Use `jj op log` to visualize the log of past operations, including a detailed description of any past undo/redo operations. See also `jj op restore` to explicitly restore an older operation by its id (available in the operation log).
+Use `kk op log` to visualize the log of past operations, including a detailed description of any past undo/redo operations. See also `kk op restore` to explicitly restore an older operation by its id (available in the operation log).
 
-By default, `jj undo` refuses to undo an operation that was performed in another workspace, since that is usually not what you meant to undo. Pass `--allow-cross-workspace` to undo it anyway, or use `jj op revert` to revert a specific operation.
+By default, `kk undo` refuses to undo an operation that was performed in another workspace, since that is usually not what you meant to undo. Pass `--allow-cross-workspace` to undo it anyway, or use `kk op revert` to revert a specific operation.
 
-**Usage:** `jj undo [OPTIONS]`
+**Usage:** `kk undo [OPTIONS]`
 
 ###### **Options:**
 
@@ -3751,7 +3741,7 @@ By default, `jj undo` refuses to undo an operation that was performed in another
 
 
 
-## `jj unsign`
+## `kk unsign`
 
 Drop a cryptographic signature
 
@@ -3759,7 +3749,7 @@ See also [commit signing] docs.
 
 [commit signing]: https://docs.jj-vcs.dev/latest/config/#commit-signing
 
-**Usage:** `jj unsign [OPTIONS]`
+**Usage:** `kk unsign [OPTIONS]`
 
 ###### **Options:**
 
@@ -3767,31 +3757,31 @@ See also [commit signing] docs.
 
 
 
-## `jj util`
+## `kk util`
 
 Infrequently used commands such as for generating shell completions
 
-**Usage:** `jj util <COMMAND>`
+**Usage:** `kk util <COMMAND>`
 
 ###### **Subcommands:**
 
 * `backend` — Commands relating to the backend used in the current repo
 * `completion` — Print a command-line-completion script
-* `config-schema` — Print the JSON schema for the jj TOML config format
+* `config-schema` — Print the JSON schema for the kk TOML config format
 * `diff` — Compare two files on disk
-* `exec` — Execute an external command via jj
-* `gc` — Run backend-dependent garbage collection
-* `install-man-pages` — Install Jujutsu's manpages to the provided path
+* `exec` — Execute an external command via kk
+* `gc` — Clean up unreferenced repository storage
+* `install-man-pages` — Install kk's manpages to the provided path
 * `markdown-help` — Print the CLI help for all subcommands in Markdown
 * `snapshot` — Snapshot the working copy if needed
 
 
 
-## `jj util backend`
+## `kk util backend`
 
 Commands relating to the backend used in the current repo
 
-**Usage:** `jj util backend <COMMAND>`
+**Usage:** `kk util backend <COMMAND>`
 
 ###### **Subcommands:**
 
@@ -3799,32 +3789,32 @@ Commands relating to the backend used in the current repo
 
 
 
-## `jj util backend name`
+## `kk util backend name`
 
 Print the name of the commit backend used in the current repo
 
-**Usage:** `jj util backend name`
+**Usage:** `kk util backend name`
 
 
 
-## `jj util completion`
+## `kk util completion`
 
 Print a command-line-completion script
 
 Apply it by running one of these:
 
-- Bash: `source <(jj util completion bash)`
-- Fish: `jj util completion fish | source`
+- Bash: `source <(kk util completion bash)`
+- Fish: `kk util completion fish | source`
 - Nushell:
     ```nu
-    jj util completion nushell | save -f "completions-jj.nu"
-    use "completions-jj.nu" *  # Or `source "completions-jj.nu"`
+    kk util completion nushell | save -f "completions-kk.nu"
+    use "completions-kk.nu" *  # Or `source "completions-kk.nu"`
     ```
 - Zsh:
     ```shell
     autoload -U compinit
     compinit
-    source <(jj util completion zsh)
+    source <(kk util completion zsh)
     ```
 
 See the docs on [command-line completion] for more details.
@@ -3832,7 +3822,7 @@ See the docs on [command-line completion] for more details.
 [command-line completion]:
    https://docs.jj-vcs.dev/latest/install-and-setup/#command-line-completion
 
-**Usage:** `jj util completion <SHELL>`
+**Usage:** `kk util completion <SHELL>`
 
 ###### **Arguments:**
 
@@ -3843,19 +3833,19 @@ See the docs on [command-line completion] for more details.
 
 
 
-## `jj util config-schema`
+## `kk util config-schema`
 
-Print the JSON schema for the jj TOML config format
+Print the JSON schema for the kk TOML config format
 
-**Usage:** `jj util config-schema`
+**Usage:** `kk util config-schema`
 
 
 
-## `jj util diff`
+## `kk util diff`
 
 Compare two files on disk
 
-**Usage:** `jj util diff [OPTIONS] <PATH1> <PATH2>`
+**Usage:** `kk util diff [OPTIONS] <PATH1> <PATH2>`
 
 ###### **Arguments:**
 
@@ -3875,11 +3865,11 @@ Compare two files on disk
 
 
 
-## `jj util exec`
+## `kk util exec`
 
-Execute an external command via jj
+Execute an external command via kk
 
-This command will have access to the environment variable JJ_WORKSPACE_ROOT.
+This command will have access to the environment variable KK_WORKSPACE_ROOT.
 
 This is useful for arbitrary aliases.
 
@@ -3887,22 +3877,22 @@ This is useful for arbitrary aliases.
 
 The following technique just provides a convenient syntax for running
 arbitrary code on your system. Using it irresponsibly may cause damage
-ranging from breaking the behavior of `jj undo` to wiping your file system.
+ranging from breaking the behavior of `kk undo` to wiping your file system.
 Exercise the same amount of caution while writing these aliases as you would
 when typing commands into the terminal!
 
 This feature may be removed or replaced by an embedded scripting language in
 the future.
 
-Let's assume you have a script called "my-jj-script" in your $PATH and you
-would like to execute it as "jj my-script". You would add the following line
+Let's assume you have a script called "my-kk-script" in your $PATH and you
+would like to execute it as "kk my-script". You would add the following line
 to your configuration file to achieve that:
 
 ```toml
 [aliases]
-my-script = ["util", "exec", "--", "my-jj-script"]
+my-script = ["util", "exec", "--", "my-kk-script"]
 #                            ^^^^
-# This makes sure that flags are passed to your script instead of parsed by jj.
+# This makes sure that flags are passed to your script instead of parsed by kk.
 ```
 
 If you don't want to manage your script as a separate file, you can even
@@ -3923,7 +3913,7 @@ echo "args: $@"
 > Note: Shebangs (e.g. `#!/usr/bin/env`) aren't necessary since you're
 > already explicitly passing your script into the right shell.
 
-**Usage:** `jj util exec <COMMAND> [ARGS]...`
+**Usage:** `kk util exec <COMMAND> [ARGS]...`
 
 ###### **Arguments:**
 
@@ -3932,29 +3922,25 @@ echo "args: $@"
 
 
 
-## `jj util gc`
+## `kk util gc`
 
-Run backend-dependent garbage collection.
+Clean up unreferenced repository storage.
 
-To garbage-collect old operations and the commits/objects referenced by them, run `jj op abandon ..<some old operation>` before `jj util gc`.
+Unreferenced objects are deleted immediately, without an age limit. To garbage-collect old operations and the commits/objects referenced by them, run `kk op abandon ..<some old operation>` before `kk util gc`.
 
-**Usage:** `jj util gc [OPTIONS]`
+Also collects unreferenced LFS payloads and recursively processes stored submodule repositories. Retained history, loaded and cached working copies, and unpublished child commits protect submodule storage from deletion. External LFS storage is retained because other repositories may share it.
 
-###### **Options:**
+Use `kk migrate` to remove obsolete Git metadata left by migration.
 
-* `--expire <EXPIRE>` — Time threshold
-
-   By default, only obsolete objects and operations older than 2 weeks are pruned.
-
-   Only the string "now" can be passed to this parameter. Support for arbitrary absolute and relative timestamps will come in a subsequent release.
+**Usage:** `kk util gc`
 
 
 
-## `jj util install-man-pages`
+## `kk util install-man-pages`
 
-Install Jujutsu's manpages to the provided path
+Install kk's manpages to the provided path
 
-**Usage:** `jj util install-man-pages <PATH>`
+**Usage:** `kk util install-man-pages <PATH>`
 
 ###### **Arguments:**
 
@@ -3962,15 +3948,15 @@ Install Jujutsu's manpages to the provided path
 
 
 
-## `jj util markdown-help`
+## `kk util markdown-help`
 
 Print the CLI help for all subcommands in Markdown
 
-**Usage:** `jj util markdown-help`
+**Usage:** `kk util markdown-help`
 
 
 
-## `jj util snapshot`
+## `kk util snapshot`
 
 Snapshot the working copy if needed
 
@@ -3980,8 +3966,8 @@ snapshots the working copy, there is very little reason to run this command
 as a human; it is mostly meant for scripts.
 
 If you want to see the ID of the current operation after this command, run
-`jj operation log --limit 1`. However, since that command also snapshots the
-working copy, there would be no need to run `jj util snapshot` first.
+`kk operation log --limit 1`. However, since that command also snapshots the
+working copy, there would be no need to run `kk util snapshot` first.
 
 ### Example of programmatic snapshotting
 
@@ -3989,40 +3975,40 @@ Consider the following:
 
 ```bash
 $ echo content > new-file.txt
-# At this point, `jj` does not know about `new-file.txt`.
-$ ./my-script-that-runs-jj-commands
-# Since the script ran `jj` commands, the changes to `new-file.txt` have
+# At this point, `kk` does not know about `new-file.txt`.
+$ ./my-script-that-runs-kk-commands
+# Since the script ran `kk` commands, the changes to `new-file.txt` have
 # been snapshotted in an operation, which you can see with:
-$ jj operation log --patch
+$ kk operation log --patch
 ```
 
-If `my-script-that-runs-jj-commands` has a "sandwich" of `jj util snapshot`
+If `my-script-that-runs-kk-commands` has a "sandwich" of `kk util snapshot`
 at the beginning and end of the script, then the operation that captures
-`new-file.txt` will be distinct from the operations created by the `jj`
-commands in that script. In addition, the `jj operation log --patch` that
+`new-file.txt` will be distinct from the operations created by the `kk`
+commands in that script. In addition, the `kk operation log --patch` that
 you ran on the command-line after the script would also have its own
-operation if needed. However, without `jj util snapshot`, these operations
+operation if needed. However, without `kk util snapshot`, these operations
 will be mixed together in the operation log. If this is important to you,
-then `jj util snapshot` is useful here to explicitly trigger a snapshot.
+then `kk util snapshot` is useful here to explicitly trigger a snapshot.
 
 ### Checking if the operation ID changed
 
 If you want to compare "before and after" operation IDs, it may be better to
-use `jj operation log --no-graph --limit 1 -T id` to query for operation
+use `kk operation log --no-graph --limit 1 -T id` to query for operation
 information, which you can store in a variable in a script. You can then
 compare these values as needed to figure out if anything changed during a
-`jj` command, such as:
+`kk` command, such as:
 
 ```bash
-start_op_id="$(jj op log -G -n 1 -T id)"
-jj git fetch || exit
-fetch_op_id="$(jj op log -G -n 1 -T id)"
+start_op_id="$(kk op log -G -n 1 -T id)"
+kk fetch || exit
+fetch_op_id="$(kk op log -G -n 1 -T id)"
 if [[ "${start_op_id}" == "${fetch_op_id}" ]]; then
   # Nothing was fetched.
   exit 0
 fi
-jj rebase -r 'mutable()' -o 'trunk()'
-rebase_op_id="$(jj op log -G -n 1 -T id)"
+kk rebase -r 'mutable()' -o 'trunk()'
+rebase_op_id="$(kk op log -G -n 1 -T id)"
 if [[ "${fetch_op_id}" == "${rebase_op_id}" ]]; then
   # Nothing was rebased.
   exit 0
@@ -4030,32 +4016,32 @@ fi
 echo "Fetched and rebased!"
 ```
 
-Note that `jj util snapshot` does not output an operation ID, so it is not
+Note that `kk util snapshot` does not output an operation ID, so it is not
 suitable for checks such as these.
 
-**Usage:** `jj util snapshot`
+**Usage:** `kk util snapshot`
 
 
 
-## `jj version`
+## `kk version`
 
 Display version information
 
-**Usage:** `jj version`
+**Usage:** `kk version`
 
 
 
-## `jj workspace`
+## `kk workspace`
 
 Commands for working with workspaces
 
 Workspaces let you add additional working copies attached to the same repo. A common use case is so you can run a slow build or test in one workspace while you're continuing to write code in another workspace.
 
-Each workspace has its own working-copy commit. When you have more than one workspace attached to a repo, they are indicated by `<workspace name>@` in `jj log`.
+Each workspace has its own working-copy commit. When you have more than one workspace attached to a repo, they are indicated by `<workspace name>@` in `kk log`.
 
 Each workspace also has own sparse patterns.
 
-**Usage:** `jj workspace <COMMAND>`
+**Usage:** `kk workspace <COMMAND>`
 
 ###### **Subcommands:**
 
@@ -4069,13 +4055,13 @@ Each workspace also has own sparse patterns.
 
 
 
-## `jj workspace add`
+## `kk workspace add`
 
 Add a workspace
 
 By default, the new workspace inherits the sparse patterns of the current workspace. You can override this with the `--sparse-patterns` option.
 
-**Usage:** `jj workspace add [OPTIONS] <DESTINATION>`
+**Usage:** `kk workspace add [OPTIONS] <DESTINATION>`
 
 ###### **Arguments:**
 
@@ -4090,14 +4076,8 @@ By default, the new workspace inherits the sparse patterns of the current worksp
 
    If no revisions are specified, this defaults to the `revsets.workspace-add` setting, or `heads(::@ & immutable())` if it is not set. The revset is evaluated in the current workspace, so with the default setting, the new working-copy commit will be created on top of the closest immutable ancestors of the current working-copy commit. That way, the workspaces don't share any mutable commits, which reduces the risk of making one of them stale or causing divergence when rewriting commits from the other.
 
-   If any revisions are specified, the new workspace will be created, and the new working-copy commit will be created with all these revisions as parents, i.e. the working-copy commit will exist as if you had run `jj new r1 r2 r3 ...`.
+   If any revisions are specified, the new workspace will be created, and the new working-copy commit will be created with all these revisions as parents, i.e. the working-copy commit will exist as if you had run `kk new r1 r2 r3 ...`.
 * `-m`, `--message <MESSAGE>` — The change description to use
-* `--colocate` — Create a corresponding Git worktree for this workspace
-
-   By default, a Git worktree is created when the current workspace is colocated and the [git.colocate config] is `true`.
-
-   [git.colocate config]: https://docs.jj-vcs.dev/latest/config/#default-colocation
-* `--no-colocate` — Do not create a Git worktree for this workspace
 * `--sparse-patterns <SPARSE_PATTERNS>` — How to handle sparse patterns when creating a new workspace
 
   Default value: `copy`
@@ -4113,13 +4093,13 @@ By default, the new workspace inherits the sparse patterns of the current worksp
 
 
 
-## `jj workspace forget`
+## `kk workspace forget`
 
 Stop tracking a workspace's working-copy commit in the repo
 
 The workspace will not be touched on disk. It can be deleted from disk before or after running this command.
 
-**Usage:** `jj workspace forget [WORKSPACES]...`
+**Usage:** `kk workspace forget [WORKSPACES]...`
 
 ###### **Arguments:**
 
@@ -4127,17 +4107,17 @@ The workspace will not be touched on disk. It can be deleted from disk before or
 
 
 
-## `jj workspace list`
+## `kk workspace list`
 
 List workspaces
 
-**Usage:** `jj workspace list [OPTIONS]`
+**Usage:** `kk workspace list [OPTIONS]`
 
 ###### **Options:**
 
 * `-T`, `--template <TEMPLATE>` — Render each workspace using the given template
 
-   All 0-argument methods of the [`WorkspaceRef` type][WorkspaceRef] are available as keywords in the template expression. See [`jj help -k templates`][templates] for more information.
+   All 0-argument methods of the [`WorkspaceRef` type][WorkspaceRef] are available as keywords in the template expression. See [`kk help -k templates`][templates] for more information.
 
    The default template can be set by the `templates.workspace_list` setting.
 
@@ -4147,25 +4127,25 @@ List workspaces
 
 
 
-## `jj workspace remove`
+## `kk workspace remove`
 
 Remove a workspace and its working-copy files from disk
 
 The workspace directory and its contents are removed from disk. The working-copy state is snapshotted into a commit before the workspace is removed. The main workspace cannot be removed.
 
-**Usage:** `jj workspace remove <WORKSPACES>...`
+**Usage:** `kk workspace remove [WORKSPACES]...`
 
 ###### **Arguments:**
 
-* `<WORKSPACES>` — Names of the workspaces to remove
+* `<WORKSPACES>` — Names of the workspaces to remove. By default, removes only the current workspace (selected by the current directory or --repository)
 
 
 
-## `jj workspace rename`
+## `kk workspace rename`
 
 Renames the current workspace
 
-**Usage:** `jj workspace rename <NEW_WORKSPACE_NAME>`
+**Usage:** `kk workspace rename <NEW_WORKSPACE_NAME>`
 
 ###### **Arguments:**
 
@@ -4173,11 +4153,11 @@ Renames the current workspace
 
 
 
-## `jj workspace root`
+## `kk workspace root`
 
 Show the workspace root directory
 
-**Usage:** `jj workspace root [OPTIONS]`
+**Usage:** `kk workspace root [OPTIONS]`
 
 ###### **Options:**
 
@@ -4185,7 +4165,7 @@ Show the workspace root directory
 
 
 
-## `jj workspace update-stale`
+## `kk workspace update-stale`
 
 Update a workspace that has become stale
 
@@ -4193,7 +4173,11 @@ See the [stale working copy documentation] for more information.
 
 [stale working copy documentation]: https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy
 
-**Usage:** `jj workspace update-stale`
+**Usage:** `kk workspace update-stale [OPTIONS]`
+
+###### **Options:**
+
+* `--all` — Update all registered workspaces in this repository
 
 
 

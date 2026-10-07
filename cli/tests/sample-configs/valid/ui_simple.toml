@@ -1,6 +1,5 @@
 #:schema ../../../src/config-schema.json
 [ui]
-default-command = "status"
 default-description = "feat: "
 diff-formatter = ":git"
 color = "always"

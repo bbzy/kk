@@ -18,13 +18,16 @@ use futures::TryStreamExt as _;
 use futures::future::try_join_all;
 use itertools::Itertools as _;
 use jj_lib::copies::CopyRecords;
+use jj_lib::matchers::Matcher;
 use jj_lib::merge::Diff;
+use jj_lib::merged_tree::MergedTree;
 use jj_lib::repo::Repo as _;
 use jj_lib::rewrite::merge_commit_trees;
 use tracing::instrument;
 
 use crate::cli_util::CommandHelper;
 use crate::cli_util::RevisionArg;
+use crate::cli_util::WorkspaceCommandHelper;
 use crate::cli_util::print_unmatched_explicit_paths;
 use crate::command_error::CommandError;
 use crate::complete;
@@ -43,11 +46,11 @@ use crate::ui::Ui;
 ///
 /// With the `--from` and/or `--to` options, shows the difference from/to the
 /// given revisions. If either is left out, it defaults to the working-copy
-/// commit. For example, `jj diff --from main` shows the changes from "main"
+/// commit. For example, `kk diff --from main` shows the changes from "main"
 /// (perhaps a bookmark name) to the working-copy commit.
 ///
 /// If no option is specified, it defaults to `-r @`.
-#[derive(clap::Args, Clone, Debug)]
+#[derive(clap::Args, Clone, Debug, Default)]
 #[command(mut_arg("ignore_all_space", |a| a.short('w')))]
 #[command(mut_arg("ignore_space_change", |a| a.short('b')))]
 pub(crate) struct DiffArgs {
@@ -55,9 +58,9 @@ pub(crate) struct DiffArgs {
     ///
     /// If there are multiple revisions, then the total diff for all of them
     /// will be shown. For example, if you have a linear chain of revisions
-    /// A..D, then `jj diff -r B::D` equals `jj diff --from A --to D`. Multiple
+    /// A..D, then `kk diff -r B::D` equals `kk diff --from A --to D`. Multiple
     /// heads and/or roots are supported, but gaps in the revset are not
-    /// supported (e.g. `jj diff -r 'A|C'` in a linear chain A..C).
+    /// supported (e.g. `kk diff -r 'A|C'` in a linear chain A..C).
     ///
     /// If a revision is a merge commit, this shows changes *from* the
     /// automatic merge of the contents of all of its parents *to* the contents
@@ -91,7 +94,7 @@ pub(crate) struct DiffArgs {
     ///
     /// All 0-argument methods of the [`TreeDiffEntry` type][TreeDiffEntry] are
     /// available as keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// [TreeDiffEntry]:
     ///     https://docs.jj-vcs.dev/latest/templates/#treediffentry-type
@@ -110,6 +113,16 @@ pub(crate) struct DiffArgs {
     format: DiffFormatArgs,
 }
 
+impl DiffArgs {
+    pub(crate) fn preview(revision: String, path: String) -> Self {
+        Self {
+            revisions: Some(vec![revision.into()]),
+            paths: vec![path],
+            ..Default::default()
+        }
+    }
+}
+
 #[instrument(skip_all)]
 pub(crate) async fn cmd_diff(
     ui: &mut Ui,
@@ -117,64 +130,19 @@ pub(crate) async fn cmd_diff(
     args: &DiffArgs,
 ) -> Result<(), CommandError> {
     let workspace_command = command.workspace_helper(ui).await?;
-    let repo = workspace_command.repo();
+    render(ui, &workspace_command, args).await
+}
+
+pub(crate) async fn render(
+    ui: &mut Ui,
+    workspace_command: &WorkspaceCommandHelper,
+    args: &DiffArgs,
+) -> Result<(), CommandError> {
     let fileset_expression = workspace_command.parse_file_patterns(ui, &args.paths)?;
     let matcher = fileset_expression.to_matcher();
 
-    let from_tree;
-    let to_tree;
-    let mut copy_records = CopyRecords::default();
-    if args.from.is_some() || args.to.is_some() {
-        let resolve_revision = async |r: &Option<RevisionArg>| {
-            workspace_command
-                .resolve_single_rev(ui, r.as_ref().unwrap_or(&RevisionArg::AT))
-                .await
-        };
-        let from = resolve_revision(&args.from).await?;
-        let to = resolve_revision(&args.to).await?;
-        from_tree = from.tree();
-        to_tree = to.tree();
-
-        let records = get_copy_records(repo.store(), from.id(), to.id(), &matcher).await?;
-        copy_records.add_records(records);
-    } else {
-        let revision_args = args
-            .revisions
-            .as_deref()
-            .unwrap_or(std::slice::from_ref(&RevisionArg::AT));
-        let revisions_evaluator = workspace_command.parse_union_revsets(ui, revision_args)?;
-        let target_expression = revisions_evaluator.expression();
-        check_diff_revset_has_no_gaps(&workspace_command, target_expression).await?;
-        let heads: Vec<_> = workspace_command
-            .attach_revset_evaluator(target_expression.heads())
-            .evaluate_to_commits()
-            .await?
-            .try_collect()
-            .await?;
-        let roots: Vec<_> = workspace_command
-            .attach_revset_evaluator(target_expression.roots())
-            .evaluate_to_commits()
-            .await?
-            .try_collect()
-            .await?;
-
-        // Collect parents outside of revset to preserve parent order
-        let parents = try_join_all(roots.iter().map(|c| c.parents()))
-            .await?
-            .into_iter()
-            .flatten()
-            .unique()
-            .collect_vec();
-        from_tree = merge_commit_trees(repo.as_ref(), &parents).await?;
-        to_tree = merge_commit_trees(repo.as_ref(), &heads).await?;
-
-        for p in &parents {
-            for to in &heads {
-                let records = get_copy_records(repo.store(), p.id(), to.id(), &matcher).await?;
-                copy_records.add_records(records);
-            }
-        }
-    }
+    let (from_tree, to_tree, copy_records) =
+        diff_trees(ui, workspace_command, args, &matcher).await?;
 
     // -T disables both short/long rendering formats, but it might be okay to
     // enable long format if explicitly specified (assuming -T is for short or
@@ -205,15 +173,88 @@ pub(crate) async fn cmd_diff(
             Diff::new(&from_tree, &to_tree),
             &matcher,
             &copy_records,
-            ui.term_width(),
+            diff_renderer.terminal_width(ui),
         )
         .await?;
     print_unmatched_explicit_paths(
         ui,
-        &workspace_command,
+        workspace_command,
         &fileset_expression,
         [&from_tree, &to_tree],
     )
     .await?;
     Ok(())
+}
+
+async fn diff_trees(
+    ui: &Ui,
+    workspace_command: &WorkspaceCommandHelper,
+    args: &DiffArgs,
+    matcher: &dyn Matcher,
+) -> Result<(MergedTree, MergedTree, CopyRecords), CommandError> {
+    let repo = workspace_command.repo();
+    let from_tree;
+    let to_tree;
+    let mut copy_records = CopyRecords::default();
+    if args.from.is_some() || args.to.is_some() {
+        let resolve_revision = async |r: &Option<RevisionArg>| {
+            workspace_command
+                .resolve_single_rev(ui, r.as_ref().unwrap_or(&RevisionArg::AT))
+                .await
+        };
+        let from = resolve_revision(&args.from).await?;
+        let to = resolve_revision(&args.to).await?;
+        from_tree = from.tree();
+        to_tree = to.tree();
+
+        let records = get_copy_records(repo.store(), from.id(), to.id(), matcher).await?;
+        copy_records.add_records(records);
+    } else {
+        let revision_args = args
+            .revisions
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(&RevisionArg::AT));
+        let revisions_evaluator = workspace_command.parse_union_revsets(ui, revision_args)?;
+        let target_expression = revisions_evaluator.expression();
+        check_diff_revset_has_no_gaps(&workspace_command, target_expression).await?;
+        let heads: Vec<_> = workspace_command
+            .attach_revset_evaluator(target_expression.heads())
+            .evaluate_to_commits()
+            .await?
+            .try_collect()
+            .await?;
+        let roots: Vec<_> = workspace_command
+            .attach_revset_evaluator(target_expression.roots())
+            .evaluate_to_commits()
+            .await?
+            .try_collect()
+            .await?;
+
+        if let ([root], [head]) = (roots.as_slice(), heads.as_slice())
+            && root.id() == head.id()
+        {
+            let (base, copies) =
+                crate::diff_util::commit_patch_inputs(repo.as_ref(), head, matcher).await?;
+            return Ok((base, head.tree(), copies));
+        }
+
+        // Collect parents outside of revset to preserve parent order
+        let parents = try_join_all(roots.iter().map(|c| c.complete_parents()))
+            .await?
+            .into_iter()
+            .flatten()
+            .unique()
+            .collect_vec();
+        from_tree = merge_commit_trees(repo.as_ref(), &parents).await?;
+        to_tree = merge_commit_trees(repo.as_ref(), &heads).await?;
+
+        for p in &parents {
+            for to in &heads {
+                let records = get_copy_records(repo.store(), p.id(), to.id(), matcher).await?;
+                copy_records.add_records(records);
+            }
+        }
+    }
+
+    Ok((from_tree, to_tree, copy_records))
 }

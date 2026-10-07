@@ -29,7 +29,6 @@ use jj_lib::conflicts::ConflictMarkerStyle;
 use jj_lib::fileset::FilesetAliasesMap;
 use jj_lib::fileset::FilesetParseContext;
 use jj_lib::id_prefix::IdPrefixContext;
-use jj_lib::lock::FileLock;
 use jj_lib::ref_name::RemoteName;
 use jj_lib::ref_name::WorkspaceName;
 use jj_lib::ref_name::WorkspaceNameBuf;
@@ -51,8 +50,6 @@ use jj_lib::workspace::Workspace;
 use thiserror::Error;
 use tracing::instrument;
 
-use crate::revset_util::default_ignored_remote_name;
-use crate::runner::GitImportExportLock;
 use crate::runner::RunnerError;
 
 /// Error from loading a [`WorkspaceEnvironment`].
@@ -67,10 +64,6 @@ pub enum WorkspaceEnvironmentError {
     /// The configured `revsets.short-prefixes` couldn't be parsed.
     #[error("Invalid `revsets.short-prefixes`")]
     InvalidShortPrefixes(#[source] RevsetParseError),
-    /// The Git repo at the workspace root couldn't be opened.
-    #[cfg(feature = "git")]
-    #[error(transparent)]
-    GitRepoAtWorkdir(#[from] jj_lib::git_backend::GitRepoAtWorkdirError),
 }
 
 /// Non-fatal problems found while loading a [`WorkspaceEnvironment`].
@@ -98,6 +91,13 @@ impl Default for WorkspaceEnvironmentDiagnostics {
     }
 }
 
+#[derive(Clone)]
+enum ShortPrefixes {
+    Disabled,
+    Log(Arc<UserRevsetExpression>),
+    Explicit(Arc<UserRevsetExpression>),
+}
+
 /// Metadata and configuration loaded for a specific workspace.
 ///
 /// This contains what's needed to parse and evaluate revsets and filesets in
@@ -110,10 +110,9 @@ pub struct WorkspaceEnvironment {
     pub(crate) revset_aliases_map: RevsetAliasesMap,
     default_ignored_remote: Option<&'static RemoteName>,
     path_converter: RepoPathUiConverter,
-    pub(crate) working_copy_shared_with_git: bool,
     workspace_name: WorkspaceNameBuf,
     immutable_heads_expression: Arc<UserRevsetExpression>,
-    short_prefixes_expression: Option<Arc<UserRevsetExpression>>,
+    short_prefixes: ShortPrefixes,
     conflict_marker_style: ConflictMarkerStyle,
 }
 
@@ -130,15 +129,11 @@ impl WorkspaceEnvironment {
         revset_aliases_map: RevsetAliasesMap,
     ) -> Result<Self, WorkspaceEnvironmentError> {
         let settings = workspace.settings();
-        let default_ignored_remote = default_ignored_remote_name(workspace.repo_loader().store());
+        let default_ignored_remote = None;
         let path_converter = RepoPathUiConverter::Fs {
             cwd: cwd.to_owned(),
             base: workspace.workspace_root().to_owned(),
         };
-        #[cfg(feature = "git")]
-        let working_copy_shared_with_git = crate::git_util::is_colocated_git_workspace(workspace)?;
-        #[cfg(not(feature = "git"))]
-        let working_copy_shared_with_git = false;
         let mut env = Self {
             settings: settings.clone(),
             revset_extensions,
@@ -146,10 +141,9 @@ impl WorkspaceEnvironment {
             revset_aliases_map,
             default_ignored_remote,
             path_converter,
-            working_copy_shared_with_git,
             workspace_name: workspace.workspace_name().to_owned(),
             immutable_heads_expression: RevsetExpression::root(),
-            short_prefixes_expression: None,
+            short_prefixes: ShortPrefixes::Disabled,
             conflict_marker_style: settings.get("ui.conflict-marker-style")?,
         };
         env.reload_revset_expressions(diagnostics)?;
@@ -191,29 +185,9 @@ impl WorkspaceEnvironment {
         &mut self.revset_aliases_map
     }
 
-    /// Whether the working copy is shared with a Git repository.
-    pub fn working_copy_shared_with_git(&self) -> bool {
-        self.working_copy_shared_with_git
-    }
-
     /// Settings for this workspace.
     pub fn settings(&self) -> &UserSettings {
         &self.settings
-    }
-
-    /// Acquires a lock for Git import/export operations if the workspace is
-    /// supposed to be colocated.
-    pub fn lock_git_import_export(
-        &self,
-        workspace: &Workspace,
-    ) -> Result<GitImportExportLock, RunnerError> {
-        let lock = if self.working_copy_shared_with_git {
-            let lock_path = workspace.repo_path().join("git_import_export.lock");
-            Some(FileLock::lock(lock_path).map_err(RunnerError::GitImportExportLock)?)
-        } else {
-            None
-        };
-        Ok(GitImportExportLock { _lock: lock })
     }
 
     /// Parsing context for fileset expressions specified by command arguments.
@@ -265,9 +239,10 @@ impl WorkspaceEnvironment {
     /// prefixes. New context should be created per repo view (or operation.)
     pub fn new_id_prefix_context(&self) -> IdPrefixContext {
         let context = IdPrefixContext::new(self.revset_extensions.clone());
-        match &self.short_prefixes_expression {
-            None => context,
-            Some(expression) => context.disambiguate_within(expression.clone()),
+        match &self.short_prefixes {
+            ShortPrefixes::Disabled => context,
+            ShortPrefixes::Log(expression) => context.disambiguate_within_log(expression.clone()),
+            ShortPrefixes::Explicit(expression) => context.disambiguate_within(expression.clone()),
         }
     }
 
@@ -278,8 +253,7 @@ impl WorkspaceEnvironment {
     ) -> Result<(), WorkspaceEnvironmentError> {
         self.immutable_heads_expression =
             self.load_immutable_heads_expression(&mut diagnostics.immutable_heads)?;
-        self.short_prefixes_expression =
-            self.load_short_prefixes_expression(&mut diagnostics.short_prefixes)?;
+        self.short_prefixes = self.load_short_prefixes(&mut diagnostics.short_prefixes)?;
         Ok(())
     }
 
@@ -311,23 +285,27 @@ impl WorkspaceEnvironment {
         .map_err(WorkspaceEnvironmentError::InvalidImmutableHeads)
     }
 
-    fn load_short_prefixes_expression(
+    fn load_short_prefixes(
         &self,
         diagnostics: &mut RevsetDiagnostics,
-    ) -> Result<Option<Arc<UserRevsetExpression>>, WorkspaceEnvironmentError> {
-        let revset_string = self
+    ) -> Result<ShortPrefixes, WorkspaceEnvironmentError> {
+        let configured = self
             .settings
             .get_string("revsets.short-prefixes")
-            .optional()?
-            .map_or_else(|| self.settings.get_string("revsets.log"), Ok)?;
+            .optional()?;
+        let implicit = configured.is_none();
+        let revset_string =
+            configured.map_or_else(|| self.settings.get_string("revsets.log"), Ok)?;
         if revset_string.is_empty() {
-            Ok(None)
-        } else {
-            let expression =
-                revset::parse(diagnostics, &revset_string, &self.revset_parse_context())
-                    .map_err(WorkspaceEnvironmentError::InvalidShortPrefixes)?;
-            Ok(Some(expression))
+            return Ok(ShortPrefixes::Disabled);
         }
+        let expression = revset::parse(diagnostics, &revset_string, &self.revset_parse_context())
+            .map_err(WorkspaceEnvironmentError::InvalidShortPrefixes)?;
+        Ok(if implicit {
+            ShortPrefixes::Log(expression)
+        } else {
+            ShortPrefixes::Explicit(expression)
+        })
     }
 
     /// Resolves the effective `immutable()` expression to test against commits

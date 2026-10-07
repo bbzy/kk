@@ -52,156 +52,95 @@ fn test_version() {
     let stdout = output.stdout.into_raw();
     let sanitized = stdout.replace(|c: char| c.is_ascii_hexdigit(), "?");
     let expected = [
-        "jj ?.??.?\n",
-        "jj ?.??.?-????????????????????????????????????????\n",
+        "kk ?.??.?\n",
+        "kk ?.??.?-????????????????????????????????????????\n",
         // This test could be made to succeed when `jj` is compiled at a merge commit by adding a
-        // few entries like "jj ?.??.?-????????????????????????????????????????-?????????????????
+        // few entries like "kk ?.??.?-????????????????????????????????????????-?????????????????
         // ???????????????????????\n" here. However, it might be best to keep it failing, so that
         // we avoid releasing `jj` with such `--version` output.
     ];
     assert!(
         expected.contains(&sanitized.as_str()),
-        "`jj version` output: {stdout:?}.\nSanitized: {sanitized:?}\nExpected one of: {expected:?}"
+        "`kk version` output: {stdout:?}.\nSanitized: {sanitized:?}\nExpected one of: {expected:?}"
     );
 }
 
 #[test]
 fn test_no_subcommand() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
+    let operation = work_dir.run_jj([
+        "op",
+        "log",
+        "--limit=1",
+        "--no-graph",
+        "-T",
+        "id",
+        "--ignore-working-copy",
+    ]);
+    work_dir.write_file("file.txt", "unsnapshotted");
 
-    // Outside of a repo.
-    let output = test_env.run_jj_in(".", [""; 0]);
-    insta::assert_snapshot!(output, @r#"
+    let expected = test_env.run_jj_in(".", [""; 0]);
+    insta::assert_snapshot!(expected, @"
     ------- stderr -------
-    Hint: Use `jj -h` for a list of available commands.
-    Run `jj config set --user ui.default-command log` to disable this message.
-    Error: There is no jj repo in "."
+    Error: The TUI requires an interactive terminal
+    Hint: Specify a subcommand, for example: kk log
     [EOF]
     [exit status: 1]
-    "#);
-
-    test_env.add_config(r#"ui.default-command="log""#);
-    let output = test_env.run_jj_in(".", [""; 0]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Error: There is no jj repo in "."
-    [EOF]
-    [exit status: 1]
-    "#);
-
-    let output = test_env.run_jj_in(".", ["--help"]).success();
-    insta::assert_snapshot!(
-        output.stdout.normalized().lines().next().unwrap(),
-        @"Jujutsu (An experimental VCS)");
-    insta::assert_snapshot!(output.stderr, @"");
-
-    let output = test_env.run_jj_in(".", ["-R", "repo"]).success();
-    assert_eq!(output, work_dir.run_jj(["log"]));
-
-    // Inside of a repo.
-    let output = work_dir.run_jj([""; 0]).success();
-    assert_eq!(output, work_dir.run_jj(["log"]));
-
-    // Command argument that looks like a command name.
-    work_dir
-        .run_jj(["bookmark", "create", "-r@", "help"])
-        .success();
-    work_dir
-        .run_jj(["bookmark", "create", "-r@", "log"])
-        .success();
-    work_dir
-        .run_jj(["bookmark", "create", "-r@", "show"])
-        .success();
-    // TODO: test_env.run_jj(["-r", "help"]).success()
-    insta::assert_snapshot!(work_dir.run_jj(["-r", "log"]), @"
-    @  qpvuntsm test.user@example.com 2001-02-03 08:05:07 help log show e8849ae1
-    │  (empty) (no description set)
-    ~
-    [EOF]
     ");
-    insta::assert_snapshot!(work_dir.run_jj(["-r", "show"]), @"
-    @  qpvuntsm test.user@example.com 2001-02-03 08:05:07 help log show e8849ae1
-    │  (empty) (no description set)
-    ~
-    [EOF]
-    ");
+    assert_eq!(work_dir.run_jj([""; 0]), expected);
+    assert_eq!(test_env.run_jj_in(".", ["-R", "repo"]), expected);
+    assert_eq!(work_dir.run_jj(["--no-pager"]), expected);
+    assert_eq!(work_dir.run_jj(["-r", "@"]), expected);
+    assert_eq!(work_dir.run_jj(["-r@-"]), expected);
+    assert_eq!(test_env.run_jj_in(".", ["-R", "repo", "-r", "@"]), expected);
 
-    // Multiple default command strings work.
-    test_env.add_config(r#"ui.default-command=["commit", "-m", "foo"]"#);
-    work_dir.run_jj(["new"]).success();
-    work_dir.write_file("file.txt", "file");
-    let output = work_dir.run_jj([""; 0]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Working copy  (@) now at: kxryzmor 8db1ba9a (empty) (no description set)
-    Parent commit (@-)      : lylxulpl 19f3adb2 foo
-    [EOF]
-    ");
+    // Legacy defaults cannot run a command or mutate the repository.
+    for value in [r#""log""#, r#"["commit", "-m", "foo"]"#, "[]", "42"] {
+        test_env.add_config(&format!("ui.default-command = {value}"));
+        assert_eq!(work_dir.run_jj([""; 0]), expected);
+        test_env.run_jj_in(".", ["--help"]).success();
+        test_env.run_jj_in(".", ["--version"]).success();
+    }
+    assert_eq!(
+        work_dir.run_jj([
+            "op",
+            "log",
+            "--limit=1",
+            "--no-graph",
+            "-T",
+            "id",
+            "--ignore-working-copy"
+        ]),
+        operation
+    );
+    work_dir.run_jj(["status"]).success();
+    work_dir.run_jj(["log", "-r", "@"]).success();
 
-    // We get a warning if the default command isn't recognized and looks like
-    // it should have been specified as an array.
-    test_env.add_config(r#"ui.default-command="log -n 10""#);
-    let output = work_dir.run_jj([""; 0]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Warning: To include flags/arguments in `ui.default-command`, use an array instead of a string: `ui.default-command = ["log", "-n", "10"]`
-    error: unrecognized subcommand 'log -n 10'
-
-      tip: a similar subcommand exists: 'log'
-
-    Usage: jj [OPTIONS] <COMMAND>
-
-    For more information, try '--help'.
-    [EOF]
-    [exit status: 2]
-    "#);
-
-    // Hint isn't printed for explicit subcommands.
-    let output = work_dir.run_jj(["foobar"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    error: unrecognized subcommand 'foobar'
-
-      tip: a similar subcommand exists: 'bookmark'
-
-    Usage: jj [OPTIONS] <COMMAND>
-
-    For more information, try '--help'.
-    [EOF]
-    [exit status: 2]
-    ");
-
-    // Hint isn't printed for explicit subcommands with spaces.
-    let output = work_dir.run_jj(["log -n 10"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    error: unrecognized subcommand 'log -n 10'
-
-      tip: a similar subcommand exists: 'log'
-
-    Usage: jj [OPTIONS] <COMMAND>
-
-    For more information, try '--help'.
-    [EOF]
-    [exit status: 2]
-    ");
-
-    // While the default command is invalid, explicit subcommands still work.
-    let output = work_dir.run_jj(["status"]);
-    insta::assert_snapshot!(output, @"
-    The working copy has no changes.
-    Working copy  (@) : kxryzmor 8db1ba9a (empty) (no description set)
-    Parent commit (@-): lylxulpl 19f3adb2 foo
-    [EOF]
-    ");
+    for args in [
+        vec!["-r"],
+        vec!["-r", ""],
+        vec!["-r", "@", "status"],
+        vec!["-r", "@", "log", "-r", "@-"],
+    ] {
+        let output = work_dir.run_jj(args);
+        assert!(!output.status.success());
+        assert!(!output.stderr.normalized().contains("interactive terminal"));
+    }
+    let output = work_dir.run_jj(["unknown-command"]);
+    assert!(
+        output
+            .stderr
+            .normalized()
+            .contains("unrecognized subcommand")
+    );
 }
 
 #[test]
 fn test_ignore_working_copy() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "initial");
@@ -231,7 +170,7 @@ fn test_ignore_working_copy() {
 fn test_no_integrate_operation() {
     let test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(test_env.env_root(), &["git", "init", "repo"])
+        .run_jj_in(test_env.env_root(), &["init", "repo"])
         .success();
 
     let repo_path = test_env.env_root().join("repo");
@@ -251,8 +190,8 @@ fn test_no_integrate_operation() {
     let output = test_env.run_jj_in(&repo_path, &["squash", "--no-integrate-operation"]);
     insta::assert_snapshot!(output.stdout, @"");
     insta::assert_snapshot!(output.stderr, @"
-    Snapshot operation left uncommitted because --no-integrate-operation was requested: 1b6e5938fe7e
-    Operation left uncommitted because --no-integrate-operation was requested: 0e885c491646
+    Snapshot operation left uncommitted because --no-integrate-operation was requested: 0d572e9c6d90
+    Operation left uncommitted because --no-integrate-operation was requested: 02f5582664d4
     [EOF]
     ");
     let stderr = output.stderr.into_raw();
@@ -277,87 +216,18 @@ fn test_no_integrate_operation() {
     ");
     let stdout = test_env.run_jj_in(&repo_path, &["op", "log", "--at-op", op_id_hex.as_str()]);
     insta::assert_snapshot!(stdout, @"
-    @  0e885c491646 test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
+    @  02f5582664d4 test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
     │  squash commits into e6fc2362ee5fdd5eb879befc0ae556a2f57b94a0
-    │  args: jj squash --no-integrate-operation
-    ○  1b6e5938fe7e test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
+    │  args: kk squash --no-integrate-operation
+    ○  0d572e9c6d90 test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
     │  snapshot working copy
-    │  args: jj squash --no-integrate-operation
-    ○  8d4c74253280 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
+    │  args: kk squash --no-integrate-operation
+    ○  e334271d25dc test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  commit 289d54a4554ed0d7df9c47d566480a6b773ee431
-    │  args: jj commit '-m=initial'
-    ○  65136c03793e test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
+    │  args: kk commit '-m=initial'
+    ○  2e5594b88b42 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  snapshot working copy
-    │  args: jj commit '-m=initial'
-    ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
-    │  add workspace 'default'
-    ○  000000000000 root()
-    [EOF]
-    ");
-}
-
-#[test]
-fn test_no_integrate_operation_colocated() {
-    let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(test_env.env_root(), &["git", "init", "--colocate", "repo"])
-        .success();
-
-    let repo_path = test_env.env_root().join("repo");
-
-    std::fs::write(repo_path.join("file1"), "initial").unwrap();
-    test_env
-        .run_jj_in(&repo_path, &["commit", "-m=initial"])
-        .success();
-    let op_log_output = test_env.run_jj_in(&repo_path, &["op", "log"]);
-    let working_copy_output = test_env.run_jj_in(&repo_path, &["debug", "working-copy"]);
-
-    // Modify the working copy and run a mutating operation. With
-    // --no-integrate-operation, the working copy gets snapshotted and the operation
-    // gets created, but there's no new operation in the operation log, and the
-    // working copy state is not updated.
-    std::fs::write(repo_path.join("file2"), "initial").unwrap();
-    let output = test_env.run_jj_in(&repo_path, &["squash", "--no-integrate-operation"]);
-    insta::assert_snapshot!(output.stdout, @"");
-    insta::assert_snapshot!(output.stderr, @"
-    Snapshot operation left uncommitted because --no-integrate-operation was requested: 62fa29d079c6
-    Operation left uncommitted because --no-integrate-operation was requested: ba14e2cc9e65
-    [EOF]
-    ");
-    let stderr = output.stderr.into_raw();
-    let last_line = stderr.lines().last().unwrap();
-    let op_id_hex = last_line[last_line.len() - 12..].to_string();
-    let output = test_env.run_jj_in(&repo_path, &["op", "log", "--ignore-working-copy"]);
-    assert_eq!(output.stdout, op_log_output.stdout);
-    let output = test_env.run_jj_in(&repo_path, &["debug", "working-copy"]);
-    assert_eq!(output.stdout, working_copy_output.stdout);
-
-    // We can see the resulting log and op log with --at-op
-    let stdout = test_env.run_jj_in(&repo_path, &["log", "-s", "--at-op", op_id_hex.as_str()]);
-    insta::assert_snapshot!(stdout, @"
-    @  mzvwutvl test.user@example.com 2001-02-03 08:05:11 10644da4
-    │  (empty) (no description set)
-    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:11 599772f7
-    │  initial
-    │  A file1
-    │  A file2
-    ◆  zzzzzzzz root() 00000000
-    [EOF]
-    ");
-    let stdout = test_env.run_jj_in(&repo_path, &["op", "log", "--at-op", op_id_hex.as_str()]);
-    insta::assert_snapshot!(stdout, @"
-    @  ba14e2cc9e65 test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
-    │  squash commits into e6fc2362ee5fdd5eb879befc0ae556a2f57b94a0
-    │  args: jj squash --no-integrate-operation
-    ○  62fa29d079c6 test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
-    │  snapshot working copy
-    │  args: jj squash --no-integrate-operation
-    ○  b1b9a22805e6 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
-    │  commit 289d54a4554ed0d7df9c47d566480a6b773ee431
-    │  args: jj commit '-m=initial'
-    ○  65136c03793e test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
-    │  snapshot working copy
-    │  args: jj commit '-m=initial'
+    │  args: kk commit '-m=initial'
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
     │  add workspace 'default'
     ○  000000000000 root()
@@ -368,10 +238,10 @@ fn test_no_integrate_operation_colocated() {
 #[test]
 fn test_repo_arg_with_git_init() {
     let test_env = TestEnvironment::default();
-    let output = test_env.run_jj_in(".", ["git", "init", "-R=.", "repo"]);
+    let output = test_env.run_jj_in(".", ["init", "-R=.", "repo"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -380,10 +250,10 @@ fn test_repo_arg_with_git_init() {
 #[test]
 fn test_repo_arg_with_git_clone() {
     let test_env = TestEnvironment::default();
-    let output = test_env.run_jj_in(".", ["git", "clone", "-R=.", "remote"]);
+    let output = test_env.run_jj_in(".", ["clone", "-R=.", "remote"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -392,7 +262,7 @@ fn test_repo_arg_with_git_clone() {
 #[test]
 fn test_resolve_workspace_directory() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let sub_dir = work_dir.create_dir_all("dir/subdir");
 
@@ -409,7 +279,7 @@ fn test_resolve_workspace_directory() {
     let output = sub_dir.run_jj(["status", "-R", "."]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -427,7 +297,7 @@ fn test_resolve_workspace_directory() {
     let output = sub_dir.run_jj(["status", "-R", "../../.."]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "../../.."
+    Error: There is no kk repo in "../../.."
     [EOF]
     [exit status: 1]
     "#);
@@ -442,7 +312,7 @@ fn test_no_workspace_directory() {
     let output = work_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -450,7 +320,7 @@ fn test_no_workspace_directory() {
     let output = test_env.run_jj_in(".", ["status", "-R", "repo"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "repo"
+    Error: There is no kk repo in "repo"
     [EOF]
     [exit status: 1]
     "#);
@@ -459,9 +329,8 @@ fn test_no_workspace_directory() {
     let output = work_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
-    Hint: It looks like this is a git repo. You can create a jj repo backed by it by running this:
-    jj git init
+    Error: There is no kk repo in "."
+    Hint: It looks like this is a Git repository. Run `kk migrate` to convert it in place, or use `kk clone` for a separate workspace.
     [EOF]
     [exit status: 1]
     "#);
@@ -470,7 +339,7 @@ fn test_no_workspace_directory() {
 #[test]
 fn test_bad_path() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let sub_dir = work_dir.create_dir_all("dir");
 
@@ -533,7 +402,7 @@ fn test_bad_path() {
 #[test]
 fn test_invalid_filesets_looking_like_filepaths() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["file", "show", "abc~"]);
@@ -546,7 +415,7 @@ fn test_invalid_filesets_looking_like_filepaths() {
       |     ^---
       |
       = expected `~` or <primary>
-    Hint: See https://docs.jj-vcs.dev/latest/filesets/ or use `jj help -k filesets` for filesets syntax and how to match file paths.
+    Hint: See https://docs.jj-vcs.dev/latest/filesets/ or use `kk help -k filesets` for filesets syntax and how to match file paths.
     [EOF]
     [exit status: 1]
     ");
@@ -555,9 +424,9 @@ fn test_invalid_filesets_looking_like_filepaths() {
 #[test]
 fn test_broken_repo_structure() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let store_path = work_dir.root().join(".jj").join("repo").join("store");
+    let store_path = work_dir.root().join(".kk").join("repo").join("store");
     let store_type_path = store_path.join("type");
 
     // Test the error message when the git repository can't be located.
@@ -567,7 +436,7 @@ fn test_broken_repo_structure() {
     ------- stderr -------
     Internal error: The repository appears broken or inaccessible
     Caused by:
-    1: Cannot access $TEST_ENV/repo/.jj/repo/store/git_target
+    1: Cannot access $TEST_ENV/repo/.kk/repo/store/git_target
     [EOF]
     [exit status: 255]
     ");
@@ -577,7 +446,7 @@ fn test_broken_repo_structure() {
     let output = work_dir.run_jj(["log"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Internal error: This version of the jj binary doesn't support this type of repo
+    Internal error: This version of the kk binary doesn't support this type of repo
     Caused by: Unsupported commit backend type 'unknown'
     [EOF]
     [exit status: 255]
@@ -593,24 +462,21 @@ fn test_broken_repo_structure() {
     Internal error: The repository appears broken or inaccessible
     Caused by:
     1: Failed to read commit backend type
-    2: Cannot access $TEST_ENV/repo/.jj/repo/store/type
+    2: Cannot access $TEST_ENV/repo/.kk/repo/store/type
     [EOF]
     [exit status: 255]
     ");
 
-    // Test when the .jj directory is empty. The error message is identical to
+    // Test when the .kk directory is empty. The error message is identical to
     // the previous one, but writing the default type file would also fail.
-    work_dir.remove_dir_all(".jj");
-    work_dir.create_dir(".jj");
+    work_dir.remove_dir_all(".kk");
+    work_dir.create_dir(".kk");
     let output = work_dir.run_jj(["log"]);
     insta::assert_snapshot!(output.strip_stderr_last_line(), @"
     ------- stderr -------
-    Internal error: The repository appears broken or inaccessible
-    Caused by:
-    1: Failed to read commit backend type
-    2: Cannot access $TEST_ENV/repo/.jj/repo/store/type
+    Error: Cannot access repository $TEST_ENV/repo/.kk/repo
     [EOF]
-    [exit status: 255]
+    [exit status: 1]
     ");
 }
 
@@ -618,7 +484,7 @@ fn test_broken_repo_structure() {
 fn test_color_config() {
     let mut test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Test that --color=always is respected.
@@ -717,7 +583,7 @@ fn test_color_config() {
     Config error: Invalid type or value for ui.color
     Caused by: wanted string or table
 
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -726,10 +592,10 @@ fn test_color_config() {
 #[test]
 fn test_pager_env_config() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(r#"ui.pager = "user""#);
     test_env.add_env_var("PAGER", "env-base");
-    test_env.add_env_var("JJ_PAGER", "env-override");
+    test_env.add_env_var("KK_PAGER", "env-override");
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["config", "list", "ui.pager", "--include-overridden"]);
@@ -757,17 +623,16 @@ fn test_pager_env_config() {
 #[test]
 fn test_color_ui_messages() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config("ui.color = 'always'");
 
     // hint and error
-    let output = test_env.run_jj_in(".", ["-R."]);
+    let output = work_dir.run_jj(["-R."]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    [1m[38;5;6mHint: [0m[39mUse `jj -h` for a list of available commands.[39m
-    [39mRun `jj config set --user ui.default-command log` to disable this message.[39m
-    [1m[38;5;1mError: [39mThere is no jj repo in "."[0m
+    [1m[38;5;1mError: [39mThe TUI requires an interactive terminal[0m
+    [1m[38;5;6mHint: [0m[39mSpecify a subcommand, for example: kk log[39m
     [EOF]
     [exit status: 1]
     "#);
@@ -846,9 +711,35 @@ fn test_color_ui_messages() {
 }
 
 #[test]
+fn test_no_progress_overrides_config() {
+    let env = TestEnvironment::default();
+    for args in [
+        [
+            "--no-progress",
+            "--config=ui.progress-indicator=true",
+            "config",
+            "get",
+            "ui.progress-indicator",
+        ],
+        [
+            "config",
+            "get",
+            "ui.progress-indicator",
+            "--config=ui.progress-indicator=true",
+            "--no-progress",
+        ],
+    ] {
+        assert_eq!(
+            env.run_jj_in(".", args).success().stdout.raw().trim(),
+            "false"
+        );
+    }
+}
+
+#[test]
 fn test_quiet() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Can skip message about new working copy with `--quiet`
@@ -864,13 +755,13 @@ fn test_repeated_args() {
     // explicitly. See https://github.com/jj-vcs/jj/issues/9859 and
     // https://github.com/jj-vcs/jj/issues/8101.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // `--no-pager` is parsed by the early args parser, `--ignore-working-copy`
     // is not. The repetition is accepted wherever the occurrences sit relative
     // to the subcommand.
-    for flag in ["--no-pager", "--ignore-working-copy"] {
+    for flag in ["--no-pager", "--no-progress", "--ignore-working-copy"] {
         work_dir.run_jj([flag, flag, "status"]).success();
         work_dir.run_jj([flag, "status", flag]).success();
         work_dir.run_jj(["status", flag, flag]).success();
@@ -948,13 +839,13 @@ fn test_early_args() {
     let output = test_env.run_jj_in(".", ["-h", "--color=always"]).success();
     insta::assert_snapshot!(
         output.stdout.normalized().lines().find(|l| l.contains("Usage:")).unwrap(),
-        @"[1m[33mUsage:[0m [1m[32mjj[0m [32m[OPTIONS][0m [32m<COMMAND>[0m");
+        @"[1m[33mUsage:[0m [1m[32mkk[0m [32m[OPTIONS][0m [32m[COMMAND][0m");
     let output = test_env
         .run_jj_in(".", ["log", "--help", "--color=always"])
         .success();
     insta::assert_snapshot!(
         output.stdout.normalized().lines().find(|l| l.contains("Usage:")).unwrap(),
-        @"[1m[33mUsage:[0m [1m[32mjj log[0m [32m[OPTIONS][0m [32m[FILESETS]...[0m");
+        @"[1m[33mUsage:[0m [1m[32mkk log[0m [32m[OPTIONS][0m [32m[FILESETS]...[0m");
 
     // Early args are parsed with clap's ignore_errors(), but there is a known
     // bug that causes defaults to be unpopulated. Test that the early args are
@@ -1033,7 +924,7 @@ fn test_config_args() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: --config must be specified as NAME=VALUE
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1048,7 +939,7 @@ fn test_config_args() -> TestResult {
         Caused by:
         1: Cannot access unknown.toml
         2: <redacted>
-        For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+        For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
         [EOF]
         [exit status: 1]
         ");
@@ -1062,7 +953,7 @@ fn test_invalid_config() {
     let test_env = TestEnvironment::default();
 
     test_env.add_config("[section]key = value-missing-quotes");
-    let output = test_env.run_jj_in(".", ["git", "init", "repo"]);
+    let output = test_env.run_jj_in(".", ["init", "repo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: Configuration cannot be parsed as TOML document
@@ -1073,7 +964,7 @@ fn test_invalid_config() {
     unexpected key or value, expected newline, `#`
 
     Hint: Check the config file: $TEST_ENV/config/config0002.toml
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1083,7 +974,7 @@ fn test_invalid_config() {
 fn test_invalid_config_value() {
     // Test that we get a reasonable error if a config value is invalid
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["status", "--config=snapshot.auto-track=[0]"]);
@@ -1092,7 +983,7 @@ fn test_invalid_config_value() {
     Config error: Invalid type or value for snapshot.auto-track
     Caused by: invalid type: sequence, expected a string
 
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1103,10 +994,10 @@ fn test_invalid_config_value() {
 fn test_conditional_config() {
     let test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(test_env.home_dir(), ["git", "init", "repo1"])
+        .run_jj_in(test_env.home_dir(), ["init", "repo1"])
         .success();
     test_env
-        .run_jj_in(test_env.home_dir(), ["git", "init", "repo2"])
+        .run_jj_in(test_env.home_dir(), ["init", "repo2"])
         .success();
     test_env.add_config(indoc! {"
         aliases.foo = ['new', 'root()', '-mglobal']
@@ -1165,7 +1056,7 @@ fn test_conditional_config() {
 fn test_conditional_config_commit_backends() {
     let test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(test_env.home_dir(), ["git", "init", "git-repo"])
+        .run_jj_in(test_env.home_dir(), ["init", "git-repo"])
         .success();
     test_env
         .run_jj_in(test_env.home_dir(), ["debug", "init-simple", "simple-repo"])
@@ -1180,7 +1071,7 @@ fn test_conditional_config_commit_backends() {
     test_env.add_config(indoc! {"
         ui.pager = 'base'
         [[--scope]]
-        --when.commit-backends = ['git']
+        --when.commit-backends = ['git_owner_v1']
         ui.pager = 'git'
         [[--scope]]
         --when.commit-backends = ['Simple']
@@ -1189,7 +1080,7 @@ fn test_conditional_config_commit_backends() {
         --when.commit-backends = ['simple']
         ui.pager = 'wrong-case'
         [[--scope]]
-        --when.commit-backends = ['git', 'Simple']
+        --when.commit-backends = ['git_owner_v1', 'Simple']
         ui.pager = 'git-or-simple'
         [[--scope]]
         --when.commit-backends = ['nonexistent']
@@ -1264,23 +1155,23 @@ fn test_conditional_config_commit_backends() {
 fn test_conditional_config_environments() {
     let mut test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(test_env.home_dir(), ["git", "init", "repo"])
+        .run_jj_in(test_env.home_dir(), ["init", "repo"])
         .success();
     let repo_dir = test_env.home_dir().join("repo");
     test_env.add_config(indoc! {"
         ui.pager = 'base'
         [[--scope]]
-        --when.environments = ['MY_JJ_ENV=on']
+        --when.environments = ['MY_KK_ENV=on']
         ui.pager = 'kv-match'
         [[--scope]]
-        --when.environments = ['MY_JJ_ENV']
+        --when.environments = ['MY_KK_ENV']
         ui.pager = 'key-exists'
         [[--scope]]
         --when.environments = ['ABSENT_VAR']
         ui.pager = 'absent'
     "});
 
-    test_env.add_env_var("MY_JJ_ENV", "on");
+    test_env.add_env_var("MY_KK_ENV", "on");
     let output = test_env.run_jj_in(
         &repo_dir,
         ["config", "list", "--include-overridden", "ui.pager"],
@@ -1305,20 +1196,20 @@ fn test_default_config() -> TestResult {
         .new_jj_cmd()
         .get_envs()
         .filter_map(|(name, _)| name.to_str())
-        .filter(|&name| name.starts_with("JJ_") && name != "JJ_CONFIG")
+        .filter(|&name| name.starts_with("KK_") && name != "KK_CONFIG")
         .map(|name| name.to_owned())
         .sorted_unstable()
         .collect_vec();
     insta::assert_debug_snapshot!(envs_to_drop, @r#"
     [
-        "JJ_EMAIL",
-        "JJ_OP_HOSTNAME",
-        "JJ_OP_TIMESTAMP",
-        "JJ_OP_USERNAME",
-        "JJ_RANDOMNESS_SEED",
-        "JJ_TIMESTAMP",
-        "JJ_TZ_OFFSET_MINS",
-        "JJ_USER",
+        "KK_EMAIL",
+        "KK_OP_HOSTNAME",
+        "KK_OP_TIMESTAMP",
+        "KK_OP_USERNAME",
+        "KK_RANDOMNESS_SEED",
+        "KK_TIMESTAMP",
+        "KK_TZ_OFFSET_MINS",
+        "KK_USER",
     ]
     "#);
     let run_jj = |work_dir: &TestWorkDir, args: &[&str]| {
@@ -1357,10 +1248,10 @@ fn test_default_config() -> TestResult {
     [EOF]
     ");
 
-    let output = run_jj(&test_env.work_dir(""), &["git", "init", "repo"]);
+    let output = run_jj(&test_env.work_dir(""), &["init", "repo"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Initialized repo in "repo"
+    Initialized repo in "$TEST_ENV/repo"
     [EOF]
     "#);
 
@@ -1372,8 +1263,8 @@ fn test_default_config() -> TestResult {
     Parent commit (@-)      : <change-id> <id> (empty) (no description set)
     Warning: Name and email not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
-      jj config set --user user.name "Some One"
-      jj config set --user user.email "<user>@<host>"
+      kk config set --user user.name "Some One"
+      kk config set --user user.email "<user>@<host>"
     [EOF]
     "#);
 
@@ -1394,7 +1285,7 @@ fn test_default_config() -> TestResult {
         insta::assert_snapshot!(output, @"
         @  <id> <user>@<host> default@ <date-time>
         │  new empty commit
-        │  args: jj new
+        │  args: kk new
         ○  <id> <user>@<host> <date-time>
         │  add workspace 'default'
         ○  <id> root()
@@ -1408,48 +1299,48 @@ fn test_default_config() -> TestResult {
 fn test_no_user_configured() {
     // Test that the user is reminded if they haven't configured their name or email
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj_with(|cmd| {
         cmd.args(["describe", "-m", "without name"])
-            .env_remove("JJ_USER")
+            .env_remove("KK_USER")
     });
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Working copy  (@) now at: qpvuntsm 7e7014c2 (empty) without name
+    Working copy  (@) now at: qpvuntsm c5730b19 (empty) without name
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Name not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
-      jj config set --user user.name "Some One"
+      kk config set --user user.name "Some One"
     [EOF]
     "#);
     let output = work_dir.run_jj_with(|cmd| {
         cmd.args(["describe", "-m", "without email"])
-            .env_remove("JJ_EMAIL")
+            .env_remove("KK_EMAIL")
     });
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Working copy  (@) now at: qpvuntsm 876580e3 (empty) without email
+    Working copy  (@) now at: qpvuntsm 79f421d0 (empty) without email
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Email not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
-      jj config set --user user.email "someone@example.com"
+      kk config set --user user.email "someone@example.com"
     [EOF]
     "#);
     let output = work_dir.run_jj_with(|cmd| {
         cmd.args(["describe", "-m", "without name and email"])
-            .env_remove("JJ_USER")
-            .env_remove("JJ_EMAIL")
+            .env_remove("KK_USER")
+            .env_remove("KK_EMAIL")
     });
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Working copy  (@) now at: qpvuntsm f87356a1 (empty) without name and email
+    Working copy  (@) now at: qpvuntsm 8184a62b (empty) without name and email
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Name and email not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
-      jj config set --user user.name "Some One"
-      jj config set --user user.email "someone@example.com"
+      kk config set --user user.name "Some One"
+      kk config set --user user.email "someone@example.com"
     [EOF]
     "#);
 }
@@ -1463,7 +1354,7 @@ fn test_help() {
     insta::assert_snapshot!(output, @"
     Touch up the content changes in a revision with a diff editor
 
-    Usage: jj diffedit [OPTIONS] [FILESETS]...
+    Usage: kk diffedit [OPTIONS] [FILESETS]...
 
     Arguments:
       [FILESETS]...  Edit only these paths (unmatched paths will remain unchanged)
@@ -1486,6 +1377,7 @@ fn test_help() {
           --color <WHEN>                 When to colorize output [possible values: always, never, debug,
                                          auto]
           --quiet                        Silence non-primary command output
+          --no-progress                  Hide progress updates and keep result summaries
           --no-pager                     Disable the pager
           --config <NAME=VALUE>          Additional configuration options (can be repeated)
           --config-file <PATH>           Additional configuration files (can be repeated)

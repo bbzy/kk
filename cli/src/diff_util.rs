@@ -112,9 +112,9 @@ use crate::text_util;
 use crate::ui::Ui;
 
 /// Dummy filename for commit _descriptions_ in diffs.
-pub const DUMMY_DESCRIPTION_PATH: &str = "JJ-COMMIT-DESCRIPTION";
+pub const DUMMY_DESCRIPTION_PATH: &str = "KK-COMMIT-DESCRIPTION";
 
-#[derive(clap::Args, Clone, Debug)]
+#[derive(clap::Args, Clone, Debug, Default)]
 #[command(next_help_heading = "Diff Formatting Options")]
 #[command(group(clap::ArgGroup::new("short-format").args(&["summary", "stat", "types", "name_only"])))]
 #[command(group(clap::ArgGroup::new("long-format").args(&["git", "color_words"])))]
@@ -140,7 +140,7 @@ pub struct DiffFormatArgs {
     /// For each path, show only its path
     ///
     /// Typically useful for shell commands like:
-    ///    `jj diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
+    ///    `kk diff -r @- --name-only | xargs perl -pi -e's/OLD/NEW/g`
     #[arg(long)]
     pub name_only: bool,
 
@@ -465,6 +465,20 @@ impl<'a> DiffRenderer<'a> {
         }
     }
 
+    /// In a pipe, probing the terminal can spawn tput. Only stats and
+    /// external tools consume the width, even when formats are combined.
+    pub(crate) fn terminal_width(&self, ui: &Ui) -> usize {
+        if self
+            .formats
+            .iter()
+            .any(|format| matches!(format, DiffFormat::Stat(_) | DiffFormat::Tool(_)))
+        {
+            ui.term_width()
+        } else {
+            0
+        }
+    }
+
     /// Generates diff between `trees`.
     pub async fn show_diff(
         &self,
@@ -660,14 +674,8 @@ impl<'a> DiffRenderer<'a> {
         matcher: &dyn Matcher,
         width: usize,
     ) -> Result<(), DiffRenderError> {
-        let from_tree = commit.parent_tree(self.repo.index()).await?;
+        let (from_tree, copy_records) = commit_patch_inputs(self.repo, commit, matcher).await?;
         let to_tree = commit.tree();
-        let mut copy_records = CopyRecords::default();
-        for parent_id in commit.parent_ids() {
-            let records =
-                get_copy_records(self.repo.store(), parent_id, commit.id(), matcher).await?;
-            copy_records.add_records(records);
-        }
         self.show_diff(
             ui,
             formatter,
@@ -705,6 +713,45 @@ pub async fn check_diff_revset_has_no_gaps(
         );
     }
     Ok(())
+}
+
+pub async fn commit_patch_inputs(
+    repo: &dyn Repo,
+    commit: &Commit,
+    matcher: &dyn Matcher,
+) -> BackendResult<(MergedTree, CopyRecords)> {
+    let mut records = CopyRecords::default();
+    if let Ok(backend) = jj_lib::git::get_git_backend(repo.store()) {
+        if let Some(baseline) = jj_lib::patch::saved(backend, commit.id())? {
+            let parents = backend.raw_parent_ids(commit.id())?;
+            let trees = baseline.copy_trees(repo.store().commit_id_length())?;
+            for (parent, tree) in parents.iter().zip(&trees) {
+                let copies = backend.patch_copy_records(
+                    None,
+                    parent,
+                    commit.id(),
+                    tree,
+                    commit.tree_ids().first(),
+                )?;
+                records.add_records(
+                    copies
+                        .try_filter(|record| future::ready(matcher.matches(&record.target)))
+                        .try_collect::<Vec<_>>()
+                        .await?,
+                );
+            }
+            return Ok((baseline.tree(repo.store())?, records));
+        }
+        if backend.is_native_shallow_root(commit.id())? {
+            return Ok((repo.store().empty_merged_tree(), records));
+        }
+    }
+
+    let tree = commit.parent_tree(repo.index()).await?;
+    for parent in commit.parent_ids() {
+        records.add_records(get_copy_records(repo.store(), parent, commit.id(), matcher).await?);
+    }
+    Ok((tree, records))
 }
 
 pub async fn get_copy_records(
@@ -2043,6 +2090,7 @@ pub async fn show_diff_summary(
     mut tree_diff: BoxStream<'_, CopiesTreeDiffEntry>,
     path_converter: &RepoPathUiConverter,
 ) -> Result<(), DiffRenderError> {
+    let mut line = String::new();
     while let Some(CopiesTreeDiffEntry { path, values }) = tree_diff.next().await {
         let values = values?;
         let status = diff_status(&path, &values);
@@ -2051,7 +2099,12 @@ pub async fn show_diff_summary(
             Some(paths) => path_converter.format_copied_path(paths),
             None => path_converter.format_file_path(path.target()),
         };
-        writeln!(formatter.labeled(label), "{sigil} {ui_path}")?;
+        line.clear();
+        line.push(sigil);
+        line.push(' ');
+        line.push_str(&ui_path);
+        line.push('\n');
+        formatter.labeled(label).write_all(line.as_bytes())?;
     }
     Ok(())
 }

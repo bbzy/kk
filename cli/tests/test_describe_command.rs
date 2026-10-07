@@ -32,7 +32,7 @@ fn test_describe() -> TestResult {
         "ui.editor = {}\n",
         toml_edit::Value::from_iter([&fake_editor_path(), "$path", "$line"])
     ));
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set a description using `-m` flag
@@ -56,7 +56,13 @@ fn test_describe() -> TestResult {
     // make no changes
     std::fs::write(
         &edit_script,
-        ["dump editor0", "expect-arg 0\n1", "expect-no-arg 1"].join("\0"),
+        [
+            "dump editor0",
+            "dump-path editor-path",
+            "expect-arg 0\n1",
+            "expect-no-arg 1",
+        ]
+        .join("\0"),
     )?;
     let output = work_dir.run_jj(["describe"]);
     insta::assert_snapshot!(output, @"
@@ -65,13 +71,18 @@ fn test_describe() -> TestResult {
     [EOF]
     ");
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r##"
     description from CLI
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
+    let editor_path = PathBuf::from(std::fs::read_to_string(
+        test_env.env_root().join("editor-path"),
+    )?);
+    assert_eq!(editor_path.file_name().unwrap(), "COMMIT_EDITMSG");
+    assert!(!editor_path.parent().unwrap().exists());
 
     // Set a description in editor
     std::fs::write(&edit_script, "write\ndescription from editor")?;
@@ -83,10 +94,10 @@ fn test_describe() -> TestResult {
     [EOF]
     ");
 
-    // Lines in editor starting with "JJ: " are ignored
+    // Lines in editor starting with "# " are ignored
     std::fs::write(
         &edit_script,
-        "write\nJJ: ignored\ndescription among comment\nJJ: ignored",
+        "write\n# ignored\ndescription among comment\n# ignored",
     )?;
     let output = work_dir.run_jj(["describe"]);
     insta::assert_snapshot!(output, @"
@@ -156,12 +167,12 @@ fn test_describe() -> TestResult {
     ");
 
     // Fails if the editor fails
-    std::fs::write(&edit_script, "fail")?;
+    std::fs::write(&edit_script, "dump-path failed-editor-path\0fail")?;
     let output = work_dir.run_jj(["describe"]);
     insta::with_settings!({
         filters => [
             (r"\bEditor '[^']*'", "Editor '<redacted>'"),
-            (r"in .*(editor-)[^.]*(\.jjdescription)\b", "in <redacted>$1<redacted>$2"),
+            (r"in .*editor-[^/\\]*[/\\]COMMIT_EDITMSG", "in <redacted>/COMMIT_EDITMSG"),
             ("exit code", "exit status"), // Windows
         ],
     }, {
@@ -169,11 +180,16 @@ fn test_describe() -> TestResult {
         ------- stderr -------
         Error: Failed to edit description
         Caused by: Editor '<redacted>' exited with exit status: 1
-        Hint: Edited description is left in <redacted>editor-<redacted>.jjdescription
+        Hint: Edited description is left in <redacted>/COMMIT_EDITMSG
         [EOF]
         [exit status: 1]
         ");
     });
+    let failed_path = PathBuf::from(std::fs::read_to_string(
+        test_env.env_root().join("failed-editor-path"),
+    )?);
+    assert_eq!(failed_path.file_name().unwrap(), "COMMIT_EDITMSG");
+    assert!(std::fs::read_to_string(failed_path)?.contains("# Change ID:"));
 
     // ignore everything after the first ignore-rest line
     std::fs::write(
@@ -183,9 +199,9 @@ fn test_describe() -> TestResult {
             description from editor
 
             content of message from editor
-            JJ: ignore-rest
+            # ------------------------ >8 ------------------------
             content after ignore line should not be included
-            JJ: ignore-rest
+            # ------------------------ >8 ------------------------
             ignore everything until EOF or next description
         "},
     )?;
@@ -209,7 +225,7 @@ fn test_describe() -> TestResult {
 #[test]
 fn test_describe_editor_env() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Fails if the editor doesn't exist
@@ -259,10 +275,10 @@ fn test_describe_editor_env() {
     [exit status: 1]
     ");
 
-    // `$JJ_EDITOR` overrides `ui.editor` config
+    // `$KK_EDITOR` overrides `ui.editor` config
     let output = work_dir.run_jj_with(|cmd| {
         cmd.arg("describe")
-            .env("JJ_EDITOR", "bad-jj-editor-from-jj-editor-env")
+            .env("KK_EDITOR", "bad-jj-editor-from-jj-editor-env")
     });
     insta::assert_snapshot!(
         output.normalize_stderr_with(|s| s.split_inclusive('\n').take(3).collect()), @"
@@ -278,7 +294,7 @@ fn test_describe_editor_env() {
 #[test]
 fn test_describe_no_matching_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj(["describe", "none()"]);
     insta::assert_snapshot!(output, @"
@@ -297,7 +313,7 @@ fn test_describe_multiple_commits() -> TestResult {
         "ui.editor = {}\n",
         toml_edit::Value::from_iter([&fake_editor_path(), "$path", "$line"])
     ));
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Initial setup
@@ -343,45 +359,45 @@ fn test_describe_multiple_commits() -> TestResult {
     [EOF]
     ");
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 650ac8f249be -------
+        std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 650ac8f249be -------
 
 
-    JJ: Change ID: rlvkpnrz
-    JJ:
-    JJ: describe 4c3ccb9d4fb2 -------
+    # Change ID: rlvkpnrz
+    #
+    # describe 4c3ccb9d4fb2 -------
     description from CLI
 
-    JJ: Change ID: kkmpptxz
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // Set the description of multiple commits in the editor
     std::fs::write(
         &edit_script,
         indoc! {"
             update-describe
-            JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
+            # Enter or edit commit descriptions after the `# describe` lines.
 
-            JJ: More header tests. Library tests verify parsing in other situations.
+            # More header tests. Library tests verify parsing in other situations.
 
-            JJ: describe ************ -------
+            # describe ************ -------
             description from editor of @-
 
             further commit message of @-
 
-            JJ: describe ************ -------
+            # describe ************ -------
             description from editor of @
 
             further commit message of @
 
-            JJ: Lines starting with \"JJ: \" (like this one) will be removed.
+            # Lines starting with \"# \" (like this one) will be removed.
         "},
     )?;
     let output = work_dir.run_jj(["describe", "@", "@-"]);
@@ -409,22 +425,22 @@ fn test_describe_multiple_commits() -> TestResult {
         &edit_script,
         indoc! {"
             write
-            JJ: describe 9b9041eb2f04 -------
+            # describe 9b9041eb2f04 -------
             first description from editor of @-
 
             further commit message of @-
 
-            JJ: describe 9b9041eb2f04 -------
+            # describe 9b9041eb2f04 -------
             second description from editor of @-
 
             further commit message of @-
 
-            JJ: describe 87c0f3c75a22 -------
+            # describe 87c0f3c75a22 -------
             updated description from editor of @
 
             further commit message of @
 
-            JJ: Lines starting with \"JJ: \" (like this one) will be removed.
+            # Lines starting with \"# \" (like this one) will be removed.
         "},
     )?;
     let output = work_dir.run_jj(["describe", "@", "@-"]);
@@ -440,20 +456,20 @@ fn test_describe_multiple_commits() -> TestResult {
         &edit_script,
         indoc! {"
             write
-            JJ: describe 000000000000 -------
+            # describe 000000000000 -------
             unexpected commit ID
 
-            JJ: describe 9b9041eb2f04 -------
+            # describe 9b9041eb2f04 -------
             description from editor of @-
 
             further commit message of @-
 
-            JJ: describe 87c0f3c75a22 -------
+            # describe 87c0f3c75a22 -------
             description from editor of @
 
             further commit message of @
 
-            JJ: Lines starting with \"JJ: \" (like this one) will be removed.
+            # Lines starting with \"# \" (like this one) will be removed.
         "},
     )?;
     let output = work_dir.run_jj(["describe", "@", "@-"]);
@@ -469,12 +485,12 @@ fn test_describe_multiple_commits() -> TestResult {
         &edit_script,
         indoc! {"
             write
-            JJ: describe 87c0f3c75a22 -------
+            # describe 87c0f3c75a22 -------
             description from editor of @
 
             further commit message of @
 
-            JJ: Lines starting with \"JJ: \" (like this one) will be removed.
+            # Lines starting with \"# \" (like this one) will be removed.
         "},
     )?;
     let output = work_dir.run_jj(["describe", "@", "@-"]);
@@ -486,17 +502,17 @@ fn test_describe_multiple_commits() -> TestResult {
     ");
 
     // Fails if the edited message has a line which does not have any preceding
-    // `JJ: describe` headers
+    // `# describe` headers
     std::fs::write(
         &edit_script,
         indoc! {"
             update-describe
             description from editor of @-
 
-            JJ: describe ************ -------
+            # describe ************ -------
             description from editor of @
 
-            JJ: Lines starting with \"JJ: \" (like this one) will be removed.
+            # Lines starting with \"# \" (like this one) will be removed.
         "},
     )?;
     let output = work_dir.run_jj(["describe", "@", "@-"]);
@@ -513,7 +529,7 @@ fn test_describe_multiple_commits() -> TestResult {
     insta::with_settings!({
         filters => [
             (r"\bEditor '[^']*'", "Editor '<redacted>'"),
-            (r"in .*(editor-)[^.]*(\.jjdescription)\b", "in <redacted>$1<redacted>$2"),
+            (r"in .*editor-[^/\\]*[/\\]COMMIT_EDITMSG", "in <redacted>/COMMIT_EDITMSG"),
             ("exit code", "exit status"), // Windows
         ],
     }, {
@@ -521,7 +537,7 @@ fn test_describe_multiple_commits() -> TestResult {
         ------- stderr -------
         Error: Failed to edit description
         Caused by: Editor '<redacted>' exited with exit status: 1
-        Hint: Edited description is left in <redacted>editor-<redacted>.jjdescription
+        Hint: Edited description is left in <redacted>/COMMIT_EDITMSG
         [EOF]
         [exit status: 1]
         ");
@@ -532,16 +548,16 @@ fn test_describe_multiple_commits() -> TestResult {
         &edit_script,
         indoc! {"
             update-describe
-            JJ: describe ************ -------
+            # describe ************ -------
             description from editor for @--
 
-            JJ: ignore-rest
+            # ------------------------ >8 ------------------------
             content after ignore-rest should not be included
 
-            JJ: describe ************ -------
+            # describe ************ -------
             description from editor for @-
 
-            JJ: ignore-rest
+            # ------------------------ >8 ------------------------
             each commit should skip their own ignore-rest
         "},
     )?;
@@ -570,7 +586,7 @@ fn test_describe_multiple_commits() -> TestResult {
 fn test_describe_with_draft_template() {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Initial setup
@@ -594,15 +610,15 @@ fn test_describe_with_draft_template() {
     [EOF]
     ");
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r##"
     second
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     M a.txt
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: rlvkpnrz
+    # This commit contains the following changes:
+    #     M a.txt
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // Builtin template with diff content
     std::fs::write(&edit_script, "dump editor0").unwrap();
@@ -616,14 +632,14 @@ fn test_describe_with_draft_template() {
     [EOF]
     ");
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r##"
     second
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     M a.txt
+    # Change ID: rlvkpnrz
+    # This commit contains the following changes:
+    #     M a.txt
 
-    JJ: ignore-rest
+    # ------------------------ >8 ------------------------
     diff --git a/a.txt b/a.txt
     index edd13ee535..12e5763da1 100644
     --- a/a.txt
@@ -635,8 +651,8 @@ fn test_describe_with_draft_template() {
     +dddd
     +�
 
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // Newline auto-inserted when template produces content without newline
     std::fs::write(&edit_script, "dump editor0").unwrap();
@@ -651,11 +667,11 @@ fn test_describe_with_draft_template() {
     [EOF]
     ");
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r##"
     rlvkpnrzqnoowoytxnquwvuryrwnrmlp
 
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // Newline auto-inserted when template produces empty string
     std::fs::write(&edit_script, "dump editor0").unwrap();
@@ -670,18 +686,18 @@ fn test_describe_with_draft_template() {
     [EOF]
     ");
     let editor0 = std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap();
-    insta::assert_snapshot!(format!("-----\n{editor0}-----\n"), @r#"
+    insta::assert_snapshot!(format!("-----\n{editor0}-----\n"), @r##"
     -----
 
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    # Lines starting with "#" (like this one) will be removed.
     -----
-    "#);
+    "##);
 }
 
 #[test]
 fn test_multiple_message_args() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set a description using `-m` flag
@@ -752,7 +768,7 @@ fn test_multiple_message_args() {
 fn test_describe_description_file_removed() {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Description file misplaced by the user or a faulty editor
@@ -760,7 +776,7 @@ fn test_describe_description_file_removed() {
     let output = work_dir.run_jj(["describe"]);
     insta::with_settings!({
         filters => [
-            (r"(access|in) .*(editor-)[^.]*(\.jjdescription)\b", "$1 <redacted>$2<redacted>$3"),
+            (r"(access|in) .*editor-[^/\\]*[/\\]COMMIT_EDITMSG", "$1 <redacted>/COMMIT_EDITMSG"),
             ("The system cannot find the file specified.", "No such file or directory"),
         ],
     }, {
@@ -768,9 +784,9 @@ fn test_describe_description_file_removed() {
         ------- stderr -------
         Error: Failed to edit description
         Caused by:
-        1: Cannot access <redacted>editor-<redacted>.jjdescription
+        1: Cannot access <redacted>/COMMIT_EDITMSG
         2: No such file or directory (os error 2)
-        Hint: Edited description is left in <redacted>editor-<redacted>.jjdescription
+        Hint: Edited description is left in <redacted>/COMMIT_EDITMSG
         [EOF]
         [exit status: 1]
         ");
@@ -778,9 +794,38 @@ fn test_describe_description_file_removed() {
 }
 
 #[test]
+fn test_describe_noninteractive_preserves_comment_lines() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+    let message =
+        "# Literal title\n\n# ------------------------ >8 ------------------------\nbody\n";
+    work_dir.run_jj(["describe", "-m", message]).success();
+    assert_eq!(
+        work_dir
+            .run_jj(["log", "--no-graph", "-r@", "-Tdescription"])
+            .success()
+            .stdout
+            .raw(),
+        message
+    );
+    work_dir
+        .run_jj_with(|cmd| cmd.args(["describe", "--stdin"]).write_stdin(message))
+        .success();
+    assert_eq!(
+        work_dir
+            .run_jj(["log", "--no-graph", "-r@", "-Tdescription"])
+            .success()
+            .stdout
+            .raw(),
+        message
+    );
+}
+
+#[test]
 fn test_describe_stdin_description() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj_with(|cmd| {
         force_interactive(cmd)
@@ -805,7 +850,7 @@ fn test_describe_stdin_description() {
 fn test_describe_default_description() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(r#"template-aliases.default_commit_description = '"\n\nTESTED=TODO\n"'"#);
     let work_dir = test_env.work_dir("repo");
 
@@ -820,18 +865,18 @@ fn test_describe_default_description() -> TestResult {
     [EOF]
     ");
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
 
 
     TESTED=TODO
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     Ok(())
 }
@@ -840,7 +885,7 @@ fn test_describe_default_description() -> TestResult {
 fn test_describe_avoids_unc() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     std::fs::write(edit_script, "dump-path path")?;
@@ -858,7 +903,7 @@ fn test_describe_avoids_unc() -> TestResult {
 fn test_describe_with_editor_and_message_args_opens_editor() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     std::fs::write(edit_script, ["dump editor"].join("\0"))?;
@@ -870,13 +915,13 @@ fn test_describe_with_editor_and_message_args_opens_editor() -> TestResult {
     [EOF]
     ");
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
     message from command line
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     Ok(())
 }
 
@@ -885,7 +930,7 @@ fn test_describe_change_with_existing_message_with_editor_and_message_args_opens
 -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -901,20 +946,20 @@ fn test_describe_change_with_existing_message_with_editor_and_message_args_opens
     [EOF]
     ");
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
     new message
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     Ok(())
 }
 
 #[test]
 fn test_add_trailer() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let _edit_script = test_env.set_up_fake_editor();
     let work_dir = test_env.work_dir("repo");
 
@@ -1038,7 +1083,7 @@ fn test_add_trailer() {
 #[test]
 fn test_add_trailer_committer() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let edit_script = test_env.set_up_fake_editor();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(
@@ -1091,17 +1136,17 @@ fn test_add_trailer_committer() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r#"
+        std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r##"
     Message from CLI
 
     Signed-off-by: test.user@example.com
     Signed-off-by: foo@bar.org
     Signed-off-by: foo@bar.net
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     let output = work_dir.run_jj(["log", "--no-graph", "-r@", "-Tdescription"]);
     insta::assert_snapshot!(output, @"
@@ -1126,17 +1171,17 @@ fn test_add_trailer_committer() -> TestResult {
 
     let editor0 = std::fs::read_to_string(test_env.env_root().join("editor0"))?;
     insta::assert_snapshot!(
-        format!("-----\n{editor0}-----\n"), @r#"
+        format!("-----\n{editor0}-----\n"), @r##"
     -----
 
 
     Signed-off-by: test.user@example.com
 
-    JJ: Change ID: vruxwmqv
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    # Change ID: vruxwmqv
+    #
+    # Lines starting with "#" (like this one) will be removed.
     -----
-    "#);
+    "##);
     Ok(())
 }
 

@@ -19,7 +19,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_templater_parse_error() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |template| get_template_output(&work_dir, "@-", template);
 
@@ -154,7 +154,7 @@ fn test_templater_parse_error() {
 #[test]
 fn test_templater_parse_warning() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["op", "log", "-T", "tags"]);
@@ -177,7 +177,7 @@ fn test_templater_parse_warning() {
 #[test]
 fn test_templater_upper_lower() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |template| get_colored_template_output(&work_dir, "@-", template);
 
@@ -191,7 +191,7 @@ fn test_templater_upper_lower() {
 #[test]
 fn test_templater_alias() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |template| get_template_output(&work_dir, "@-", template);
 
@@ -424,7 +424,7 @@ fn test_templater_alias() {
 #[test]
 fn test_templater_alias_override() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(
@@ -450,7 +450,7 @@ fn test_templater_alias_override() {
 #[test]
 fn test_templater_bad_alias_decl() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(
@@ -479,7 +479,7 @@ fn test_templater_bad_alias_decl() {
 #[test]
 fn test_templater_config_function() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |template| get_template_output(&work_dir, "@-", template);
 

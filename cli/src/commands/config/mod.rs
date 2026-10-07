@@ -120,9 +120,9 @@ pub(crate) struct ConfigTargetArgs {
     /// Target the config file specified by the given path
     ///
     /// The path must point to a valid configuration file location recognized
-    /// by Jujutsu (such as a user/repo/workspace config, a file inside a
+    /// by kk (such as a user/repo/workspace config, a file inside a
     /// `conf.d/` directory, or any file loaded via system configs,
-    /// `$JJ_CONFIG`, or `--config-file`).
+    /// `$KK_CONFIG`, or `--config-file`).
     ///
     /// Unlike the global `--config-file` option (which loads an extra config
     /// file when running commands), this option specifies which file to
@@ -174,11 +174,11 @@ impl ConfigTargetArgs {
 
 /// Manage config options
 ///
-/// Operates on jj configuration, which comes from the config file and
+/// Operates on kk configuration, which comes from the config file and
 /// environment variables.
 ///
-/// See [`jj help -k config`][config] to know more about file locations,
-/// supported config options, and other details about `jj config`.
+/// See [`kk help -k config`][config] to know more about file locations,
+/// supported config options, and other details about `kk config`.
 ///
 /// [config]: https://docs.jj-vcs.dev/latest/config/
 #[derive(clap::Subcommand, Clone, Debug)]

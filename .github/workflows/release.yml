@@ -60,16 +60,16 @@ jobs:
       shell: bash
       run: |
         outdir="target/${{ matrix.target }}/release"
-        staging="jj-${RELEASE_TAG_NAME}-${{ matrix.target }}"
+        staging="kk-${RELEASE_TAG_NAME}-${{ matrix.target }}"
         mkdir "$staging"
         cp {README.md,LICENSE} "$staging/"
         if [[ "${{ matrix.os }}" == windows* ]]; then
-          cp "$outdir/jj.exe" "$staging/"
+          cp "$outdir/kk.exe" "$staging/"
           cd "$staging"
           7z a "../$staging.zip" .
           echo "ASSET=$staging.zip" >> $GITHUB_ENV
         else
-          cp "$outdir/jj" "$staging/"
+          cp "$outdir/kk" "$staging/"
           tar czf "$staging.tar.gz" -C "$staging" .
           echo "ASSET=$staging.tar.gz" >> $GITHUB_ENV
         fi
@@ -109,7 +109,7 @@ jobs:
       - name: Compile docs and zip them up
         run: |
           uv run mkdocs build
-          archive="jj-${RELEASE_TAG_NAME}-docs-html.tar.gz"
+          archive="kk-${RELEASE_TAG_NAME}-docs-html.tar.gz"
           tar czf "$archive" -C "rendered-docs" .
           echo "ASSET=$archive" >> $GITHUB_ENV
         env:

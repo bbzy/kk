@@ -15,28 +15,34 @@
 use std::io;
 use std::io::BufReader;
 use std::io::Read;
-use std::num::NonZeroU32;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
 use std::process::Command;
 use std::process::Output;
 use std::process::Stdio;
+use std::sync::LazyLock;
 use std::thread;
 
 use bstr::BStr;
 use bstr::ByteSlice as _;
 use itertools::Itertools as _;
 use jj_core::merge::Diff;
+use jj_core::progress::Progress;
+use jj_core::progress::Task;
+use jj_core::progress::TerminalSuspension;
 use jj_core::ref_name::GitRefNameBuf;
 use jj_core::ref_name::RefNameBuf;
 use jj_core::ref_name::RemoteName;
 use jj_git_backend::git_backend::GitBackend;
 use jj_local_util::subprocess_util::suppress_console_window;
+use regex::bytes::Regex;
 use thiserror::Error;
 
+use crate::git::GitFetchDepth;
 use crate::git::GitPushOptions;
 use crate::git::GitPushStats;
+use crate::git::GitRemoteHead;
 use crate::git::GitSubprocessOptions;
 use crate::git::NegativeRefSpec;
 use crate::git::RefSpec;
@@ -69,7 +75,7 @@ pub enum GitSubprocessError {
     #[error("Failed to wait for the git process")]
     Wait(std::io::Error),
     #[error(
-        "Git does not recognize required option: {0} (note: Jujutsu requires git >= \
+        "Git does not recognize required option: {0} (note: kk requires git >= \
          {MINIMUM_GIT_VERSION})"
     )]
     UnsupportedGitOption(String),
@@ -83,6 +89,7 @@ pub enum GitSubprocessError {
 pub(crate) struct GitSubprocessContext {
     git_dir: PathBuf,
     options: GitSubprocessOptions,
+    quarantined: bool,
 }
 
 impl GitSubprocessContext {
@@ -90,6 +97,7 @@ impl GitSubprocessContext {
         Self {
             git_dir: git_dir.into(),
             options,
+            quarantined: false,
         }
     }
 
@@ -101,32 +109,50 @@ impl GitSubprocessContext {
     }
 
     /// Create the Git command
-    fn create_command(&self) -> Command {
-        let mut git_cmd = Command::new(&self.options.executable_path);
-        suppress_console_window(&mut git_cmd);
+    pub(crate) fn create_command(&self) -> Command {
+        let mut git_cmd = self.base_command();
 
         // TODO: here we are passing the full path to the git_dir, which can lead to UNC
         // bugs in Windows. The ideal way to do this is to pass the workspace
         // root to Command::current_dir and then pass a relative path to the git
         // dir
+        git_cmd.arg("--git-dir").arg(&self.git_dir);
+        if self.quarantined {
+            // The effective config already includes global and command scopes,
+            // with conditional includes evaluated at the original git-dir.
+            git_cmd
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .env("GIT_CONFIG_COUNT", "0")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_OBJECT_DIRECTORY")
+                .env_remove("GIT_SHALLOW_FILE");
+        }
+        git_cmd
+    }
+
+    fn base_command(&self) -> Command {
+        let mut git_cmd = Command::new(&self.options.executable_path);
+        suppress_console_window(&mut git_cmd);
         git_cmd
             // The gitconfig-controlled automated spawning of the macOS `fsmonitor--daemon`
             // can cause strange behavior with certain subprocess operations.
             // For example: https://github.com/jj-vcs/jj/issues/6440.
             //
-            // Nothing we're doing in `jj` interacts with this daemon, so we force the
+            // Nothing we're doing in `kk` interacts with this daemon, so we force the
             // config to be false for subprocess operations in order to avoid these
             // interactions.
             //
-            // In a colocated workspace, the daemon will still get started the first
-            // time a `git` command is run manually if the gitconfigs are set up that way.
             .args(["-c", "core.fsmonitor=false"])
+            .args(["-c", "core.logAllRefUpdates=false"])
             // Avoids an error message when fetching repos with submodules if
             // user has `submodule.recurse` configured to true in their Git
             // config (#7565).
             .args(["-c", "submodule.recurse=false"])
-            .arg("--git-dir")
-            .arg(&self.git_dir)
             // Disable translation so we can parse the output. We don't set
             // LC_ALL=C because it would change the encoding. Also note that
             // "C.UTF-8" locale isn't always available.
@@ -141,8 +167,139 @@ impl GitSubprocessContext {
         git_cmd
     }
 
+    pub(crate) fn at_git_dir(&self, git_dir: PathBuf) -> Self {
+        Self::new(git_dir, self.options.clone())
+    }
+
+    /// Materializes the effective configuration in a quarantined Git directory.
+    /// Includes are resolved at the source so relative paths keep their meaning.
+    pub(crate) fn quarantine(&self, git_dir: &std::path::Path) -> Result<Self, GitSubprocessError> {
+        // The flattened configuration may contain credentials. Restrict access
+        // before putting any effective configuration in the temporary git-dir.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(git_dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+        }
+        std::fs::write(git_dir.join("config"), self.effective_config()?)
+            .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+        let mut ctx = self.at_git_dir(git_dir.to_owned());
+        ctx.quarantined = true;
+        Ok(ctx)
+    }
+
+    /// Reject a stale download if the source configuration (including URL
+    /// rewrites and fetch refspecs) changed while Git was running.
+    pub(crate) fn check_config(&self, staging: &std::path::Path) -> Result<(), GitSubprocessError> {
+        let original = std::fs::read(staging.join("config"))
+            .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+        if self.effective_config()? != original {
+            return Err(GitSubprocessError::External(
+                "Git configuration changed during fetch. Retry the fetch.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn effective_config(&self) -> Result<Vec<u8>, GitSubprocessError> {
+        let mut command = self.create_command();
+        command.args(["config", "--null", "--list", "--includes"]);
+        let bytes = output(command)?;
+        fn quoted(output: &mut Vec<u8>, value: &[u8]) {
+            output.push(b'"');
+            for byte in value {
+                match byte {
+                    b'\\' => output.extend_from_slice(br"\\"),
+                    b'"' => output.extend_from_slice(br#"\""#),
+                    b'\n' => output.extend_from_slice(br"\n"),
+                    b'\t' => output.extend_from_slice(br"\t"),
+                    byte => output.push(*byte),
+                }
+            }
+            output.push(b'"');
+        }
+        let mut config = Vec::new();
+        for record in bytes.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let (key, value) = record.split_once_str(b"\n").unwrap_or((record, b"true"));
+            let Some((section, rest)) = key.split_once_str(b".") else {
+                continue;
+            };
+            if section.eq_ignore_ascii_case(b"include")
+                || section.eq_ignore_ascii_case(b"includeif")
+            {
+                continue;
+            }
+            config.push(b'[');
+            config.extend_from_slice(section);
+            let key = if let Some((subsection, key)) = rest.rsplit_once_str(b".") {
+                config.push(b' ');
+                quoted(&mut config, subsection);
+                key
+            } else {
+                rest
+            };
+            config.extend_from_slice(b"]\n");
+            config.extend_from_slice(key);
+            config.extend_from_slice(b" = ");
+            quoted(&mut config, value);
+            config.push(b'\n');
+        }
+        Ok(config)
+    }
+
+    /// Delegate credential configuration, helpers and prompts to the same Git as fetch.
+    #[cfg(feature = "git-network")]
+    pub(crate) fn credentials(
+        &self,
+        action: gix::credentials::helper::Action,
+    ) -> std::result::Result<Option<gix::credentials::protocol::Outcome>, gix::Error> {
+        use std::io::Write as _;
+
+        use gix::error::ErrorExt as _;
+        use gix::error::ResultExt as _;
+
+        let failure = || gix::error::message("System Git credential operation failed");
+        let mut command = self.create_command();
+        command
+            .args(["credential", action.as_arg(false)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut child = self.spawn_cmd(command).or_raise_erased(failure)?;
+        let mut input = child.stdin.take().expect("credential stdin is piped");
+        let written = action
+            .send(&mut input)
+            .and_then(|()| input.write_all(b"\n"));
+        drop(input);
+        if written.is_err() {
+            drop(child.kill());
+            drop(child.wait());
+            return Err(failure().raise_erased().into());
+        }
+        let result = child.wait_with_output().or_raise_erased(failure)?;
+        if !result.status.success() {
+            return Err(failure().raise_erased().into());
+        }
+        let outcome = if action.expects_output() {
+            let options = action.context().expect("Get has context").options;
+            let context = gix::credentials::protocol::Context::from_bytes(&result.stdout, options)
+                .map_err(|_| failure().raise_erased())?;
+            Some(gix::credentials::helper::Outcome {
+                username: context.username.clone(),
+                password: context.password.clone(),
+                oauth_refresh_token: context.oauth_refresh_token.clone(),
+                quit: context.quit.unwrap_or(false),
+                next: context.into(),
+            })
+        } else {
+            None
+        };
+        gix::credentials::protocol::helper_outcome_to_result(outcome, action)
+    }
+
     /// Spawn the git command
-    fn spawn_cmd(&self, mut git_cmd: Command) -> Result<Child, GitSubprocessError> {
+    pub(crate) fn spawn_cmd(&self, mut git_cmd: Command) -> Result<Child, GitSubprocessError> {
         tracing::debug!(cmd = ?git_cmd, "spawning a git subprocess");
 
         git_cmd.spawn().map_err(|error| {
@@ -170,7 +327,7 @@ impl GitSubprocessContext {
         refspecs: &[RefSpec],
         negative_refspecs: &[NegativeRefSpec],
         callback: &mut dyn GitSubprocessCallback,
-        depth: Option<NonZeroU32>,
+        depth: Option<GitFetchDepth>,
     ) -> Result<GitFetchStatus, GitSubprocessError> {
         if refspecs.is_empty() {
             return Ok(GitFetchStatus::Updates(GitRefUpdates::default()));
@@ -179,12 +336,33 @@ impl GitSubprocessContext {
         command.stdout(Stdio::piped());
         // attempt to prune stale refs with --prune
         // --no-write-fetch-head ensures our request is invisible to other parties
-        command.args(["fetch", "--porcelain", "--prune", "--no-write-fetch-head"]);
-        if callback.needs_progress() {
-            command.arg("--progress");
+        if self.quarantined {
+            // Keep even small transfers packed for atomic installation.
+            command.args([
+                "-c",
+                "fetch.unpackLimit=1",
+                "-c",
+                "fetch.writeCommitGraph=false",
+            ]);
         }
-        if let Some(d) = depth {
-            command.arg(format!("--depth={d}"));
+        command.args(["fetch", "--porcelain", "--prune", "--no-write-fetch-head"]);
+        if self.quarantined {
+            command.arg("--no-auto-maintenance");
+        }
+        if callback.needs_progress() {
+            request_progress(&mut command);
+        }
+        match depth {
+            Some(GitFetchDepth::Depth(depth)) => {
+                command.arg(format!("--depth={depth}"));
+            }
+            Some(GitFetchDepth::Unshallow) if self.git_dir.join("shallow").is_file() => {
+                command.arg("--unshallow");
+            }
+            Some(GitFetchDepth::UnshallowSince(timestamp)) => {
+                command.arg(format!("--shallow-since=@{timestamp}"));
+            }
+            _ => {}
         }
         // Only the refspecs arguments should be respected
         command.arg("--refmap=");
@@ -198,9 +376,90 @@ impl GitSubprocessContext {
                 .chain(negative_refspecs.iter().map(|x| x.to_git_format())),
         );
 
-        let output = wait_with_progress(self.spawn_cmd(command)?, callback)?;
+        let output = run_with_progress(self, command, callback)?;
 
         parse_git_fetch_output(&output)
+    }
+
+    /// Let Git check the initial pack's connectivity while indexing it.
+    pub(crate) fn clone_initial_pack(
+        &self,
+        url: &gix::Url,
+        remote: &RemoteName,
+        refspecs: &[RefSpec],
+        target: &Path,
+        callback: &mut dyn GitSubprocessCallback,
+    ) -> Result<(), GitSubprocessError> {
+        let mut command = self.base_command();
+        command.args([
+            "clone",
+            "--quiet",
+            "--bare",
+            "--no-local",
+            "--no-tags",
+            "--template=",
+            "--origin",
+            remote.as_str(),
+        ]);
+        for spec in refspecs {
+            command.arg("-c").arg(format!(
+                "remote.{}.fetch={}",
+                remote.as_str(),
+                spec.to_git_format()
+            ));
+        }
+        if callback.needs_progress() {
+            request_progress(&mut command);
+        }
+        command
+            .arg("--")
+            .arg(
+                url.to_bstring()
+                    .to_os_str()
+                    .map_err(|err| GitSubprocessError::External(err.to_string()))?,
+            )
+            .arg(target);
+        command.stdout(Stdio::piped());
+        let output = run_with_progress(self, command, callback)?;
+        if !output.status.success() {
+            if let Some(remote) = parse_no_such_remote(&output.stderr) {
+                return Err(GitSubprocessError::NoSuchRepository(remote));
+            }
+            return Err(external_git_error(&output.stderr));
+        }
+        Ok(())
+    }
+
+    /// Ask for HEAD alone on the common path. A missing HEAD can mean either an
+    /// empty repository or a broken default branch, so only then list all refs.
+    pub(crate) fn spawn_ls_remote_head(
+        &self,
+        remote_name: &RemoteName,
+    ) -> Result<GitRemoteHead, GitSubprocessError> {
+        let list = |patterns: &[&str]| {
+            let mut command = self.create_command();
+            command.args(["ls-remote", "--symref", "--", remote_name.as_str()]);
+            command.args(patterns).stdout(Stdio::piped());
+            let output = wait_with_output(self.spawn_cmd(command)?)?;
+            if parse_object_format_mismatch(&output.stderr) {
+                return Err(GitSubprocessError::ObjectFormatMismatch);
+            }
+            Ok(parse_git_remote_show_output(output)?.stdout)
+        };
+        let head = list(&["HEAD"])?;
+        if let Some(name) = head.lines().find_map(|line| {
+            line.strip_prefix(b"ref: refs/heads/")?
+                .strip_suffix(b"\tHEAD")
+        }) {
+            let name = name.to_str().map_err(|err| {
+                GitSubprocessError::External(format!("Non-UTF-8 default branch: {err}"))
+            })?;
+            return Ok(GitRemoteHead::Branch(name.into()));
+        }
+        if head.is_empty() && list(&[])?.is_empty() {
+            return Ok(GitRemoteHead::Empty);
+        }
+        Ok(GitRemoteHead::Unresolved)
     }
 
     /// How we retrieve the remote's default branch:
@@ -223,6 +482,69 @@ impl GitSubprocessContext {
         // find the HEAD branch line in the output
         let maybe_branch = parse_git_remote_show_default_branch(&output.stdout)?;
         Ok(maybe_branch.map(Into::into))
+    }
+
+    /// Lists exact branch targets at the push destination without fetching objects.
+    pub(crate) fn query_push_branches(
+        &self,
+        remote: &RemoteName,
+        names: &[String],
+        callback: &mut dyn GitSubprocessCallback,
+    ) -> Result<Vec<(RefNameBuf, gix::ObjectId)>, GitSubprocessError> {
+        let mut command = self.create_command();
+        command.args([
+            "remote",
+            "get-url",
+            "--push",
+            "--all",
+            "--",
+            remote.as_str(),
+        ]);
+        command.stdout(Stdio::piped());
+        let output = wait_with_output(self.spawn_cmd(command)?)?;
+        if !output.status.success() {
+            return Err(external_git_error(&output.stderr));
+        }
+
+        let urls = output.stdout.lines().collect_vec();
+        let [url] = urls.as_slice() else {
+            return Err(GitSubprocessError::External(
+                "Direct branch deletion requires exactly one push URL per remote".to_owned(),
+            ));
+        };
+        let mut command = self.create_command();
+        command.args(["ls-remote", "--refs", "--"]);
+        command.arg(
+            url.to_os_str()
+                .map_err(|err| GitSubprocessError::External(err.to_string()))?,
+        );
+        command.args(names.iter().map(|name| format!("refs/heads/{name}")));
+        command.stdout(Stdio::piped());
+        let output = run_with_progress(self, command, callback)?;
+        if !output.status.success() {
+            return Err(external_git_error(&output.stderr));
+        }
+
+        let mut branches = Vec::new();
+        for line in output.stdout.lines() {
+            let line = std::str::from_utf8(line)
+                .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+            let Some((oid, name)) = line.split_once('\t') else {
+                return Err(GitSubprocessError::External(
+                    "Invalid ls-remote output".to_owned(),
+                ));
+            };
+            let Some(name) = name.strip_prefix("refs/heads/") else {
+                continue;
+            };
+            if names.iter().any(|requested| requested == name) {
+                let oid = gix::ObjectId::from_hex(oid.as_bytes())
+                    .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+                branches.push((name.into(), oid));
+            }
+        }
+
+        Ok(branches)
     }
 
     /// Push references to git
@@ -266,14 +588,14 @@ impl GitSubprocessContext {
             ))
             .arg("-c")
             .arg(format!("remote.{}.fetch=^refs/*", remote_name.as_str()));
-        // Currently jj does not support commit hooks, so we prevent git from running
+        // Currently kk does not support commit hooks, so we prevent git from running
         // them
         //
         // https://github.com/jj-vcs/jj/issues/3577 and https://github.com/jj-vcs/jj/issues/405
         // offer more context
         command.args(["push", "--porcelain", "--no-verify"]);
         if callback.needs_progress() {
-            command.arg("--progress");
+            request_progress(&mut command);
         }
         command.args(
             options
@@ -295,64 +617,9 @@ impl GitSubprocessContext {
                 .map(|r| r.refspec.to_git_format_not_forced()),
         );
 
-        let output = wait_with_progress(self.spawn_cmd(command)?, callback)?;
+        let output = run_with_progress(self, command, callback)?;
 
         parse_git_push_output(output)
-    }
-
-    /// Create a Git worktree at `destination` on the unborn branch
-    /// `branch_name`.
-    ///
-    /// `--orphan` is what lets the worktree be created without checking
-    /// anything out, and without requiring the repo to have any commits. It
-    /// insists on naming a branch (it rejects `--detach` and `--no-checkout`),
-    /// but leaves that branch unborn, so the caller can move HEAD off it
-    /// before anyone sees the worktree.
-    pub(crate) fn spawn_worktree_add(
-        &self,
-        destination: &Path,
-        branch_name: &str,
-    ) -> Result<(), GitSubprocessError> {
-        let mut command = self.create_command();
-        command.stdout(Stdio::null());
-        // Use relative paths to match jj's convention for portable
-        // repositories. Silently ignored by git versions that don't support
-        // it.
-        command.args(["-c", "worktree.useRelativePaths=true"]);
-        command.args(["worktree", "add", "--orphan", "-b", branch_name, "--"]);
-        command.arg(destination);
-
-        let output = wait_with_output(self.spawn_cmd(command)?)?;
-
-        parse_git_worktree_output(output)
-    }
-
-    /// Fix up the paths Git recorded for the worktree at `worktree_path`,
-    /// after the worktree or the repository has been moved.
-    pub(crate) fn spawn_worktree_repair(
-        &self,
-        worktree_path: &Path,
-    ) -> Result<(), GitSubprocessError> {
-        let mut command = self.create_command();
-        command.stdout(Stdio::null());
-        command.args(["-c", "worktree.useRelativePaths=true"]);
-        command.args(["worktree", "repair", "--"]);
-        command.arg(worktree_path);
-
-        let output = wait_with_output(self.spawn_cmd(command)?)?;
-
-        parse_git_worktree_output(output)
-    }
-
-    /// Remove the bookkeeping of worktrees whose directories are gone.
-    pub(crate) fn spawn_worktree_prune(&self) -> Result<(), GitSubprocessError> {
-        let mut command = self.create_command();
-        command.stdout(Stdio::null());
-        command.args(["worktree", "prune"]);
-
-        let output = wait_with_output(self.spawn_cmd(command)?)?;
-
-        parse_git_worktree_output(output)
     }
 }
 
@@ -432,7 +699,7 @@ fn parse_object_format_mismatch(stderr: &[u8]) -> bool {
 ///
 /// This returns true if the error was detected
 ///
-/// if a branch is asked for but is not present, jj will detect it post-hoc
+/// if a branch is asked for but is not present, kk will detect it post-hoc
 /// so, we want to ignore these particular errors with git
 ///
 /// The first line is of the form:
@@ -566,18 +833,6 @@ fn parse_ref_updates(stdout: &[u8]) -> Result<GitRefUpdates, GitSubprocessError>
         }
     }
     Ok(GitRefUpdates { updated, rejected })
-}
-
-fn parse_git_worktree_output(output: Output) -> Result<(), GitSubprocessError> {
-    if output.status.success() {
-        return Ok(());
-    }
-
-    if let Some(option) = parse_unknown_option(&output.stderr) {
-        return Err(GitSubprocessError::UnsupportedGitOption(option));
-    }
-
-    Err(external_git_error(&output.stderr))
 }
 
 fn parse_git_remote_show_output(output: Output) -> Result<Output, GitSubprocessError> {
@@ -749,6 +1004,11 @@ pub trait GitSubprocessCallback {
     /// Whether to request progress information.
     fn needs_progress(&self) -> bool;
 
+    /// Optional observer for individual Git transfer phases and LFS output.
+    fn transfer_progress(&self) -> Progress {
+        Progress::default()
+    }
+
     /// Progress of local and remote operations.
     fn progress(&mut self, progress: &GitProgress) -> io::Result<()>;
 
@@ -790,6 +1050,12 @@ fn wait_with_output(child: Child) -> Result<Output, GitSubprocessError> {
     child.wait_with_output().map_err(GitSubprocessError::Wait)
 }
 
+/// Git splits a meter across lines when it inherits a narrow terminal's
+/// COLUMNS. Only kk should wrap or truncate the parsed progress information.
+pub(crate) fn request_progress(command: &mut Command) {
+    command.arg("--progress").env("COLUMNS", "256");
+}
+
 /// Like `wait_with_output()`, but also emits sideband data through callback.
 ///
 /// Git remotes can send custom messages on fetch and push, which the `git`
@@ -798,7 +1064,7 @@ fn wait_with_output(child: Child) -> Result<Output, GitSubprocessError> {
 /// For instance, these messages can provide URLs to create Pull Requests
 /// e.g.:
 /// ```ignore
-/// $ jj git push -c @
+/// $ kk push -c @
 /// [...]
 /// remote:
 /// remote: Create a pull request for 'branch' on GitHub by visiting:
@@ -807,25 +1073,57 @@ fn wait_with_output(child: Child) -> Result<Output, GitSubprocessError> {
 /// ```
 ///
 /// The returned `stderr` content does not include sideband messages.
-fn wait_with_progress(
-    mut child: Child,
+fn run_with_progress(
+    context: &GitSubprocessContext,
+    command: Command,
     callback: &mut dyn GitSubprocessCallback,
 ) -> Result<Output, GitSubprocessError> {
-    let (stdout, stderr) = thread::scope(|s| -> io::Result<_> {
+    let meter = Meter::before_spawn(callback.transfer_progress());
+    wait_with_streams(context.spawn_cmd(command)?, callback, meter, None)
+}
+
+/// LFS meters are written to stdout, unlike Git's porcelain and stderr.
+pub(crate) fn wait_with_lfs_progress(
+    child: Child,
+    callback: &mut dyn GitSubprocessCallback,
+    target: &str,
+    meter: Meter,
+) -> Result<Output, GitSubprocessError> {
+    wait_with_streams(
+        child,
+        callback,
+        Meter::new(Progress::default()),
+        Some((target, meter)),
+    )
+}
+
+fn wait_with_streams(
+    mut child: Child,
+    callback: &mut dyn GitSubprocessCallback,
+    stderr_meter: Meter,
+    lfs: Option<(&str, Meter)>,
+) -> Result<Output, GitSubprocessError> {
+    let streams = thread::scope(|s| -> io::Result<_> {
         drop(child.stdin.take());
         let mut child_stdout = child.stdout.take().expect("stdout should be piped");
         let mut child_stderr = child.stderr.take().expect("stderr should be piped");
+        let (lfs_target, lfs_progress) = lfs.unzip();
         let thread = s.spawn(move || -> io::Result<_> {
+            if let Some(progress) = lfs_progress {
+                return read_transfer_output(child_stdout, progress);
+            }
             let mut buf = Vec::new();
             child_stdout.read_to_end(&mut buf)?;
             Ok(buf)
         });
-        let stderr = read_to_end_with_progress(&mut child_stderr, callback)?;
+        let stderr =
+            read_to_end_with_progress(&mut child_stderr, callback, lfs_target, stderr_meter)?;
         let stdout = thread.join().expect("reader thread wouldn't panic")?;
         Ok((stdout, stderr))
     })
-    .map_err(GitSubprocessError::Wait)?;
+    .map_err(GitSubprocessError::Wait);
     let status = child.wait().map_err(GitSubprocessError::Wait)?;
+    let (stdout, stderr) = streams?;
     Ok(Output {
         status,
         stdout,
@@ -866,13 +1164,154 @@ impl GitProgress {
     }
 }
 
+/// Current rate and byte count are already calculated by the transport.
+/// Keep them as displayed (the protocol uses human-readable units).
+pub(crate) struct Meter {
+    observer: Progress,
+    prompt: Option<TerminalSuspension>,
+    current: Option<(&'static str, Option<u64>)>,
+    task: Task,
+}
+
+impl Meter {
+    fn new(observer: Progress) -> Self {
+        Self {
+            observer,
+            prompt: None,
+            current: None,
+            task: Task::default(),
+        }
+    }
+
+    /// Credential helpers can open the controlling terminal even with both
+    /// streams piped. Let them own it until transfer activity starts.
+    pub(crate) fn before_spawn(observer: Progress) -> Self {
+        Self {
+            prompt: Some(observer.suspend_terminal()),
+            ..Self::new(observer)
+        }
+    }
+
+    fn consume(&mut self, line: &[u8]) -> bool {
+        let line = line.strip_prefix(b"remote: ").unwrap_or(line).trim();
+        // Side effects of requesting Git progress on a pipe. Suppress only
+        // the transport's statistics, preserving messages from remote hooks.
+        static STATISTICS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(concat!(
+                r"^(?:Delta compression using up to [0-9]+ threads?|",
+                r"Total [0-9]+ \(delta [0-9]+\), reused [0-9]+ \(delta [0-9]+\)",
+                r"(?:, pack-reused [0-9]+(?: \(from [0-9]+\))?)?)$",
+            ))
+            .unwrap()
+        });
+        if STATISTICS.is_match(line) {
+            return true;
+        }
+        let Some((prefix, body)) = line.split_once_str(":") else {
+            return false;
+        };
+        let name = match prefix {
+            b"Downloading LFS objects" => "Downloading LFS objects",
+            b"Uploading LFS objects" => "Uploading LFS objects",
+            b"Receiving objects" => "Receiving objects",
+            b"Writing objects" => "Writing objects",
+            b"Unpacking objects" => "Unpacking objects",
+            b"Enumerating objects" => "Enumerating objects",
+            b"Counting objects" => "Counting objects",
+            b"Compressing objects" => "Compressing objects",
+            b"Resolving deltas" => "Resolving deltas",
+            _ => return false,
+        };
+        let (done, total) = if let Some((done, total)) = read_progress_line(body) {
+            (done, Some(total))
+        } else if matches!(prefix, b"Enumerating objects" | b"Counting objects") {
+            // Git counts up without a denominator while enumerating.
+            let body = body.trim();
+            let count = body.strip_suffix(b", done.").unwrap_or(body);
+            let Some(done) = count.to_str().ok().and_then(|s| s.parse::<u64>().ok()) else {
+                return false;
+            };
+            (done, None)
+        } else {
+            return false;
+        };
+        self.prompt = None;
+        if self.current != Some((name, total)) {
+            self.current = Some((name, total));
+            self.task = self.observer.start(name, "objects", total);
+        }
+        if let Some((_, tail)) = body.split_once_str(")") {
+            let detail = tail.trim().strip_prefix(b", ").unwrap_or_default();
+            let detail = detail.strip_suffix(b", done.").unwrap_or(detail);
+            if detail != b"done." {
+                self.task.detail(&String::from_utf8_lossy(detail));
+            }
+        }
+        self.task.set(done);
+        // A pre-receive hook can keep the pipe open long after Git finishes
+        // writing the pack. Return to the enclosing operation immediately.
+        if body.ends_with(b", done.") || body.contains_str(b", completed with ") {
+            self.task = Task::default();
+            self.current = None;
+        }
+        true
+    }
+}
+
+/// Read a meter stream while the process is running. Only retain diagnostics.
+fn read_transfer_output(src: impl Read, mut meter: Meter) -> io::Result<Vec<u8>> {
+    let mut reader = BufReader::new(src);
+    let mut data = Vec::new();
+    let mut skip_lf = false;
+    loop {
+        let start = data.len();
+        read_until_cr_or_lf(&mut reader, &mut data)?;
+        if data.len() == start {
+            return Ok(data);
+        }
+        let line = &data[start..];
+        if (skip_lf && line == b"\n") || meter.consume(line) {
+            skip_lf = line.ends_with(b"\r");
+            data.truncate(start);
+        } else {
+            skip_lf = false;
+        }
+    }
+}
+
+/// Finite snapshot fetches have no porcelain output, but need to preserve
+/// stderr diagnostics on failure, including messages without a Git prefix.
+pub(crate) fn fetch_with_progress(
+    mut command: Command,
+    progress: &Progress,
+) -> Result<(), GitSubprocessError> {
+    let meter = Meter::before_spawn(progress.clone());
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+    let result = read_transfer_output(child.stderr.take().unwrap(), meter);
+    let status = child.wait().map_err(GitSubprocessError::Wait)?;
+    let diagnostics = result.map_err(GitSubprocessError::Wait)?;
+    if !status.success() {
+        return Err(GitSubprocessError::External(
+            diagnostics.to_str_lossy().into_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn read_to_end_with_progress<R: Read>(
     src: R,
     callback: &mut dyn GitSubprocessCallback,
+    lfs_target: Option<&str>,
+    mut meter: Meter,
 ) -> io::Result<Vec<u8>> {
     let mut reader = BufReader::new(src);
     let mut data = Vec::new();
     let mut progress = GitProgress::default();
+    let mut skip_lf = false;
 
     loop {
         // progress sent through sideband channel may be terminated by \r
@@ -883,16 +1322,38 @@ fn read_to_end_with_progress<R: Read>(
             break;
         }
 
+        // Do not block on a lookahead after CR: the process may be waiting
+        // for user input. Consume a following LF only for a discarded record.
+        if skip_lf && line == b"\n" {
+            skip_lf = false;
+            data.truncate(start);
+            continue;
+        }
+        skip_lf = line.ends_with(b"\r");
+        // kk has already announced this operation. Forwarding the piped
+        // announcement can overwrite a prompt written directly to the tty.
+        // A failed lookup may start with the same words, so match it exactly.
+        if let Some(target) = lfs_target
+            && line.trim_end().strip_prefix(b"Fetching reference ") == Some(target.as_bytes())
+        {
+            data.truncate(start);
+            continue;
+        }
         // capture error messages which will be interpreted by caller
         if ERROR_PREFIXES.iter().any(|prefix| line.starts_with(prefix)) {
-            reader.read_to_end(&mut data)?;
+            // A concurrent pack transfer can keep writing meters after an
+            // error. Retain the exact diagnostic continuation, including CRLF.
+            data.extend(read_transfer_output(reader, meter)?);
             break;
         }
 
         // io::Error coming from callback shouldn't be propagated as an error of
         // "read" operation. The error is suppressed for now.
-        // TODO: maybe intercept "push" progress? (see builtin/pack-objects.c)
-        if update_progress(line, &mut progress.objects, b"Receiving objects:")
+        // Keep legacy progress callbacks, but discard unsolicited meters
+        // from wrappers even when the user did not request progress.
+        if (meter.observer.is_enabled() || !callback.needs_progress()) && meter.consume(line) {
+            data.truncate(start);
+        } else if update_progress(line, &mut progress.objects, b"Receiving objects:")
             || update_progress(line, &mut progress.deltas, b"Resolving deltas:")
             || update_progress(
                 line,
@@ -909,10 +1370,12 @@ fn read_to_end_with_progress<R: Read>(
             data.truncate(start);
         } else if let Some(message) = line.strip_prefix(b"remote: ") {
             let (body, term) = trim_sideband_line(message);
+            skip_lf = false;
             callback.remote_sideband(body, term).ok();
             data.truncate(start);
         } else {
             let (body, term) = trim_sideband_line(line);
+            skip_lf = false;
             callback.local_sideband(body, term).ok();
             data.truncate(start);
         }
@@ -921,15 +1384,11 @@ fn read_to_end_with_progress<R: Read>(
 }
 
 fn update_progress(line: &[u8], progress: &mut (u64, u64), prefix: &[u8]) -> bool {
-    if let Some(line) = line.strip_prefix(prefix) {
-        if let Some((frac, total)) = read_progress_line(line) {
-            *progress = (frac, total);
-        }
-
-        true
-    } else {
-        false
-    }
+    let Some(counts) = line.strip_prefix(prefix).and_then(read_progress_line) else {
+        return false;
+    };
+    *progress = counts;
+    true
 }
 
 fn read_until_cr_or_lf<R: io::BufRead + ?Sized>(
@@ -956,19 +1415,21 @@ fn read_until_cr_or_lf<R: io::BufRead + ?Sized>(
     }
 }
 
-/// Read progress lines of the form: `<text> (<frac>/<total>)`
-/// Ensures that frac < total
+/// Match just the body of a Git or Git LFS meter. Parenthesized numbers
+/// also occur in hook diagnostics, so validate the entire line.
 fn read_progress_line(line: &[u8]) -> Option<(u64, u64)> {
-    // isolate the part between parenthesis
-    let (_prefix, suffix) = line.split_once_str("(")?;
-    let (fraction, _suffix) = suffix.split_once_str(")")?;
-
-    // split over the '/'
-    let (frac_str, total_str) = fraction.split_once_str("/")?;
-
-    // parse to integers
-    let frac = frac_str.to_str().ok()?.parse().ok()?;
-    let total = total_str.to_str().ok()?.parse().ok()?;
+    static METER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:(?:[0-9]{1,2}|100)% +)?\(([0-9]+)/([0-9]+)\)",
+            r"(?:, [0-9.]+ (?:bytes?|[kKMGTPE]?i?B)",
+            r"(?: +\| +[0-9.]+ (?:bytes?|[kKMGTPE]?i?B)/s)?)?",
+            r"(?:, done\.|, completed with [0-9]+ local objects?\.)?$",
+        ))
+        .unwrap()
+    });
+    let captures = METER.captures(line.trim())?;
+    let frac = captures[1].to_str().ok()?.parse().ok()?;
+    let total = captures[2].to_str().ok()?.parse().ok()?;
     (frac <= total).then_some((frac, total))
 }
 
@@ -1037,6 +1498,7 @@ Done";
 
     #[derive(Debug, Default)]
     struct GitSubprocessCapture {
+        no_progress: bool,
         progress: Vec<GitProgress>,
         local_sideband: Vec<BString>,
         remote_sideband: Vec<BString>,
@@ -1044,7 +1506,7 @@ Done";
 
     impl GitSubprocessCallback for GitSubprocessCapture {
         fn needs_progress(&self) -> bool {
-            true
+            !self.no_progress
         }
 
         fn progress(&mut self, progress: &GitProgress) -> io::Result<()> {
@@ -1353,10 +1815,188 @@ Done";
     }
 
     #[test]
+    fn progress_does_not_consume_hook_diagnostics() {
+        let sample = b"remote: Writing objects: rejected by policy (1/2)\n\
+            remote: Counting objects: check failed (1/3)\n\
+            remote: Total time (delta 10), reused cache unavailable\n\
+            Resolving deltas: 100% (4/4), completed with errors.\n\
+            Unpacking objects: rejected (1/2)\n\
+            Delta compression using up to the configured limit failed\n";
+        let observer = Progress::new(|_| panic!("unexpected progress event"));
+        let result = read_transfer_output(&sample[..], Meter::new(observer)).unwrap();
+        assert_eq!(result, sample);
+        let mut capture = GitSubprocessCapture::default();
+        read_to_end_with_progress(
+            &sample[..],
+            &mut capture,
+            None,
+            Meter::new(Progress::default()),
+        )
+        .unwrap();
+        assert_eq!(
+            capture.remote_sideband[0],
+            "Writing objects: rejected by policy (1/2)"
+        );
+        assert_eq!(
+            capture.remote_sideband[2],
+            "Counting objects: check failed (1/3)"
+        );
+    }
+
+    #[test]
+    fn progress_completion_returns_to_enclosing_phase_before_eof() {
+        use jj_core::progress::Event;
+        let finished = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = finished.clone();
+        let mut meter = Meter::new(Progress::new(move |event| {
+            if let Event::Finish(phase) = event {
+                seen.lock().unwrap().push(phase.position());
+            }
+        }));
+        for batch in 1..=2 {
+            assert!(meter.consume(b"Writing objects: 100% (4/4)\r"));
+            assert_eq!(finished.lock().unwrap().len(), batch - 1);
+            assert!(meter.consume(b"Writing objects: 100% (4/4), 2 KiB | 1 KiB/s, done.\n"));
+            assert_eq!(finished.lock().unwrap().len(), batch);
+        }
+        assert_eq!(*finished.lock().unwrap(), [4, 4]);
+    }
+
+    #[test]
+    fn progress_after_error_finishes_the_active_transfer_before_eof() {
+        use std::io::Write as _;
+
+        use jj_core::progress::Event;
+        let (done, finished) = std::sync::mpsc::channel();
+        let meter = Meter::new(Progress::new(move |event| {
+            if let Event::Finish(phase) = event {
+                done.send(phase.position()).unwrap();
+            }
+        }));
+        let (reader, mut writer) = io::pipe().unwrap();
+        thread::scope(|scope| {
+            let reading = scope.spawn(move || {
+                read_to_end_with_progress(reader, &mut GitSubprocessCapture::default(), None, meter)
+            });
+            writer
+                .write_all(
+                    b"Writing objects: 50% (2/4)\rerror: rejected\n\
+                      Writing objects: 100% (4/4), done.\n",
+                )
+                .unwrap();
+            let count = finished.recv_timeout(std::time::Duration::from_secs(5));
+            drop(writer);
+            assert_eq!(reading.join().unwrap().unwrap(), b"error: rejected\n");
+            assert_eq!(count.unwrap(), 4);
+        });
+    }
+
+    #[test]
+    fn progress_after_error_does_not_pollute_diagnostics() {
+        let sample = b"error: transfer failed\r\nReceiving objects: 50% (2/4)\r\ndetails\nlast";
+        let expected = b"error: transfer failed\r\ndetails\nlast";
+        let meter = || Meter::new(Progress::default());
+        assert_eq!(
+            read_transfer_output(&sample[..], meter()).unwrap(),
+            expected
+        );
+        let mut capture = GitSubprocessCapture {
+            no_progress: true,
+            ..Default::default()
+        };
+        let diagnostics =
+            read_to_end_with_progress(&sample[..], &mut capture, None, meter()).unwrap();
+        assert_eq!(diagnostics, expected);
+        assert!(capture.local_sideband.is_empty());
+    }
+
+    #[test]
+    fn no_progress_hides_unsolicited_meters_only() {
+        let sample = b"remote: Enumerating objects: 42, done.\r\n\
+            Writing objects: 50% (1/2)\r\
+            remote: Counting objects: policy check failed (1/3)\n";
+        let mut callback = GitSubprocessCapture {
+            no_progress: true,
+            ..Default::default()
+        };
+        read_to_end_with_progress(
+            &sample[..],
+            &mut callback,
+            None,
+            Meter::new(Progress::default()),
+        )
+        .unwrap();
+        assert!(callback.local_sideband.is_empty());
+        assert!(callback.progress.is_empty());
+        assert_eq!(
+            callback.remote_sideband,
+            ["Counting objects: policy check failed (1/3)", "\n"]
+        );
+    }
+
+    #[test]
+    fn progress_stream_keeps_diagnostics_and_handles_both_transports() {
+        use jj_core::progress::Event;
+        let phases = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = phases.clone();
+        let progress = Progress::new(move |event| {
+            if let Event::Finish(phase) = event {
+                seen.lock().unwrap().push((
+                    phase.name.to_string(),
+                    phase.position(),
+                    phase.total,
+                    phase.detail(),
+                ));
+            }
+        });
+        let sample = b"Delta compression using up to 4 threads\n\
+            remote: Total 12 (delta 3), reused 9 (delta 2), pack-reused 0 (from 0)\n\
+            remote: Enumerating objects: 10\rremote: Enumerating objects: 24, done.\n\
+            remote: Counting objects:  50% (1/2)\r\
+            remote: Counting objects: 100% (2/2), done.\n\
+            Unpacking objects: 100% (7/7), done.\r\n\
+            Resolving deltas: 100% (4/4), completed with 2 local objects.\n\
+            Uploading LFS objects:  20% (1/5), 64 KB | 8 KB/s\r\
+            Downloading LFS objects: malformed\n\
+            failed transfer without newline";
+        let diagnostics = read_transfer_output(&sample[..], Meter::new(progress)).unwrap();
+        assert_eq!(
+            diagnostics,
+            b"Downloading LFS objects: malformed\nfailed transfer without newline"
+        );
+        assert_eq!(
+            *phases.lock().unwrap(),
+            [
+                ("Enumerating objects".to_owned(), 24, None, String::new()),
+                ("Counting objects".to_owned(), 2, Some(2), String::new()),
+                ("Unpacking objects".to_owned(), 7, Some(7), String::new()),
+                (
+                    "Resolving deltas".to_owned(),
+                    4,
+                    Some(4),
+                    "completed with 2 local objects.".to_owned()
+                ),
+                (
+                    "Uploading LFS objects".to_owned(),
+                    1,
+                    Some(5),
+                    "64 KB | 8 KB/s".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn test_read_to_end_with_progress() {
         let read = |sample: &[u8]| {
             let mut callback = GitSubprocessCapture::default();
-            let output = read_to_end_with_progress(&mut &sample[..], &mut callback).unwrap();
+            let output = read_to_end_with_progress(
+                &mut &sample[..],
+                &mut callback,
+                None,
+                Meter::new(Progress::default()),
+            )
+            .unwrap();
             (output, callback)
         };
         const DUMB_SUFFIX: &str = "        ";
@@ -1415,15 +2055,9 @@ Done";
 
     #[test]
     fn test_read_progress_line() {
-        assert_eq!(
-            read_progress_line(b"Receiving objects: (42/100)\r"),
-            Some((42, 100))
-        );
-        assert_eq!(
-            read_progress_line(b"Resolving deltas: (0/1000)\r"),
-            Some((0, 1000))
-        );
-        assert_eq!(read_progress_line(b"Receiving objects: (420/100)\r"), None);
+        assert_eq!(read_progress_line(b"(42/100)\r"), Some((42, 100)));
+        assert_eq!(read_progress_line(b"(0/1000)\r"), Some((0, 1000)));
+        assert_eq!(read_progress_line(b"(420/100)\r"), None);
         assert_eq!(
             read_progress_line(b"remote: this is something else\n"),
             None
@@ -1448,4 +2082,97 @@ Done";
     fn test_initial_overall_progress_is_zero() {
         assert_eq!(GitProgress::default().overall(), 0.0);
     }
+}
+
+#[cfg(all(test, feature = "git-network"))]
+mod credential_tests {
+    use super::*;
+
+    #[test]
+    fn system_git_credentials_roundtrip() {
+        let directory = tempfile::tempdir().unwrap();
+        let git_dir = directory.path().join("repo");
+        gix::ThreadSafeRepository::init(&git_dir, gix::create::Kind::Bare, Default::default())
+            .unwrap();
+        let storage = directory.path().join("credentials");
+        let mut config = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(git_dir.join("credential-config"))
+            .unwrap();
+        use std::io::Write as _;
+        writeln!(
+            config,
+            "\n[credential]\nhelper =\nhelper = store --file={}\nuseHttpPath = true",
+            storage.display()
+        )
+        .unwrap();
+        let mut main_config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(git_dir.join("config"))
+            .unwrap();
+        writeln!(main_config, "\n[include]\npath = credential-config").unwrap();
+        let context = GitSubprocessContext::new(
+            git_dir,
+            GitSubprocessOptions {
+                executable_path: "git".into(),
+                environment: [
+                    ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+                    ("GIT_ASKPASS".into(), "".into()),
+                    ("SSH_ASKPASS".into(), "".into()),
+                    ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+                    (
+                        "GIT_CONFIG_GLOBAL".into(),
+                        directory.path().join("absent").into_os_string(),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            },
+        );
+        use gix::credentials::helper::Action;
+        use gix::credentials::helper::NextAction;
+        use gix::credentials::protocol::Context;
+        let credential = Context {
+            protocol: Some("https".into()),
+            host: Some("credential.invalid".into()),
+            path: Some("project".into()),
+            username: Some("fixture".into()),
+            password: Some("test-only-password".into()),
+            ..Default::default()
+        };
+        context
+            .credentials(NextAction::from(credential).store())
+            .unwrap();
+        assert!(
+            context
+                .credentials(Action::get_for_url("https://credential.invalid/other"))
+                .is_err()
+        );
+        let obtained = context
+            .credentials(Action::get_for_url("https://credential.invalid/project"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(obtained.identity.username, "fixture");
+        assert_eq!(obtained.identity.password, "test-only-password");
+        context.credentials(obtained.next.erase()).unwrap();
+        assert!(
+            context
+                .credentials(Action::get_for_url("https://credential.invalid/project"))
+                .is_err()
+        );
+    }
+}
+
+pub(crate) fn output(mut command: Command) -> Result<Vec<u8>, GitSubprocessError> {
+    let output = command
+        .output()
+        .map_err(|err| GitSubprocessError::External(format!("{err:#?}")))?;
+    if !output.status.success() {
+        return Err(GitSubprocessError::External(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    Ok(output.stdout)
 }

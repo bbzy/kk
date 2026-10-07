@@ -145,10 +145,16 @@ where
         files_to_fix: &'a HashSet<FileToFix>,
     ) -> Result<HashMap<&'a FileToFix, FileId>, FixError> {
         let (updates_tx, updates_rx) = channel();
+        let progress = store.progress().start(
+            "Running file fixers",
+            "files",
+            Some(files_to_fix.len() as u64),
+        );
         files_to_fix.into_par_iter().try_for_each_init(
             || updates_tx.clone(),
             |updates_tx, file_to_fix| -> Result<(), FixError> {
                 let result = (self.fix_fn)(store, file_to_fix)?;
+                progress.advance(1);
                 match result {
                     Some(new_file_id) => {
                         updates_tx.send((file_to_fix, new_file_id)).unwrap();
@@ -202,6 +208,7 @@ pub async fn fix_files(
     // reliably produce well formatted code anyway. Deduplicating inputs helps
     // to prevent quadratic growth in the number of tool executions required for
     // doing this in long chains of commits with disjoint sets of modified files.
+    let progress = repo_mut.store().progress().stage("Selecting files to fix");
     let commits: Vec<_> = RevsetExpression::commits(root_commits.clone())
         .descendants()
         .evaluate(repo_mut)?
@@ -215,6 +222,7 @@ pub async fn fix_files(
         "looking for files to fix in commits:"
     );
 
+    progress.set_counter("commits", Some(commits.len() as u64));
     // Determine the base commit(s) for each commit.
     let base_commit_map = get_base_commit_map(&commits).await?;
 
@@ -308,6 +316,7 @@ pub async fn fix_files(
             }
         }
         commit_paths.insert(commit.id().clone(), paths);
+        progress.advance(1);
     }
 
     tracing::debug!(
@@ -316,6 +325,7 @@ pub async fn fix_files(
         "invoking file fixer on these files:"
     );
 
+    drop(progress);
     // Fix all of the chosen inputs.
     let fixed_file_ids = file_fixer.fix_files(repo_mut.store().as_ref(), &unique_files_to_fix)?;
     tracing::debug!(?fixed_file_ids, "file fixer fixed these files:");
@@ -465,7 +475,7 @@ pub fn compute_file_line_count(text: &[u8]) -> usize {
 ///   are not in `commits`. They may include ancestors of other base commits.
 ///
 /// The current commit will diff against the base commit(s) to determine the
-/// modified files that need to be `jj fix`ed. We also use these base commits to
+/// modified files that need to be `kk fix`ed. We also use these base commits to
 /// compute modified lines by diffing the file content in the current commit
 /// against the file content in the base commit(s).
 ///

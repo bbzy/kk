@@ -25,6 +25,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use jj_config::settings::UserSettings;
 use jj_core::backend::BackendError;
+use jj_core::backend::CommitId;
 use jj_core::commit::Commit;
 use jj_core::matchers::Matcher;
 use jj_core::merged_tree::MergedTree;
@@ -162,6 +163,9 @@ impl dyn LockedWorkingCopy {
 /// An error while snapshotting the working copy.
 #[derive(Debug, Error)]
 pub enum SnapshotError {
+    /// The caller interrupted the scan.
+    #[error("Snapshot cancelled")]
+    Cancelled,
     /// A tracked path contained invalid component such as `..`.
     #[error(transparent)]
     InvalidRepoPath(#[from] InvalidRepoPathError),
@@ -196,6 +200,10 @@ pub enum SnapshotError {
 /// by some `WorkingCopy` implementations.
 #[derive(Clone)]
 pub struct SnapshotOptions<'a> {
+    /// Cancellation predicate for interruptible background working-copy scans.
+    pub cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
+    /// Resolved gitlinks collected from child workspaces before locking this one.
+    pub submodule_updates: &'a [(RepoPathBuf, CommitId)],
     /// The `.gitignore`s to use while snapshotting. The typically come from the
     /// user's configured patterns combined with per-repo patterns.
     // The base_ignores are passed in here rather than being set on the TreeState
@@ -210,12 +218,20 @@ pub struct SnapshotOptions<'a> {
     /// For files that match the ignore patterns or are too large, start
     /// tracking them anyway if they match this.
     pub force_tracking_matcher: &'a dyn Matcher,
-    /// The size of the largest file that should be allowed to become tracked
-    /// (already tracked files are always snapshotted). If there are larger
-    /// files in the working copy, then `LockedWorkingCopy::snapshot()` may
-    /// (depending on implementation)
-    /// return `SnapshotError::NewFileTooLarge`.
+    /// The size above which newly tracked ordinary files automatically use LFS
+    /// on Git backends, unless a filter attribute explicitly selects another policy.
+    /// Other backends may leave oversized new files untracked.
     pub max_new_file_size: u64,
+}
+
+impl SnapshotOptions<'_> {
+    /// Stops an interrupted scan before its partial results are used.
+    pub fn check_cancelled(&self) -> Result<(), SnapshotError> {
+        if self.cancelled.is_some_and(|cancel| cancel()) {
+            return Err(SnapshotError::Cancelled);
+        }
+        Ok(())
+    }
 }
 
 /// A callback for getting progress updates.
