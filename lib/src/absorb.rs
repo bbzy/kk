@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Algorithm to split changes in a single source commit into its most relevant
-//! ancestors, 'absorbing' them away.
+//! Split changes in a single source commit into related commits.
+
+mod forward;
 
 use std::cmp;
 use std::collections::HashMap;
@@ -21,6 +22,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bstr::BString;
+pub use forward::ForwardAbsorbPath;
+pub use forward::ForwardAbsorbPlan;
 use futures::StreamExt as _;
 use itertools::Itertools as _;
 use jj_core::backend::BackendError;
@@ -42,6 +45,7 @@ use jj_core::merged_tree::MergedTree;
 use jj_core::merged_tree_builder::MergedTreeBuilder;
 use jj_core::repo_path::RepoPathBuf;
 use jj_core::revset_backend::RevsetEvaluationError;
+use jj_core::revset_backend::RevsetFilterPredicate;
 use thiserror::Error;
 
 use crate::annotate::FileAnnotator;
@@ -85,6 +89,9 @@ impl AbsorbSource {
 /// Error splitting an absorb source into modified ancestry trees.
 #[derive(Debug, Error)]
 pub enum AbsorbError {
+    /// The selected history or projected changes cannot be rewritten safely.
+    #[error("{0}")]
+    Invalid(String),
     /// Error while contacting the Backend.
     #[error(transparent)]
     Backend(#[from] BackendError),
@@ -123,6 +130,11 @@ pub async fn split_hunks_to_trees(
         tree_diff,
         Diff::new(left_tree.labels(), right_tree.labels()),
     );
+    let mut annotated_file = false;
+    let progress = repo
+        .store()
+        .progress()
+        .start("Analyzing changes to absorb", "files", None);
     while let Some(entry) = diff_stream.next().await {
         let left_path = entry.path.source();
         let right_path = entry.path.target();
@@ -134,11 +146,15 @@ pub async fn split_hunks_to_trees(
                 value.copy_id,
             ),
             // New file should have no destinations
-            Ok(None) => continue,
+            Ok(None) => {
+                progress.advance(1);
+                continue;
+            }
             Err(reason) => {
                 selected_trees
                     .skipped_paths
                     .push((left_path.to_owned(), reason));
+                progress.advance(1);
                 continue;
             }
         };
@@ -149,6 +165,7 @@ pub async fn split_hunks_to_trees(
                 selected_trees
                     .skipped_paths
                     .push((right_path.to_owned(), reason));
+                progress.advance(1);
                 continue;
             }
         };
@@ -156,7 +173,18 @@ pub async fn split_hunks_to_trees(
         // Compute annotation of parent (= left) content to map right hunks
         let mut annotator =
             FileAnnotator::with_file_content(&source.commit, left_path, left_text.clone());
-        annotator.compute(repo, destinations).await?;
+        if annotated_file {
+            annotator
+                .compute_with_predicate(
+                    repo,
+                    destinations,
+                    RevsetFilterPredicate::RepeatedFileOrUnknown,
+                )
+                .await?;
+        } else {
+            annotator.compute(repo, destinations).await?;
+            annotated_file = true;
+        }
         let annotation = annotator.to_annotation();
         let annotation_ranges = annotation
             .compact_line_ranges()
@@ -189,6 +217,7 @@ pub async fn split_hunks_to_trees(
             };
             tree_builder.set_or_remove(left_path.to_owned(), new_tree_value);
         }
+        progress.advance(1);
     }
 
     Ok(selected_trees)
@@ -329,31 +358,67 @@ pub async fn absorb_hunks(
             }
             return Ok(());
         }
-        let Some(tree_builder) = selected_trees.remove(rewriter.old_commit().id()) else {
+        let Some(mut tree_builder) = selected_trees.remove(rewriter.old_commit().id()) else {
             rewriter.rebase().await?.write().await?;
             num_rebased += 1;
             return Ok(());
         };
         // Merge hunks between source parent tree and selected tree
-        let selected_tree = tree_builder.write_tree().await?;
         let destination_label = rewriter.old_commit().conflict_label();
-        let commit_builder = rewriter.rebase().await?;
+        let old_commit = rewriter.old_commit();
+        let direct_rebase = if let ([old], [new]) =
+            (old_commit.parent_ids(), rewriter.new_parents())
+            && old != new
+            && old_commit
+                .missing_parent_ids()
+                .is_ok_and(|ids| ids.is_empty())
+        {
+            let store = old_commit.store();
+            let old_parent = store.get_commit_async(old).await?;
+            let new_parent = store.get_commit_async(new).await?;
+            // The full diff may encounter paths the normal merge never reads.
+            tree_builder
+                .try_retarget_across_rebase(
+                    &source.parent_tree,
+                    &old_commit.tree(),
+                    &old_parent.tree(),
+                    &new_parent.tree(),
+                )
+                .await
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        let commit_builder = if direct_rebase {
+            rewriter.reparent().await
+        } else {
+            rewriter.rebase().await?
+        };
         let destination_tree = commit_builder.tree();
-        let new_tree = MergedTree::merge(Merge::from_vec(vec![
-            (
-                destination_tree,
-                format!("{destination_label} (absorb destination)"),
-            ),
-            (
-                source.parent_tree.clone(),
-                format!("{parents_label} (parents of absorbed revision)"),
-            ),
-            (
-                selected_tree,
-                format!("absorbed changes (from {source_commit_label})"),
-            ),
-        ]))
-        .await?;
+        let new_tree = if direct_rebase
+            || tree_builder
+                .try_retarget_file_edits(&source.parent_tree, &destination_tree)
+                .await?
+        {
+            tree_builder.write_tree().await?
+        } else {
+            let selected_tree = tree_builder.write_tree().await?;
+            MergedTree::merge(Merge::from_vec(vec![
+                (
+                    destination_tree,
+                    format!("{destination_label} (absorb destination)"),
+                ),
+                (
+                    source.parent_tree.clone(),
+                    format!("{parents_label} (parents of absorbed revision)"),
+                ),
+                (
+                    selected_tree,
+                    format!("absorbed changes (from {source_commit_label})"),
+                ),
+            ]))
+            .await?
+        };
         let mut predecessors = commit_builder.predecessors().to_vec();
         predecessors.push(source.commit.id().clone());
         let new_commit = commit_builder

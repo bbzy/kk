@@ -21,7 +21,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_absorb_simple() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m0"]).success();
@@ -160,7 +160,7 @@ fn test_absorb_simple() {
 #[test]
 fn test_absorb_replace_single_line_hunk() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -178,24 +178,24 @@ fn test_absorb_replace_single_line_hunk() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Absorbed changes into 1 revisions:
-      qpvuntsm 125fba68 (conflict) 1
+      qpvuntsm 3cc42647 (conflict) 1
     Rebased 1 descendant commits.
-    Working copy  (@) now at: mzvwutvl deeb043a (empty) (no description set)
-    Parent commit (@-)      : kkmpptxz 732472fb 2
+    Working copy  (@) now at: mzvwutvl 9a061d59 (empty) (no description set)
+    Parent commit (@-)      : kkmpptxz 4cc0832e 2
     New conflicts appeared in 1 commits:
-      qpvuntsm 125fba68 (conflict) 1
+      qpvuntsm 3cc42647 (conflict) 1
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new qpvuntsm
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new qpvuntsm
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
 
     insta::assert_snapshot!(get_diffs(&work_dir, "mutable()"), @r#"
-    @  mzvwutvl deeb043a (empty) (no description set)
-    ○  kkmpptxz 732472fb 2
+    @  mzvwutvl 9a061d59 (empty) (no description set)
+    ○  kkmpptxz 4cc0832e 2
     │  diff --git a/file1 b/file1
     │  index 0000000000..2f87e8e465 100644
     │  --- a/file1
@@ -212,7 +212,7 @@ fn test_absorb_replace_single_line_hunk() {
     │   1A
     │   2b
     │  ->>>>>>> conflict 1 of 1 ends
-    ×  qpvuntsm 125fba68 (conflict) 1
+    ×  qpvuntsm 3cc42647 (conflict) 1
     │  diff --git a/file1 b/file1
     ~  new file mode 100644
        index 0000000000..0000000000
@@ -237,7 +237,7 @@ fn test_absorb_replace_single_line_hunk() {
 #[test]
 fn test_absorb_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m0"]).success();
@@ -333,7 +333,7 @@ fn test_absorb_merge() {
 #[test]
 fn test_absorb_discardable_merge_with_descendant() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m0"]).success();
@@ -416,7 +416,7 @@ fn test_absorb_discardable_merge_with_descendant() {
 #[test]
 fn test_absorb_conflict() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -427,20 +427,20 @@ fn test_absorb_conflict() {
     let output = work_dir.run_jj(["rebase", "-r@", "-dsubject(1)"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Working copy  (@) now at: kkmpptxz 628e2b00 (conflict) (no description set)
+    Working copy  (@) now at: kkmpptxz 2dd1ec29 (conflict) (no description set)
     Parent commit (@-)      : qpvuntsm e35bcaff 1
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file1    2-sided conflict
     New conflicts appeared in 1 commits:
-      kkmpptxz 628e2b00 (conflict) (no description set)
+      kkmpptxz 2dd1ec29 (conflict) (no description set)
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new kkmpptxz
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new kkmpptxz
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
+    Rebased 1 commits to destination.
     [EOF]
     ");
 
@@ -481,7 +481,7 @@ fn test_absorb_conflict() {
 #[test]
 fn test_absorb_deleted_file() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -528,7 +528,7 @@ fn test_absorb_deleted_file() {
 #[test]
 fn test_absorb_deleted_file_with_multiple_hunks() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -555,27 +555,27 @@ fn test_absorb_deleted_file_with_multiple_hunks() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Absorbed changes into 2 revisions:
-      kkmpptxz 3e1b2472 (conflict) 2
-      qpvuntsm c49bcdd3 (conflict) 1
+      kkmpptxz 3e0ab16e (conflict) 2
+      qpvuntsm 711d6670 (conflict) 1
     Rebased 1 descendant commits.
-    Working copy  (@) now at: zsuskuln 9376eb56 (no description set)
-    Parent commit (@-)      : kkmpptxz 3e1b2472 (conflict) 2
+    Working copy  (@) now at: zsuskuln b1a7e79b (no description set)
+    Parent commit (@-)      : kkmpptxz 3e0ab16e (conflict) 2
     New conflicts appeared in 2 commits:
-      kkmpptxz 3e1b2472 (conflict) 2
-      qpvuntsm c49bcdd3 (conflict) 1
+      kkmpptxz 3e0ab16e (conflict) 2
+      qpvuntsm 711d6670 (conflict) 1
     Hint: To resolve the conflicts, start by creating a commit on top of
     the first conflicted commit:
-      jj new qpvuntsm
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new qpvuntsm
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     Remaining changes:
     D file2
     [EOF]
     ");
 
     insta::assert_snapshot!(get_diffs(&work_dir, "mutable()"), @r#"
-    @  zsuskuln 9376eb56 (no description set)
+    @  zsuskuln b1a7e79b (no description set)
     │  diff --git a/file2 b/file2
     │  deleted file mode 100644
     │  index 0000000000..0000000000
@@ -590,7 +590,7 @@ fn test_absorb_deleted_file_with_multiple_hunks() {
     │  -+++++++ absorbed changes (from zsuskuln d6492c8f)
     │  -1a
     │  ->>>>>>> conflict 1 of 1 ends
-    ×  kkmpptxz 3e1b2472 (conflict) 2
+    ×  kkmpptxz 3e0ab16e (conflict) 2
     │  diff --git a/file1 b/file1
     │  deleted file mode 100644
     │  index 0000000000..0000000000
@@ -620,7 +620,7 @@ fn test_absorb_deleted_file_with_multiple_hunks() {
     │  -1b
     │  +1a
     │   >>>>>>> conflict 1 of 1 ends
-    ×  qpvuntsm c49bcdd3 (conflict) 1
+    ×  qpvuntsm 711d6670 (conflict) 1
     │  diff --git a/file1 b/file1
     ~  new file mode 100644
        index 0000000000..0000000000
@@ -655,7 +655,7 @@ fn test_absorb_deleted_file_with_multiple_hunks() {
 #[test]
 fn test_absorb_file_mode() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -701,7 +701,7 @@ fn test_absorb_file_mode() {
 #[test]
 fn test_absorb_from_into() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "-m1"]).success();
@@ -809,7 +809,7 @@ fn test_absorb_from_into() {
 #[test]
 fn test_absorb_paths() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -873,7 +873,7 @@ fn test_absorb_paths() {
 #[test]
 fn test_absorb_immutable() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config("revset-aliases.'immutable_heads()' = 'present(main)'");
 
@@ -912,7 +912,7 @@ fn test_absorb_immutable() {
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -957,7 +957,7 @@ fn test_absorb_immutable() {
 fn test_absorb_interactive() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m0"]).success();
@@ -979,7 +979,7 @@ fn test_absorb_interactive() -> TestResult {
 
     // If we don't make any changes in the diff-editor, all selected changes are
     // considered for absorption (and distributed by the usual annotation logic).
-    std::fs::write(&edit_script, "dump JJ-INSTRUCTIONS instrs")?;
+    std::fs::write(&edit_script, "dump KK-INSTRUCTIONS instrs")?;
     let output = work_dir.run_jj(["absorb", "-i"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -1134,4 +1134,259 @@ fn get_diffs(work_dir: &TestWorkDir, revision: &str) -> CommandOutput {
 fn get_evolog(work_dir: &TestWorkDir, revision: &str) -> CommandOutput {
     let template = r#"format_commit_summary_with_refs(commit, "") ++ "\n""#;
     work_dir.run_jj(["evolog", "-r", revision, "-T", template])
+}
+
+#[test]
+fn test_forward_absorb_distributes_to_first_eligible_changes() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+
+    work_dir.write_file("file", "old X\nanchor\nold Y\nanchor 2\nold Z\n");
+    work_dir.run_jj(["new", "-m", "source"]).success();
+    work_dir.write_file("file", "new X\nanchor\nnew Y\nanchor 2\nnew Z\n");
+    work_dir.run_jj(["new", "-m", "first"]).success();
+    work_dir.write_file("file", "final X\nanchor\nnew Y\nanchor 2\nnew Z\n");
+    work_dir.run_jj(["new", "-m", "middle"]).success();
+    work_dir.write_file("independent", "middle change\n");
+    work_dir.run_jj(["new", "-m", "last"]).success();
+    work_dir.write_file("file", "final X\nanchor\nfinal Y\nanchor 2\nnew Z\n");
+    work_dir.run_jj(["util", "snapshot"]).success();
+    let original_middle_diff = work_dir
+        .run_jj(["diff", "-r", "@-", "--git"])
+        .success()
+        .stdout
+        .into_raw();
+
+    let output = work_dir
+        .run_jj(["absorb", "--from", "@---", "--into", "@--::@", "file"])
+        .success();
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Absorbed changes into 2 revisions")
+    );
+    assert!(output.stderr.raw().contains("Rebased 1 descendant commits"));
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@---", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "old X\nanchor\nold Y\nanchor 2\nnew Z\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@--", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "final X\nanchor\nold Y\nanchor 2\nnew Z\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["diff", "-r", "@-", "--git"])
+            .success()
+            .stdout
+            .into_raw(),
+        original_middle_diff
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "final X\nanchor\nfinal Y\nanchor 2\nnew Z\n"
+    );
+    work_dir.run_jj(["undo"]).success();
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@---", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "new X\nanchor\nnew Y\nanchor 2\nnew Z\n"
+    );
+
+    work_dir
+        .run_jj(["absorb", "--from", "@---", "--into", "@"])
+        .success();
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@---", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "new X\nanchor\nold Y\nanchor 2\nnew Z\n"
+    );
+}
+
+#[test]
+fn test_forward_absorb_interactive_and_path_filter() -> TestResult {
+    let mut test_env = TestEnvironment::default();
+    let edit_script = test_env.set_up_fake_diff_editor();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+
+    work_dir.write_file("file", "anchor\n");
+    work_dir.write_file("excluded", "old\n");
+    work_dir.run_jj(["new", "-m", "source"]).success();
+    work_dir.write_file("file", "anchor\nfirst\nsecond\n");
+    work_dir.write_file("excluded", "new\n");
+    work_dir.run_jj(["new", "-m", "destination"]).success();
+    work_dir.write_file("file", "anchor\nFIRST\nSECOND\n");
+    work_dir.write_file("excluded", "final\n");
+
+    std::fs::write(edit_script, "write file\nanchor\nsecond\n")?;
+    work_dir
+        .run_jj(["absorb", "--from", "@-", "--into", "@", "-i", "file"])
+        .success();
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@-", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "anchor\nfirst\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@-", "excluded"])
+            .success()
+            .stdout
+            .into_raw(),
+        "new\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "anchor\nFIRST\nSECOND\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_forward_absorb_rejects_changed_side_branch() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+
+    work_dir.write_file("file", "before\n");
+    work_dir.run_jj(["new", "-m", "source"]).success();
+    work_dir.write_file("file", "source\n");
+    work_dir.run_jj(["new", "-m", "side"]).success();
+    work_dir.write_file("independent", "side branch\n");
+    work_dir
+        .run_jj(["new", "@-", "-m", "destination"])
+        .success();
+    work_dir.write_file("file", "destination\n");
+    work_dir.run_jj(["util", "snapshot"]).success();
+    let before = work_dir.current_operation_id();
+
+    let output = work_dir.run_jj(["absorb", "--from", "@-", "--into", "@"]);
+    assert!(!output.status.success(), "{output}");
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("would change a side branch's diff")
+    );
+    assert_eq!(work_dir.current_operation_id(), before);
+}
+
+#[test]
+fn test_forward_absorb_restores_deleted_line_at_target() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+
+    work_dir.write_file("file", "before\nold\nafter\n");
+    work_dir.run_jj(["new"]).success();
+    work_dir.write_file("file", "before\nafter\n");
+    work_dir.run_jj(["new", "-m", "target"]).success();
+    work_dir.write_file("file", "before\nnew\nafter\n");
+    work_dir.run_jj(["new", "-m", "later"]).success();
+    work_dir.write_file("file", "before\nnew\nafter\nlater\n");
+
+    let result = work_dir
+        .run_jj(["absorb", "--from", "@--", "--into", "@-"])
+        .success();
+    assert!(
+        result
+            .stderr
+            .raw()
+            .contains("Absorbed changes into 1 revisions")
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@--", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "before\nold\nafter\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@-", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "before\nnew\nafter\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "before\nnew\nafter\nlater\n"
+    );
+}
+
+#[test]
+fn test_forward_absorb_keeps_ambiguous_repeated_lines() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+
+    work_dir.write_file("file", "old\nrepeat\nanchor\nbase\n");
+    work_dir.run_jj(["new", "-m", "source"]).success();
+    work_dir.write_file("file", "repeat\nrepeat\nanchor\nsource\n");
+    work_dir.run_jj(["new", "-m", "middle"]).success();
+    work_dir.write_file("file", "prefix\nrepeat\nrepeat\nanchor\nsource\n");
+    work_dir.run_jj(["new", "-m", "destination"]).success();
+    work_dir.write_file("file", "prefix\nrepeat\nanchor\nfinal\n");
+
+    work_dir
+        .run_jj(["absorb", "--from", "@--", "--into", "@"])
+        .success();
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@--", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "repeat\nrepeat\nanchor\nbase\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@-", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "prefix\nrepeat\nrepeat\nanchor\nbase\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "prefix\nrepeat\nanchor\nfinal\n"
+    );
 }

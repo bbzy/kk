@@ -924,6 +924,7 @@ impl From<ParseBulkEditMessageError> for CommandError {
 impl From<AbsorbError> for CommandError {
     fn from(err: AbsorbError) -> Self {
         match err {
+            AbsorbError::Invalid(message) => user_error(message),
             AbsorbError::Backend(err) => err.into(),
             AbsorbError::RevsetEvaluation(err) => err.into(),
         }
