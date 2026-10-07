@@ -79,6 +79,13 @@ Changes that have not been released yet are described in the
   before switching, and supports `-r` and `--no-edit`. Empty local destinations
   are initialized automatically using the source hash format.
 
+* `kk squash-range --from REVSET --into REV FILE` moves a file's aggregate changes
+  across a continuous linear range into an existing earlier or later commit.
+  `--begin N --end M` selects inclusive lines, and `--side original` selects
+  deleted lines. The rewrite is published in one operation, preserving change
+  IDs, descriptions, empty commits, and the working-copy contents. Concurrent
+  repository changes cause the operation to fail before publication.
+
 * Newly tracked files above `snapshot.max-new-file-size` automatically use LFS.
   Already tracked ordinary files keep their storage format. kk maintains a
   generated, versioned `.kklfs` list without editing `.gitattributes`. Explicit
