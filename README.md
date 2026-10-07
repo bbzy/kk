@@ -29,6 +29,10 @@ kk help
 kk help -k tutorial
 ```
 
+Git commands are available directly as `kk clone`, `kk fetch`, `kk init`,
+`kk push`, and `kk remote`. Use `kk migrate` to convert an existing colocated Jujutsu
+repository and its registered workspaces in place.
+
 ## Documentation
 
 - [Tutorial](docs/tutorial.md)

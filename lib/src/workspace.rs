@@ -914,6 +914,16 @@ impl DefaultWorkspaceLoader {
         _allow_snapshot_recovery: bool,
         _shallow_recovery: Option<bool>,
     ) -> Result<Workspace, WorkspaceLoadError> {
+        #[cfg(feature = "git")]
+        if crate::migration::is_incomplete(&self.repo_path) {
+            return Err(WorkspaceLoadError::Path(crate::file_util::PathError {
+                path: self.repo_path.join("migration"),
+                source: std::io::Error::other(
+                    "Repository migration is incomplete; run kk migrate to recover it.",
+                ),
+            }));
+        }
+
         let repo_loader = store_factories.load_repo(user_settings, &self.repo_path)?;
         #[cfg(feature = "git")]
         if let Ok(backend) = crate::git::get_git_backend(repo_loader.store())

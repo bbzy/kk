@@ -43,6 +43,8 @@ mod init;
 mod interdiff;
 pub(crate) mod log;
 mod metaedit;
+#[cfg(feature = "git")]
+mod migrate;
 mod new;
 mod next;
 pub(crate) mod operation;
@@ -149,6 +151,8 @@ enum Command {
     Interdiff(interdiff::InterdiffArgs),
     Log(log::LogArgs),
     Metaedit(metaedit::MetaeditArgs),
+    #[cfg(feature = "git")]
+    Migrate(migrate::MigrateArgs),
     New(new::NewArgs),
     Next(next::NextArgs),
     #[command(subcommand)]
@@ -231,6 +235,8 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Interdiff(args) => interdiff::cmd_interdiff(ui, command_helper, args).await,
         Command::Log(args) => log::cmd_log(ui, command_helper, args).await,
         Command::Metaedit(args) => metaedit::cmd_metaedit(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::Migrate(args) => migrate::cmd_migrate(ui, command_helper, args).await,
         Command::New(args) => new::cmd_new(ui, command_helper, args).await,
         Command::Next(args) => next::cmd_next(ui, command_helper, args).await,
         Command::Operation(args) => operation::cmd_operation(ui, command_helper, args).await,
