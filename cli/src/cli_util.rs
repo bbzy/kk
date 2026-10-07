@@ -5782,6 +5782,12 @@ impl<'a> CliRunner<'a> {
     }
 
     fn run_impl(mut self, builtin_tui_worker: bool) -> u8 {
+        #[cfg(feature = "git")]
+        if let Some(code) = crate::empty_cache::run_worker_if_requested() {
+            return code;
+        }
+        #[cfg(feature = "git")]
+        crate::empty_cache::begin_command();
         // Tell crossterm to ignore NO_COLOR (we check it ourselves)
         crossterm::style::force_color_output(true);
         let config = config_from_environment(self.config_layers.drain(..));
@@ -5792,6 +5798,8 @@ impl<'a> CliRunner<'a> {
         let result = self
             .run_internal(&mut ui, config, builtin_tui_worker)
             .block_on();
+        #[cfg(feature = "git")]
+        crate::empty_cache::finish_pending(&mut ui);
         let exit_code = handle_command_result(&mut ui, result);
         ui.finalize_pager();
         exit_code

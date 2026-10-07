@@ -12,13 +12,223 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io::Read as _;
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+
+use test_case::test_case;
+
 use crate::common::TestEnvironment;
 use crate::common::to_toml_value;
 
 #[test]
+fn test_log_shared_query_matches_uncached_filters() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work = test_env.work_dir("repo");
+    work.run_jj(["describe", "-m", "left"]).success();
+    work.run_jj(["new", "root()", "-m", "right"]).success();
+    work.run_jj(["new", "-m", "tip"]).success();
+    let template =
+        r#"change_id.shortest() ++ ' ' ++ commit_id.shortest() ++ ' ' ++ description ++ '\n'"#;
+    for scope in ["all()", "@", "root()", "none()", "at_operation(@-, all())"] {
+        for priority in [
+            "present(@)",
+            "root()",
+            "all()",
+            "at_operation(@-, @)",
+            "description(regex:'.*')",
+        ] {
+            for options in [
+                vec![],
+                vec!["--limit", "1"],
+                vec!["--limit", "0"],
+                vec!["--reversed"],
+                vec!["--no-graph"],
+                vec!["--count"],
+                vec!["--config=revsets.short-prefixes=root()"],
+                vec!["-r", "@"],
+            ] {
+                let priority = format!("--config=revsets.log-graph-prioritize={priority}");
+                let query = format!("--config=revsets.log={scope}");
+                // This filter accepts every candidate but disables the index-only
+                // shared path, providing the existing implementation as an oracle.
+                let filtered =
+                    format!("--config=revsets.log=\"({scope}) & description(regex:'.*')\"");
+                let run = |config: &str| {
+                    // Compare raw diagnostics independently of scan timing.
+                    let mut args = vec!["log", "--no-progress", &priority, config];
+                    if !options.contains(&"--count") {
+                        args.extend(["-T", template]);
+                    }
+
+                    args.extend(options.iter().copied());
+                    work.run_jj(args).success()
+                };
+                let cached = run(&query);
+                let reference = run(&filtered);
+                assert_eq!(
+                    cached.stdout.raw(),
+                    reference.stdout.raw(),
+                    "{scope}, {priority}, {options:?}"
+                );
+                assert_eq!(
+                    cached.stderr.raw(),
+                    reference.stderr.raw(),
+                    "{scope}, {priority}, {options:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test_case(false, false; "graph_with_snapshot")]
+#[test_case(false, true; "graph_without_snapshot")]
+#[test_case(true, false; "flat_with_snapshot")]
+#[test_case(true, true; "flat_without_snapshot")]
+fn test_blocked_log_does_not_block_workspace_snapshot(no_graph: bool, ignore_working_copy: bool) {
+    struct Running(Child);
+
+    impl Running {
+        fn wait(&mut self) -> std::process::ExitStatus {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(status) = self.0.try_wait().unwrap() {
+                    return status;
+                }
+                assert!(Instant::now() < deadline, "command did not finish");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            drop(self.0.kill());
+            drop(self.0.wait());
+        }
+    }
+
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work = test_env.work_dir("repo");
+    work.write_file("file", "before log\n");
+    let environment = test_env.new_jj_cmd();
+    let command = || {
+        let mut command = Command::new(environment.get_program());
+        command.env_clear().current_dir(work.root());
+        for (name, value) in environment.get_envs() {
+            if let Some(value) = value {
+                command.env(name, value);
+            }
+        }
+        command
+    };
+    let mut log = command();
+    log.args([
+        "log",
+        "-r",
+        "all()",
+        "-T",
+        "pad_end(1000000, 'x', fill_char='x')",
+    ]);
+    if no_graph {
+        log.arg("--no-graph");
+    }
+    if ignore_working_copy {
+        log.arg("--ignore-working-copy");
+    }
+    let mut log = Running(
+        log.stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdout = log.0.stdout.take().unwrap();
+    let (started, start) = mpsc::channel();
+    let (resume, resumed) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut first = [0];
+        stdout.read_exact(&mut first).unwrap();
+        started.send(()).unwrap();
+        if resumed.recv().is_err() {
+            return Vec::new();
+        }
+        let mut output = first.to_vec();
+        stdout.read_to_end(&mut output).unwrap();
+        output
+    });
+    start.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(log.0.try_wait().unwrap().is_none());
+
+    // Output backpressure must retain the maintenance guard, but not prevent a
+    // writer in the same workspace from acquiring the workspace command lock.
+    let maintenance = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(work.root().join(".kk/repo/maintenance.lock"))
+        .unwrap();
+    assert!(matches!(
+        maintenance.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    work.write_file("file", "after log\n");
+    let mut snapshot = Running(
+        command()
+            .args(["util", "snapshot"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    assert!(snapshot.wait().success());
+    let operation = work
+        .run_jj([
+            "op",
+            "log",
+            "--ignore-working-copy",
+            "-n",
+            "1",
+            "-G",
+            "-T",
+            "id",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+
+    resume.send(()).unwrap();
+    assert!(log.wait().success());
+    assert!(reader.join().unwrap().len() >= 1000000);
+    if !ignore_working_copy {
+        let contents = work.run_jj(["file", "show", "--at-op", "@-", "file"]);
+        assert_eq!(contents.success().stdout.raw(), "before log\n");
+    }
+    let contents = work.run_jj(["file", "show", "--ignore-working-copy", "file"]);
+    assert_eq!(contents.success().stdout.raw(), "after log\n");
+    let after = work.run_jj([
+        "op",
+        "log",
+        "--ignore-working-copy",
+        "-n",
+        "1",
+        "-G",
+        "-T",
+        "id",
+    ]);
+    assert_eq!(after.success().stdout.raw(), operation);
+}
+
+#[test]
 fn test_log_with_empty_revision() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["log", "-r="]);
@@ -35,7 +245,7 @@ fn test_log_with_empty_revision() {
 #[test]
 fn test_log_with_no_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["log", "-T"]);
@@ -80,7 +290,7 @@ fn test_log_with_no_template() {
 #[test]
 fn test_log_with_diff_stats() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -139,7 +349,7 @@ fn test_log_with_diff_stats() {
 #[test]
 fn test_log_with_or_without_diff() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -338,7 +548,7 @@ fn test_log_with_or_without_diff() {
     ------- stderr -------
     error: the argument '--git' cannot be used with '--color-words'
 
-    Usage: jj log --template <TEMPLATE> --no-graph --patch --git [FILESETS]...
+    Usage: kk log --template <TEMPLATE> --no-graph --patch --git [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -420,7 +630,7 @@ fn test_log_with_or_without_diff() {
 #[test]
 fn test_log_null_terminate_multiline_descriptions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -452,7 +662,7 @@ fn test_log_null_terminate_multiline_descriptions() {
 #[test]
 fn test_log_shortest_accessors() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |rev, template| work_dir.run_jj(["log", "--no-graph", "-r", rev, "-T", template]);
     test_env.add_config(
@@ -569,8 +779,45 @@ fn test_log_shortest_accessors() {
 #[test]
 fn test_log_bad_short_prefixes() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
+
+    let full = work_dir
+        .run_jj(["log", "-r@", "-G", "-Tcommit_id"])
+        .success();
+    let id = full.stdout.raw();
+    let plain = work_dir
+        .run_jj([
+            "--config",
+            "revsets.short-prefixes='missing'",
+            "log",
+            "-r",
+            id,
+            "-G",
+            "-Tcommit_id",
+        ])
+        .success();
+    assert_eq!(plain.stdout.raw(), id);
+    assert_eq!(plain.stderr.raw(), "");
+    let count = work_dir
+        .run_jj([
+            "--config",
+            "templates.log='bad('",
+            "log",
+            "--count",
+            "-r",
+            id,
+        ])
+        .success();
+    assert_eq!(count.stdout.raw().trim(), "1");
+    let invalid = work_dir.run_jj(["log", "-rmissing", "-Tbad("]);
+    assert!(!invalid.status.success());
+    assert!(
+        invalid
+            .stderr
+            .raw()
+            .contains("Revision `missing` doesn't exist")
+    );
 
     // Suppress warning in the commit summary template
     test_env.add_config("template-aliases.'format_short_id(id)' = 'id.short(8)'");
@@ -587,7 +834,7 @@ fn test_log_bad_short_prefixes() {
       | ^---
       |
       = expected <expression>
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -627,7 +874,7 @@ fn test_log_bad_short_prefixes() {
 #[test]
 fn test_log_prefix_highlight_styled() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     fn prefix_format(len: Option<usize>) -> String {
@@ -748,7 +995,7 @@ fn test_log_prefix_highlight_styled() {
 #[test]
 fn test_log_prefix_highlight_counts_hidden_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(
         r#"
@@ -812,7 +1059,7 @@ fn test_log_prefix_highlight_counts_hidden_commits() {
 #[test]
 fn test_log_graph_prioritize_hidden_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -865,7 +1112,7 @@ fn test_log_graph_prioritize_hidden_commits() {
 #[test]
 fn test_log_author_format() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     insta::assert_snapshot!(work_dir.run_jj(["log", "--revisions=@"]), @"
@@ -892,7 +1139,7 @@ fn test_log_author_format() {
 #[test]
 fn test_log_divergence() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let template = r#"description.first_line() ++ if(divergent, " !divergence!")"#;
 
@@ -928,7 +1175,7 @@ fn test_log_divergence() {
 #[test]
 fn test_log_reversed() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -953,7 +1200,7 @@ fn test_log_reversed() {
 #[test]
 fn test_log_filtered_by_path() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1067,7 +1314,7 @@ fn test_log_filtered_by_path() {
 #[test]
 fn test_log_limit() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "a"]).success();
@@ -1147,7 +1394,7 @@ fn test_log_limit() {
 #[test]
 fn test_log_warn_path_might_be_revset() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1213,7 +1460,7 @@ fn test_log_warn_path_might_be_revset() {
 #[test]
 fn test_default_revset() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1250,7 +1497,7 @@ fn test_default_revset() {
 #[test]
 fn test_default_revset_per_repo() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1270,7 +1517,7 @@ fn test_default_revset_per_repo() {
 #[test]
 fn test_multiple_revsets() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     for name in ["foo", "bar", "baz"] {
         work_dir.run_jj(["new", "-m", name]).success();
@@ -1311,7 +1558,7 @@ fn test_multiple_revsets() {
 fn test_graph_template_color() {
     // Test that color codes from a multi-line template don't span the graph lines.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1361,7 +1608,7 @@ fn test_graph_template_color() {
 fn test_graph_styles() {
     // Test that different graph styles are available.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-m", "initial"]).success();
@@ -1476,7 +1723,7 @@ fn test_graph_styles() {
     Config error: Invalid type or value for ui.graph.style
     Caused by: unknown variant `unknown`, expected one of `ascii`, `ascii-large`, `curved`, `square`
 
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1485,7 +1732,7 @@ fn test_graph_styles() {
 #[test]
 fn test_log_word_wrap() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |args: &[&str], columns: u32, word_wrap: bool| {
         let word_wrap = to_toml_value(word_wrap);
@@ -1590,7 +1837,7 @@ fn test_log_word_wrap() {
 #[test]
 fn test_log_word_wrap_with_hyperlinks() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let template = r#"hyperlink("http://example.com", "long line to force wrapping")"#;
@@ -1611,7 +1858,7 @@ fn test_log_word_wrap_with_hyperlinks() {
 #[test]
 fn test_log_diff_stat_width() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |args: &[&str], columns: u32| {
         work_dir.run_jj_with(|cmd| cmd.args(args).env("COLUMNS", columns.to_string()))
@@ -1655,7 +1902,7 @@ fn test_log_diff_stat_width() {
 fn test_elided() {
     // Test that elided commits are shown as synthetic nodes.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "initial"]).success();
@@ -1823,7 +2070,7 @@ fn test_elided() {
 fn test_log_with_custom_symbols() {
     // Test that elided commits are shown as synthetic nodes.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "initial"]).success();
@@ -1890,7 +2137,7 @@ fn test_log_with_custom_symbols() {
 #[test]
 fn test_log_full_description_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1921,9 +2168,9 @@ fn test_log_full_description_template() {
 fn test_log_anonymize() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
-    let origin_git_repo = origin_dir.root().join(".jj/repo/store/git");
+    let origin_git_repo = origin_dir.root().join(".kk/repo/store/git");
     let origin_git_repo = origin_git_repo.to_str().unwrap();
     origin_dir
         .run_jj([
@@ -1938,10 +2185,10 @@ fn test_log_anonymize() {
     origin_dir
         .run_jj(["tag", "set", "-r@", "tag1", "tag2"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.publish_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", origin_git_repo, "local"])
+        .run_jj_in(".", ["clone", origin_git_repo, "local"])
         .success();
     let work_dir = test_env.work_dir("local");
     work_dir.run_jj(["bookmark", "track", "b1 | b2"]).success();
@@ -1962,7 +2209,7 @@ fn test_log_anonymize() {
 #[test]
 fn test_log_count() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -2006,7 +2253,7 @@ fn test_log_count() {
 #[test]
 fn test_graph_line_colors() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "base"]).success();

@@ -25,6 +25,8 @@ pub mod complete;
 pub mod config;
 pub mod description_util;
 pub mod diff_util;
+#[cfg(feature = "git")]
+mod empty_cache;
 pub mod formatter;
 #[cfg(feature = "git")]
 pub mod git_util;
