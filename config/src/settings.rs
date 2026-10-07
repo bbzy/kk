@@ -44,6 +44,7 @@ use crate::fmt_util::binary_prefix;
 /// User settings, backed by the stacked config.
 #[derive(Debug, Clone)]
 pub struct UserSettings {
+    progress: jj_core::progress::Progress,
     config: Arc<StackedConfig>,
     data: Arc<UserSettingsData>,
     rng: Arc<JJRng>,
@@ -101,18 +102,18 @@ impl RemoteSettings {
 #[serde(rename_all = "kebab-case")]
 pub enum SignBehavior {
     /// Drop existing signatures.
-    /// This is what jj did before signing support or does now when a signing
+    /// This is what kk did before signing support or does now when a signing
     /// backend is not configured.
     Drop,
     /// Only sign commits that were authored by self and already signed,
     /// "preserving" the signature across rewrites.
-    /// This is what jj does when a signing backend is configured.
+    /// This is what kk does when a signing backend is configured.
     Keep,
     /// Sign/re-sign commits that were authored by self and drop them for
-    /// others. This is what jj does when configured to always sign.
+    /// others. This is what kk does when configured to always sign.
     Own,
     /// Always sign commits, regardless of who authored or signed them before.
-    /// This is what jj does on `jj sign -f`.
+    /// This is what kk does on `kk sign -f`.
     Force,
 }
 
@@ -192,6 +193,7 @@ impl UserSettings {
             home_dir,
         };
         Ok(Self {
+            progress: Default::default(),
             config: Arc::new(config),
             data: Arc::new(data),
             rng,
@@ -203,7 +205,21 @@ impl UserSettings {
     /// This ensures that no duplicated change IDs are generated within the
     /// current process. New `debug.randomness-seed` value is ignored.
     pub fn with_new_config(&self, config: StackedConfig) -> Result<Self, ConfigGetError> {
-        Self::from_inner(config, self.data.home_dir.clone(), self.rng.clone())
+        Ok(
+            Self::from_inner(config, self.data.home_dir.clone(), self.rng.clone())?
+                .with_progress(self.progress.clone()),
+        )
+    }
+
+    /// Associates an invocation-local observer, independent of stored configuration.
+    pub fn with_progress(mut self, progress: jj_core::progress::Progress) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// Observer used when opening repositories for this invocation.
+    pub fn progress(&self) -> &jj_core::progress::Progress {
+        &self.progress
     }
 
     /// Returns the shared random number generator.
