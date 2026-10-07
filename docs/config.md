@@ -258,6 +258,12 @@ Which elements can be colored is not yet documented, but see the
 
 [colors.toml]: https://github.com/jj-vcs/jj/blob/main/cli/src/config/colors.toml
 
+### Terminal UI
+
+Running `kk` without a subcommand opens the [built-in terminal UI](tui.md).
+Use an explicit command, such as `kk log --reversed`, in scripts and
+noninteractive terminals.
+
 ### Default description
 
 Commit descriptions open as `COMMIT_EDITMSG`, using the editor's existing Git

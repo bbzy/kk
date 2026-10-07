@@ -52,6 +52,10 @@ use crate::ui::Ui;
 #[derive(clap::Parser, Clone, Debug)]
 #[command(name = "kk")]
 pub struct Args {
+    /// Initial revision filter for the TUI (without a subcommand).
+    #[arg(short = 'r', value_name = "REVSET")]
+    pub tui_revset: Option<RevisionArg>,
+
     #[command(flatten)]
     pub global_args: GlobalArgs,
 }
@@ -439,9 +443,16 @@ pub(crate) fn parse_args(
     let matches = app
         .clone()
         .arg_required_else_help(false)
-        .subcommand_required(true)
+        .subcommand_required(false)
         .try_get_matches_from(string_args)?;
     let args = Args::from_arg_matches(&matches).unwrap();
+    if args.tui_revset.is_some() && matches.subcommand_name().is_some() {
+        return Err(app.clone().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "top-level '-r' cannot be used with a subcommand",
+        ));
+    }
+
     Ok((matches, args))
 }
 

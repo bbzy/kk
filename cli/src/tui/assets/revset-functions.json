@@ -1,0 +1,861 @@
+[
+  {
+    "arguments": null,
+    "name": "all",
+    "signature": "all(): All visible commits and ancestors of commits explicitly mentioned"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      },
+      {
+        "Name": "depth",
+        "ValueName": "",
+        "Kind": "number",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "ancestors",
+    "signature": "ancestors(x[, depth]): Returns the ancestors of x limited to the given depth"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "op",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      },
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      }
+    ],
+    "name": "at_operation",
+    "signature": "at_operation(op, x): Evaluates x at the specified operation"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "author",
+    "signature": "author(pattern): Commits with the author's name or email matching the given string pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "author_date",
+    "signature": "author_date(pattern): Commits with author dates matching the specified date pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "author_email",
+    "signature": "author_email(pattern): Commits with the author's email matching the given string pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "author_name",
+    "signature": "author_name(pattern): Commits with the author's name matching the given string pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      }
+    ],
+    "name": "bisect",
+    "signature": "bisect(x): Finds commits for which about half of the input set are descendants"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "bookmarks",
+    "signature": "bookmarks([pattern]): All local bookmark targets matching the given string pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "prefix",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "change_id",
+    "signature": "change_id(prefix): Commits with the given change ID prefix"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      },
+      {
+        "Name": "depth",
+        "ValueName": "",
+        "Kind": "number",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "children",
+    "signature": "children(x[, depth]): Same as x+. With depth, returns children at the given depth"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "revsets",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": true,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      }
+    ],
+    "name": "coalesce",
+    "signature": "coalesce(revsets...): Commits in the first revset which does not evaluate to none()"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "prefix",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "commit_id",
+    "signature": "commit_id(prefix): Commits with the given commit ID prefix"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "committer",
+    "signature": "committer(pattern): Commits with the committer's name or email matching the given pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "committer_date",
+    "signature": "committer_date(pattern): Commits with committer dates matching the specified date pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "committer_email",
+    "signature": "committer_email(pattern): Commits with the committer's email matching the given string pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "committer_name",
+    "signature": "committer_name(pattern): Commits with the committer's name matching the given string pattern"
+  },
+  {
+    "arguments": null,
+    "name": "conflicts",
+    "signature": "conflicts(): Commits that have files in a conflicted state"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      }
+    ],
+    "name": "connected",
+    "signature": "connected(x): Same as x::x. Useful when x includes several commits"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      },
+      {
+        "Name": "depth",
+        "ValueName": "",
+        "Kind": "number",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "descendants",
+    "signature": "descendants(x[, depth]): Returns the descendants of x limited to the given depth"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "description",
+    "signature": "description(pattern): Commits that have a description matching the given string pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "text",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      },
+      {
+        "Name": "files",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "diff_lines",
+    "signature": "diff_lines(text[, files]): Commits containing diffs matching the given text pattern line by line"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "text",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      },
+      {
+        "Name": "files",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "diff_lines_added",
+    "signature": "diff_lines_added(text[, files]): Commits containing added diff lines matching the given text pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "text",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      },
+      {
+        "Name": "files",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "diff_lines_removed",
+    "signature": "diff_lines_removed(text[, files]): Commits containing removed diff lines matching the given text pattern"
+  },
+  {
+    "arguments": null,
+    "name": "divergent",
+    "signature": "divergent(): Commits that are divergent"
+  },
+  {
+    "arguments": null,
+    "name": "empty",
+    "signature": "empty(): Commits modifying no files"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      },
+      {
+        "Name": "count",
+        "ValueName": "",
+        "Kind": "number",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "exactly",
+    "signature": "exactly(x, count): Evaluates x, and errors if it is not of exactly size count"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "expression",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "files",
+    "signature": "files(expression): Commits modifying paths matching the given fileset expression"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      },
+      {
+        "Name": "depth",
+        "ValueName": "",
+        "Kind": "number",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "first_ancestors",
+    "signature": "first_ancestors(x[, depth]): Like ancestors but only traverses the first parent of each commit"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      },
+      {
+        "Name": "depth",
+        "ValueName": "",
+        "Kind": "number",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "first_parent",
+    "signature": "first_parent(x[, depth]): Like parents but only returns the first parent for merges"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      }
+    ],
+    "name": "fork_point",
+    "signature": "fork_point(x): The fork point of all commits in x"
+  },
+  {
+    "arguments": null,
+    "name": "git_head",
+    "signature": "git_head(): The commit referred to by Git's HEAD"
+  },
+  {
+    "arguments": null,
+    "name": "git_refs",
+    "signature": "git_refs(): All Git refs"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      }
+    ],
+    "name": "heads",
+    "signature": "heads(x): Commits in x that are not ancestors of other commits in x"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      },
+      {
+        "Name": "count",
+        "ValueName": "",
+        "Kind": "number",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "latest",
+    "signature": "latest(x[, count]): Latest count commits in x based on committer timestamp"
+  },
+  {
+    "arguments": null,
+    "name": "merges",
+    "signature": "merges(): Merge commits"
+  },
+  {
+    "arguments": null,
+    "name": "mine",
+    "signature": "mine(): Commits where the author's email matches the current user"
+  },
+  {
+    "arguments": null,
+    "name": "none",
+    "signature": "none(): No commits"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      },
+      {
+        "Name": "depth",
+        "ValueName": "",
+        "Kind": "number",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "parents",
+    "signature": "parents(x[, depth]): Same as x-. With depth, returns parents at the given depth"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      }
+    ],
+    "name": "present",
+    "signature": "present(x): Same as x, but evaluated to none() if any of the commits in x doesn't exist"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "srcs",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      },
+      {
+        "Name": "domain",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      }
+    ],
+    "name": "reachable",
+    "signature": "reachable(srcs, domain): All commits reachable from srcs within domain"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "name_pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      },
+      {
+        "Name": "remote",
+        "ValueName": "remote_pattern",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": true,
+        "CompletionSource": "remote"
+      }
+    ],
+    "name": "remote_bookmarks",
+    "signature": "remote_bookmarks([name_pattern[, [remote=]remote_pattern]]): All remote bookmark targets"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "name_pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      },
+      {
+        "Name": "remote",
+        "ValueName": "remote_pattern",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": true,
+        "CompletionSource": "remote"
+      }
+    ],
+    "name": "remote_tags",
+    "signature": "remote_tags([name_pattern[, [remote=]remote_pattern]]): All remote tag targets"
+  },
+  {
+    "arguments": null,
+    "name": "root",
+    "signature": "root(): The virtual commit that is the oldest ancestor of all other commits"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "x",
+        "ValueName": "",
+        "Kind": "revset",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": "revset"
+      }
+    ],
+    "name": "roots",
+    "signature": "roots(x): Commits in x that are not descendants of other commits in x"
+  },
+  {
+    "arguments": null,
+    "name": "signed",
+    "signature": "signed(): Commits that are cryptographically signed"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": false,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "subject",
+    "signature": "subject(pattern): Commits with a subject matching the given string pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      }
+    ],
+    "name": "tags",
+    "signature": "tags([pattern]): All tag targets matching the given string pattern"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "name_pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      },
+      {
+        "Name": "remote",
+        "ValueName": "remote_pattern",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": true,
+        "CompletionSource": "remote"
+      }
+    ],
+    "name": "tracked_remote_bookmarks",
+    "signature": "tracked_remote_bookmarks([name_pattern[, [remote=]remote_pattern]]): All tracked remote bookmark targets"
+  },
+  {
+    "arguments": [
+      {
+        "Name": "name_pattern",
+        "ValueName": "",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": false,
+        "CompletionSource": ""
+      },
+      {
+        "Name": "remote",
+        "ValueName": "remote_pattern",
+        "Kind": "freeform",
+        "Optional": true,
+        "Variadic": false,
+        "Positional": true,
+        "Named": true,
+        "CompletionSource": "remote"
+      }
+    ],
+    "name": "untracked_remote_bookmarks",
+    "signature": "untracked_remote_bookmarks([name_pattern[, [remote=]remote_pattern]]): All untracked remote bookmark targets"
+  },
+  {
+    "arguments": null,
+    "name": "visible_heads",
+    "signature": "visible_heads(): All visible heads in the repo"
+  },
+  {
+    "arguments": null,
+    "name": "working_copies",
+    "signature": "working_copies(): The working copy commits across all workspaces"
+  }
+]

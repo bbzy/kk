@@ -1,0 +1,194 @@
+[
+  {
+    "expected": "\u001b[38;2;102;119;136m╭──────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204mone\u001b[m  \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo\u001b[39m  \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m╰──────╯\u001b[m",
+    "filter": "",
+    "height": 5,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 8
+  },
+  {
+    "expected": "\u001b[38;2;102;119;136m╭──────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[mfilter\u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo\u001b[39m  \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m╰──────╯\u001b[m",
+    "filter": "two",
+    "height": 5,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 8
+  },
+  {
+    "expected": "\u001b[38;2;102;119;136m╭──────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204m1.\u001b[m   \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m2.\u001b[39m   \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m╰──────╯\u001b[m",
+    "filter": "",
+    "height": 5,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 8
+  },
+  {
+    "expected": "\u001b[38;2;102;119;136m╭──────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[mfilter\u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m1.\u001b[39m   \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m╰──────╯\u001b[m",
+    "filter": "two",
+    "height": 5,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 8
+  },
+  {
+    "expected": "        \n        \n        \n\u001b[38;2;102;119;136m╭──────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204mone\u001b[m  \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo\u001b[39m  \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204mthre\u001b[m \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m╰──────╯\u001b[m\n        \n        \n        ",
+    "filter": "",
+    "height": 12,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 8
+  },
+  {
+    "expected": "        \n        \n\u001b[38;2;102;119;136m╭──────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[mfilter\u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo\u001b[39m  \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m      \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m      \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m╰──────╯\u001b[m\n        \n        \n        ",
+    "filter": "two",
+    "height": 12,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 8
+  },
+  {
+    "expected": "        \n        \n        \n\u001b[38;2;102;119;136m╭──────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204m1.\u001b[m   \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m2.\u001b[39m   \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204m3.\u001b[m   \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m╰──────╯\u001b[m\n        \n        \n        ",
+    "filter": "",
+    "height": 12,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 8
+  },
+  {
+    "expected": "        \n        \n\u001b[38;2;102;119;136m╭──────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[mfilter\u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m1.\u001b[39m   \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m      \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m      \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m╰──────╯\u001b[m\n        \n        \n        ",
+    "filter": "two",
+    "height": 12,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 8
+  },
+  {
+    "expected": "\u001b[38;2;102;119;136m╭──────────────────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m            \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204mone\u001b[m              \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo 界\u001b[39m           \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m╰──────────────────╯\u001b[m",
+    "filter": "",
+    "height": 5,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 20
+  },
+  {
+    "expected": "\u001b[38;2;102;119;136m╭──────────────────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m            \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[mfilter: two       \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo 界\u001b[39m           \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m╰──────────────────╯\u001b[m",
+    "filter": "two",
+    "height": 5,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 20
+  },
+  {
+    "expected": "\u001b[38;2;102;119;136m╭──────────────────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m            \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204m1. one\u001b[m           \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m2. two 界\u001b[39m        \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m╰──────────────────╯\u001b[m",
+    "filter": "",
+    "height": 5,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 20
+  },
+  {
+    "expected": "\u001b[38;2;102;119;136m╭──────────────────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m            \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[mfilter: two       \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m1. two 界\u001b[39m        \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m╰──────────────────╯\u001b[m",
+    "filter": "two",
+    "height": 5,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 20
+  },
+  {
+    "expected": "                    \n                    \n                    \n\u001b[38;2;102;119;136m╭──────────────────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m            \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204mone\u001b[m              \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo 界\u001b[39m           \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204mthree longer\u001b[m     \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m╰──────────────────╯\u001b[m\n                    \n                    \n                    ",
+    "filter": "",
+    "height": 12,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 20
+  },
+  {
+    "expected": "                    \n                    \n\u001b[38;2;102;119;136m╭──────────────────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m            \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[mfilter: two       \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo 界\u001b[39m           \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m                  \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m                  \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m╰──────────────────╯\u001b[m\n                    \n                    \n                    ",
+    "filter": "two",
+    "height": 12,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 20
+  },
+  {
+    "expected": "                    \n                    \n                    \n\u001b[38;2;102;119;136m╭──────────────────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m            \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204m1. one\u001b[m           \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m2. two 界\u001b[39m        \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204m3. three longer\u001b[m  \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m╰──────────────────╯\u001b[m\n                    \n                    \n                    ",
+    "filter": "",
+    "height": 12,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 20
+  },
+  {
+    "expected": "                    \n                    \n\u001b[38;2;102;119;136m╭──────────────────╮\u001b[m\n\u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m            \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[mfilter: two       \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m1. two 界\u001b[39m        \u001b[38;2;102;119;136;49m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m                  \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m│\u001b[m                  \u001b[38;2;102;119;136m│\u001b[m\n\u001b[38;2;102;119;136m╰──────────────────╯\u001b[m\n                    \n                    \n                    ",
+    "filter": "two",
+    "height": 12,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 20
+  },
+  {
+    "expected": "                  \u001b[38;2;102;119;136m╭─────────────────────╮\u001b[m                   \n                  \u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m               \u001b[38;2;102;119;136;49m│\u001b[m                   \n                  \u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204mone\u001b[m                 \u001b[38;2;102;119;136m│\u001b[m                   \n                  \u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo 界\u001b[39m              \u001b[38;2;102;119;136;49m│\u001b[m                   \n                  \u001b[38;2;102;119;136m╰─────────────────────╯\u001b[m                   ",
+    "filter": "",
+    "height": 5,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 60
+  },
+  {
+    "expected": "                \u001b[38;2;102;119;136m╭─────────────────────────╮\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m                   \u001b[38;2;102;119;136;49m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[mfilter: two              \u001b[38;2;102;119;136m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo 界\u001b[39m                  \u001b[38;2;102;119;136;49m│\u001b[m                 \n                \u001b[38;2;102;119;136m╰─────────────────────────╯\u001b[m                 ",
+    "filter": "two",
+    "height": 5,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 60
+  },
+  {
+    "expected": "                 \u001b[38;2;102;119;136m╭────────────────────────╮\u001b[m                 \n                 \u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m                  \u001b[38;2;102;119;136;49m│\u001b[m                 \n                 \u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204m1. one\u001b[m                 \u001b[38;2;102;119;136m│\u001b[m                 \n                 \u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m2. two 界\u001b[39m              \u001b[38;2;102;119;136;49m│\u001b[m                 \n                 \u001b[38;2;102;119;136m╰────────────────────────╯\u001b[m                 ",
+    "filter": "",
+    "height": 5,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 60
+  },
+  {
+    "expected": "                \u001b[38;2;102;119;136m╭─────────────────────────╮\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m                   \u001b[38;2;102;119;136;49m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[mfilter: two              \u001b[38;2;102;119;136m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m1. two 界\u001b[39m               \u001b[38;2;102;119;136;49m│\u001b[m                 \n                \u001b[38;2;102;119;136m╰─────────────────────────╯\u001b[m                 ",
+    "filter": "two",
+    "height": 5,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 60
+  },
+  {
+    "expected": "                                                            \n                                                            \n                                                            \n                  \u001b[38;2;102;119;136m╭─────────────────────╮\u001b[m                   \n                  \u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m               \u001b[38;2;102;119;136;49m│\u001b[m                   \n                  \u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204mone\u001b[m                 \u001b[38;2;102;119;136m│\u001b[m                   \n                  \u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo 界\u001b[39m              \u001b[38;2;102;119;136;49m│\u001b[m                   \n                  \u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204mthree longer option\u001b[m \u001b[38;2;102;119;136m│\u001b[m                   \n                  \u001b[38;2;102;119;136m╰─────────────────────╯\u001b[m                   \n                                                            \n                                                            \n                                                            ",
+    "filter": "",
+    "height": 12,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 60
+  },
+  {
+    "expected": "                                                            \n                                                            \n                \u001b[38;2;102;119;136m╭─────────────────────────╮\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m                   \u001b[38;2;102;119;136;49m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[mfilter: two              \u001b[38;2;102;119;136m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255mtwo 界\u001b[39m                  \u001b[38;2;102;119;136;49m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[m                         \u001b[38;2;102;119;136m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[m                         \u001b[38;2;102;119;136m│\u001b[m                 \n                \u001b[38;2;102;119;136m╰─────────────────────────╯\u001b[m                 \n                                                            \n                                                            \n                                                            ",
+    "filter": "two",
+    "height": 12,
+    "ordered": false,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 60
+  },
+  {
+    "expected": "                                                            \n                                                            \n                                                            \n                 \u001b[38;2;102;119;136m╭────────────────────────╮\u001b[m                 \n                 \u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m                  \u001b[38;2;102;119;136;49m│\u001b[m                 \n                 \u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204m1. one\u001b[m                 \u001b[38;2;102;119;136m│\u001b[m                 \n                 \u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m2. two 界\u001b[39m              \u001b[38;2;102;119;136;49m│\u001b[m                 \n                 \u001b[38;2;102;119;136m│\u001b[m \u001b[38;2;204;204;204m3. three longer option\u001b[m \u001b[38;2;102;119;136m│\u001b[m                 \n                 \u001b[38;2;102;119;136m╰────────────────────────╯\u001b[m                 \n                                                            \n                                                            \n                                                            ",
+    "filter": "",
+    "height": 12,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 60
+  },
+  {
+    "expected": "                                                            \n                                                            \n                \u001b[38;2;102;119;136m╭─────────────────────────╮\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[38;2;255;238;221;48;2;51;34;17mChoose\u001b[39m                   \u001b[38;2;102;119;136;49m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[mfilter: two              \u001b[38;2;102;119;136m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[39;48;2;67;67;93m \u001b[38;2;255;255;255m1. two 界\u001b[39m               \u001b[38;2;102;119;136;49m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[m                         \u001b[38;2;102;119;136m│\u001b[m                 \n                \u001b[38;2;102;119;136m│\u001b[m                         \u001b[38;2;102;119;136m│\u001b[m                 \n                \u001b[38;2;102;119;136m╰─────────────────────────╯\u001b[m                 \n                                                            \n                                                            \n                                                            ",
+    "filter": "two",
+    "height": 12,
+    "ordered": true,
+    "theme": "text={fg=\"#cccccc\"}\nborder={fg=\"#667788\"}\nselected={fg=\"#ffffff\",bg=\"#555577\"}\ntitle={fg=\"#ffeedd\",bg=\"#332211\"}\ndimmed={fg=\"#998877\"}\nmatched={fg=\"#abcdef\"}\nbookmark={fg=\"#dd99aa\"}\nsource_marker={fg=\"#bb6622\"}\ntarget_marker={fg=\"#22aabb\"}\nchange_id={fg=\"#bb44cc\"}\n",
+    "width": 60
+  }
+]

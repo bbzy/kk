@@ -360,7 +360,82 @@ impl SnapshotCancellation {
     }
 }
 
+/// Inputs sent to the TUI writer thread before it loads extensions and opens
+/// an owner metadata session.
+pub(crate) struct TuiWriteSeed {
+    root: PathBuf,
+    cwd: PathBuf,
+    globals: Vec<String>,
+    raw: RawConfig,
+    env: ConfigEnv,
+}
+
+impl TuiWriteSeed {
+    pub(crate) fn command(
+        &self,
+        name: &str,
+        args: &[String],
+    ) -> Result<CommandHelper, CommandError> {
+        let factory = default_workspace_loader_factory();
+        let loader = invoking_workspace_loader(factory.as_ref(), &self.root)
+            .map_err(|err| map_workspace_load_error(err, None))?;
+
+        let app = crate::commands::default_app();
+        let mut string_args = vec!["kk".to_owned()];
+        string_args.extend_from_slice(&self.globals);
+        string_args.extend_from_slice(args);
+        let (matches, parsed) =
+            parse_args(&app, &string_args).map_err(|err| user_error(err.to_string()))?;
+
+        let mut config_env = self.env.clone();
+        config_env.set_tui_command(name);
+        let mut config = config_env.resolve_config(&self.raw)?;
+        let config_migrations = crate::config::default_config_migrations();
+        jj_lib::config::migrate(&mut config, &config_migrations)?;
+        let settings = UserSettings::from_config_and_home_dir(
+            config,
+            config_env.home_dir().map(ToOwned::to_owned),
+        )?;
+        Ok(CommandHelper {
+            data: Rc::new(CommandHelperData {
+                snapshot_cancel: Default::default(),
+                repository_locks: Default::default(),
+                released_repository_paths: Default::default(),
+                owner_workspace_lock: Default::default(),
+                app,
+                cwd: self.cwd.clone(),
+                string_args,
+                matches,
+                global_args: parsed.global_args,
+                config_env,
+                config_migrations,
+                raw_config: self.raw.clone(),
+                settings,
+                revset_extensions: Default::default(),
+                commit_template_extensions: vec![],
+                operation_template_extensions: vec![],
+                maybe_workspace_loader: Ok(loader),
+                store_factories: default_backend_factories(),
+                working_copy_factories: default_working_copy_factories(),
+                workspace_loader_factory: factory,
+            }),
+        })
+    }
+}
+
 impl CommandHelper {
+    pub(crate) fn tui_write_seed(&self, root: PathBuf, globals: &[OsString]) -> TuiWriteSeed {
+        TuiWriteSeed {
+            root,
+            cwd: self.cwd().to_owned(),
+            globals: globals
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect(),
+            raw: self.data.raw_config.clone(),
+            env: self.data.config_env.clone(),
+        }
+    }
     #[cfg(feature = "git")]
     pub(crate) async fn init_owner_workspace(
         &self,
@@ -869,6 +944,14 @@ impl CommandHelper {
             repo_path
         };
         self.settings_for_workspace_repository(ui, workspace_root, &repo_path)
+    }
+
+    pub(crate) fn tui_command_settings(&self, name: &str) -> Result<UserSettings, CommandError> {
+        let mut env = self.data.config_env.clone();
+        env.set_tui_command(name);
+        let mut config = env.resolve_config(&self.data.raw_config)?;
+        jj_lib::config::migrate(&mut config, &self.data.config_migrations)?;
+        Ok(self.settings().with_new_config(config)?)
     }
 
     pub(crate) fn settings_for_workspace_repository(
@@ -5751,6 +5834,16 @@ impl<'a> CliRunner<'a> {
         let command_helper = CommandHelper {
             data: Rc::new(command_helper_data),
         };
+        if let Some((directory, arguments, config)) = tui_options {
+            return crate::tui::run(
+                &command_helper,
+                builtin_tui_worker,
+                directory,
+                arguments,
+                args.tui_revset.as_ref().map(AsRef::as_ref),
+                config,
+            );
+        }
         let dispatch =
             self.dispatch_hooks
                 .into_iter()
@@ -5782,6 +5875,14 @@ impl<'a> CliRunner<'a> {
     }
 
     fn run_impl(mut self, builtin_tui_worker: bool) -> u8 {
+        match crate::tui::askpass_subprocess() {
+            Ok(true) => return 0,
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("Error: {error}");
+                return 1;
+            }
+        }
         #[cfg(feature = "git")]
         if let Some(code) = crate::empty_cache::run_worker_if_requested() {
             return code;
@@ -5859,6 +5960,29 @@ mod tests {
     use clap::CommandFactory as _;
 
     use super::*;
+
+    #[test]
+    fn tui_options_are_not_forwarded_to_backend_commands() {
+        for revset in [vec!["-r", "@-"], vec!["-r@-"], vec!["-r=@-"]] {
+            let mut arguments = vec![
+                "kk",
+                "--config",
+                "-r=literal",
+                "--at-op",
+                "-rvalue",
+                "-R",
+                "-repo",
+                "--config-file=-relative",
+            ];
+            let expected: Vec<OsString> = arguments[1..].iter().map(OsString::from).collect();
+            arguments.extend(revset);
+            let arguments: Vec<String> = arguments.into_iter().map(String::from).collect();
+            assert_eq!(
+                tui_global_args(&crate::cli_args::Args::command(), &arguments),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn test_parse_index_or_match_choice() {

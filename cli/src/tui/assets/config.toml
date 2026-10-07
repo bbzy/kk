@@ -1,0 +1,51 @@
+limit = 0
+
+bindings_profile = ":builtin"
+
+[ui]
+  theme = ""
+  # background_blend = 0.4 # optional; overrides both variants of the selected theme (0.0 to 1.0)
+  # background_blend = { light = 0.2, dark = 0.4 } # optional per-variant overrides
+  # set_window_title controls the terminal window title:
+  #   true    - show the full repo path (default)
+  #   "full"  - same as true
+  #   "base"  - show only the directory name
+  #   false   - disable the title
+  set_window_title = true
+  auto_refresh_interval = 0
+  flash_message_display_seconds = 4 # 0 means display until manually dismissed
+  mouse_support = true
+  [ui.colors]
+
+[suggest]
+  [suggest.exec]
+    mode = "off"
+
+[revisions]
+  log_batching = true
+  log_batch_size = 50
+  # template = 'builtin_log_compact' # overrides kk's templates.log
+  # revset = "zzzzzzz"               # overrides kk's revsets.log
+
+[preview]
+  revision_command = ["show", "--color", "always", "-r", "$change_id"]
+  evolog_command = ["evolog", "--color", "always", "-r", "$commit_id", "-p", "-n", "1"]
+  oplog_command = ["op", "show", "$operation_id", "--color", "always"]
+  file_command = ["diff", "--color", "always", "-r", "$change_id", "$file"]
+  position = "auto"
+  show_at_start = false
+  width_percentage = 50.0
+  width_increment_percentage = 5.0
+
+[oplog]
+  limit = 200
+
+[git]
+  default_remote = "origin"
+
+[askpass]
+  enabled = true
+
+[bookmark]
+  interactive_bookmark_pane = false
+
