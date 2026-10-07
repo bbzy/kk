@@ -94,10 +94,23 @@ where
         self.entries.lock().unwrap().put(key, Entry::Loaded(value));
     }
 
+    pub fn resize(&self, capacity: NonZeroUsize) {
+        self.entries.lock().unwrap().resize(capacity);
+    }
+
     /// Removes all values from the cache. Loads that are in progress still
     /// store their results when they finish.
     pub fn clear(&self) {
         self.entries.lock().unwrap().clear();
+    }
+
+    /// Selects keys without a loaded value, without changing their LRU order.
+    pub fn unloaded_keys(&self, keys: &[K]) -> Vec<K> {
+        let entries = self.entries.lock().unwrap();
+        keys.iter()
+            .filter(|key| !matches!(entries.peek(*key), Some(Entry::Loaded(_))))
+            .cloned()
+            .collect()
     }
 
     /// Returns the cached value for `key`, the result of a concurrent load of

@@ -1905,6 +1905,115 @@ fn test_filtered_match_dir_but_no_files() {
     assert_eq!(*filtered.tree_ids(), Merge::resolved(empty_tree_id.clone()));
 }
 
+#[test]
+fn test_checkout_diff_reuses_only_complete_pairs_in_checkout_order() -> TestResult {
+    let test_repo = TestRepo::init();
+    let repo = &test_repo.repo;
+    let before = create_single_tree(
+        repo,
+        &[(repo_path("a/leaf"), "first"), (repo_path("b"), "second")],
+    );
+    let after = create_single_tree(
+        repo,
+        &[(repo_path("a"), "third"), (repo_path("b/leaf"), "fourth")],
+    );
+    let before = MergedTree::resolved(repo.store().clone(), before.id().clone());
+    let after = MergedTree::resolved(repo.store().clone(), after.id().clone());
+    let diff = |left: &MergedTree, right: &MergedTree, matcher: &dyn Matcher| {
+        left.diff_for_file_system(right, matcher)
+            .map(diff_entry_tuple)
+            .collect::<Vec<_>>()
+            .block_on()
+    };
+    let all = PrefixMatcher::new([RepoPath::root()]);
+    let selected = FilesMatcher::new([repo_path("a/leaf")]);
+    // Aborting the gitlink check must not publish its prefix.
+    let first = before
+        .diff_for_file_system(&after, &EverythingMatcher)
+        .next()
+        .block_on()
+        .unwrap();
+    assert_eq!(first.path.as_ref(), repo_path("a/leaf"));
+    assert!(before.cached_checkout_diff(&after).is_none());
+    let expected = diff(&before, &after, &EverythingMatcher);
+    assert_eq!(
+        expected.iter().map(|entry| entry.0.as_ref()).collect_vec(),
+        ["a/leaf", "a", "b", "b/leaf"].map(repo_path)
+    );
+    // A sparse update cannot consume changes to unselected files.
+    assert_eq!(diff(&before, &after, &selected), [expected[0].clone()]);
+    assert_eq!(diff(&before, &after, &all), expected);
+    assert_eq!(diff(&before, &after, &all), expected);
+    assert!(after.cached_checkout_diff(&before).is_none());
+    let changes: std::collections::HashMap<_, _> =
+        before.cached_checkout_diff(&after).unwrap().collect();
+    let a = &changes[repo_path("a")];
+    let b = &changes[repo_path("b")];
+    assert!(a.before.is_tree());
+    assert!(a.after.is_file_like());
+    assert!(b.before.is_file_like());
+    assert!(b.after.is_tree());
+    assert!(changes[repo_path("a/leaf")].after.is_absent());
+    assert!(changes[repo_path("b/leaf")].before.is_absent());
+    let reverse = diff(&after, &before, &all);
+    assert_eq!(
+        reverse.iter().map(|entry| entry.0.as_ref()).collect_vec(),
+        ["a", "a/leaf", "b/leaf", "b"].map(repo_path)
+    );
+    assert_eq!(diff(&after, &before, &EverythingMatcher), reverse);
+    repo.store().clear_caches();
+    assert!(after.cached_checkout_diff(&before).is_none());
+    assert_eq!(diff(&before, &after, &all), expected);
+    Ok(())
+}
+
+#[test]
+fn test_checkout_diff_does_not_cache_an_oversize_or_sparse_prefix() -> TestResult {
+    let test_repo = TestRepo::init();
+    let store = test_repo.repo.store();
+    let entries = (0..4100)
+        .map(|i| {
+            let name = repo_path_component(&format!("file{i:04}")).to_owned();
+            let value = TreeValue::GitSubmodule(CommitId::new(vec![42; 32]));
+            (name, value)
+        })
+        .collect();
+    let raw = jj_core::backend::Tree::from_sorted_entries(entries);
+    let tree = store.write_tree(RepoPath::root(), raw).block_on()?;
+    let empty = store.empty_merged_tree();
+    let full = MergedTree::resolved(store.clone(), tree.id().clone());
+    let count = |matcher: &dyn Matcher| {
+        empty
+            .diff_for_file_system(&full, matcher)
+            .map(diff_entry_tuple)
+            .count()
+            .block_on()
+    };
+    let one = FilesMatcher::new([repo_path("file0123")]);
+    assert_eq!(count(&one), 1);
+    assert!(empty.cached_checkout_diff(&full).is_none());
+    assert_eq!(count(&EverythingMatcher), 4100);
+    assert!(empty.cached_checkout_diff(&full).is_none());
+    Ok(())
+}
+
+#[test]
+fn test_checkout_diff_does_not_publish_read_errors_as_empty_diffs() {
+    let test_repo = TestRepo::init();
+    let store = test_repo.repo.store();
+    let id = jj_core::backend::TreeId::new(vec![0x5a; 32]);
+    let missing = MergedTree::resolved(store.clone(), id);
+    let empty = store.empty_merged_tree();
+    for _ in 0..2 {
+        let items = empty
+            .diff_for_file_system(&missing, &EverythingMatcher)
+            .collect::<Vec<_>>()
+            .block_on();
+        assert!(items.iter().any(|item| item.values.is_err()));
+        assert!(empty.cached_checkout_diff(&missing).is_none());
+    }
+}
+
 /// Diff two resolved trees
 #[test]
 fn test_diff_resolved() -> TestResult {
@@ -2779,6 +2888,20 @@ fn test_merge_simplify_result_with_resolved_labels() -> TestResult {
     // 2 is conflicted, its existing labels are used instead of the provided "side
     // 2" label. Two of the terms from side 2 will be removed after resolving and
     // simplifying. One of the terms has an empty label, which should be preserved.
+    // Also cancel a pair before resolution so the labels pass through both
+    // simplification steps.
+    let lazy = MergedTree::merge_with_labels(
+        Merge::from_vec(vec![
+            (base1_merged.clone(), "unused left"),
+            (base1_merged.clone(), "unused base"),
+            (side1_merged.clone(), "side 1"),
+            (base1_merged.clone(), ""),
+            (side2_merged.clone(), "side 2"),
+        ]),
+        str::to_owned,
+    )
+    .block_on()?;
+    assert_tree_eq!(lazy, expected_merged);
     let merged = MergedTree::merge(Merge::from_vec(vec![
         (side1_merged, "side 1".into()),
         (base1_merged, "".into()),

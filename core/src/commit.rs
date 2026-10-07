@@ -23,8 +23,10 @@ use std::hash::Hasher;
 use std::mem;
 use std::sync::Arc;
 
+use futures::StreamExt as _;
 use futures::future::try_join_all;
 use itertools::Itertools as _;
+use pollster::FutureExt as _;
 use tracing::instrument;
 
 use crate::backend;
@@ -38,6 +40,10 @@ use crate::conflict_labels::ConflictLabels;
 use crate::index::Index;
 use crate::merge::Merge;
 use crate::merged_tree::MergedTree;
+use crate::revset_backend::GENERATION_RANGE_FULL;
+use crate::revset_backend::PARENTS_RANGE_FULL;
+use crate::revset_backend::ResolvedExpression;
+use crate::revset_backend::RevsetEvaluationError;
 use crate::signing::SignResult;
 use crate::signing::Verification;
 use crate::store::Store;
@@ -114,7 +120,26 @@ impl Commit {
         &self.data.parents
     }
 
-    /// Loads the commit's parents from the store.
+    /// Original parent identities, including edges absent from the local graph.
+    pub fn raw_parent_ids(&self) -> BackendResult<Vec<CommitId>> {
+        Ok(self
+            .store
+            .backend()
+            .raw_parent_ids(&self.id)?
+            .unwrap_or_else(|| self.parent_ids().to_vec()))
+    }
+
+    /// Original parents omitted from the locally traversable graph.
+    pub fn missing_parent_ids(&self) -> BackendResult<Vec<CommitId>> {
+        self.store.backend().missing_parent_ids(&self.id)
+    }
+
+    /// Rejects computations that would mistake an incomplete parent set for a root.
+    pub fn require_complete_parents(&self) -> BackendResult<()> {
+        require_complete_parents(self.store(), self.id())
+    }
+
+    /// Loads the locally traversable parents, which may omit missing edges.
     pub async fn parents(&self) -> BackendResult<Vec<Self>> {
         try_join_all(
             self.data
@@ -123,6 +148,12 @@ impl Commit {
                 .map(|id| self.store.get_commit_async(id)),
         )
         .await
+    }
+
+    /// Loads the parent commits for a comparison that requires every edge.
+    pub async fn complete_parents(&self) -> BackendResult<Vec<Self>> {
+        self.require_complete_parents()?;
+        self.parents().await
     }
 
     /// The commit's (possibly conflicted) root tree.
@@ -142,6 +173,7 @@ impl Commit {
     /// Return the parent tree, merging the parent trees if there are multiple
     /// parents.
     pub async fn parent_tree(&self, index: &dyn Index) -> BackendResult<MergedTree> {
+        self.require_complete_parents()?;
         // Avoid merging parent trees if known to be empty. The index could be
         // queried only when parents.len() > 1, but index query would be cheaper
         // than extracting parent commit from the store.
@@ -155,6 +187,7 @@ impl Commit {
     /// Returns the parent tree, merging the parent trees if there are multiple
     /// parents, without resolving conflicts.
     pub async fn parent_tree_no_resolve(&self, index: &dyn Index) -> BackendResult<MergedTree> {
+        self.require_complete_parents()?;
         // Avoid merging parent trees if known to be empty. The index could be
         // queried only when parents.len() > 1, but index query would be cheaper
         // than extracting parent commit from the store.
@@ -168,10 +201,50 @@ impl Commit {
     /// Returns whether commit's content is empty. Commit description is not
     /// taken into consideration.
     pub async fn is_empty(&self, index: &dyn Index) -> BackendResult<bool> {
+        self.require_complete_parents()?;
         if let Some(empty) = is_commit_empty_by_index(index, &self.id).await? {
             return Ok(empty);
         }
+        if self.parent_ids().len() > 1 {
+            if let Some(cache) = self.store.empty_cache() {
+                if let Some(empty) = cache.lookup(self)? {
+                    return Ok(empty);
+                }
+
+                let result = is_backend_commit_empty(index, &self.store, &self.data).await;
+                match &result {
+                    Ok(empty) => cache.put(self, *empty),
+                    Err(BackendError::MissingParentHistory { commit_id, .. }) => {
+                        cache.put_missing_history(self, commit_id);
+                    }
+                    Err(_) => {}
+                }
+                return result;
+            }
+
+            return is_backend_commit_empty(index, &self.store, &self.data).await;
+        }
+
         is_backend_commit_empty(index, &self.store, &self.data).await
+    }
+
+    /// Returns an exact cached result, or `None` when a merge needs calculation.
+    /// Returns a missing-history error if the result is known to be unavailable.
+    pub async fn cached_is_empty(&self, index: &dyn Index) -> BackendResult<Option<bool>> {
+        self.require_complete_parents()?;
+        if let Some(empty) = is_commit_empty_by_index(index, &self.id).await? {
+            return Ok(Some(empty));
+        }
+
+        if self.parent_ids().len() > 1
+            && let Some(cache) = self.store.empty_cache()
+        {
+            return cache.lookup(self);
+        }
+
+        is_backend_commit_empty(index, &self.store, &self.data)
+            .await
+            .map(Some)
     }
 
     /// Returns whether the commit's root tree has conflicts.
@@ -207,7 +280,9 @@ impl Commit {
     /// A commit is discardable if it has no change from its parent, and an
     /// empty description.
     pub async fn is_discardable(&self, index: &dyn Index) -> BackendResult<bool> {
-        Ok(self.description().is_empty() && self.is_empty(index).await?)
+        Ok(self.description().is_empty()
+            && self.missing_parent_ids()?.is_empty()
+            && self.is_empty(index).await?)
     }
 
     /// A quick way to just check if a signature is present.
@@ -279,10 +354,8 @@ pub async fn merge_commit_trees(
     if let [commit] = commits {
         return Ok(commit.tree());
     }
-    merge_commit_trees_no_resolve(store, index, commits)
-        .await?
-        .resolve()
-        .await
+    let terms = merge_commit_terms(store, index, commits, false).await?;
+    MergedTree::merge_with_labels(terms, |commit| commit.conflict_label()).await
 }
 
 /// Merges `commits` without attempting to resolve file conflicts.
@@ -292,21 +365,55 @@ pub async fn merge_commit_trees_no_resolve(
     index: &dyn Index,
     commits: &[Commit],
 ) -> BackendResult<MergedTree> {
+    merge_commit_trees_inner(store, index, commits, false).await
+}
+
+/// Merges parent trees only when the original merge bases can be established,
+/// including in backends that project native shallow roots as ordinary roots.
+pub async fn merge_commit_trees_with_original_ancestry(
+    store: &Arc<Store>,
+    index: &dyn Index,
+    commits: &[Commit],
+) -> BackendResult<MergedTree> {
+    merge_commit_trees_inner(store, index, commits, true)
+        .await?
+        .resolve()
+        .await
+}
+
+async fn merge_commit_trees_inner(
+    store: &Arc<Store>,
+    index: &dyn Index,
+    commits: &[Commit],
+    check_original_edges: bool,
+) -> BackendResult<MergedTree> {
     if let [commit] = commits {
         return Ok(commit.tree());
     }
+    let terms = merge_commit_terms(store, index, commits, check_original_edges).await?;
+    Ok(MergedTree::merge_no_resolve(terms.into_map(
+        |(tree, commit)| (tree, commit.conflict_label()),
+    )))
+}
+
+async fn merge_commit_terms(
+    store: &Arc<Store>,
+    index: &dyn Index,
+    commits: &[Commit],
+    check_original_edges: bool,
+) -> BackendResult<Merge<(MergedTree, Commit)>> {
     let commit_ids = commits
         .iter()
         .map(|commit| commit.id().clone())
         .collect_vec();
-    let commit_id_merge = find_recursive_merge_commits(store, index, commit_ids).await?;
-    let tree_merge: Merge<(MergedTree, String)> = commit_id_merge
+    let commit_id_merge =
+        find_recursive_merge_commits_inner(store, index, commit_ids, check_original_edges).await?;
+    commit_id_merge
         .try_map_async(async |commit_id| {
             let commit = store.get_commit_async(commit_id).await?;
-            Ok::<_, BackendError>((commit.tree(), commit.conflict_label()))
+            Ok((commit.tree(), commit))
         })
-        .await?;
-    Ok(MergedTree::merge_no_resolve(tree_merge))
+        .await
 }
 
 /// Find the commits to use as input to the recursive merge algorithm.
@@ -314,6 +421,15 @@ pub async fn find_recursive_merge_commits(
     store: &Arc<Store>,
     index: &dyn Index,
     commit_ids: Vec<CommitId>,
+) -> BackendResult<Merge<CommitId>> {
+    find_recursive_merge_commits_inner(store, index, commit_ids, false).await
+}
+
+async fn find_recursive_merge_commits_inner(
+    store: &Arc<Store>,
+    index: &dyn Index,
+    commit_ids: Vec<CommitId>,
+    check_original_edges: bool,
 ) -> BackendResult<Merge<CommitId>> {
     #[derive(Debug)]
     struct WorkItem {
@@ -362,14 +478,27 @@ pub async fn find_recursive_merge_commits(
         Ok(result) => return Ok(result),
         Err(commit_ids) => stack.push(WorkItem::new(commit_ids)),
     }
+    let has_incomplete_history =
+        check_original_edges || store.backend().has_incomplete_history()?;
     loop {
         let top = stack.last_mut().unwrap();
         if top.pos < top.commit_ids.len() {
+            let left = &top.commit_ids[..top.pos];
+            let right = &top.commit_ids[top.pos..][..1];
             let ancestor_ids = index
-                .common_ancestors(&top.commit_ids[0..top.pos], &top.commit_ids[top.pos..][..1])
+                .common_ancestors(left, right)
                 .await
                 // TODO: indexing error shouldn't be a "BackendError"
                 .map_err(|err| BackendError::Other(err.into()))?;
+            if has_incomplete_history {
+                require_complete_merge_bases(
+                    store,
+                    index,
+                    &top.commit_ids[..=top.pos],
+                    &ancestor_ids,
+                    check_original_edges,
+                )?;
+            }
             match maybe_resolved(ancestor_ids) {
                 Ok(ancestor) => top.merge_next(ancestor),
                 Err(ancestor_ids) => stack.push(WorkItem::new(ancestor_ids)),
@@ -382,6 +511,96 @@ pub async fn find_recursive_merge_commits(
             top.merge_next(ancestor.result);
         }
     }
+}
+
+/// Checks parent availability by ID without loading the commit from the store.
+pub fn require_complete_parents(store: &Store, commit_id: &CommitId) -> BackendResult<()> {
+    let missing_parent_ids = store.backend().missing_parent_ids(commit_id)?;
+    if !missing_parent_ids.is_empty() {
+        return Err(BackendError::MissingParentHistory {
+            commit_id: commit_id.clone(),
+            missing_parent_ids,
+        });
+    }
+
+    Ok(())
+}
+
+fn require_complete_merge_bases(
+    store: &Arc<Store>,
+    index: &dyn Index,
+    inputs: &[CommitId],
+    bases: &[CommitId],
+    check_original_edges: bool,
+) -> BackendResult<()> {
+    // Older missing edges cannot change the best common ancestors. With multiple
+    // bases an edge must be below every base, since it could otherwise hide an
+    // ancestry relationship between the visible bases.
+    if let [base] = bases
+        && inputs.contains(base)
+    {
+        return Ok(());
+    }
+    let heads = Box::new(ResolvedExpression::Commits(inputs.to_vec()));
+    if bases.is_empty() {
+        return check_parent_edges(
+            store,
+            index,
+            &ResolvedExpression::Ancestors {
+                heads,
+                generation: GENERATION_RANGE_FULL,
+                parents_range: PARENTS_RANGE_FULL,
+            },
+            check_original_edges,
+        );
+    }
+
+    // If the only base is the synthetic root, this range still visits every
+    // real ancestor: the synthetic root itself never has missing parents.
+    for base in bases {
+        check_parent_edges(
+            store,
+            index,
+            &ResolvedExpression::Range {
+                roots: Box::new(ResolvedExpression::Commits(vec![base.clone()])),
+                heads: heads.clone(),
+                generation: GENERATION_RANGE_FULL,
+                parents_range: PARENTS_RANGE_FULL,
+            },
+            check_original_edges,
+        )?;
+    }
+    Ok(())
+}
+
+fn check_parent_edges(
+    store: &Arc<Store>,
+    index: &dyn Index,
+    expression: &ResolvedExpression,
+    check_original_edges: bool,
+) -> BackendResult<()> {
+    let range = index
+        .evaluate_revset(expression, store)
+        .map_err(RevsetEvaluationError::into_backend_error)?;
+    let mut commits = range.stream();
+    while let Some(id) = commits.next().block_on() {
+        let id = id.map_err(RevsetEvaluationError::into_backend_error)?;
+        require_complete_parents(store, &id)?;
+        if check_original_edges
+            && let Some(mut original) = store.backend().raw_parent_ids(&id)?
+            && !original.is_empty()
+        {
+            let commit = store.get_commit(&id)?;
+            if original != commit.parent_ids() {
+                original.retain(|parent| !commit.parent_ids().contains(parent));
+                return Err(BackendError::MissingParentHistory {
+                    commit_id: id,
+                    missing_parent_ids: original,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Returns whether the backend commit's tree is the same as its parent tree

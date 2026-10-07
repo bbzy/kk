@@ -334,6 +334,18 @@ where
     T: AsRef<[u8]>,
     B: FromMergeHunks<'input>,
 {
+    if inputs
+        .iter()
+        .any(|input| crate::lfs_pointer::Pointer::parse(input.as_ref()).is_some())
+    {
+        let contents = inputs.map(|input| BStr::new(input.as_ref()));
+        let hunk = match contents.resolve_trivial(options.same_change) {
+            Some(&content) => Merge::resolved(content),
+            None => contents,
+        };
+        return B::from_hunks([MergeHunk::Borrowed(hunk)]);
+    }
+
     // TODO: Using the first remove as base (first in the inputs) is how it's
     // usually done for 3-way conflicts. Are there better heuristics when there are
     // more than 3 parts?

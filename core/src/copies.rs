@@ -137,6 +137,18 @@ pub struct CopiesTreeDiffEntry {
     pub values: BackendResult<Diff<MergedTreeValue>>,
 }
 
+impl From<TreeDiffEntry> for CopiesTreeDiffEntry {
+    fn from(entry: TreeDiffEntry) -> Self {
+        Self {
+            path: CopiesTreeDiffEntryPath {
+                source: None,
+                target: entry.path,
+            },
+            values: entry.values,
+        }
+    }
+}
+
 /// Path and copy information of `CopiesTreeDiffEntry`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CopiesTreeDiffEntryPath {
@@ -177,6 +189,9 @@ pub fn copies_tree_diff_stream<'a>(
     target_tree: MergedTree,
     copy_records: &'a CopyRecords,
 ) -> BoxStream<'a, CopiesTreeDiffEntry> {
+    if copy_records.records.is_empty() {
+        return inner.map(CopiesTreeDiffEntry::from).boxed();
+    }
     let concurrency = source_tree.store().concurrency();
     inner
         .filter(move |diff_entry| {
@@ -189,13 +204,7 @@ pub fn copies_tree_diff_stream<'a>(
         })
         .map(move |diff_entry| {
             let Some(CopyRecord { source, .. }) = copy_records.for_target(&diff_entry.path) else {
-                return Either::Left(ready(CopiesTreeDiffEntry {
-                    path: CopiesTreeDiffEntryPath {
-                        source: None,
-                        target: diff_entry.path,
-                    },
-                    values: diff_entry.values,
-                }));
+                return Either::Left(ready(CopiesTreeDiffEntry::from(diff_entry)));
             };
             let source_tree = source_tree.clone();
             let target_tree = target_tree.clone();

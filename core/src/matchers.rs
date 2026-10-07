@@ -25,6 +25,7 @@ use itertools::Itertools as _;
 use tracing::instrument;
 
 use crate::repo_path::RepoPath;
+use crate::repo_path::RepoPathComponent;
 use crate::repo_path::RepoPathComponentBuf;
 use crate::repo_path::RepoPathTree;
 
@@ -100,6 +101,11 @@ pub trait Matcher: Debug + Send + Sync {
     fn matches(&self, file: &RepoPath) -> bool;
     /// Returns a `Visit` which specifies how further traversal should commence.
     fn visit(&self, dir: &RepoPath) -> Visit;
+
+    /// If provided, only this entry can match or contain a match in `dir`.
+    fn single_child(&self, _dir: &RepoPath) -> Option<&RepoPathComponent> {
+        None
+    }
 }
 
 impl<T: Matcher + ?Sized> Matcher for &T {
@@ -110,6 +116,10 @@ impl<T: Matcher + ?Sized> Matcher for &T {
     fn visit(&self, dir: &RepoPath) -> Visit {
         <T as Matcher>::visit(self, dir)
     }
+
+    fn single_child(&self, dir: &RepoPath) -> Option<&RepoPathComponent> {
+        <T as Matcher>::single_child(self, dir)
+    }
 }
 
 impl<T: Matcher + ?Sized> Matcher for Box<T> {
@@ -119,6 +129,10 @@ impl<T: Matcher + ?Sized> Matcher for Box<T> {
 
     fn visit(&self, dir: &RepoPath) -> Visit {
         <T as Matcher>::visit(self, dir)
+    }
+
+    fn single_child(&self, dir: &RepoPath) -> Option<&RepoPathComponent> {
+        <T as Matcher>::single_child(self, dir)
     }
 }
 
@@ -178,6 +192,12 @@ impl Matcher for FilesMatcher {
         self.tree
             .get(dir)
             .map_or(Visit::Nothing, files_tree_to_visit_sets)
+    }
+
+    fn single_child(&self, dir: &RepoPath) -> Option<&RepoPathComponent> {
+        let mut children = self.tree.get(dir)?.children();
+        let (name, _) = children.next()?;
+        children.next().is_none().then_some(name)
     }
 }
 

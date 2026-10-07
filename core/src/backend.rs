@@ -27,6 +27,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use futures::AsyncRead;
 use futures::stream::BoxStream;
+use itertools::Itertools as _;
 use jiff::ZonedDateTime;
 use jiff::tz::Offset;
 use jiff::tz::TimeZone;
@@ -294,6 +295,17 @@ impl BackendLoadError {
 /// Commit-backend error that may occur after the backend is loaded.
 #[derive(Debug, Error)]
 pub enum BackendError {
+    /// A missing parent edge prevents an exact comparison.
+    #[error(
+        "Commit {commit_id} has missing parent history. Fetch {parents} first.",
+        parents = format_missing_parents(missing_parent_ids)
+    )]
+    MissingParentHistory {
+        /// Commit at the incomplete edge.
+        commit_id: CommitId,
+        /// Missing parents in the order recorded by the original commit.
+        missing_parent_ids: Vec<CommitId>,
+    },
     /// The caller attempted to read an object by specifying an ID with an
     /// invalid hash length for this backend.
     #[error(
@@ -391,8 +403,19 @@ pub enum BackendError {
     Unsupported(String),
 }
 
+fn format_missing_parents(ids: &[CommitId]) -> String {
+    match ids {
+        [] => "the missing commits".to_owned(),
+        [id] => format!("missing parent {id}"),
+        ids => format!("missing parents {}", ids.iter().join(", ")),
+    }
+}
+
 /// A specialized [`Result`] type for commit backend errors.
 pub type BackendResult<T> = Result<T, BackendError>;
+
+/// Maximum lookahead for optional immutable commit metadata prefetch.
+pub const COMMIT_METADATA_PREFETCH_BATCH_SIZE: usize = 64;
 
 /// Identifies the content at a given path in a tree.
 #[derive(ContentHash, Debug, PartialEq, Eq, Clone, Hash)]
@@ -738,7 +761,7 @@ impl Tree {
     }
 
     /// Returns an iterator over the names of the entries in this tree.
-    pub fn names(&self) -> impl Iterator<Item = &RepoPathComponent> {
+    pub fn names(&self) -> impl ExactSizeIterator<Item = &RepoPathComponent> {
         self.entries.iter().map(|(name, _)| name.as_ref())
     }
 
@@ -765,6 +788,17 @@ impl Tree {
     }
 }
 
+/// One immediate tree entry changed by a tree writer.
+#[derive(Clone, Debug)]
+pub struct TreeEntryChange {
+    /// Entry basename in the containing directory.
+    pub name: crate::repo_path::RepoPathComponentBuf,
+    /// Previous value, or absent for an insertion.
+    pub before: Option<TreeValue>,
+    /// Final value, or absent for a removal.
+    pub after: Option<TreeValue>,
+}
+
 /// Creates a root commit object.
 pub fn make_root_commit(root_change_id: ChangeId, empty_tree_id: TreeId) -> Commit {
     let timestamp = Timestamp {
@@ -789,12 +823,74 @@ pub fn make_root_commit(root_change_id: ChangeId, empty_tree_id: TreeId) -> Comm
     }
 }
 
+/// Backend-provided context for rebuildable merge caches.
+#[derive(Clone, Debug)]
+pub struct MergeCacheContext {
+    /// Shared repository directory containing the cache.
+    pub repo_path: std::path::PathBuf,
+    /// Parent-history boundaries that affect merge semantics.
+    pub shallow_boundary_ids: Vec<CommitId>,
+    /// Canonical serialized graph state that affects merge semantics.
+    pub history_graph: Vec<u8>,
+}
+
+/// Optional lookup for backends that can validate a tree and extract just one entry.
+pub trait TreeEntryReader {
+    /// Reads the same value as a full tree lookup, including the tree's validation errors.
+    fn read_tree_entry(
+        &self,
+        dir: &RepoPath,
+        id: &TreeId,
+        name: &RepoPathComponent,
+    ) -> BackendResult<Option<TreeValue>>;
+}
+
 /// Defines the interface for commit backends.
 #[async_trait]
 pub trait Backend: Any + Send + Sync + Debug {
     /// A unique name that identifies this backend. Written to
-    /// `.jj/repo/store/type` when the repo is created.
+    /// `.kk/repo/store/type` when the repo is created.
     fn name(&self) -> &str;
+
+    /// Returns an optimized reader for queries that need one child of a directory.
+    fn tree_entry_reader(&self) -> Option<&dyn TreeEntryReader> {
+        None
+    }
+
+    /// Returns the persistent context for rebuildable merge results, if supported.
+    fn merge_cache_context(&self) -> BackendResult<Option<MergeCacheContext>> {
+        Ok(None)
+    }
+
+    /// Reads current published history inputs after reacquiring a maintenance lock.
+    fn current_merge_cache_context(&self) -> BackendResult<Option<MergeCacheContext>> {
+        self.merge_cache_context()
+    }
+
+    /// Returns original parent identities when the backend projects its local graph.
+    fn raw_parent_ids(&self, _id: &CommitId) -> BackendResult<Option<Vec<CommitId>>> {
+        Ok(None)
+    }
+
+    /// Returns independently missing parent edges in completeness-aware repositories.
+    fn missing_parent_ids(&self, _id: &CommitId) -> BackendResult<Vec<CommitId>> {
+        Ok(Vec::new())
+    }
+
+    /// Commits whose original parent list is only partially available.
+    fn incomplete_parent_commits(&self) -> BackendResult<Vec<CommitId>> {
+        Ok(Vec::new())
+    }
+
+    /// Returns whether graph-dependent merge computations must reject missing history.
+    fn has_incomplete_history(&self) -> BackendResult<bool> {
+        Ok(false)
+    }
+
+    /// Checks uncached tree storage before reusing rebuildable merge output.
+    fn tree_is_available(&self, _id: &TreeId) -> bool {
+        true
+    }
 
     /// The length of commit IDs in bytes.
     fn commit_id_length(&self) -> usize;
@@ -886,6 +982,28 @@ pub trait Backend: Any + Send + Sync + Debug {
     /// ID.
     async fn write_tree(&self, path: &RepoPath, contents: &Tree) -> BackendResult<TreeId>;
 
+    /// Writes a tree using complete changes supplied by its producer.
+    async fn write_tree_with_changes(
+        &self,
+        path: &RepoPath,
+        contents: &Tree,
+        base: &TreeId,
+        _changes: &[TreeEntryChange],
+        _cache_scope: Option<&[u8]>,
+    ) -> BackendResult<TreeId> {
+        self.write_tree_with_base(path, contents, Some(base)).await
+    }
+
+    /// Writes a rewritten tree with an optional base for derived-data reuse.
+    async fn write_tree_with_base(
+        &self,
+        path: &RepoPath,
+        contents: &Tree,
+        _base: Option<&TreeId>,
+    ) -> BackendResult<TreeId> {
+        self.write_tree(path, contents).await
+    }
+
     /// Reads the commit with the given ID.
     ///
     /// The returned future may be polled by a different task than the one that
@@ -893,6 +1011,15 @@ pub trait Backend: Any + Send + Sync + Debug {
     /// callers. It must therefore not depend on the caller's context, such as
     /// task-locals or the presence of a particular async runtime.
     async fn read_commit(&self, id: &CommitId) -> BackendResult<Commit>;
+
+    /// Whether commit streams can prefetch metadata before individual loads.
+    fn supports_commit_metadata_prefetch(&self) -> bool {
+        false
+    }
+
+    /// Best-effort read hint. Missing data and errors remain the responsibility
+    /// of `read_commit`; this must not import objects or publish metadata.
+    fn prefetch_commit_metadata(&self, _ids: &[CommitId]) {}
 
     /// Writes a commit and returns its ID and the commit itself. The commit
     /// should contain the data that was actually written, which may differ

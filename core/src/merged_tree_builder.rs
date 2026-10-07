@@ -28,6 +28,7 @@ use crate::backend::MergedTreeValue;
 use crate::backend::MergedTreeValueExt as _;
 use crate::backend::TreeId;
 use crate::backend::TreeValue;
+use crate::matchers::EverythingMatcher;
 use crate::merge::Merge;
 use crate::merged_tree::MergedTree;
 use crate::repo_path::RepoPathBuf;
@@ -53,6 +54,7 @@ use crate::tree_rewriter::rewrite_trees;
 /// overrides below it only remove paths.
 #[derive(Debug)]
 pub struct MergedTreeBuilder {
+    cache_scope: Option<Vec<u8>>,
     base_tree: MergedTree,
     overrides: BTreeMap<RepoPathBuf, MergedTreeValue>,
 }
@@ -64,6 +66,11 @@ pub struct MergedTreeBuilder {
 pub struct ConflictArityMismatchError;
 
 impl MergedTreeBuilder {
+    /// Selects a mutable backend cache scope without changing tree semantics.
+    pub fn with_cache_scope(mut self, scope: Vec<u8>) -> Self {
+        self.cache_scope = Some(scope);
+        self
+    }
     /// Create a new builder with the given trees as base.
     ///
     /// The `base_tree` is assumed to already have its conflicts resolved (e.g.
@@ -71,6 +78,7 @@ impl MergedTreeBuilder {
     /// only resolves overridden paths and simplifies root tree IDs.
     pub fn new(base_tree: MergedTree) -> Self {
         Self {
+            cache_scope: None,
             base_tree,
             overrides: BTreeMap::new(),
         }
@@ -103,6 +111,90 @@ impl MergedTreeBuilder {
         }
         self.overrides.insert(path, values);
         Ok(())
+    }
+
+    /// Retarget edits of existing regular files when a three-way merge would
+    /// take every edited entry from this builder and every other entry from
+    /// the destination. On a mismatch the builder keeps its original base.
+    pub async fn try_retarget_file_edits(
+        &mut self,
+        merge_base: &MergedTree,
+        destination: &MergedTree,
+    ) -> BackendResult<bool> {
+        if self.cache_scope.is_some()
+            || self.base_tree.tree_ids() != merge_base.tree_ids()
+            || !merge_base.tree_ids().is_resolved()
+            || !destination.tree_ids().is_resolved()
+            || !std::sync::Arc::ptr_eq(self.base_tree.store(), merge_base.store())
+            || !std::sync::Arc::ptr_eq(merge_base.store(), destination.store())
+        {
+            return Ok(false);
+        }
+
+        for (path, edited) in &self.overrides {
+            if !matches!(
+                edited.as_resolved(),
+                Some(None | Some(TreeValue::File { .. }))
+            ) {
+                return Ok(false);
+            }
+            let original = merge_base.path_value(path).await?;
+            if !matches!(original.as_resolved(), Some(Some(TreeValue::File { .. })))
+                || destination.path_value(path).await? != original
+            {
+                return Ok(false);
+            }
+        }
+        self.base_tree = destination.clone();
+        Ok(true)
+    }
+
+    /// Apply file edits on the rewritten parent when they replace the entire
+    /// change of the destination commit and the rebase leaves those paths alone.
+    pub async fn try_retarget_across_rebase(
+        &mut self,
+        merge_base: &MergedTree,
+        destination: &MergedTree,
+        old_parent: &MergedTree,
+        new_parent: &MergedTree,
+    ) -> BackendResult<bool> {
+        if old_parent.tree_ids() == new_parent.tree_ids()
+            || !old_parent.tree_ids().is_resolved()
+            || !new_parent.tree_ids().is_resolved()
+            || !destination.tree_ids().is_resolved()
+            || !std::sync::Arc::ptr_eq(old_parent.store(), destination.store())
+            || !std::sync::Arc::ptr_eq(new_parent.store(), destination.store())
+        {
+            return Ok(false);
+        }
+
+        let mut changed_files = 0;
+        let mut diff = old_parent.diff_with_trees(destination, &EverythingMatcher);
+        while let Some(entry) = diff.next().await {
+            let values = entry.values?;
+            if values.before.is_tree() && values.after.is_tree() {
+                continue;
+            }
+            if !self.overrides.contains_key(&entry.path)
+                || !matches!(
+                    values.before.as_resolved(),
+                    Some(Some(TreeValue::File { .. }))
+                )
+                || new_parent.path_value(&entry.path).await? != values.before
+            {
+                return Ok(false);
+            }
+            changed_files += 1;
+        }
+        if changed_files != self.overrides.len()
+            || !self
+                .try_retarget_file_edits(merge_base, destination)
+                .await?
+        {
+            return Ok(false);
+        }
+        self.base_tree = new_parent.clone();
+        Ok(true)
     }
 
     /// Create new tree(s) from the base tree(s) and overrides.
@@ -138,7 +230,8 @@ impl MergedTreeBuilder {
             .buffer_unordered(store.concurrency())
             .try_collect::<()>()
             .await?;
-        let visitor = OverridesVisitor::new(self.overrides);
+        let mut visitor = OverridesVisitor::new(self.overrides);
+        visitor.cache_scope = self.cache_scope;
         let root_has_conflict = visitor.overrides.value().has_conflict;
         let roots = Merge::from_vec(
             base_tree_ids
@@ -167,6 +260,7 @@ struct OverrideNode {
 /// trees. Using `None` where the term doesn't matter means that a tree shared
 /// between terms is read and written only once instead of once per term.
 struct OverridesVisitor {
+    cache_scope: Option<Vec<u8>>,
     overrides: RepoPathTree<OverrideNode>,
 }
 
@@ -181,12 +275,34 @@ impl OverridesVisitor {
             };
             node.value_mut().value = Some(value);
         }
-        Self { overrides: tree }
+        Self {
+            overrides: tree,
+            cache_scope: None,
+        }
     }
 }
 
 impl TreeRewriteVisitor for OverridesVisitor {
     type Context = Option<usize>;
+
+    fn cache_scope(&self) -> Option<&[u8]> {
+        self.cache_scope.as_deref()
+    }
+
+    fn changed_names(
+        &self,
+        tree: &Tree,
+        _context: &Self::Context,
+    ) -> Option<Vec<RepoPathComponentBuf>> {
+        Some(
+            self.overrides
+                .get(tree.dir())
+                .unwrap()
+                .children()
+                .map(|(name, _)| name.to_owned())
+                .collect(),
+        )
+    }
 
     fn visit_tree(
         &self,

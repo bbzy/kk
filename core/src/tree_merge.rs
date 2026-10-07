@@ -38,6 +38,8 @@ use crate::backend::TreeValue;
 use crate::files;
 use crate::merge::Merge;
 use crate::merge::SameChange;
+use crate::merge::trivial_merge;
+use crate::merged_tree::MergedTree;
 use crate::merged_tree::all_merged_tree_entries;
 use crate::object_id::ObjectId as _;
 use crate::repo_path::RepoPath;
@@ -48,6 +50,9 @@ use crate::tree::ToTreeMergeExt as _;
 use crate::tree::Tree;
 use crate::tree_walk::PrioritizedFutures;
 
+mod cache;
+pub(crate) use cache::TreeMergeCache;
+
 /// The returned conflict will either be resolved or have the same number of
 /// sides as the input.
 pub async fn merge_trees(store: &Arc<Store>, merge: Merge<TreeId>) -> BackendResult<Merge<TreeId>> {
@@ -55,6 +60,11 @@ pub async fn merge_trees(store: &Arc<Store>, merge: Merge<TreeId>) -> BackendRes
         Ok(tree) => return Ok(Merge::resolved(tree)),
         Err(merge) => merge,
     };
+    let cache = store.tree_merge_cache();
+    let input = cache::Input::Merge(merge);
+    if let Some(result) = cache.get(store, &input) {
+        return Ok(result);
+    }
 
     let mut merger = TreeMerger {
         store: store.clone(),
@@ -63,10 +73,119 @@ pub async fn merge_trees(store: &Arc<Store>, merge: Merge<TreeId>) -> BackendRes
     };
     merger.enqueue_tree_read(
         RepoPathBuf::root(),
-        merge.map(|tree_id| Some(TreeValue::Tree(tree_id.clone()))),
+        input
+            .ids()
+            .map(|tree_id| Some(TreeValue::Tree(tree_id.clone()))),
     );
     let trees = merger.merge().await?;
-    Ok(trees.map(|tree| tree.id().clone()))
+    let result = trees.map(|tree| tree.id().clone());
+    cache.put(&input, &result);
+    Ok(result)
+}
+
+/// Rebase a resolved merge commit when the parent merges have independent
+/// changes at the root. Both inputs must still contain their merge bases.
+/// Return None if the caller needs to resolve the two merges separately.
+pub async fn try_rebase_merge(
+    old: &MergedTree,
+    new: &MergedTree,
+    commit: &MergedTree,
+) -> BackendResult<Option<MergedTree>> {
+    let store = commit.store();
+    let Some(recorded) = commit.tree_ids().as_resolved() else {
+        return Ok(None);
+    };
+    if !Arc::ptr_eq(old.store(), store)
+        || !Arc::ptr_eq(new.store(), store)
+        || old.tree_ids().as_slice().len() != 3
+        || new.tree_ids().as_slice().len() != 3
+    {
+        return Ok(None);
+    }
+    let ids = Merge::from_vec(
+        old.tree_ids()
+            .iter()
+            .chain(new.tree_ids())
+            .chain(commit.tree_ids())
+            .cloned()
+            .collect_vec(),
+    );
+    let cache = store.tree_merge_cache();
+    let input = cache::Input::Rebase(ids);
+    if let Some(result) = cache.get(store, &input) {
+        return Ok(Some(MergedTree::resolved(
+            store.clone(),
+            result.first().clone(),
+        )));
+    }
+    let Some(root) = independent_merge_root(store, input.ids()).await else {
+        return Ok(None);
+    };
+    let result = store
+        .write_tree_with_base(RepoPath::root(), root, Some(recorded))
+        .await?;
+    cache.put(&input, &Merge::resolved(result.id().clone()));
+    Ok(Some(MergedTree::resolved(
+        store.clone(),
+        result.id().clone(),
+    )))
+}
+
+async fn independent_merge_root(store: &Arc<Store>, ids: &Merge<TreeId>) -> Option<backend::Tree> {
+    let trees = ids
+        .try_map_async(|id| store.get_tree(RepoPathBuf::root(), id))
+        .await
+        .ok()?;
+    let same = store.merge_options().same_change;
+    let mut entries = Vec::new();
+    let mut pending = Vec::new();
+    let mut changed = false;
+    for (name, values) in all_merged_tree_entries(&trees) {
+        let values = values.as_slice();
+        let (old, new, recorded) = (&values[..3], &values[3..6], values[6]);
+        // Equal parent inputs cancel on rebase. Keep the commit's actual
+        // entry here, including any manual edits it made to the merge.
+        let value = if old == new {
+            if trivial_merge(old, same).is_none() {
+                pending.push((
+                    RepoPath::root().join(name),
+                    Merge::from_vec(old.to_vec()).cloned(),
+                ));
+            }
+            recorded
+        } else {
+            // Resolve each parent merge first. Flattening all seven terms
+            // would give a different answer under the same-change rule.
+            let before = *trivial_merge(old, same)?;
+            let after = *trivial_merge(new, same)?;
+            if before != recorded {
+                return None;
+            }
+            changed |= before != after;
+            after
+        };
+        if let Some(value) = value {
+            entries.push((name.to_owned(), value.clone()));
+        }
+    }
+    if !changed {
+        return None;
+    }
+    // A shared subtree may still contain a conflict or an unreadable object.
+    // Visit the same directories once, without writing intermediate trees.
+    // Let the normal merge handle file resolution and report read errors.
+    while let Some((dir, values)) = pending.pop() {
+        if !values.is_tree() {
+            return None;
+        }
+        let trees = read_trees(store.clone(), dir.clone(), values).await.ok()?;
+        for (name, values) in all_merged_tree_entries(&trees) {
+            if values.resolve_trivial(same).is_none() {
+                pending.push((dir.join(name), values.cloned()));
+            }
+        }
+    }
+    Some(backend::Tree::from_sorted_entries(entries))
 }
 
 struct MergedTreeInput {
@@ -231,7 +350,8 @@ impl TreeMerger {
         // If there are no non-trivial merges, we can write the tree now.
         if non_trivial.is_empty() {
             let backend_trees = Merge::resolved(backend::Tree::from_sorted_entries(resolved));
-            self.enqueue_tree_write(dir, backend_trees);
+            let base = tree.first().id().clone();
+            self.enqueue_tree_write(dir, backend_trees, Some(base));
             return;
         }
 
@@ -259,9 +379,15 @@ impl TreeMerger {
         self.work.push(key, work_fut);
     }
 
-    fn enqueue_tree_write(&mut self, dir: RepoPathBuf, backend_trees: Merge<backend::Tree>) {
+    fn enqueue_tree_write(
+        &mut self,
+        dir: RepoPathBuf,
+        backend_trees: Merge<backend::Tree>,
+        base: Option<TreeId>,
+    ) {
         let key = TreeMergeWorkItemKey::WriteTrees { dir: dir.clone() };
-        let work_fut = write_trees(self.store.clone(), dir.clone(), backend_trees)
+
+        let work_fut = write_trees(self.store.clone(), dir.clone(), backend_trees, base)
             .map(|result| TreeMergerWorkOutput::WrittenTrees { dir, result });
         self.work.push(key, work_fut);
     }
@@ -282,7 +408,7 @@ impl TreeMerger {
         // conflict), schedule the writing of the tree(s) to the backend.
         if tree.pending_lookup.is_empty() {
             let tree = self.trees_to_resolve.remove(dir).unwrap();
-            self.enqueue_tree_write(dir.to_owned(), tree.into_backend_trees());
+            self.enqueue_tree_write(dir.to_owned(), tree.into_backend_trees(), None);
         }
     }
 }
@@ -303,13 +429,14 @@ async fn write_trees(
     store: Arc<Store>,
     dir: RepoPathBuf,
     backend_trees: Merge<backend::Tree>,
+    base: Option<TreeId>,
 ) -> BackendResult<Merge<Tree>> {
     // TODO: Could use `backend_trees.try_map_async()` here if it took `self` by
     // value or if `Backend::write_tree()` to an `Arc<backend::Tree>`.
     let trees = try_join_all(
         backend_trees
             .into_iter()
-            .map(|backend_tree| store.write_tree(&dir, backend_tree)),
+            .map(|backend_tree| store.write_tree_with_base(&dir, backend_tree, base.as_ref())),
     )
     .await?;
     Ok(Merge::from_vec(trees))

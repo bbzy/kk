@@ -46,6 +46,7 @@ use crate::copies::copies_tree_diff_stream;
 use crate::filtered_tree_writer::FilteredTreeWriter;
 use crate::matchers::EverythingMatcher;
 use crate::matchers::Matcher;
+use crate::matchers::Visit;
 use crate::merge::Diff;
 use crate::merge::Merge;
 use crate::merge::MergeBuilder;
@@ -136,7 +137,7 @@ impl MergedTree {
     }
 
     /// Reads the merge of tree objects represented by this `MergedTree`.
-    async fn trees(&self) -> BackendResult<Merge<Tree>> {
+    pub async fn trees(&self) -> BackendResult<Merge<Tree>> {
         self.tree_ids
             .try_map_async(|id| self.store.get_tree(RepoPathBuf::root(), id))
             .await
@@ -168,7 +169,15 @@ impl MergedTree {
     /// Tries to resolve any conflicts, resolving any conflicts that can be
     /// automatically resolved and leaving the rest unresolved.
     pub async fn resolve(self) -> BackendResult<Self> {
-        let merged = merge_trees(&self.store, self.tree_ids).await?;
+        Self::resolve_with_labels(self.store, self.tree_ids, || self.labels).await
+    }
+
+    async fn resolve_with_labels(
+        store: Arc<Store>,
+        tree_ids: Merge<TreeId>,
+        labels: impl FnOnce() -> ConflictLabels,
+    ) -> BackendResult<Self> {
+        let merged = merge_trees(&store, tree_ids).await?;
         // If the result can be resolved, then `merge_trees()` above would have returned
         // a resolved merge. However, that function will always preserve the arity of
         // conflicts it cannot resolve. So we simplify the conflict again
@@ -176,17 +185,17 @@ impl MergedTree {
         let (simplified_labels, simplified) = if merged.is_resolved() {
             (ConflictLabels::unlabeled(), merged)
         } else {
-            self.labels.simplify_with(&merged)
+            labels().simplify_with(&merged)
         };
         // If debug assertions are enabled, check that the merge was idempotent. In
         // particular, that this last simplification doesn't enable further automatic
         // resolutions
         if cfg!(debug_assertions) {
-            let re_merged = merge_trees(&self.store, simplified.clone()).await.unwrap();
+            let re_merged = merge_trees(&store, simplified.clone()).await.unwrap();
             debug_assert_eq!(re_merged, simplified);
         }
         Ok(Self {
-            store: self.store,
+            store,
             tree_ids: simplified,
             labels: simplified_labels,
         })
@@ -340,7 +349,66 @@ impl MergedTree {
         other: &Self,
         matcher: &'matcher dyn Matcher,
     ) -> TreeDiffStream<'matcher> {
-        DiffStreamForFileSystem::new(self.diff_internal(other, matcher)).boxed()
+        let diff = self.diff_internal(other, matcher);
+        let diff = self.record_checkout_diff(other, matcher, diff);
+        DiffStreamForFileSystem::new(diff).boxed()
+    }
+
+    fn record_checkout_diff<'a>(
+        &self,
+        other: &Self,
+        matcher: &dyn Matcher,
+        diff: TreeDiffStream<'a>,
+    ) -> TreeDiffStream<'a> {
+        let (Some(before), Some(after)) =
+            (self.tree_ids.as_resolved(), other.tree_ids.as_resolved())
+        else {
+            return diff;
+        };
+        if before == after || matcher.visit(RepoPath::root()) != Visit::AllRecursively {
+            return diff;
+        }
+
+        if let Some(entries) = self.cached_checkout_diff(other) {
+            return futures::stream::iter(entries)
+                .map(|(path, values)| TreeDiffEntry {
+                    path,
+                    values: Ok(values),
+                })
+                .boxed();
+        }
+
+        RecordCheckoutDiff {
+            inner: diff,
+            store: self.store.clone(),
+            recording: Some(CheckoutDiff {
+                before: before.clone(),
+                after: after.clone(),
+                entries: Vec::new(),
+            }),
+            remaining_path_bytes: 1024 * 1024,
+        }
+        .boxed()
+    }
+
+    /// An earlier full checkout comparison, including changes to directories.
+    /// Only available for the same ordered pair of resolved trees in this store.
+    pub fn cached_checkout_diff(
+        &self,
+        other: &Self,
+    ) -> Option<impl Iterator<Item = (RepoPathBuf, Diff<MergedTreeValue>)> + use<>> {
+        if !Arc::ptr_eq(&self.store, &other.store) {
+            return None;
+        }
+
+        let before = self.tree_ids.as_resolved()?;
+        let after = other.tree_ids.as_resolved()?;
+        let pending = self.store.checkout_diff.lock().unwrap();
+        let saved = pending
+            .as_ref()
+            .filter(|saved| &saved.before == before && &saved.after == after)?
+            .clone();
+        Some((0..saved.entries.len()).map(move |i| saved.entries[i].clone()))
     }
 
     /// Returns a slice of this tree filtered by the matcher. The returned tree
@@ -379,6 +447,31 @@ impl MergedTree {
     /// labels will be used instead.
     pub async fn merge(merge: Merge<(Self, String)>) -> BackendResult<Self> {
         Self::merge_no_resolve(merge).resolve().await
+    }
+
+    /// Like [`Self::merge`], but formats the labels only if conflicts remain.
+    pub async fn merge_with_labels<T>(
+        merge: Merge<(Self, T)>,
+        label: impl Fn(T) -> String,
+    ) -> BackendResult<Self> {
+        let store = merge.first().0.store.clone();
+        debug_assert!(
+            merge
+                .iter()
+                .all(|(tree, _)| Arc::ptr_eq(&store, tree.store()))
+        );
+        // The initial simplification depends only on the tree IDs. If distinct
+        // terms survive resolution, repeat the same mapping with their labels
+        // before simplifying the result. This preserves nested conflict labels.
+        let ids = merge
+            .map(|(tree, _)| tree.tree_ids.as_ref())
+            .flatten()
+            .simplify()
+            .cloned();
+        Self::resolve_with_labels(store, ids, || {
+            Self::merge_no_resolve(merge.into_map(|(tree, value)| (tree, label(value)))).labels
+        })
+        .await
     }
 
     /// Merges the provided trees into a single `MergedTree`, without attempting
@@ -428,7 +521,8 @@ pub type TreeEntriesStream<'matcher> =
 /// ones) can fetch trees asynchronously.
 pub type TreeDiffStream<'matcher> = BoxStream<'matcher, TreeDiffEntry>;
 
-fn all_tree_entries(
+/// Iterates all non-recursive entries, resolving trivial value merges.
+pub fn all_tree_entries(
     trees: &Merge<Tree>,
 ) -> impl Iterator<Item = (&RepoPathComponent, MergedTreeVal<'_>)> {
     if let Some(tree) = trees.as_resolved() {
@@ -662,7 +756,13 @@ impl<'matcher> TreeWalkVisitor<'matcher> for TreeDiffVisitor<'matcher> {
         (trees1, trees2): Self::Work,
         queue: &mut TreeWalkQueue<'matcher, Self::Work, Self::Item>,
     ) {
-        for (basename, diff) in merged_tree_entry_diff(&trees1, &trees2) {
+        let entries = if let Some(name) = self.matcher.single_child(dir) {
+            let diff = Diff::new(trees1.value(name), trees2.value(name));
+            Either::Left(diff.is_changed().then_some((name, diff)).into_iter())
+        } else {
+            Either::Right(merged_tree_entry_diff(&trees1, &trees2))
+        };
+        for (basename, diff) in entries {
             let path = dir.join(basename);
             let tree_before = diff.before.is_tree();
             let tree_after = diff.after.is_tree();
@@ -722,6 +822,51 @@ fn stream_without_trees(stream: TreeDiffStream) -> TreeDiffStream {
             any_present.then_some(entry)
         })
         .boxed()
+}
+
+/// A gitlink check, checkout and directory index update visit the same
+/// immutable pair. Keep only the changes, before converting to checkout order.
+pub(crate) struct CheckoutDiff {
+    before: TreeId,
+    after: TreeId,
+    entries: Vec<(RepoPathBuf, Diff<MergedTreeValue>)>,
+}
+
+struct RecordCheckoutDiff<'a> {
+    inner: TreeDiffStream<'a>,
+    store: Arc<Store>,
+    recording: Option<CheckoutDiff>,
+    remaining_path_bytes: usize,
+}
+
+impl Stream for RecordCheckoutDiff<'_> {
+    type Item = TreeDiffEntry;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        let item = ready!(Pin::new(&mut this.inner).poll_next(cx));
+        if let Some(recording) = &mut this.recording {
+            match &item {
+                Some(TreeDiffEntry {
+                    path,
+                    values: Ok(values),
+                }) if recording.entries.len() < 4096
+                    && path.as_internal_file_string().len() <= this.remaining_path_bytes =>
+                {
+                    this.remaining_path_bytes -= path.as_internal_file_string().len();
+                    recording.entries.push((path.clone(), values.clone()));
+                }
+                // A failed, oversized or abandoned stream never publishes a prefix.
+                Some(_) => this.recording = None,
+                None => {
+                    let completed = this.recording.take().map(Arc::new);
+                    *this.store.checkout_diff.lock().unwrap() = completed;
+                }
+            }
+        }
+
+        Poll::Ready(item)
+    }
 }
 
 /// Adapts a `TreeDiffStream` to emit a added file at a given path after a
