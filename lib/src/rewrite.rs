@@ -29,6 +29,7 @@ use indexmap::IndexSet;
 use itertools::Itertools as _;
 use jj_core::backend::BackendError;
 use jj_core::backend::BackendResult;
+use jj_core::backend::COMMIT_METADATA_PREFETCH_BATCH_SIZE;
 use jj_core::backend::CommitId;
 use jj_core::commit::Commit;
 use jj_core::commit::CommitIteratorExt as _;
@@ -491,7 +492,7 @@ pub struct RewriteRefsOptions {
 
 /// Statistics about commits moved by [`move_commits()`].
 #[derive(Debug)]
-pub struct MoveCommitsStats {
+pub struct MoveCommitsStats<Results = HashMap<CommitId, RebasedCommit>> {
     /// The number of commits in the target set which were rebased.
     pub num_rebased_targets: u32,
     /// The number of descendant commits which were rebased.
@@ -501,8 +502,8 @@ pub struct MoveCommitsStats {
     pub num_skipped_rebases: u32,
     /// The number of commits which were abandoned due to being empty.
     pub num_abandoned_empty: u32,
-    /// The rebased commits
-    pub rebased_commits: HashMap<CommitId, RebasedCommit>,
+    /// The rebased commits, or their count for [`ComputedMoveCommits::apply_counted()`].
+    pub rebased_commits: Results,
 }
 
 /// Target and destination commits to be rebased by [`move_commits()`].
@@ -537,6 +538,11 @@ pub struct ComputedMoveCommits {
 }
 
 impl ComputedMoveCommits {
+    /// Number of revisions being considered, including descendants.
+    pub fn num_candidates(&self) -> usize {
+        self.descendants.len()
+    }
+
     fn empty() -> Self {
         Self {
             target_commit_ids: IndexSet::new(),
@@ -562,7 +568,27 @@ impl ComputedMoveCommits {
         mut_repo: &mut MutableRepo,
         options: &RebaseOptions,
     ) -> BackendResult<MoveCommitsStats> {
-        apply_move_commits(mut_repo, self, options).await
+        apply_move_commits(
+            mut_repo,
+            self,
+            options,
+            HashMap::new(),
+            |map, id, result| {
+                map.insert(id, result);
+            },
+        )
+        .await
+    }
+
+    /// Applies the move without retaining rewritten commits. The total
+    /// includes commits abandoned for becoming empty, but excludes skipped
+    /// commits and explicit abandonments, just like the full map.
+    pub async fn apply_counted(
+        self,
+        mut_repo: &mut MutableRepo,
+        options: &RebaseOptions,
+    ) -> BackendResult<MoveCommitsStats<usize>> {
+        apply_move_commits(mut_repo, self, options, 0, |count, _, _| *count += 1).await
     }
 }
 
@@ -583,6 +609,40 @@ pub async fn move_commits(
         .await?
         .apply(mut_repo, options)
         .await
+}
+
+/// Plans a move and detects duplicate divergent changes in the same view.
+/// The caller can report the abandoned commits before applying the plan.
+pub async fn plan_rebase(
+    repo: &MutableRepo,
+    loc: &MoveCommitsLocation,
+) -> BackendResult<(ComputedMoveCommits, Vec<Commit>)> {
+    let mut plan = compute_move_commits(repo, loc).await?;
+    let duplicates = if repo.has_changes() {
+        find_duplicate_divergent_commits(repo, &loc.new_parent_ids, &loc.target).await?
+    } else {
+        // The read-only base shares its change-id index across all lookups.
+        let base = repo.base_repo().as_ref();
+        let loaded = match &loc.target {
+            MoveCommitsTarget::Roots(roots)
+                if loc.new_child_ids.is_empty()
+                    && plan.descendants.len() == plan.target_commit_ids.len() =>
+            {
+                Some(roots)
+            }
+            // Keep the exact selection for the new-ancestor test, including
+            // non-root ancestors and the caller's order of duplicate changes.
+            MoveCommitsTarget::Commits(ids) if plan.descendants.iter().ids().eq(ids) => Some(ids),
+            _ => None,
+        };
+        if let Some(roots) = loaded {
+            find_duplicates_in_commits(base, &loc.new_parent_ids, roots, &plan.descendants).await?
+        } else {
+            find_duplicate_divergent_commits(base, &loc.new_parent_ids, &loc.target).await?
+        }
+    };
+    plan.record_to_abandon(duplicates.iter().ids().cloned());
+    Ok((plan, duplicates))
 }
 
 /// Computes how commits would be moved by [`move_commits()`] without rewriting
@@ -638,16 +698,82 @@ pub async fn compute_move_commits(
                 .await
                 .map_err(|err| err.into_backend_error())?;
 
-            connected_target_commits = try_join_all(
-                target_commit_ids
-                    .iter()
-                    .map(|id| repo.store().get_commit_async(id)),
-            )
-            .await?;
+            let store = repo.store();
+            let prefetch = target_commit_ids.len() >= COMMIT_METADATA_PREFETCH_BATCH_SIZE
+                && store.backend().supports_commit_metadata_prefetch();
+            connected_target_commits = if prefetch {
+                // The backend keeps only the latest projection. Consume each
+                // batch in revset order before requesting the next one.
+                let mut commits = Vec::with_capacity(target_commit_ids.len());
+                let mut ids = target_commit_ids.iter();
+                while commits.len() < target_commit_ids.len() {
+                    let batch = ids
+                        .by_ref()
+                        .take(COMMIT_METADATA_PREFETCH_BATCH_SIZE)
+                        .cloned()
+                        .collect_vec();
+                    store.prefetch_commit_metadata(&batch);
+                    let loaded = try_join_all(batch.iter().map(|id| store.get_commit_async(id)));
+                    commits.extend(loaded.await?);
+                }
+                commits
+            } else {
+                try_join_all(
+                    target_commit_ids
+                        .iter()
+                        .map(|id| store.get_commit_async(id)),
+                )
+                .await?
+            };
             // We don't have to compute the internal parents for the connected target set,
             // since the connected target set is the same as the target set.
             connected_target_commits_internal_parents = HashMap::new();
             target_roots = root_ids.iter().cloned().collect();
+        }
+    }
+
+    if loc.new_child_ids.is_empty()
+        && !repo.has_rewrites()
+        && !loc
+            .new_parent_ids
+            .iter()
+            .any(|id| target_commit_ids.contains(id))
+    {
+        // A range can omit intermediate commits or leave children behind.
+        // For a large explicit selection, check both before reusing the
+        // connected commits in the order of find_descendants_for_rebase.
+        let closed = match &loc.target {
+            MoveCommitsTarget::Roots(_) => true,
+            MoveCommitsTarget::Commits(ids)
+                if ids.len() >= COMMIT_METADATA_PREFETCH_BATCH_SIZE
+                    && connected_target_commits.iter().ids().eq(ids) =>
+            {
+                let roots = target_roots.iter().cloned().collect();
+                let descendants: Vec<_> = RevsetExpression::commits(roots)
+                    .descendants()
+                    .evaluate(repo)
+                    .map_err(|err| err.into_backend_error())?
+                    .stream()
+                    .take(ids.len() + 1)
+                    .try_collect()
+                    .await
+                    .map_err(|err| err.into_backend_error())?;
+                descendants == *ids
+            }
+            _ => false,
+        };
+        if closed {
+            // Only roots need explicit parents. Other commits retain their
+            // original edges until transform_commits remaps them.
+            return Ok(ComputedMoveCommits {
+                target_commit_ids,
+                descendants: connected_target_commits,
+                commit_new_parents_map: target_roots
+                    .into_iter()
+                    .map(|id| (id, loc.new_parent_ids.clone()))
+                    .collect(),
+                to_abandon: HashSet::new(),
+            });
         }
     }
 
@@ -670,7 +796,7 @@ pub async fn compute_move_commits(
 
     // If the new parents include a commit in the target set, replace it with the
     // commit's ancestors which are outside the set.
-    // e.g. `jj rebase -r A --before A`
+    // e.g. `kk rebase -r A --before A`
     let new_parent_ids: Vec<_> = loc
         .new_parent_ids
         .iter()
@@ -685,7 +811,7 @@ pub async fn compute_move_commits(
 
     // If the new children include a commit in the target set, replace it with the
     // commit's descendants which are outside the set.
-    // e.g. `jj rebase -r A --after A`
+    // e.g. `kk rebase -r A --after A`
     let new_children: Vec<_> = if loc
         .new_child_ids
         .iter()
@@ -887,11 +1013,13 @@ pub async fn compute_move_commits(
     })
 }
 
-async fn apply_move_commits(
+async fn apply_move_commits<Results>(
     mut_repo: &mut MutableRepo,
     commits: ComputedMoveCommits,
     options: &RebaseOptions,
-) -> BackendResult<MoveCommitsStats> {
+    mut rebased_commits: Results,
+    mut record: impl FnMut(&mut Results, CommitId, RebasedCommit),
+) -> BackendResult<MoveCommitsStats<Results>> {
     let mut num_rebased_targets = 0;
     let mut num_rebased_descendants = 0;
     let mut num_skipped_rebases = 0;
@@ -905,7 +1033,6 @@ async fn apply_move_commits(
         simplify_ancestor_merge: false,
     };
 
-    let mut rebased_commits: HashMap<CommitId, RebasedCommit> = HashMap::new();
     mut_repo
         .transform_commits(
             commits.descendants,
@@ -933,7 +1060,7 @@ async fn apply_move_commits(
                     } else {
                         num_rebased_descendants += 1;
                     }
-                    rebased_commits.insert(old_commit_id, rebased_commit);
+                    record(&mut rebased_commits, old_commit_id, rebased_commit);
                 } else {
                     num_skipped_rebases += 1;
                 }
@@ -996,6 +1123,11 @@ pub async fn duplicate_commits(
 
     let target_commit_ids: IndexSet<_> = target_commit_ids.iter().cloned().collect();
 
+    let progress = mut_repo.store().progress().start(
+        "Duplicating commits",
+        "commits",
+        Some(target_commit_ids.len() as u64),
+    );
     let connected_target_commits: Vec<_> =
         RevsetExpression::commits(target_commit_ids.iter().cloned().collect_vec())
             .connected()
@@ -1070,8 +1202,10 @@ pub async fn duplicate_commits(
             original_commit_id.clone(),
             new_commit_builder.write().await?,
         );
+        progress.advance(1);
     }
 
+    drop(progress);
     // Replace the original commit IDs in `target_head_ids` with the duplicated
     // commit IDs.
     let target_head_ids = target_head_ids
@@ -1139,6 +1273,11 @@ pub async fn duplicate_commits_onto_parents(
 
     // Topological order ensures that any parents of the original commit are
     // either not in `target_commits` or were already duplicated.
+    let progress = mut_repo.store().progress().start(
+        "Duplicating commits",
+        "commits",
+        Some(target_commits.len() as u64),
+    );
     for original_commit_id in target_commits.iter().rev() {
         let original_commit = mut_repo
             .store()
@@ -1167,6 +1306,7 @@ pub async fn duplicate_commits_onto_parents(
             original_commit_id.clone(),
             new_commit_builder.write().await?,
         );
+        progress.advance(1);
     }
 
     Ok(DuplicateCommitsStats {
@@ -1311,12 +1451,12 @@ pub async fn squash_commits<'repo>(
         let abandon = !keep_emptied && source.is_full_selection();
         if !abandon && source.is_empty_selection() {
             // Nothing selected from this commit. If it's abandoned (i.e. already empty), we
-            // still include it so `jj squash` can be used for abandoning an empty commit in
+            // still include it so `kk squash` can be used for abandoning an empty commit in
             // the middle of a stack.
             continue;
         }
 
-        // TODO: Do we want to optimize the case of moving to the parent commit (`jj
+        // TODO: Do we want to optimize the case of moving to the parent commit (`kk
         // squash -r`)? The source tree will be unchanged in that case.
         source_commits.push(SourceCommit {
             commit: source,
@@ -1437,11 +1577,24 @@ pub async fn find_duplicate_divergent_commits(
             .await
             .map_err(|err| err.into_backend_error())?,
     };
+    let target_root_ids = match target {
+        MoveCommitsTarget::Commits(commit_ids) => commit_ids,
+        MoveCommitsTarget::Roots(root_ids) => root_ids,
+    };
+    find_duplicates_in_commits(repo, new_parent_ids, target_root_ids, &target_commits).await
+}
+
+async fn find_duplicates_in_commits(
+    repo: &dyn Repo,
+    new_parent_ids: &[CommitId],
+    target_root_ids: &[CommitId],
+    target_commits: &[Commit],
+) -> BackendResult<Vec<Commit>> {
     let target_commit_ids: HashSet<&CommitId> = target_commits.iter().map(Commit::id).collect();
 
     // For each divergent change being rebased, we want to find all of the other
     // commits with the same change ID which are not being rebased.
-    let divergent_changes: Vec<_> = futures::stream::iter(&target_commits)
+    let divergent_changes: Vec<_> = futures::stream::iter(target_commits)
         .map(async |target_commit| -> BackendResult<_> {
             let mut ancestor_candidates = repo
                 .resolve_change_id(target_commit.change_id())
@@ -1461,14 +1614,9 @@ pub async fn find_duplicate_divergent_commits(
         return Ok(Vec::new());
     }
 
-    let target_root_ids = match target {
-        MoveCommitsTarget::Commits(commit_ids) => commit_ids,
-        MoveCommitsTarget::Roots(root_ids) => root_ids,
-    };
-
     // We only care about divergent changes which are new ancestors of the rebased
     // commits, not ones which were already ancestors of the rebased commits.
-    let is_new_ancestor = RevsetExpression::commits(target_root_ids.clone())
+    let is_new_ancestor = RevsetExpression::commits(target_root_ids.to_vec())
         .range(&RevsetExpression::commits(new_parent_ids.to_owned()))
         .evaluate(repo)
         .map_err(|err| err.into_backend_error())?

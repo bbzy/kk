@@ -14,8 +14,10 @@
 
 use std::assert_matches;
 use std::slice;
+use std::sync::Arc;
 
 use itertools::Itertools as _;
+use jj_core::backend::BackendError;
 use jj_core::backend::ChangeId;
 use jj_core::commit::Commit;
 use jj_core::commit::find_recursive_merge_commits;
@@ -36,6 +38,7 @@ use jj_lib::revset::RevsetExpression;
 use jj_lib::rewrite::CommitRewriter;
 use jj_lib::rewrite::CommitWithSelection;
 use jj_lib::rewrite::EmptyBehavior;
+use jj_lib::rewrite::MoveCommitsLocation;
 use jj_lib::rewrite::MoveCommitsTarget;
 use jj_lib::rewrite::RebaseOptions;
 use jj_lib::rewrite::RebasedCommit;
@@ -43,6 +46,7 @@ use jj_lib::rewrite::RewriteRefsOptions;
 use jj_lib::rewrite::find_duplicate_divergent_commits;
 use jj_lib::rewrite::merge_commit_trees;
 use jj_lib::rewrite::merge_commit_trees_no_resolve;
+use jj_lib::rewrite::plan_rebase;
 use jj_lib::rewrite::rebase_commit_with_options;
 use jj_lib::rewrite::restore_tree;
 use maplit::hashmap;
@@ -72,6 +76,192 @@ where
         name: name.as_ref(),
         remote: remote.as_ref(),
     }
+}
+
+#[test]
+fn test_overlapping_commit_cache_expansions() -> TestResult {
+    let test_repo = TestRepo::init();
+    let store = test_repo.repo.store();
+    let mut tx = test_repo.repo.start_transaction();
+    let outer = store.expand_commit_cache();
+    let first = write_random_commit(tx.repo_mut());
+    let second = write_random_commit(tx.repo_mut());
+    let inner = store.expand_commit_cache();
+    drop(outer);
+    // More than a normal cache's worth of writes while the second guard lives.
+    for _ in 0..300 {
+        write_random_commit(tx.repo_mut());
+    }
+    let cached = |commit: &Commit| {
+        store
+            .get_commit(commit.id())
+            .map(|loaded| Arc::ptr_eq(loaded.store_commit(), commit.store_commit()))
+    };
+    assert!(cached(&first)?);
+    drop(inner);
+    // Shrinking retains the most recently used entries, including first.
+    assert!(cached(&first)?);
+    assert!(!cached(&second)?);
+    store.clear_caches();
+    assert!(!cached(&first)?);
+    Ok(())
+}
+
+#[test]
+fn test_conflict_flags_outlive_decoded_commits_only_during_rewrite() -> TestResult {
+    use testutils::test_backend::TestBackend;
+
+    let test_repo = TestRepo::init();
+    let repo = &test_repo.repo;
+    let store = repo.store();
+    let mut tx = repo.start_transaction();
+    let clean = write_random_commit(tx.repo_mut());
+    let retained = write_random_commit(tx.repo_mut());
+    let released = write_random_commit(tx.repo_mut());
+    let outer = store.expand_commit_cache();
+    store.clear_caches();
+    let planned = store.get_commit(retained.id())?;
+    let weak = Arc::downgrade(store.get_commit(released.id())?.store_commit());
+    let clean = store.get_commit(clean.id())?;
+    assert!(!store.commit_has_conflict(clean.id())?);
+    let inner = store.expand_commit_cache();
+    let path = repo_path("file");
+    let tree = MergedTree::merge(Merge::from_vec(vec![
+        (create_tree(repo, &[(path, "a")]), "left".into()),
+        (create_tree(repo, &[(path, "b")]), "base".into()),
+        (create_tree(repo, &[(path, "c")]), "right".into()),
+    ]))
+    .block_on()?;
+    let conflict = tx
+        .repo_mut()
+        .new_commit(vec![clean.id().clone()], tree)
+        .write_unwrap();
+    assert!(conflict.has_conflict());
+    drop(outer);
+    for _ in 0..4200 {
+        write_random_commit(tx.repo_mut());
+    }
+    assert!(weak.upgrade().is_none());
+    assert_eq!(store.get_commit(released.id())?, released);
+    let reused = store.get_commit(retained.id())?;
+    assert!(Arc::ptr_eq(reused.store_commit(), planned.store_commit()));
+
+    // A flag lookup should not refill the decoded LRU. The next preload
+    // must be used, since the backend would return a different allocation.
+    for commit in [&clean, &conflict] {
+        let has_conflict = store.commit_has_conflict(commit.id())?;
+        assert_eq!(has_conflict, commit.has_conflict());
+        let data = Arc::new(commit.store_commit().as_ref().clone());
+        let loaded = store
+            .get_commit_with_preloaded(commit.id(), Some(&data))
+            .block_on()?;
+        assert!(Arc::ptr_eq(loaded.store_commit(), &data));
+    }
+
+    // A fresh load must report an unavailable object after invalidation.
+    let backend: &TestBackend = store.backend_impl().unwrap();
+    backend.remove_commit_unchecked(clean.id());
+    store.clear_caches();
+    assert_matches!(
+        store.commit_has_conflict(clean.id()),
+        Err(BackendError::ObjectNotFound { .. })
+    );
+    assert!(store.commit_has_conflict(conflict.id())?);
+    for _ in 0..300 {
+        write_random_commit(tx.repo_mut());
+    }
+    drop(inner);
+    backend.remove_commit_unchecked(conflict.id());
+    assert_matches!(
+        store.commit_has_conflict(conflict.id()),
+        Err(BackendError::ObjectNotFound { .. })
+    );
+    Ok(())
+}
+
+#[test]
+fn test_counted_move_includes_abandoned_empty_but_not_skipped_commits() -> TestResult {
+    let test_repo = TestRepo::init();
+    let repo = &test_repo.repo;
+    let mut tx = repo.start_transaction();
+    let root = repo.store().root_commit_id();
+    let dest_tree = create_tree(repo, &[(repo_path("dest"), "added")]);
+    let dest = tx
+        .repo_mut()
+        .new_commit(vec![root.clone()], dest_tree)
+        .write_unwrap();
+    let branch = create_tree(repo, &[(repo_path("source"), "payload")]);
+    let source = tx
+        .repo_mut()
+        .new_commit(vec![root.clone()], branch.clone())
+        .write_unwrap();
+    let empty = tx
+        .repo_mut()
+        .new_commit(vec![source.id().clone()], branch)
+        .write_unwrap();
+    let skipped = write_random_commit_with_parents(tx.repo_mut(), &[&dest]);
+    let omitted = write_random_commit(tx.repo_mut());
+    let repo = tx.commit("count-only rebase").block_on()?;
+    let mut full_tx = repo.start_transaction();
+    let mut counted_tx = repo.start_transaction();
+    let loc = MoveCommitsLocation {
+        target: MoveCommitsTarget::Roots(vec![
+            source.id().clone(),
+            skipped.id().clone(),
+            omitted.id().clone(),
+        ]),
+        new_parent_ids: vec![dest.id().clone()],
+        new_child_ids: vec![],
+    };
+    let options = RebaseOptions {
+        empty: EmptyBehavior::AbandonAllEmpty,
+        ..RebaseOptions::default()
+    };
+    let (mut plan, duplicates) = plan_rebase(full_tx.repo(), &loc).block_on()?;
+    assert!(duplicates.is_empty());
+    plan.record_to_abandon([omitted.id().clone()]);
+    let full = plan
+        .clone()
+        .apply(full_tx.repo_mut(), &options)
+        .block_on()?;
+    let counted = plan
+        .apply_counted(counted_tx.repo_mut(), &options)
+        .block_on()?;
+    assert!(matches!(
+        full.rebased_commits[empty.id()],
+        RebasedCommit::Abandoned { .. }
+    ));
+    assert!(full.rebased_commits.contains_key(source.id()));
+    assert!(!full.rebased_commits.contains_key(skipped.id()));
+    assert!(!full.rebased_commits.contains_key(omitted.id()));
+    assert_eq!(counted.rebased_commits, full.rebased_commits.len());
+    assert_eq!(counted.rebased_commits, 2);
+    assert_eq!(counted.num_rebased_targets, 1);
+    assert_eq!(counted.num_rebased_descendants, 0);
+    assert_eq!(counted.num_abandoned_empty, 1);
+    assert_eq!(counted.num_skipped_rebases, 1);
+    Ok(())
+}
+
+#[test]
+fn test_transform_checks_foreign_parents_in_destination_store() {
+    let source = TestRepo::init();
+    let mut src_tx = source.repo.start_transaction();
+    let parent = write_random_commit(src_tx.repo_mut());
+    let child = write_random_commit_with_parents(src_tx.repo_mut(), &[&parent]);
+
+    let dest = TestRepo::init();
+    let mut tx = dest.repo.start_transaction();
+    let result = tx
+        .repo_mut()
+        .transform_commits(
+            vec![child, parent],
+            &hashmap! {},
+            &RewriteRefsOptions::default(),
+            async |_| Ok(()),
+        )
+        .block_on();
+    assert_matches!(result, Err(BackendError::ObjectNotFound { .. }));
 }
 
 /// Based on https://lore.kernel.org/git/Pine.LNX.4.44.0504271254120.4678-100000@wax.eds.org/
@@ -1313,6 +1503,67 @@ fn test_rebase_descendants_some_excluded() -> TestResult {
 }
 
 #[test]
+fn test_rebase_descendants_rechecks_references_after_update() -> TestResult {
+    let test_repo = TestRepo::init();
+    let mut tx = test_repo.repo.start_transaction();
+    let repo = tx.repo_mut();
+    let old = write_random_commit(repo);
+    let new = write_random_commit(repo);
+    repo.set_rewritten_commit(old.id().clone(), new.id().clone());
+    let update = |repo: &mut jj_lib::repo::MutableRepo| {
+        repo.update_rewritten_references(&RewriteRefsOptions::default())
+            .block_on()
+    };
+    update(repo)?;
+    assert_eq!(*repo.view().heads(), hashset! { new.id().clone() });
+    let view = repo.view().clone();
+    update(repo)?;
+    assert_eq!(*repo.view(), view);
+    assert!(repo.has_rewrites());
+
+    repo.set_local_bookmark_target("late".as_ref(), RefTarget::normal(old.id().clone()));
+    update(repo)?;
+    assert_eq!(
+        repo.get_local_bookmark("late".as_ref()),
+        &RefTarget::normal(new.id().clone())
+    );
+    let workspace = WorkspaceNameBuf::from("late");
+    repo.set_wc_commit(workspace.clone(), old.id().clone())?;
+    assert_eq!(repo.rebase_descendants().block_on()?, 0);
+    assert_eq!(repo.view().get_wc_commit_id(&workspace), Some(new.id()));
+    assert!(!repo.has_rewrites());
+    Ok(())
+}
+
+#[test]
+fn test_rebase_descendants_validates_non_head_rewrites() -> TestResult {
+    let test_repo = TestRepo::init();
+    let mut other = test_repo.repo.start_transaction();
+    let unindexed = write_random_commit(other.repo_mut());
+    let mut tx = test_repo.repo.start_transaction();
+    let repo = tx.repo_mut();
+    let a = write_random_commit(repo);
+    let b = write_random_commit(repo);
+    let tip = write_random_commit_with_parents(repo, &[&a, &b]);
+    let options = RewriteRefsOptions::default();
+    repo.update_rewritten_references(&options).block_on()?;
+    assert_eq!(*repo.view().heads(), hashset! { tip.id().clone() });
+    repo.set_rewritten_commit(a.id().clone(), b.id().clone());
+    repo.set_rewritten_commit(b.id().clone(), a.id().clone());
+    let result = repo.update_rewritten_references(&options).block_on();
+    assert_matches!(result, Err(err) if err.to_string().contains("Cycle"));
+    repo.set_rewritten_commit(b.id().clone(), tip.id().clone());
+    repo.set_rewritten_commit(a.id().clone(), tip.id().clone());
+    repo.set_rewritten_commit(unindexed.id().clone(), tip.id().clone());
+    assert!(
+        repo.update_rewritten_references(&options)
+            .block_on()
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn test_rebase_descendants_repeated() {
     let test_repo = TestRepo::init();
     let repo = &test_repo.repo;
@@ -2412,6 +2663,109 @@ fn test_commit_with_selection() {
     assert!(full_selection.is_full_selection());
 }
 
+#[cfg(feature = "git")]
+#[test_case(false; "source")]
+#[test_case(true; "explicit range")]
+fn test_rebase_long_branch_with_external_merge_parent(explicit: bool) -> TestResult {
+    let env = testutils::TestEnvironment::init();
+    let repo = jj_lib::repo::ReadonlyRepo::init_owned_git(
+        &testutils::user_settings(),
+        env.root(),
+        gix::hash::Kind::Sha1,
+        &env.default_backend_factories(),
+    )
+    .block_on()?;
+    assert!(repo.store().backend().supports_commit_metadata_prefetch());
+    let mut tx = repo.start_transaction();
+    let dest = write_random_commit(tx.repo_mut());
+    let side = write_random_commit(tx.repo_mut());
+    let mut chain = vec![write_random_commit(tx.repo_mut())];
+    // Exceed the commit cache and end with a partial metadata batch.
+    for _ in 0..257 {
+        let next = write_random_commit_with_parents(tx.repo_mut(), &[chain.last().unwrap()]);
+        chain.push(next);
+    }
+    let merge = write_random_commit_with_parents(tx.repo_mut(), &[chain.last().unwrap(), &side]);
+    let repo = tx.commit("long branch").block_on()?;
+    repo.store().clear_caches();
+    let mut tx = repo.start_transaction();
+    let loc = MoveCommitsLocation {
+        target: if explicit {
+            let mut ids = vec![merge.id().clone()];
+            ids.extend(chain.iter().rev().map(|commit| commit.id().clone()));
+            MoveCommitsTarget::Commits(ids)
+        } else {
+            MoveCommitsTarget::Roots(vec![chain[0].id().clone()])
+        },
+        new_parent_ids: vec![dest.id().clone()],
+        new_child_ids: vec![],
+    };
+    let (plan, duplicates) = plan_rebase(tx.repo(), &loc).block_on()?;
+    assert!(duplicates.is_empty());
+    let stats = plan
+        .apply(tx.repo_mut(), &RebaseOptions::default())
+        .block_on()?;
+    assert_eq!(stats.rebased_commits.len(), chain.len() + 1);
+    let mut parent = dest.id();
+    for old in &chain {
+        let RebasedCommit::Rewritten(new) = &stats.rebased_commits[old.id()] else {
+            panic!("unexpected abandonment");
+        };
+        assert_eq!(new.change_id(), old.change_id());
+        assert_eq!(new.parent_ids(), slice::from_ref(parent));
+        parent = new.id();
+    }
+    let RebasedCommit::Rewritten(new) = &stats.rebased_commits[merge.id()] else {
+        panic!("unexpected abandonment of merge");
+    };
+    assert_eq!(new.parent_ids(), &[parent.clone(), side.id().clone()]);
+    Ok(())
+}
+
+#[test_case(false; "unselected child")]
+#[test_case(true; "unselected intermediate commit")]
+fn test_rebase_range_preserves_unselected_changes(gap: bool) -> TestResult {
+    let test_repo = TestRepo::init();
+    let mut tx = test_repo.repo.start_transaction();
+    let base = write_random_commit(tx.repo_mut());
+    let dest = write_random_commit(tx.repo_mut());
+    let mut chain = vec![write_random_commit_with_parents(tx.repo_mut(), &[&base])];
+    for _ in 0..64 {
+        let next = write_random_commit_with_parents(tx.repo_mut(), &[chain.last().unwrap()]);
+        chain.push(next);
+    }
+    let repo = tx.commit("explicit range").block_on()?;
+    let mut tx = repo.start_transaction();
+    let omitted = if gap { 32 } else { 64 };
+    let mut ids = chain.iter().map(|commit| commit.id().clone()).collect_vec();
+    ids.remove(omitted);
+    ids.reverse();
+    let loc = MoveCommitsLocation {
+        target: MoveCommitsTarget::Commits(ids),
+        new_parent_ids: vec![dest.id().clone()],
+        new_child_ids: vec![],
+    };
+    let (plan, duplicates) = plan_rebase(tx.repo(), &loc).block_on()?;
+    assert!(duplicates.is_empty());
+    let stats = plan.apply(tx.repo_mut(), &Default::default()).block_on()?;
+    assert_eq!(stats.num_rebased_targets, 64);
+    assert_eq!(stats.num_rebased_descendants, 1);
+    let mut parent = dest.id();
+    for (index, old) in chain.iter().enumerate() {
+        let RebasedCommit::Rewritten(new) = &stats.rebased_commits[old.id()] else {
+            panic!("unexpected abandonment");
+        };
+        assert_eq!(new.change_id(), old.change_id());
+        if index == omitted {
+            assert_eq!(new.parent_ids(), slice::from_ref(base.id()));
+        } else {
+            assert_eq!(new.parent_ids(), slice::from_ref(parent));
+            parent = new.id();
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn test_find_duplicate_divergent_commits() -> TestResult {
     let test_repo = TestRepo::init();
@@ -2490,6 +2844,27 @@ fn test_find_duplicate_divergent_commits() -> TestResult {
     .block_on()?;
     // Commits b2 and c2 are duplicates
     assert_eq!(duplicate_commits, &[commit_c2.clone(), commit_b2.clone()]);
+    let repo = tx.commit("publish divergent changes").block_on()?;
+    let tx = repo.start_transaction();
+    let loc = MoveCommitsLocation {
+        target: MoveCommitsTarget::Roots(vec![commit_d.id().clone()]),
+        new_parent_ids: vec![commit_a2.id().clone()],
+        new_child_ids: vec![],
+    };
+    let (plan, duplicates) = plan_rebase(tx.repo(), &loc).block_on()?;
+    assert_eq!(plan.num_candidates(), 4);
+    assert_eq!(duplicates, duplicate_commits);
+    let explicit = MoveCommitsLocation {
+        target: MoveCommitsTarget::Commits(vec![
+            commit_e.id().clone(),
+            commit_c2.id().clone(),
+            commit_b2.id().clone(),
+            commit_d.id().clone(),
+        ]),
+        ..loc
+    };
+    let (_, duplicates) = plan_rebase(tx.repo(), &explicit).block_on()?;
+    assert_eq!(duplicates, duplicate_commits);
 
     // Simulate rebase of "b1::" onto "e"
     let duplicate_commits = find_duplicate_divergent_commits(

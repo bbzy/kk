@@ -20,6 +20,7 @@ use clap_complete::ArgValueCompleter;
 use futures::TryStreamExt as _;
 use jj_lib::backend::CommitId;
 use jj_lib::commit::Commit;
+use jj_lib::commit::require_complete_parents;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
@@ -31,7 +32,7 @@ use jj_lib::rewrite::MoveCommitsTarget;
 use jj_lib::rewrite::RebaseOptions;
 use jj_lib::rewrite::RewriteRefsOptions;
 use jj_lib::rewrite::compute_move_commits;
-use jj_lib::rewrite::find_duplicate_divergent_commits;
+use jj_lib::rewrite::plan_rebase;
 use tracing::instrument;
 
 use crate::cli_util::CommandHelper;
@@ -43,6 +44,7 @@ use crate::cli_util::short_commit_hash;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
 use crate::complete;
+use crate::formatter::FormatRecorder;
 use crate::ui::Ui;
 
 /// Move revisions to different parent(s)
@@ -78,7 +80,7 @@ use crate::ui::Ui;
 /// ### Specifying which revisions to rebase
 ///
 /// With `--source/-s`, the command rebases the specified revision and its
-/// descendants to the destination. For example, `jj rebase -s M -o O` would
+/// descendants to the destination. For example, `kk rebase -s M -o O` would
 /// transform your history like this (letters followed by an apostrophe are
 /// post-rebase versions):
 ///
@@ -97,7 +99,7 @@ use crate::ui::Ui;
 /// ```
 ///
 /// Each revision passed to `-s` will become a direct child of the destination,
-/// so if you instead run `jj rebase -s M -s N -o O` (or `jj rebase -s 'M|N' -o
+/// so if you instead run `kk rebase -s M -s N -o O` (or `kk rebase -s 'M|N' -o
 /// O`) in the example above, then N' would instead be a direct child of O.
 ///
 /// With `--branch/-b`, the command rebases the whole "branch" containing the
@@ -107,9 +109,9 @@ use crate::ui::Ui;
 ///   destination
 /// * all descendants of those revisions
 ///
-/// In other words, `jj rebase -b X -o Y` rebases revisions in the revset
-/// `(Y..X)::` (which is equivalent to `jj rebase -s 'roots(Y..X)' -o Y` for a
-/// single root). For example, either `jj rebase -b L -o O` or `jj rebase -b M
+/// In other words, `kk rebase -b X -o Y` rebases revisions in the revset
+/// `(Y..X)::` (which is equivalent to `kk rebase -s 'roots(Y..X)' -o Y` for a
+/// single root). For example, either `kk rebase -b L -o O` or `kk rebase -b M
 /// -o O` would transform your history like this (because `L` and `M` are on the
 /// same "branch", relative to the destination):
 ///
@@ -130,7 +132,7 @@ use crate::ui::Ui;
 /// With `--revisions/-r`, the command rebases only the specified revisions to
 /// the destination. Any "hole" left behind will be filled by rebasing
 /// descendants onto the specified revisions' parent(s). For example,
-/// `jj rebase -r K -o M` would transform your history like this:
+/// `kk rebase -r K -o M` would transform your history like this:
 ///
 /// ```text
 /// M          K'
@@ -143,7 +145,7 @@ use crate::ui::Ui;
 /// ```
 ///
 /// Multiple revisions can be specified, and any dependencies (graph edges)
-/// within the set will be preserved. For example, `jj rebase -r 'K|N' -o O`
+/// within the set will be preserved. For example, `kk rebase -r 'K|N' -o O`
 /// would transform your history like this:
 ///
 /// ```text
@@ -160,15 +162,15 @@ use crate::ui::Ui;
 /// J           J
 /// ```
 ///
-/// `jj rebase -s X` is similar to `jj rebase -r X::` and will behave the same
+/// `kk rebase -s X` is similar to `kk rebase -r X::` and will behave the same
 /// if X is a single revision. However, if X is a set of multiple revisions,
-/// or if you passed multiple `-s` arguments, then `jj rebase -s` will make each
+/// or if you passed multiple `-s` arguments, then `kk rebase -s` will make each
 /// of the specified revisions an immediate child of the destination, while
-/// `jj rebase -r` will preserve dependencies within the set.
+/// `kk rebase -r` will preserve dependencies within the set.
 ///
 /// Note that you can create a merge revision by repeating the `-o` argument.
 /// For example, if you realize that revision L actually depends on revision M
-/// in order to work (in addition to its current parent K), you can run `jj
+/// in order to work (in addition to its current parent K), you can run `kk
 /// rebase -s L -o K -o M`:
 ///
 /// ```text
@@ -191,7 +193,7 @@ use crate::ui::Ui;
 /// targets. This is similar to `-o`, but if the targets have any existing
 /// descendants, then those will be rebased onto the rebased selected revisions.
 ///
-/// For example, `jj rebase -r K -A L` will rewrite history like this:
+/// For example, `kk rebase -r K -A L` will rewrite history like this:
 /// ```text
 /// N           N'
 /// |           |
@@ -205,7 +207,7 @@ use crate::ui::Ui;
 /// ```
 ///
 /// The `-A` (and `-B`) argument can also be used for reordering revisions. For
-/// example, `jj rebase -r M -A J` will rewrite history like this:
+/// example, `kk rebase -r M -A J` will rewrite history like this:
 /// ```text
 /// M          L'
 /// |          |
@@ -221,7 +223,7 @@ use crate::ui::Ui;
 /// target revisions' parents, and then rebasing the target revisions and their
 /// descendants onto the rebased revisions.
 ///
-/// For example, `jj rebase -r K -B L` will rewrite history like this:
+/// For example, `kk rebase -r K -B L` will rewrite history like this:
 /// ```text
 /// N           N'
 /// |           |
@@ -235,8 +237,8 @@ use crate::ui::Ui;
 /// ```
 ///
 /// The `-A` and `-B` arguments can also be combined, which can be useful around
-/// merges. For example, you can use `jj rebase -r K -A J -B M` to create a new
-/// merge (but `jj rebase -r M -o L -o K` might be simpler in this particular
+/// merges. For example, you can use `kk rebase -r K -A J -B M` to create a new
+/// merge (but `kk rebase -r M -o L -o K` might be simpler in this particular
 /// case):
 /// ```text
 /// M           M'
@@ -248,7 +250,7 @@ use crate::ui::Ui;
 /// J           J
 /// ```
 ///
-/// To insert a commit inside an existing merge with `jj rebase -r O -A K -B M`:
+/// To insert a commit inside an existing merge with `kk rebase -r O -A K -B M`:
 /// ```text
 /// O           N'
 /// |           |\
@@ -269,7 +271,7 @@ pub(crate) struct RebaseArgs {
     /// Rebase the whole branch relative to destination's ancestors (can be
     /// repeated)
     ///
-    /// `jj rebase -b=br -o=dst` is equivalent to `jj rebase '-s=roots(dst..br)'
+    /// `kk rebase -b=br -o=dst` is equivalent to `kk rebase '-s=roots(dst..br)'
     /// -o=dst`.
     ///
     /// If none of `-b`, `-s`, or `-r` is provided, then the default is `-b @`.
@@ -292,7 +294,7 @@ pub(crate) struct RebaseArgs {
     /// Rebase the given revisions, rebasing descendants onto this revision's
     /// parent(s)
     ///
-    /// Unlike `-s` or `-b`, you may `jj rebase -r` a revision `A` onto a
+    /// Unlike `-s` or `-b`, you may `kk rebase -r` a revision `A` onto a
     /// descendant of `A`.
     ///
     /// If none of `-b`, `-s`, or `-r` is provided, then the default is `-b @`.
@@ -318,7 +320,7 @@ pub(crate) struct RebaseArgs {
     #[arg(long)]
     keep_divergent: bool,
 
-    /// Simplify parents of rebased commits, like `jj simplify-parents`, while
+    /// Simplify parents of rebased commits, like `kk simplify-parents`, while
     /// rebasing them. Any parents that are ancestors of other parents will be
     /// removed.
     #[arg(long)]
@@ -383,6 +385,7 @@ pub(crate) async fn cmd_rebase(
     };
     let mut workspace_command = command.workspace_helper(ui).await?;
 
+    let planning = ui.progress().stage("Planning rebase");
     let loc = if !args.revisions.is_empty() {
         plan_rebase_revisions(ui, &workspace_command, &args.revisions, &args.destination).await?
     } else if !args.source.is_empty() {
@@ -396,34 +399,81 @@ pub(crate) async fn cmd_rebase(
         MoveCommitsTarget::Roots(ids) => ids,
     };
     if target_ids.is_empty() {
+        drop(planning);
         writeln!(ui.status(), "No revisions to rebase.")?;
         return Ok(());
     }
 
     let mut tx = workspace_command.start_transaction();
-    let mut computed_move = compute_move_commits(tx.repo(), &loc).await?;
-    if !args.keep_divergent {
-        let abandoned_divergent =
-            find_duplicate_divergent_commits(tx.repo(), &loc.new_parent_ids, &loc.target).await?;
-        computed_move.record_to_abandon(abandoned_divergent.iter().map(Commit::id).cloned());
-        if !abandoned_divergent.is_empty()
-            && let Some(mut formatter) = ui.status_formatter()
-        {
-            writeln!(
-                formatter,
-                "Abandoned {} divergent commits that were already present in the destination:",
-                abandoned_divergent.len(),
-            )?;
-            print_updated_commits(
-                formatter.as_mut(),
-                &tx.base_workspace_helper().commit_summary_template(),
-                &abandoned_divergent,
-            )?;
-        }
+    // Both the merge-base walk and the final conflict report revisit commits
+    // from this range. Keep the cache expanded through transaction reporting.
+    const BULK_REBASE: usize = 64;
+    let _commit_cache = ((matches!(loc.target, MoveCommitsTarget::Roots(_))
+        || target_ids.len() >= BULK_REBASE)
+        && loc.new_child_ids.is_empty())
+    .then(|| tx.repo().store().expand_commit_cache());
+    let (computed_move, abandoned_divergent) = if args.keep_divergent {
+        (compute_move_commits(tx.repo(), &loc).await?, Vec::new())
+    } else {
+        plan_rebase(tx.repo(), &loc).await?
+    };
+    let mut abandoned_report = None;
+    if !abandoned_divergent.is_empty()
+        && let Some(formatter) = ui.status_formatter()
+    {
+        let mut report = FormatRecorder::new(formatter.maybe_color());
+        drop(formatter);
+        writeln!(
+            report,
+            "Abandoned {} divergent commits that were already present in the destination:",
+            abandoned_divergent.len(),
+        )?;
+        print_updated_commits(
+            &mut report,
+            &tx.base_workspace_helper().commit_summary_template(),
+            &abandoned_divergent,
+        )?;
+        abandoned_report = Some(report);
     }
-    let stats = computed_move.apply(tx.repo_mut(), &rebase_options).await?;
-    print_move_commits_stats(ui, &stats)?;
+    drop(abandoned_divergent);
+    drop(planning);
+    // Only the apply phase owns this command's store. Publish its objects
+    // before transaction finalization can check out or expose the new heads.
+    let store = tx.repo().store().clone();
+    let bulk = computed_move.num_candidates() >= BULK_REBASE;
+    #[cfg(feature = "git")]
+    let pack = if bulk {
+        jj_lib::git::get_git_backend(&store)
+            .ok()
+            .map(|backend| backend.start_rewrite_pack())
+            .transpose()?
+    } else {
+        None
+    };
+    let merges = bulk.then(|| store.batch_tree_merge_cache_writes());
+    let stats = computed_move
+        .apply_counted(tx.repo_mut(), &rebase_options)
+        .await?;
+    #[cfg(feature = "git")]
+    if let Some(pack) = pack {
+        let _progress = ui.progress().stage("Packing rewritten commits");
+        pack.finish()?;
+    }
+    drop(merges);
     tx.finish(ui, tx_description(&loc.target)).await?;
+    if stats.rebased_commits >= BULK_REBASE
+        && let Some(owner) = workspace_command.repo().loader().owner_metadata()
+        && let Err(err) = owner.checkpoint_on_close_after_bulk_write()
+    {
+        tracing::debug!(%err, "Could not enable a final checkpoint after rebase");
+    }
+
+    if let Some(report) = abandoned_report
+        && let Some(mut formatter) = ui.status_formatter()
+    {
+        report.replay(formatter.as_mut())?;
+    }
+    print_move_commits_stats(ui, &stats)?;
 
     Ok(())
 }
@@ -438,14 +488,17 @@ async fn plan_rebase_revisions(
         .parse_union_revsets(ui, revisions)?
         .resolve()
         .await?;
-    workspace_command
-        .check_rewritable_expr(&target_expr)
-        .await?;
-    let target_commit_ids: Vec<_> = target_expr
-        .evaluate(workspace_command.repo().as_ref())?
-        .stream()
-        .try_collect()
-        .await?; // in reverse topological order
+    // The move plan loads the connected set, including every selected commit,
+    // before applying any changes. Check boundaries by ID here and keep the
+    // selection in reverse topological order instead of evaluating it again.
+    let repo = workspace_command.repo().as_ref();
+    let mut target_commit_ids = Vec::new();
+    let mut selected = target_expr.clone().evaluate(repo)?.stream();
+    while let Some(id) = selected.try_next().await? {
+        require_complete_parents(repo.store(), &id)?;
+        target_commit_ids.push(id);
+    }
+    workspace_command.check_immutable_expr(&target_expr).await?;
 
     let (new_parent_ids, new_child_ids) = compute_commit_location(
         ui,
@@ -616,7 +669,7 @@ fn tx_description(target: &MoveCommitsTarget) -> String {
 }
 
 /// Print details about the provided [`MoveCommitsStats`].
-fn print_move_commits_stats(ui: &Ui, stats: &MoveCommitsStats) -> std::io::Result<()> {
+fn print_move_commits_stats(ui: &Ui, stats: &MoveCommitsStats<usize>) -> std::io::Result<()> {
     let Some(mut formatter) = ui.status_formatter() else {
         return Ok(());
     };
