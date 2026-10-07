@@ -119,6 +119,62 @@ watches on missing workspace directories. Shared parent watches stay active,
 as do watches on directories kept by `workspace forget` or by pruning only
 missing `.kk` metadata.
 
+Use `kk workspace prune` after manually deleting workspace directories. It
+removes registrations and recorded paths when the workspace directory or its
+`.kk` directory is missing, including stale paths left by `kk workspace forget`.
+If only `.kk` was deleted, all remaining files in the directory are preserved.
+Pruning does not snapshot or check out files, collect objects, or delete
+submodule storage, submodule namespaces, or LFS caches.
+
+Workspaces with unknown paths, inaccessible paths, or existing but invalid
+metadata are kept with a warning. The current workspace and paths containing
+the shared repository are always kept. Cleanup is immediate, so make
+temporarily unmounted workspaces accessible before running the command.
+
+Pruning removes active registrations in one operation, then clears the path
+records. If path cleanup fails, rerun `kk workspace prune` to finish it.
+`kk undo` restores active registrations but cannot restore cleared path records
+or missing directories. Cleaning only leftover paths does not create an
+operation. Pruning supports `--ignore-working-copy`, but cannot be combined
+with `--at-operation` or `--no-integrate-operation`.
+
+Use `kk workspace repair` inside an existing workspace to restore a forgotten
+registration or correct its recorded path. This includes the main workspace,
+even if every workspace has been forgotten. Only the current workspace is
+repaired by default; `kk workspace repair <path>...` selects other directories.
+Paths are relative to the directory where the command was invoked.
+
+Use `kk workspace repair --all` from any workspace to repair all known
+workspaces together. It includes recorded paths (even forgotten registrations),
+the current workspace, and the main workspace containing the shared repository,
+even when the main workspace has no recorded path. Symlinks are resolved and
+duplicate paths are processed once. `--all` cannot be combined with explicit
+paths. Missing or invalid targets stop the command before any repairs; if an
+additional workspace has no known path, repair it by explicit path first.
+
+Repair uses the workspace name, operation, and tree baseline in
+`.kk/working_copy` to find its original working-copy commit. It restores that
+commit, including an abandoned empty commit, without reverting later repository
+operations. An already registered workspace keeps its current commit and stale
+state. Files are never snapshotted or checked out; uncommitted changes, sparse
+patterns, submodule storage and namespaces, and LFS caches are preserved.
+
+If moving a directory or editing `.kk/repo` broke its repository pointer, run
+`kk -R <available-workspace> workspace repair .` from the affected workspace.
+Repair validates its recorded operation in the selected repository before
+writing a corrected relative pointer. A main repository directory cannot be
+replaced by a pointer. Missing history, invalid working-copy metadata, and an
+existing workspace at another path with the same identity stop the repair.
+
+Repair holds the exclusive maintenance lock and validates every target before
+publishing registration changes in one operation. It then atomically updates
+individual pointers, path records, and restored checkout operation IDs. If a
+write fails, completed updates remain in place; rerun the same command to finish.
+Path-only repairs do not create operations. Undo affects registrations, but
+does not undo path or pointer corrections. Like prune, repair supports
+`--ignore-working-copy`, but rejects `--at-operation` and
+`--no-integrate-operation`.
+
 ## Stale working copy
 
 Almost all commands go through three main steps:

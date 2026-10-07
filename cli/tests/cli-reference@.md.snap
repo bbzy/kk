@@ -133,8 +133,10 @@ This document contains the help content for the `kk` command-line program.
 * [`kk workspace add`↴](#kk-workspace-add)
 * [`kk workspace forget`↴](#kk-workspace-forget)
 * [`kk workspace list`↴](#kk-workspace-list)
+* [`kk workspace prune`↴](#kk-workspace-prune)
 * [`kk workspace remove`↴](#kk-workspace-remove)
 * [`kk workspace rename`↴](#kk-workspace-rename)
+* [`kk workspace repair`↴](#kk-workspace-repair)
 * [`kk workspace root`↴](#kk-workspace-root)
 * [`kk workspace update-stale`↴](#kk-workspace-update-stale)
 
@@ -4064,8 +4066,10 @@ Each workspace also has own sparse patterns.
 * `add` — Add a workspace
 * `forget` — Stop tracking a workspace's working-copy commit in the repo
 * `list` — List workspaces
+* `prune` — Clean up registrations for missing workspaces
 * `remove` — Remove a workspace and its working-copy files from disk
 * `rename` — Renames the current workspace
+* `repair` — Restore workspace registrations and repair their paths
 * `root` — Show the workspace root directory
 * `update-stale` — Update a workspace that has become stale
 
@@ -4143,6 +4147,20 @@ List workspaces
 
 
 
+## `kk workspace prune`
+
+Clean up registrations for missing workspaces
+
+Removes workspace registrations and recorded paths when the workspace directory or its `.kk` directory is missing. This also cleans up missing paths left behind by `kk workspace forget`.
+
+Existing working-copy files, submodule storage and LFS caches are preserved. Workspaces with unknown paths, inaccessible paths or existing but invalid metadata are retained with a warning. The current workspace and workspaces containing the shared repository are always retained.
+
+Cleanup happens immediately. Temporarily unmounted workspaces can appear missing; make them accessible before running this command. Undo restores removed registrations, but cannot restore their deleted path records.
+
+**Usage:** `kk workspace prune`
+
+
+
 ## `kk workspace remove`
 
 Remove a workspace and its working-copy files from disk
@@ -4166,6 +4184,30 @@ Renames the current workspace
 ###### **Arguments:**
 
 * `<NEW_WORKSPACE_NAME>` — The name of the workspace to update to
+
+
+
+## `kk workspace repair`
+
+Restore workspace registrations and repair their paths
+
+By default, repairs only the current workspace. Existing working-copy metadata identifies the workspace and its original commit. Forgotten workspaces are registered again; already registered workspaces keep their current commit, including any stale working-copy state.
+
+Files are never snapshotted or checked out. Missing history or invalid working-copy metadata cannot be reconstructed. If a repository pointer is broken, use `kk -R <available-workspace> workspace repair <target-path>`.
+
+All targets are validated before repairs begin. If a metadata write fails, rerun the command to finish the repair. Undo affects registrations, but does not undo corrected paths or repository pointers.
+
+**Usage:** `kk workspace repair [OPTIONS] [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Paths to existing workspaces (defaults to the current workspace)
+
+###### **Options:**
+
+* `--all` — Repair all known workspaces, including the main workspace
+
+   Uses recorded paths plus the current and main workspace directories. Missing or invalid workspaces stop the repair before any updates.
 
 
 

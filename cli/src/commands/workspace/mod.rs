@@ -15,8 +15,10 @@
 mod add;
 mod forget;
 mod list;
+mod prune;
 mod remove;
 mod rename;
+mod repair;
 mod root;
 mod update_stale;
 #[cfg(feature = "watchman")]
@@ -32,10 +34,14 @@ use self::forget::WorkspaceForgetArgs;
 use self::forget::cmd_workspace_forget;
 use self::list::WorkspaceListArgs;
 use self::list::cmd_workspace_list;
+use self::prune::WorkspacePruneArgs;
+use self::prune::cmd_workspace_prune;
 use self::remove::WorkspaceRemoveArgs;
 use self::remove::cmd_workspace_remove;
 use self::rename::WorkspaceRenameArgs;
 use self::rename::cmd_workspace_rename;
+use self::repair::WorkspaceRepairArgs;
+use self::repair::cmd_workspace_repair;
 use self::root::WorkspaceRootArgs;
 use self::root::cmd_workspace_root;
 use self::update_stale::WorkspaceUpdateStaleArgs;
@@ -60,8 +66,10 @@ pub(crate) enum WorkspaceCommand {
     Add(WorkspaceAddArgs),
     Forget(WorkspaceForgetArgs),
     List(WorkspaceListArgs),
+    Prune(WorkspacePruneArgs),
     Remove(WorkspaceRemoveArgs),
     Rename(WorkspaceRenameArgs),
+    Repair(WorkspaceRepairArgs),
     Root(WorkspaceRootArgs),
     UpdateStale(WorkspaceUpdateStaleArgs),
 }
@@ -76,8 +84,10 @@ pub(crate) async fn cmd_workspace(
         WorkspaceCommand::Add(args) => cmd_workspace_add(ui, command, args).await,
         WorkspaceCommand::Forget(args) => cmd_workspace_forget(ui, command, args).await,
         WorkspaceCommand::List(args) => cmd_workspace_list(ui, command, args).await,
+        WorkspaceCommand::Prune(args) => cmd_workspace_prune(ui, command, args).await,
         WorkspaceCommand::Remove(args) => cmd_workspace_remove(ui, command, args).await,
         WorkspaceCommand::Rename(args) => cmd_workspace_rename(ui, command, args).await,
+        WorkspaceCommand::Repair(args) => cmd_workspace_repair(ui, command, args).await,
         WorkspaceCommand::Root(args) => cmd_workspace_root(ui, command, args).await,
         WorkspaceCommand::UpdateStale(args) => cmd_workspace_update_stale(ui, command, args).await,
     }
