@@ -19,22 +19,27 @@ include = [
 ]
 
 [dependencies]
+bstr = { workspace = true }
 async-trait = { workspace = true }
 blake2 = { workspace = true }
 futures = { workspace = true }
 gix = { workspace = true }
+gix-pack = { workspace = true }
+gix-zlib = "0.4.0"
 itertools = { workspace = true }
 jj-core = { workspace = true }
 jj-local-util = { workspace = true }
 once_cell = { workspace = true }
 prost = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 smallvec = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-bstr = { workspace = true }
+rusqlite = { workspace = true }
 eyre = { workspace = true }
 indoc = { workspace = true }
 insta = { workspace = true }

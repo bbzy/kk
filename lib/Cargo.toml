@@ -1,6 +1,6 @@
 [package]
 name = "jj-lib"
-description = "Library for Jujutsu - an experimental version control system"
+description = "Library for kk - an experimental version control system"
 autotests = false
 
 version.workspace = true
@@ -26,13 +26,19 @@ include = [
 name = "runner"
 
 [dependencies]
+pollster = { workspace = true }
+dunce = { workspace = true }
 async-trait = { workspace = true }
 blake2 = { workspace = true }
 bstr = { workspace = true }
+clru = { workspace = true }
+curl = { workspace = true, optional = true }
+crc32fast = { workspace = true }
 digest = { workspace = true }
 either = { workspace = true }
 futures = { workspace = true }
 gix = { workspace = true, optional = true }
+gix-pack = { workspace = true, optional = true }
 globset = { workspace = true }
 indexmap = { workspace = true }
 itertools = { workspace = true }
@@ -54,32 +60,37 @@ rand = { workspace = true }
 rayon = { workspace = true }
 ref-cast = { workspace = true }
 regex = { workspace = true }
+rusqlite = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 smallvec = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
+toml_edit = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-dunce = { workspace = true }
 eyre = { workspace = true }
 hegeltest = { workspace = true }
 indoc = { workspace = true }
 insta = { workspace = true }
 num_cpus = { workspace = true }
-pollster = { workspace = true }
 pretty_assertions = { workspace = true }
 rustversion = { workspace = true }
 test-case = { workspace = true }
 testutils = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
 [target.'cfg(unix)'.dev-dependencies]
 nix = { workspace = true, features = [ "fs" ] }
 
 [features]
 default = ["git"]
-git = ["dep:gix", "jj-simple-stores/git", "dep:jj-git-backend"]
+git = ["jj-local-working-copy/git", "dep:gix", "jj-simple-stores/git", "dep:jj-git-backend", "dep:toml_edit", "dep:gix-pack"]
+git-network = ["git", "dep:curl", "gix/blocking-http-transport-curl-rustls"]
 watchman = ["jj-local-working-copy/watchman"]
 testing = ["git", "jj-default-index/testing", "jj-git-backend/testing"]
 

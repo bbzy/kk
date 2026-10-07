@@ -67,6 +67,7 @@ harness = false
 [dependencies]
 ansi-to-tui = { workspace = true }
 async-trait = { workspace = true }
+vte = { workspace = true }
 bstr = { workspace = true }
 clap = { workspace = true }
 clap-markdown = { workspace = true }
@@ -79,6 +80,7 @@ ctrlc = { workspace = true }
 dunce = { workspace = true }
 erased-serde = { workspace = true }
 etcetera = { workspace = true }
+fancy-regex = { workspace = true }
 futures = { workspace = true }
 gix = { workspace = true, optional = true }
 globset = { workspace = true }
@@ -88,6 +90,7 @@ itertools = { workspace = true }
 jiff = { workspace = true }
 jj-frontend = { workspace = true }
 jj-lib = { workspace = true }
+jj-local-working-copy = { workspace = true }
 maplit = { workspace = true }
 mimalloc = { workspace = true }
 once_cell = { workspace = true }
@@ -95,7 +98,9 @@ pest = { workspace = true }
 pollster = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
+rayon = { workspace = true }
 regex = { workspace = true }
+regex-automata = { workspace = true }
 ratatui = { workspace = true }
 rpassword = { workspace = true }
 sapling-renderdag = { workspace = true }
@@ -107,7 +112,7 @@ shlex = { workspace = true }
 slab = { workspace = true }
 tempfile = { workspace = true }
 textwrap = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
 thiserror = { workspace = true }
 timeago = { workspace = true }
 toml = { workspace = true }
@@ -119,9 +124,16 @@ unicode-width = { workspace = true }
 whoami = { workspace = true }
 percent-encoding = { workspace = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+anyhow = "1"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+sha2 = "0.10"
+walkdir = "2"
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-nix = { workspace = true, features = [ "signal" ] }
+nix = { workspace = true, features = [ "signal", "term" ] }
 
 [dev-dependencies]
 anstream = { workspace = true }
@@ -131,15 +143,17 @@ gix = { workspace = true }
 hegeltest = { workspace = true }
 insta = { workspace = true }
 jsonschema = { workspace = true }
+rusqlite = { workspace = true }
 test-case = { workspace = true }
 testutils = { workspace = true }
 # https://github.com/rust-lang/cargo/issues/2911#issuecomment-1483256987
 jj-cli = { path = ".", features = ["test-fakes"], default-features = false }
 
 [features]
-default = ["watchman", "git"]
+default = ["watchman", "git", "git-network"]
 bench = ["dep:criterion"]
 git = ["jj-lib/git", "jj-frontend/git", "dep:gix"]
+git-network = ["git", "jj-lib/git-network"]
 test-fakes = ["jj-lib/testing"]
 watchman = ["jj-lib/watchman"]
 

@@ -18,7 +18,13 @@ members = [
     "local-working-copy",
     "simple-stores",
     "working-copy",
+    "vendor/gix-path",
 ]
+exclude = ["vendor/curl"]
+
+[patch.crates-io]
+gix-path = { path = "vendor/gix-path" }
+curl = { path = "vendor/curl" }
 
 [workspace.package]
 version = "0.48.0"
@@ -34,6 +40,7 @@ keywords = ["VCS", "DVCS", "SCM", "Git", "Mercurial"]
 
 [workspace.dependencies]
 ansi-to-tui = "8.0.1"
+vte = "0.14.1"
 anstream = "1.0.0"
 assert_cmd = "2.2.2"
 async-trait = "0.1.89"
@@ -55,6 +62,8 @@ clru = "0.6.3"
 criterion = "0.8.2"
 crossterm = { version = "0.29", default-features = false, features = ["windows"] }
 ctrlc = { version = "3.5.2", features = ["termination"] }
+crc32fast = "1.5.2"
+curl = { version = "0.4.50", default-features = false, features = ["lazy-init"] }
 datatest-stable = "0.3.3"
 digest = "0.11.3"
 dunce = "1.0.5"
@@ -62,6 +71,7 @@ either = "1.16.0"
 erased-serde = "0.4.10"
 etcetera = "0.11.0"
 eyre = "0.6"
+fancy-regex = "0.19.2"
 futures = "0.3.32"
 gix = { version = "0.90.0", default-features = false, features = [
     "attributes",
@@ -72,7 +82,13 @@ gix = { version = "0.90.0", default-features = false, features = [
     "sha1",
     "sha256",
 ] }
+gix-hash = { version = "0.28.1", features = ["sha256"] }
 gix-ignore = { version = "0.24.0" }
+gix-attributes = { version = "0.37.1" }
+gix-parallel = { version = "0.50.0", features = ["parallel"] }
+gix-filter = { version = "0.36.1", features = ["sha1"] }
+gix-glob = { version = "0.29.1" }
+gix-pack = { version = "0.77.0", default-features = false, features = ["generate", "streaming-input"] }
 globset = "0.4.18"
 hashbrown = { version = "0.17.1", default-features = false, features = ["inline-more"] }
 hegeltest = "0.54.1"
@@ -86,6 +102,7 @@ jsonschema = { version = "0.61.0", default-features = false }
 libc = { version = "0.2.186" }
 maplit = "1.0.2"
 memchr = "2.8.2"
+memmap2 = "0.9.11"
 # no_thp due to perf issues with kernel page compaction, see #9708
 mimalloc = { version = "0.1.52", features = ["no_thp"] }
 nix = "0.32.0"
@@ -106,9 +123,12 @@ ratatui = { version = "0.30.0", features = ["crossterm"] }
 rayon = "1.12.0"
 ref-cast = "1.0.25"
 regex = "1.12.3"
+regex-automata = "0.4.18"
 rpassword = "7.5.4"
 rustix = { version = "1.1.4", features = ["fs"] }
 rustversion = "1.0.22"
+rkyv = { version = "0.8.18", features = ["little_endian", "pointer_width_64"] }
+rusqlite = { version = "0.41.0", features = ["bundled"] }
 same-file = "1.0.6"
 sapling-renderdag = "0.4.0"
 sapling-streampager = "0.12.0"
@@ -130,7 +150,7 @@ test-case = "3.3.1"
 textwrap = "0.16.2"
 thiserror = "2.0.17"
 timeago = { version = "0.6.0", default-features = false }
-tokio = { version = "1.52.3", features = ["fs", "io-util", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.52.3", features = ["fs", "io-std", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
 # If a new version of the TOML spec is supported with a version bump here, make
 # sure to update docs/config.md with a pinned link to the TOML spec version.
 # https://docs.rs/toml/latest/toml/ and

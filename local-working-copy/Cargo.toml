@@ -19,6 +19,17 @@ include = [
 ]
 
 [dependencies]
+rusqlite = { workspace = true }
+crc32fast = { workspace = true }
+rkyv = { workspace = true }
+clru = { workspace = true }
+toml_edit = { workspace = true, optional = true }
+gix-parallel = { workspace = true }
+gix-attributes = { workspace = true }
+gix-filter = { workspace = true }
+gix-glob = { workspace = true }
+gix = { workspace = true, optional = true }
+jj-git-backend = { workspace = true, optional = true }
 async-trait = { workspace = true }
 bstr = { workspace = true }
 either = { workspace = true }
@@ -33,18 +44,26 @@ pollster = { workspace = true }
 prost = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true }
+rand = { workspace = true }
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true }
 watchman_client = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
 [dev-dependencies]
+testutils.workspace = true
+jj-simple-stores = { workspace = true }
 maplit = { workspace = true }
 test-case = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 
 [features]
+git = ["dep:toml_edit", "dep:gix", "dep:jj-git-backend"]
 watchman = ["dep:watchman_client", "dep:tokio"]
 
 [lints]

@@ -1,6 +1,6 @@
 [package]
 name = "jj-core"
-description = "Core types and algorithms for Jujutsu - an experimental version control system"
+description = "Core types and algorithms for kk - an experimental version control system"
 
 version.workspace = true
 license.workspace = true
@@ -30,6 +30,7 @@ clru = { workspace = true }
 digest = { workspace = true }
 either = { workspace = true }
 futures = { workspace = true }
+gix-hash = { workspace = true }
 globset = { workspace = true }
 hashbrown = { workspace = true }
 indexmap = { workspace = true }
@@ -38,9 +39,13 @@ itertools = { workspace = true }
 jiff = { workspace = true }
 jj-core-proc-macros = { workspace = true }
 pollster = { workspace = true }
+rand = { workspace = true }
 ref-cast = { workspace = true }
 regex = { workspace = true }
+rusqlite = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
 smallvec = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
