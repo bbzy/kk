@@ -41,6 +41,8 @@ mod help;
 #[cfg(feature = "git")]
 mod init;
 mod interdiff;
+#[cfg(feature = "git")]
+mod lfs;
 pub(crate) mod log;
 mod metaedit;
 #[cfg(feature = "git")]
@@ -149,6 +151,9 @@ enum Command {
     #[cfg(feature = "git")]
     Init(init::InitArgs),
     Interdiff(interdiff::InterdiffArgs),
+    #[cfg(feature = "git")]
+    #[command(subcommand)]
+    Lfs(lfs::LfsCommand),
     Log(log::LogArgs),
     Metaedit(metaedit::MetaeditArgs),
     #[cfg(feature = "git")]
@@ -233,6 +238,8 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         #[cfg(feature = "git")]
         Command::Init(args) => init::cmd_init(ui, command_helper, args).await,
         Command::Interdiff(args) => interdiff::cmd_interdiff(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::Lfs(args) => lfs::cmd_lfs(ui, command_helper, args).await,
         Command::Log(args) => log::cmd_log(ui, command_helper, args).await,
         Command::Metaedit(args) => metaedit::cmd_metaedit(ui, command_helper, args).await,
         #[cfg(feature = "git")]
