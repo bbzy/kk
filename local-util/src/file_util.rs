@@ -64,6 +64,78 @@ impl<T> IoResultExt<T> for io::Result<T> {
     }
 }
 
+/// Backing storage for a commit index segment.
+pub enum CommitIndexData {
+    /// A segment built in memory or read without mapping.
+    Buffered(Vec<u8>),
+    /// A published segment backed by the OS page cache.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Mapped(memmap2::Mmap),
+}
+
+impl std::ops::Deref for CommitIndexData {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Buffered(bytes) => bytes,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Mapped(map) => map,
+        }
+    }
+}
+
+impl CommitIndexData {
+    /// Hint before a batch of binary searches scatters reads across the file.
+    pub fn prefetch(&self) {
+        #[cfg(target_os = "linux")]
+        if let Self::Mapped(map) = self {
+            drop(map.advise(memmap2::Advice::Normal));
+            // Linux caps a single WILLNEED request at the device read-ahead
+            // window. Failure of this hint does not affect ordinary reads.
+            const WINDOW: usize = 512 * 1024;
+            for start in (0..map.len()).step_by(WINDOW) {
+                let len = (map.len() - start).min(WINDOW);
+                if map
+                    .advise_range(memmap2::Advice::WillNeed, start, len)
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Reads a published, immutable commit index segment. Writers (including
+/// external tools) must replace or unlink segments, never modify them in place.
+pub fn read_commit_index_segment(path: &Path) -> io::Result<CommitIndexData> {
+    let mut file = File::open(path)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        // Small segments are cheap to read and typically accessed in full.
+        if file
+            .metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() >= 1024 * 1024)
+        {
+            // SAFETY: Published segments are immutable. Atomic replacement and
+            // unlink leave the mapped inode intact until the last reader exits.
+            #[allow(unsafe_code)]
+            let mapping = unsafe { memmap2::Mmap::map(&file) };
+            if let Ok(mapping) = mapping {
+                // An isolated binary search skips most pages of the graph.
+                #[cfg(target_os = "linux")]
+                drop(mapping.advise(memmap2::Advice::Random));
+                return Ok(CommitIndexData::Mapped(mapping));
+            }
+        }
+    }
+
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut file, &mut bytes)?;
+    Ok(CommitIndexData::Buffered(bytes))
+}
+
 /// Creates a directory or does nothing if the directory already exists.
 ///
 /// Returns the underlying error if the directory can't be created.
@@ -372,16 +444,67 @@ pub fn persist_content_addressed_temp_file<P: AsRef<Path>>(
 pub struct FileIdentity(platform::FileIdentity);
 
 impl FileIdentity {
+    /// Encodes the filesystem identity for crash recovery across process restarts.
+    /// This identity survives a rename, but is not portable between filesystems.
+    pub fn persistent_id(&self) -> io::Result<[u8; 16]> {
+        platform::persistent_identity(&self.0)
+    }
+
     /// Queries file identity without following symlinks.
     pub fn from_symlink_path(path: impl AsRef<Path>) -> io::Result<Self> {
         platform::file_identity_from_symlink_path(path.as_ref()).map(Self)
     }
 
     /// Queries file identity of the given `file`.
-    // TODO: do not consume file object
     pub fn from_file(file: File) -> io::Result<Self> {
         platform::file_identity_from_file(file).map(Self)
     }
+
+    /// Queries identity while keeping the supplied file available for I/O.
+    pub fn from_file_ref(file: &File) -> io::Result<Self> {
+        platform::file_identity_from_file_ref(file).map(Self)
+    }
+}
+
+/// Returns true when macOS reports that the open directory is case-insensitive.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn is_case_insensitive(dir: &impl std::os::fd::AsFd) -> bool {
+    use std::os::fd::AsRawFd as _;
+
+    // SAFETY: The borrowed directory descriptor remains open throughout the call.
+    (unsafe { libc::fpathconf(dir.as_fd().as_raw_fd(), libc::_PC_CASE_SENSITIVE) }) == 0
+}
+
+/// Returns the number of bytes available to the current user on this volume.
+#[cfg(unix)]
+pub fn available_space(path: &Path) -> io::Result<u64> {
+    let fs = rustix::fs::statvfs(path)?;
+    Ok(fs.f_bavail.saturating_mul(fs.f_frsize))
+}
+
+/// Returns the number of bytes available to the current user on this volume.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn available_space(path: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: path is NUL-terminated and free is writable throughout the call.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free)
 }
 
 /// Reads from an async source and writes to a sync destination. Does not spawn
@@ -493,11 +616,22 @@ mod platform {
         }
     }
 
+    pub fn persistent_identity(identity: &FileIdentity) -> io::Result<[u8; 16]> {
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&identity.dev.to_le_bytes());
+        bytes[8..].copy_from_slice(&identity.ino.to_le_bytes());
+        Ok(bytes)
+    }
+
     pub fn file_identity_from_symlink_path(path: &Path) -> io::Result<FileIdentity> {
         path.symlink_metadata().map(FileIdentity::from_metadata)
     }
 
     pub fn file_identity_from_file(file: File) -> io::Result<FileIdentity> {
+        file.metadata().map(FileIdentity::from_metadata)
+    }
+
+    pub fn file_identity_from_file_ref(file: &File) -> io::Result<FileIdentity> {
         file.metadata().map(FileIdentity::from_metadata)
     }
 }
@@ -535,19 +669,40 @@ mod platform {
 
     pub type FileIdentity = same_file::Handle;
 
+    #[allow(unsafe_code)]
+    pub fn persistent_identity(identity: &FileIdentity) -> io::Result<[u8; 16]> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
+        use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the borrowed File owns a live handle and info is writable for
+        // the duration of this call. The API does not retain either pointer.
+        if unsafe { GetFileInformationByHandle(identity.as_file().as_raw_handle(), &mut info) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut bytes = [0; 16];
+        bytes[..4].copy_from_slice(b"WIN1");
+        bytes[4..8].copy_from_slice(&info.dwVolumeSerialNumber.to_le_bytes());
+        bytes[8..12].copy_from_slice(&info.nFileIndexHigh.to_le_bytes());
+        bytes[12..].copy_from_slice(&info.nFileIndexLow.to_le_bytes());
+        Ok(bytes)
+    }
+
     pub fn file_identity_from_symlink_path(path: &Path) -> io::Result<FileIdentity> {
         // `same_file::Handle::from_path()` follows symlinks, because it opens
-        // the path without `FILE_FLAG_OPEN_REPARSE_POINT`. Open the file the
-        // same way it does (read access, plus `FILE_FLAG_BACKUP_SEMANTICS` so a
-        // directory can be opened too), but add `FILE_FLAG_OPEN_REPARSE_POINT`
-        // so the handle refers to the symlink itself instead of its target.
-        // This matches the Unix implementation, which uses `symlink_metadata()`.
+        // without `FILE_FLAG_OPEN_REPARSE_POINT`. Query identity without data
+        // access, so checking a writable file doesn't require read permission
+        // or FILE_SHARE_READ. BACKUP_SEMANTICS permits directories, while
+        // OPEN_REPARSE_POINT refers to a symlink itself instead of its target,
+        // matching Unix `symlink_metadata()`.
         // The reparse-point flag is ignored for paths that aren't reparse
         // points, so regular files and hard links are unaffected.
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         let file = OpenOptions::new()
-            .read(true)
+            .access_mode(0)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         same_file::Handle::from_file(file)
@@ -555,6 +710,10 @@ mod platform {
 
     pub fn file_identity_from_file(file: File) -> io::Result<FileIdentity> {
         same_file::Handle::from_file(file)
+    }
+
+    pub fn file_identity_from_file_ref(file: &File) -> io::Result<FileIdentity> {
+        same_file::Handle::from_file(file.try_clone()?)
     }
 }
 
@@ -665,6 +824,20 @@ mod tests {
     use super::*;
     use crate::tests::TestResult;
     use crate::tests::new_temp_dir;
+
+    #[test]
+    fn file_identity_borrowed_file_remains_writable() -> TestResult {
+        let directory = new_temp_dir();
+        let path = directory.path().join("borrowed-file");
+        let mut file = File::create(&path)?;
+        let identity = FileIdentity::from_file_ref(&file)?;
+        assert_eq!(identity, FileIdentity::from_symlink_path(&path)?);
+        std::io::Write::write_all(&mut file, b"still writable")?;
+        assert_eq!(identity, FileIdentity::from_file_ref(&file)?);
+        drop(file);
+        assert_eq!(fs::read(&path)?, b"still writable");
+        Ok(())
+    }
 
     #[test]
     #[cfg(unix)]

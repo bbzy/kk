@@ -135,6 +135,17 @@ impl ReadonlyTable {
         iter::successors(Some(self), |table| table.segment_parent_file())
     }
 
+    /// Borrows this segment's entries in key order, without visiting ancestors.
+    /// When flattening ancestor segments, the first occurrence of a key wins.
+    pub fn segment_entries(&self) -> impl ExactSizeIterator<Item = (&[u8], &[u8])> {
+        (0..self.num_local_entries).map(|pos| {
+            (
+                ReadonlyTableIndexEntry::new(self, pos).key(),
+                self.segment_value_by_pos(pos),
+            )
+        })
+    }
+
     pub fn start_mutation(self: &Arc<Self>) -> MutableTable {
         MutableTable::incremental(self.clone())
     }
@@ -637,6 +648,42 @@ mod tests {
     use super::*;
     use crate::tests::TestResult;
     use crate::tests::new_temp_dir;
+
+    #[test]
+    fn segment_iteration_preserves_newest_values_and_empty_values() -> TestResult {
+        let temp_dir = new_temp_dir();
+        let store = TableStore::init(temp_dir.path().to_path_buf(), 1);
+        let empty = store.get_head()?;
+        assert_eq!(empty.segment_entries().len(), 0);
+        let mut base = empty.start_mutation();
+        for key in 0..100 {
+            base.add_entry(vec![key], vec![key]);
+        }
+        let base = store.save_table(base)?;
+        let mut delta = base.start_mutation();
+        delta.add_entry(vec![1], Vec::new());
+        delta.add_entry(vec![101], vec![42]);
+        let newest = store.save_table(delta)?;
+        assert!(newest.ancestor_segments().count() > 1);
+        let mut entries = BTreeMap::new();
+        for segment in newest.ancestor_segments() {
+            assert_eq!(
+                segment.segment_entries().len(),
+                segment.segment_num_entries()
+            );
+            for (key, value) in segment.segment_entries() {
+                entries
+                    .entry(key.to_vec())
+                    .or_insert_with(|| value.to_vec());
+            }
+        }
+        assert_eq!(entries.len(), 101);
+        for (key, value) in entries {
+            assert_eq!(newest.get_value(&key), Some(value.as_slice()));
+        }
+        assert_eq!(newest.get_value(&[1]), Some([].as_slice()));
+        Ok(())
+    }
 
     #[test_case(false; "memory")]
     #[test_case(true; "file")]
