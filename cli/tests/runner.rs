@@ -18,6 +18,7 @@ mod test_bisect_command;
 mod test_bookmark_command;
 mod test_builtin_aliases;
 mod test_bundle_command;
+mod test_clean_command;
 mod test_commit_command;
 mod test_commit_template;
 mod test_completion;

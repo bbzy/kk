@@ -156,6 +156,7 @@ use jj_config::settings::HumanByteSize;
 
 #[cfg(target_os = "macos")]
 mod case_aliases;
+mod clean;
 mod file_state_cache;
 #[cfg(feature = "git")]
 mod lfs_checkout;
@@ -164,6 +165,8 @@ mod snapshot_preflight;
 pub(crate) mod state_db;
 pub use state_db::revision as tree_state_revision;
 
+pub use clean::CleanError;
+pub use clean::CleanOptions;
 #[cfg(feature = "git")]
 use lfs_checkout::PendingLfsCheckout;
 
