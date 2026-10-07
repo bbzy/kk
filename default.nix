@@ -20,14 +20,14 @@
     };
 in
   rustPlatform.buildRustPackage {
-    pname = "jujutsu";
+    pname = "kk";
     version = "${packageVersion}-unstable-${
       if gitRev != null
       then gitRev
       else "dirty"
     }";
 
-    cargoBuildFlags = ["--bin" "jj"]; # don't build and install the fake editors
+    cargoBuildFlags = ["--bin" "kk"]; # don't build and install the fake editors
     useNextest = true;
     cargoTestFlags = ["--profile" "ci"];
     src = filterSrc ./. [
@@ -63,19 +63,19 @@ in
     };
 
     postInstall = ''
-      $out/bin/jj util install-man-pages man
+      $out/bin/kk util install-man-pages man
       installManPage ./man/man1/*
 
-      installShellCompletion --cmd jj \
-        --bash <(COMPLETE=bash $out/bin/jj) \
-        --fish <(COMPLETE=fish $out/bin/jj) \
-        --zsh <(COMPLETE=zsh $out/bin/jj)
+      installShellCompletion --cmd kk \
+        --bash <(COMPLETE=bash $out/bin/kk) \
+        --fish <(COMPLETE=fish $out/bin/kk) \
+        --zsh <(COMPLETE=zsh $out/bin/kk)
     '';
 
     meta = {
       description = "Git-compatible DVCS that is both simple and powerful";
       homepage = "https://github.com/jj-vcs/jj";
       license = lib.licenses.asl20;
-      mainProgram = "jj";
+      mainProgram = "kk";
     };
   }

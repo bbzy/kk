@@ -338,7 +338,7 @@ fn test_log_with_or_without_diff() {
     ------- stderr -------
     error: the argument '--git' cannot be used with '--color-words'
 
-    Usage: jj log --template <TEMPLATE> --no-graph --patch --git [FILESETS]...
+    Usage: kk log --template <TEMPLATE> --no-graph --patch --git [FILESETS]...
 
     For more information, try '--help'.
     [EOF]

@@ -33,7 +33,7 @@ fn test_edit() {
     error: the following required arguments were not provided:
       <REVSET|-r <REVSET>>
 
-    Usage: jj edit <REVSET|-r <REVSET>>
+    Usage: kk edit <REVSET|-r <REVSET>>
 
     For more information, try '--help'.
     [EOF]
@@ -46,7 +46,7 @@ fn test_edit() {
     ------- stderr -------
     error: the argument '[REVSET]' cannot be used with '-r <REVSET>'
 
-    Usage: jj edit <REVSET|-r <REVSET>>
+    Usage: kk edit <REVSET|-r <REVSET>>
 
     For more information, try '--help'.
     [EOF]

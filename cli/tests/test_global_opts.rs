@@ -52,16 +52,16 @@ fn test_version() {
     let stdout = output.stdout.into_raw();
     let sanitized = stdout.replace(|c: char| c.is_ascii_hexdigit(), "?");
     let expected = [
-        "jj ?.??.?\n",
-        "jj ?.??.?-????????????????????????????????????????\n",
+        "kk ?.??.?\n",
+        "kk ?.??.?-????????????????????????????????????????\n",
         // This test could be made to succeed when `jj` is compiled at a merge commit by adding a
-        // few entries like "jj ?.??.?-????????????????????????????????????????-?????????????????
+        // few entries like "kk ?.??.?-????????????????????????????????????????-?????????????????
         // ???????????????????????\n" here. However, it might be best to keep it failing, so that
         // we avoid releasing `jj` with such `--version` output.
     ];
     assert!(
         expected.contains(&sanitized.as_str()),
-        "`jj version` output: {stdout:?}.\nSanitized: {sanitized:?}\nExpected one of: {expected:?}"
+        "`kk version` output: {stdout:?}.\nSanitized: {sanitized:?}\nExpected one of: {expected:?}"
     );
 }
 
@@ -94,7 +94,7 @@ fn test_no_subcommand() {
     let output = test_env.run_jj_in(".", ["--help"]).success();
     insta::assert_snapshot!(
         output.stdout.normalized().lines().next().unwrap(),
-        @"Jujutsu (An experimental VCS)");
+        @"kk (An experimental VCS)");
     insta::assert_snapshot!(output.stderr, @"");
 
     let output = test_env.run_jj_in(".", ["-R", "repo"]).success();
@@ -151,7 +151,7 @@ fn test_no_subcommand() {
 
       tip: a similar subcommand exists: 'log'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -166,7 +166,7 @@ fn test_no_subcommand() {
 
       tip: a similar subcommand exists: 'bookmark'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -181,7 +181,7 @@ fn test_no_subcommand() {
 
       tip: a similar subcommand exists: 'log'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -1463,7 +1463,7 @@ fn test_help() {
     insta::assert_snapshot!(output, @"
     Touch up the content changes in a revision with a diff editor
 
-    Usage: jj diffedit [OPTIONS] [FILESETS]...
+    Usage: kk diffedit [OPTIONS] [FILESETS]...
 
     Arguments:
       [FILESETS]...  Edit only these paths (unmatched paths will remain unchanged)

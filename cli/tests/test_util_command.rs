@@ -305,8 +305,10 @@ fn test_install_man_pages() -> TestResult {
     let output = test_env.run_jj_in(".", ["util", "install-man-pages", "."]);
     insta::assert_snapshot!(output, @"");
 
-    // confirm something is now present
+    // Confirm the installed pages belong to kk and cannot overwrite jj's pages.
     assert!(man_dir.is_dir());
+    assert!(man_dir.join("kk.1").is_file());
+    assert!(!man_dir.join("jj.1").exists());
     assert!(fs::read_dir(man_dir)?.next().is_some());
     Ok(())
 }

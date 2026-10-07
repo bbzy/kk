@@ -44,7 +44,7 @@ fn test_alias_bad_name() {
     ------- stderr -------
     error: unrecognized subcommand 'foo.'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -70,9 +70,9 @@ fn test_alias_calls_empty_command() {
     insta::assert_snapshot!(
         output.normalize_stderr_with(|s| s.split_inclusive('\n').take(3).collect()), @"
     ------- stderr -------
-    Jujutsu (An experimental VCS)
+    kk (An experimental VCS)
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
     [EOF]
     [exit status: 2]
     ");
@@ -80,7 +80,7 @@ fn test_alias_calls_empty_command() {
     insta::assert_snapshot!(
         output.normalize_stderr_with(|s| s.split_inclusive('\n').take(1).collect()), @"
     ------- stderr -------
-    error: 'jj' requires a subcommand but one was not provided
+    error: 'kk' requires a subcommand but one was not provided
     [EOF]
     [exit status: 2]
     ");
@@ -88,7 +88,7 @@ fn test_alias_calls_empty_command() {
     insta::assert_snapshot!(
         output.normalize_stderr_with(|s| s.split_inclusive('\n').take(1).collect()), @"
     ------- stderr -------
-    error: 'jj' requires a subcommand but one was not provided
+    error: 'kk' requires a subcommand but one was not provided
     [EOF]
     [exit status: 2]
     ");
@@ -108,7 +108,7 @@ fn test_alias_calls_unknown_command() {
 
       tip: a similar subcommand exists: 'next'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -130,7 +130,7 @@ fn test_alias_calls_command_with_invalid_option() {
 
       tip: to pass '--nonexistent' as a value, use '-- --nonexistent'
 
-    Usage: jj log [OPTIONS] [FILESETS]...
+    Usage: kk log [OPTIONS] [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -147,13 +147,13 @@ fn test_alias_calls_help() {
     let output = work_dir.run_jj(&["h"]);
     insta::assert_snapshot!(
         output.normalize_stdout_with(|s| s.split_inclusive('\n').take(7).collect()), @"
-    Jujutsu (An experimental VCS)
+    kk (An experimental VCS)
 
-    To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
+    To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 
     [tutorial]: https://docs.jj-vcs.dev/latest/tutorial/
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
     [EOF]
     ");
 }
@@ -538,7 +538,7 @@ fn test_alias_in_config_arg() {
     Warning: Command aliases cannot be loaded from -R/--repository path or --config/--config-file arguments.
     error: unrecognized subcommand 'this-command-not-exist'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]

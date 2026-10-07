@@ -26,18 +26,18 @@ use crate::ui::Ui;
 
 Apply it by running one of these:
 
-- Bash: `source <(jj util completion bash)`
-- Fish: `jj util completion fish | source`
+- Bash: `source <(kk util completion bash)`
+- Fish: `kk util completion fish | source`
 - Nushell:
      ```nu
-     jj util completion nushell | save -f "completions-jj.nu"
-     use "completions-jj.nu" *  # Or `source "completions-jj.nu"`
+     kk util completion nushell | save -f "completions-kk.nu"
+     use "completions-kk.nu" *  # Or `source "completions-kk.nu"`
      ```
 - Zsh:
      ```shell
      autoload -U compinit
      compinit
-     source <(jj util completion zsh)
+     source <(kk util completion zsh)
      ```
 
 See the docs on [command-line completion] for more details.
@@ -81,15 +81,15 @@ impl ShellCompletion {
 
         let mut buf = Vec::new();
 
-        let bin_name = "jj";
+        let bin_name = cmd.get_name().to_owned();
 
         match self {
-            Self::Bash => generate(Shell::Bash, cmd, bin_name, &mut buf),
-            Self::Elvish => generate(Shell::Elvish, cmd, bin_name, &mut buf),
-            Self::Fish => generate(Shell::Fish, cmd, bin_name, &mut buf),
-            Self::Nushell => generate(Nushell, cmd, bin_name, &mut buf),
-            Self::PowerShell => generate(Shell::PowerShell, cmd, bin_name, &mut buf),
-            Self::Zsh => generate(Shell::Zsh, cmd, bin_name, &mut buf),
+            Self::Bash => generate(Shell::Bash, cmd, &bin_name, &mut buf),
+            Self::Elvish => generate(Shell::Elvish, cmd, &bin_name, &mut buf),
+            Self::Fish => generate(Shell::Fish, cmd, &bin_name, &mut buf),
+            Self::Nushell => generate(Nushell, cmd, &bin_name, &mut buf),
+            Self::PowerShell => generate(Shell::PowerShell, cmd, &bin_name, &mut buf),
+            Self::Zsh => generate(Shell::Zsh, cmd, &bin_name, &mut buf),
         }
 
         buf

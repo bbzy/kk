@@ -123,7 +123,7 @@ impl TestEnvironment {
     /// Use `run_jj_with()` to run command within customized environment.
     #[must_use]
     pub fn new_jj_cmd(&self) -> assert_cmd::Command {
-        let jj_path = assert_cmd::cargo::cargo_bin!("jj");
+        let jj_path = assert_cmd::cargo::cargo_bin!("kk");
         let mut cmd = assert_cmd::Command::new(jj_path);
         cmd.current_dir(&self.env_root);
         cmd.env_clear();
@@ -299,7 +299,7 @@ impl TestEnvironment {
 
     #[must_use]
     fn normalize_output(&self, raw: String) -> CommandOutputString {
-        let mut normalized = raw.replace("jj.exe", "jj");
+        let mut normalized = raw.replace("kk.exe", "kk");
         for (path, replacement) in &self.paths_to_normalize {
             let path = path.display().to_string();
             // Platform-native $TEST_ENV

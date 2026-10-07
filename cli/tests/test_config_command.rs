@@ -587,7 +587,7 @@ fn test_config_set_bad_opts() {
       <NAME>
       <VALUE>
 
-    Usage: jj config set <--user|--repo|--workspace|--file <PATH>> <NAME> <VALUE>
+    Usage: kk config set <--user|--repo|--workspace|--file <PATH>> <NAME> <VALUE>
 
     For more information, try '--help'.
     [EOF]
@@ -1144,7 +1144,7 @@ fn test_config_edit_missing_opt() {
     error: the following required arguments were not provided:
       <--user|--repo|--workspace|--file <PATH>>
 
-    Usage: jj config edit <--user|--repo|--workspace|--file <PATH>>
+    Usage: kk config edit <--user|--repo|--workspace|--file <PATH>>
 
     For more information, try '--help'.
     [EOF]

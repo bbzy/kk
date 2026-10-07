@@ -45,13 +45,13 @@ use crate::config::parse_config_args;
 use crate::ui::ColorChoice;
 use crate::ui::Ui;
 
-/// Jujutsu (An experimental VCS)
+/// kk (An experimental VCS)
 ///
-/// To get started, see the tutorial at [`jj help -k tutorial`][tutorial].
+/// To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 ///
 /// [tutorial]: https://docs.jj-vcs.dev/latest/tutorial/
 #[derive(clap::Parser, Clone, Debug)]
-#[command(name = "jj")]
+#[command(name = "kk")]
 pub struct Args {
     #[command(flatten)]
     pub global_args: GlobalArgs,

@@ -46,7 +46,7 @@ fn test_help() {
     ------- stderr -------
     error: unrecognized subcommand 'help'
 
-    Usage: jj workspace [OPTIONS] <COMMAND>
+    Usage: kk workspace [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -92,7 +92,7 @@ fn test_help() {
 
       tip: a similar subcommand exists: 'undo'
 
-    Usage: jj [OPTIONS] [COMMAND]
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -171,7 +171,7 @@ fn test_help_keyword() {
 
       tip: some similar subcommands exist: 'resolve', 'prev', 'restore', 'rebase', 'revert'
 
-    Usage: jj [OPTIONS] [COMMAND]
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]

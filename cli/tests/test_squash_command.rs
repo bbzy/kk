@@ -1772,7 +1772,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--message <MESSAGE>' cannot be used with '--use-destination-message'
 
-    Usage: jj squash --message <MESSAGE> [FILESETS]...
+    Usage: kk squash --message <MESSAGE> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1787,7 +1787,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--revision <REVSET>' cannot be used with '--into <REVSET>'
 
-    Usage: jj squash --revision <REVSET> [FILESETS]...
+    Usage: kk squash --revision <REVSET> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1802,7 +1802,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--revision <REVSET>' cannot be used with '--onto <REVSETS>'
 
-    Usage: jj squash --revision <REVSET> [FILESETS]...
+    Usage: kk squash --revision <REVSET> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1817,7 +1817,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--revision <REVSET>' cannot be used with '--insert-after <REVSETS>'
 
-    Usage: jj squash --revision <REVSET> [FILESETS]...
+    Usage: kk squash --revision <REVSET> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1832,7 +1832,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--revision <REVSET>' cannot be used with '--insert-before <REVSETS>'
 
-    Usage: jj squash --revision <REVSET> [FILESETS]...
+    Usage: kk squash --revision <REVSET> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1847,7 +1847,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--onto <REVSETS>' cannot be used with '--into <REVSET>'
 
-    Usage: jj squash --onto <REVSETS> [FILESETS]...
+    Usage: kk squash --onto <REVSETS> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1862,7 +1862,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--insert-after <REVSETS>' cannot be used with '--into <REVSET>'
 
-    Usage: jj squash --insert-after <REVSETS> [FILESETS]...
+    Usage: kk squash --insert-after <REVSETS> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -1877,7 +1877,7 @@ fn test_squash_option_exclusion() {
     ------- stderr -------
     error: the argument '--insert-before <REVSETS>' cannot be used with '--into <REVSET>'
 
-    Usage: jj squash --insert-before <REVSETS> [FILESETS]...
+    Usage: kk squash --insert-before <REVSETS> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]

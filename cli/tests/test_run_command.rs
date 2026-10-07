@@ -1822,7 +1822,7 @@ fn test_run_ignore_changes_conflicts_with_restore_descendants() {
     insta::assert_snapshot!(output.stderr, @"
     error: the argument '--ignore-changes' cannot be used with '--restore-descendants'
 
-    Usage: jj run --ignore-changes <COMMAND> [ARGS]...
+    Usage: kk run --ignore-changes <COMMAND> [ARGS]...
 
     For more information, try '--help'.
     [EOF]

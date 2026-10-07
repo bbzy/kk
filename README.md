@@ -1,3 +1,18 @@
+# kk
+
+kk is a version control system forked from Jujutsu (jj).
+
+Build from this directory:
+
+```nu
+cargo build -p jj-cli --bin kk
+```
+
+The executable is `kk`. Internal identifiers and configuration namespaces
+retain their upstream names. The inherited upstream README follows below.
+
+---
+
 <div class="title-block" style="text-align: center;" align="center">
 
 # Jujutsu—a version control system

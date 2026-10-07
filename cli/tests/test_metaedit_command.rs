@@ -679,7 +679,7 @@ fn test_metaedit_option_mutual_exclusion() {
     ------- stderr -------
     error: the argument '--author <AUTHOR>' cannot be used with '--update-author'
 
-    Usage: jj metaedit --author <AUTHOR> [REVSETS]...
+    Usage: kk metaedit --author <AUTHOR> [REVSETS]...
 
     For more information, try '--help'.
     [EOF]

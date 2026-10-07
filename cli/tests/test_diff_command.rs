@@ -572,7 +572,7 @@ fn test_diff_basic() {
       --types
       --name-only
 
-    Usage: jj diff --template <TEMPLATE> [FILESETS]...
+    Usage: kk diff --template <TEMPLATE> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -585,7 +585,7 @@ fn test_diff_basic() {
       --git
       --color-words
 
-    Usage: jj diff --template <TEMPLATE> [FILESETS]...
+    Usage: kk diff --template <TEMPLATE> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -596,7 +596,7 @@ fn test_diff_basic() {
     ------- stderr -------
     error: the argument '--template <TEMPLATE>' cannot be used with '--tool <TOOL>'
 
-    Usage: jj diff --template <TEMPLATE> [FILESETS]...
+    Usage: kk diff --template <TEMPLATE> [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -954,7 +954,7 @@ fn test_diff_bad_args() {
     ------- stderr -------
     error: the argument '--summary' cannot be used with '--types'
 
-    Usage: jj diff --summary [FILESETS]...
+    Usage: kk diff --summary [FILESETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -966,7 +966,7 @@ fn test_diff_bad_args() {
     ------- stderr -------
     error: the argument '--color-words' cannot be used with '--git'
 
-    Usage: jj diff --color-words [FILESETS]...
+    Usage: kk diff --color-words [FILESETS]...
 
     For more information, try '--help'.
     [EOF]

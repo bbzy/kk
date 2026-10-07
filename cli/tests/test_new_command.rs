@@ -67,7 +67,7 @@ fn test_new() {
     ------- stderr -------
     error: the argument '--edit' cannot be used with '--no-edit'
 
-    Usage: jj new <REVSETS>...
+    Usage: kk new <REVSETS>...
 
     For more information, try '--help'.
     [EOF]
@@ -438,7 +438,7 @@ fn test_new_insert_after() {
       [REVSETS]...
       -o <REVSETS>
 
-    Usage: jj new --insert-after <REVSETS> [REVSETS]...
+    Usage: kk new --insert-after <REVSETS> [REVSETS]...
 
     For more information, try '--help'.
     [EOF]
@@ -547,7 +547,7 @@ fn test_new_insert_before() {
       [REVSETS]...
       -o <REVSETS>
 
-    Usage: jj new --insert-before <REVSETS> [REVSETS]...
+    Usage: kk new --insert-before <REVSETS> [REVSETS]...
 
     For more information, try '--help'.
     [EOF]

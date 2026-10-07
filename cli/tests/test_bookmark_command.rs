@@ -411,7 +411,7 @@ fn test_bookmark_move_matching() {
     error: the following required arguments were not provided:
       <NAMES|--from <REVSETS>>
 
-    Usage: jj bookmark move <NAMES|--from <REVSETS>>
+    Usage: kk bookmark move <NAMES|--from <REVSETS>>
 
     For more information, try '--help'.
     [EOF]
