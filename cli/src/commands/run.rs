@@ -372,6 +372,7 @@ impl WorkspacePool {
 
     fn snapshot_options(&self, base_ignores: Arc<GitIgnoreFile>) -> SnapshotOptions<'_> {
         SnapshotOptions {
+            submodule_updates: &[],
             base_ignores,
             start_tracking_matcher: self.auto_tracking_matcher.as_ref(),
             progress: None,

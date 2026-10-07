@@ -105,6 +105,12 @@ This document contains the help content for the `kk` command-line program.
 * [`kk split`↴](#kk-split)
 * [`kk squash`↴](#kk-squash)
 * [`kk status`↴](#kk-status)
+* [`kk submodule`↴](#kk-submodule)
+* [`kk submodule add`↴](#kk-submodule-add)
+* [`kk submodule init`↴](#kk-submodule-init)
+* [`kk submodule update`↴](#kk-submodule-update)
+* [`kk submodule status`↴](#kk-submodule-status)
+* [`kk submodule remove`↴](#kk-submodule-remove)
 * [`kk tag`↴](#kk-tag)
 * [`kk tag delete`↴](#kk-tag-delete)
 * [`kk tag list`↴](#kk-tag-list)
@@ -190,6 +196,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `split` — Split a revision in two
 * `squash` — Move changes from a revision into another revision
 * `status` — Show high-level repo status [default alias: st]
+* `submodule` — Manage Git-compatible submodules using kk child repositories
 * `tag` — Manage tags
 * `undo` — Undo the last operation
 * `unsign` — Drop a cryptographic signature
@@ -1853,6 +1860,7 @@ Create a new repository with internal bare Git storage
 
 
 
+
 ## `kk git push`
 
 Push to a Git remote
@@ -3451,6 +3459,95 @@ Note: You can use `kk diff --summary -r <rev>` to see the changed files for a sp
 ###### **Arguments:**
 
 * `<FILESETS>` — Restrict the status display to these paths
+
+
+
+## `kk submodule`
+
+Manage Git-compatible submodules using kk child repositories
+
+**Usage:** `kk submodule <COMMAND>`
+
+###### **Subcommands:**
+
+* `add` — Add a kk repository as a submodule
+* `init` — Register submodules without downloading them
+* `update` — Initialize and check out the recorded submodule commits
+* `status` — Show recorded and actual submodule revisions
+* `remove` — Remove declarations and clean, published child repositories
+
+
+
+## `kk submodule add`
+
+Add a kk repository as a submodule
+
+**Usage:** `kk submodule add <URL> <PATH>`
+
+###### **Arguments:**
+
+* `<URL>` — Git repository URL or bare repository path
+* `<PATH>` — Destination within this workspace
+
+
+
+## `kk submodule init`
+
+Register submodules without downloading them
+
+**Usage:** `kk submodule init [OPTIONS] [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Submodule paths; omitted means all direct submodules
+
+###### **Options:**
+
+* `--recursive` — Include nested submodules
+
+
+
+## `kk submodule update`
+
+Initialize and check out the recorded submodule commits
+
+**Usage:** `kk submodule update [OPTIONS] [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Submodule paths; omitted means all direct submodules
+
+###### **Options:**
+
+* `--recursive` — Include nested submodules
+
+
+
+## `kk submodule status`
+
+Show recorded and actual submodule revisions
+
+**Usage:** `kk submodule status [OPTIONS] [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Submodule paths; omitted means all direct submodules
+
+###### **Options:**
+
+* `--recursive` — Include nested submodules
+
+
+
+## `kk submodule remove`
+
+Remove declarations and clean, published child repositories
+
+**Usage:** `kk submodule remove <PATH>...`
+
+###### **Arguments:**
+
+* `<PATH>` — Submodule paths to remove
 
 
 

@@ -1354,6 +1354,7 @@ impl TreeState {
         options: &SnapshotOptions<'_>,
     ) -> Result<(bool, SnapshotStats), SnapshotError> {
         let SnapshotOptions {
+            submodule_updates,
             base_ignores,
             progress,
             start_tracking_matcher,
@@ -1380,7 +1381,7 @@ impl TreeState {
             sparse_matcher.as_ref(),
             UnionMatcher::new(fsmonitor_matcher, force_tracking_matcher),
         );
-        if matcher.visit(RepoPath::root()).is_nothing() {
+        if matcher.visit(RepoPath::root()).is_nothing() && submodule_updates.is_empty() {
             // No need to load the current tree, set up channels, etc.
             if should_update_watchman_clock {
                 is_dirty |= self.watchman_clock != watchman_clock;
@@ -1433,6 +1434,19 @@ impl TreeState {
             invalid_utf8_paths: invalid_utf8_paths_rx.into_iter().collect(),
         };
         let mut tree_builder = MergedTreeBuilder::new(self.tree.clone());
+        for (path, id) in *submodule_updates {
+            if sparse_matcher.matches(path)
+                && matches!(
+                    self.tree.path_value(path).await?.as_normal(),
+                    Some(TreeValue::GitSubmodule(_))
+                )
+            {
+                tree_builder.set_or_remove(
+                    path.to_owned(),
+                    Some(TreeValue::GitSubmodule(id.clone())),
+                );
+            }
+        }
         trace_span!("process tree entries").in_scope(|| {
             for (path, tree_values) in &tree_entries_rx {
                 tree_builder.set_or_remove_merge(path, tree_values).unwrap();
@@ -2425,7 +2439,7 @@ impl TreeState {
             if matches!(before.as_normal(), Some(TreeValue::GitSubmodule(_)))
                 && matches!(after, MaterializedTreeValue::GitSubmodule(_))
             {
-                eprintln!("ignoring git submodule at {path:?}");
+                tracing::debug!(?path, "Preserving submodule contents until explicit update");
                 // Not updating the file state as if there were no diffs. Leave
                 // the state type as FileType::GitSubmodule if it was before.
                 return Ok(());
@@ -2551,7 +2565,7 @@ impl TreeState {
                     }
                 }
                 MaterializedTreeValue::GitSubmodule(_) => {
-                    eprintln!("ignoring git submodule at {path:?}");
+                    tracing::debug!(?path, "Leaving submodule contents for explicit update");
                     // Git behavior: Create the submodule directory but don't
                     // populate/overwrite the contents.
                     match fs::create_dir(&disk_path) {
@@ -2688,7 +2702,7 @@ impl TreeState {
                         }
                         TreeValue::Symlink(_id) => FileType::Symlink,
                         TreeValue::GitSubmodule(_id) => {
-                            eprintln!("ignoring git submodule at {path:?}");
+                            tracing::debug!(?path, "Preserving submodule contents");
                             FileType::GitSubmodule
                         }
                         TreeValue::Tree(_id) => {

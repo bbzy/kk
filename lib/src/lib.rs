@@ -102,6 +102,8 @@ pub mod ssh_signing;
 pub use jj_core::store;
 pub use jj_core::str_util;
 pub use jj_local_util::stacked_table;
+#[cfg(feature = "git")]
+pub mod submodule;
 pub mod submodule_store;
 pub use jj_local_util::subprocess_util;
 #[cfg(feature = "testing")]

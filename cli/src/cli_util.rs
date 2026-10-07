@@ -488,7 +488,7 @@ impl CommandHelper {
         let old_repo = workspace_command.repo().clone();
         let snapshot_config = workspace_command.load_snapshot_config(ui)?;
         let (workspace_command, stats) = match workspace_command
-            .snapshot_impl(ui, &snapshot_config)
+            .snapshot_working_copy(ui, &snapshot_config)
             .await
         {
             Ok(stats) => (workspace_command, stats),
@@ -728,7 +728,7 @@ impl CommandHelper {
 
                 // Snapshot again after updating the stale working copy.
                 let fresh_stats = workspace_command
-                    .snapshot_impl(ui, &snapshot_config)
+                    .snapshot_working_copy(ui, &snapshot_config)
                     .await?;
                 let merged_stats = {
                     let SnapshotStats {
@@ -1033,6 +1033,7 @@ impl WorkspaceCommandEnvironment {
         start_tracking_matcher: &'a dyn Matcher,
     ) -> Result<SnapshotOptions<'a>, CommandError> {
         Ok(SnapshotOptions {
+            submodule_updates: &[],
             base_ignores: self.base_ignores(store)?,
             progress: None,
             start_tracking_matcher,
@@ -1517,19 +1518,6 @@ impl WorkspaceOperationRunner {
         }
     }
 
-    /// Note that unless you have a good reason not to do so, you should always
-    /// call [`print_snapshot_stats`] with the [`SnapshotStats`] returned by
-    /// this function to present possible untracked files to the user.
-    #[instrument(skip_all)]
-    async fn snapshot_impl(
-        &mut self,
-        event_handler: &mut dyn RunnerEventHandler,
-        config: &SnapshotConfig,
-    ) -> Result<SnapshotStats, RunnerError> {
-        assert!(self.may_snapshot_working_copy);
-        self.snapshot_working_copy(event_handler, config).await
-    }
-
     async fn prepare_working_copy_mutation(&self) -> Result<Commit, RunnerError> {
         self.check_working_copy_writable()?;
         self.get_wc_commit()
@@ -1568,8 +1556,13 @@ impl WorkspaceOperationRunner {
         &mut self,
         event_handler: &mut dyn RunnerEventHandler,
         config: &SnapshotConfig,
+        #[cfg(feature = "git")] snapshot: crate::commands::submodule::SubmoduleSnapshot,
     ) -> Result<SnapshotStats, RunnerError> {
         assert!(self.may_snapshot_working_copy);
+        #[cfg(feature = "git")]
+        let (pending_submodule_updates, mut submodule_states) = snapshot;
+        #[cfg(feature = "git")]
+        let submodule_root = self.workspace_root().to_owned();
         let workspace_name = self.workspace_name().to_owned();
         let repo = self.repo().clone();
         let options = config.snapshot_options();
@@ -1586,8 +1579,31 @@ impl WorkspaceOperationRunner {
         };
 
         self.user_repo = ReadonlyUserRepo::new(repo, self.env.new_id_prefix_context());
+        #[cfg(feature = "git")]
+        let mut submodule_updates = Vec::new();
+        #[cfg(feature = "git")]
+        for (path, expected, actual) in pending_submodule_updates {
+            let value = wc_commit
+                .tree()
+                .path_value(&path)
+                .await
+                ?;
+            if matches!(value.as_normal(), Some(TreeValue::GitSubmodule(id)) if *id == expected) {
+                if let Some(state) = submodule_states
+                    .modules
+                    .get_mut(path.as_internal_file_string())
+                {
+                    state.recorded = Some(actual.hex());
+                }
+                submodule_updates.push((path, actual));
+            }
+        }
         let (new_tree, stats) = {
             let mut options = options;
+            #[cfg(feature = "git")]
+            {
+                options.submodule_updates = &submodule_updates;
+            }
             let progress = event_handler.snapshot_progress();
             options.progress = progress.as_deref();
             locked_ws.locked_wc().snapshot(&options).await?
@@ -1660,6 +1676,12 @@ impl WorkspaceOperationRunner {
 
 
         if self.options.integrate_operation {
+            #[cfg(feature = "git")]
+            if !submodule_updates.is_empty() {
+                submodule_states
+                    .save(&submodule_root)
+                    .map_err(|err| RunnerError::EventHandling(Box::new(CliEventHandlerError(err.into()))))?;
+            }
             locked_ws
                 .finish(self.user_repo.repo().op_id().clone())
                 .await?;
@@ -1857,20 +1879,6 @@ impl WorkspaceCommandHelper {
         self.runner.get_wc_commit().await
     }
 
-    /// Snapshots the working copy and imports from Git, printing events to
-    /// `ui`. See [`WorkspaceOperationRunner::snapshot_impl()`].
-    async fn snapshot_impl(
-        &mut self,
-        ui: &Ui,
-        config: &SnapshotConfig,
-    ) -> Result<SnapshotStats, RunnerError> {
-        let mut event_handler =
-            CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text);
-        self.runner
-            .snapshot_impl(&mut event_handler, config)
-            .await
-    }
-
     /// Snapshots the working copy without importing from Git, printing events
     /// to `ui`. See [`WorkspaceOperationRunner::snapshot_working_copy()`].
     async fn snapshot_working_copy(
@@ -1878,10 +1886,14 @@ impl WorkspaceCommandHelper {
         ui: &Ui,
         config: &SnapshotConfig,
     ) -> Result<SnapshotStats, RunnerError> {
+        #[cfg(feature = "git")]
+        let snapshot = crate::commands::submodule::snapshot_submodules(ui, self)
+            .await
+            .map_err(|err| RunnerError::EventHandling(Box::new(CliEventHandlerError(err))))?;
         let mut event_handler =
             CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text);
         self.runner
-            .snapshot_working_copy(&mut event_handler, config)
+            .snapshot_working_copy(&mut event_handler, config, #[cfg(feature = "git")] snapshot)
             .await
     }
 
@@ -1909,7 +1921,7 @@ impl WorkspaceCommandHelper {
         }
         let config = self.load_snapshot_config(ui)?;
         let stats = self
-            .snapshot_impl(ui, &config)
+            .snapshot_working_copy(ui, &config)
             .await?;
         print_snapshot_stats(ui, &stats, self.env().path_converter())?;
         Ok(())
@@ -1929,6 +1941,68 @@ impl WorkspaceCommandHelper {
 
     pub fn working_copy(&self) -> &dyn WorkingCopy {
         self.runner.workspace.working_copy()
+    }
+
+    #[cfg(feature = "git")]
+    pub(crate) fn command_helper(&self) -> &CommandHelper {
+        &self.env.command
+    }
+
+    #[cfg(feature = "git")]
+    pub(crate) async fn child_workspace_helper(
+        &self,
+        ui: &Ui,
+        root: &Path,
+    ) -> Result<Self, CommandError> {
+        let command = &self.env.command;
+        let (settings, _) = command.settings_for_new_workspace(ui, root)?;
+        let workspace = command.load_workspace_at(root, &settings)?;
+        if workspace.workspace_root() != root || workspace.repo_path() != root.join(".jj/repo") {
+            return Err(user_error(
+                "Submodules require an independent internal kk repository.",
+            ));
+        }
+        let repo = if self.runner.may_snapshot_working_copy {
+            workspace.repo_loader().load_at_head(Some(workspace.workspace_name())).await?
+        } else {
+            // Read-only parent commands must not reconcile child operation heads.
+            let operation = workspace
+                .repo_loader()
+                .load_operation(workspace.working_copy().operation_id())
+                .await?;
+            workspace.repo_loader().load_at(&operation).await?
+        };
+        command.for_workable_repo(ui, workspace, repo)
+    }
+
+    #[cfg(feature = "git")]
+    pub(crate) async fn check_out_submodule(
+        &mut self,
+        commit: &Commit,
+    ) -> Result<(), CommandError> {
+        self.check_working_copy_writable()?;
+        let old = self.runner.prepare_working_copy_mutation().await?;
+        let mut tx = self.repo().start_transaction();
+        tx.repo_mut().add_head(commit).await?;
+        tx.repo_mut()
+            .edit(self.workspace_name().to_owned(), commit)
+            .await?;
+        tx.repo_mut().rebase_descendants().await?;
+        let repo = tx.commit("check out submodule commit").await?;
+        let stats = self.runner
+            .workspace
+            .check_out(repo.op_id().clone(), Some(&old.tree()), commit)
+            .await
+            .map_err(|err| {
+                crate::command_error::user_error_with_message("Failed to check out submodule", err)
+            })?;
+        self.runner.user_repo = ReadonlyUserRepo::new(repo, self.runner.env.new_id_prefix_context());
+        if stats.skipped_files != 0 {
+            return Err(user_error(
+                "Submodule checkout was blocked by existing files. Resolve them and retry update.",
+            ));
+        }
+        Ok(())
     }
 
     pub fn env(&self) -> &WorkspaceCommandEnvironment {
@@ -1968,7 +2042,7 @@ to the current parents may contain changes from multiple commits.
         self.runner.user_repo =
             ReadonlyUserRepo::new(repo, self.runner.env.new_id_prefix_context());
 
-        let stats = self.snapshot_impl(ui, snapshot_config).await?;
+        let stats = self.snapshot_working_copy(ui, snapshot_config).await?;
         Ok(stats)
     }
 
@@ -2022,7 +2096,7 @@ to the current parents may contain changes from multiple commits.
         Ok(FilesetExpression::union_all(expressions))
     }
 
-    /// Loads configuration needed by [`Self::snapshot_impl()`].
+    /// Loads configuration needed by [`Self::snapshot_working_copy()`].
     fn load_snapshot_config(&self, ui: &Ui) -> Result<SnapshotConfig, CommandError> {
         let auto_tracking_matcher = self.env.auto_tracking_matcher(ui)?;
         let base_ignores = self.base_ignores()?;

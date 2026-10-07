@@ -264,6 +264,7 @@ impl SnapshotConfig {
     /// configuration.
     pub fn snapshot_options(&self) -> SnapshotOptions<'_> {
         SnapshotOptions {
+            submodule_updates: &[],
             base_ignores: self.base_ignores.clone(),
             progress: None,
             start_tracking_matcher: self.auto_tracking_matcher.as_ref(),

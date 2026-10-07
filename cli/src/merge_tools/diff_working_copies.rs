@@ -298,6 +298,7 @@ diff editing in mind and be a little inaccurate.
         let mut output_tree_state = diff_wc.output.unwrap_or(diff_wc.right);
         output_tree_state
             .snapshot(&SnapshotOptions {
+                submodule_updates: &[],
                 base_ignores,
                 progress: None,
                 start_tracking_matcher: &EverythingMatcher,

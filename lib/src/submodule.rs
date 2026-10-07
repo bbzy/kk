@@ -1,0 +1,645 @@
+// Copyright 2026 The kk Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Git-compatible submodule declarations and workspace-local synchronization.
+
+use std::collections::BTreeMap;
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::io::Write as _;
+use std::path::Path;
+use std::path::PathBuf;
+
+use bstr::BStr;
+use bstr::ByteSlice as _;
+use futures::StreamExt as _;
+use serde::Deserialize;
+use serde::Serialize;
+use thiserror::Error;
+
+use crate::backend::CommitId;
+use crate::backend::TreeValue;
+use crate::git;
+use crate::matchers::EverythingMatcher;
+use crate::object_id::ObjectId as _;
+use crate::repo::Repo;
+use crate::repo_path::RepoPathBuf;
+
+/// An invalid declaration or failed local submodule operation.
+#[derive(Debug, Error)]
+#[error("{0}")]
+pub struct SubmoduleError(pub String);
+
+impl From<io::Error> for SubmoduleError {
+    fn from(error: io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
+/// A declaration in a Git-compatible `.gitmodules` file.
+#[derive(Clone, Debug)]
+pub struct Submodule {
+    /// Logical name of the declaration.
+    pub name: String,
+    /// Path relative to the containing workspace.
+    pub path: RepoPathBuf,
+    /// Source repository URL, possibly relative to the parent's remote.
+    pub url: String,
+}
+
+/// A parsed modules file retaining comments and unrelated configuration.
+pub struct ModulesFile {
+    config: gix::config::File,
+}
+
+impl ModulesFile {
+    /// Parses modules without following Git configuration includes.
+    pub fn parse(bytes: &[u8]) -> Result<Self, SubmoduleError> {
+        let config = gix::config::File::from_bytes_no_includes(
+            bytes,
+            gix::config::file::Metadata::from(gix::config::Source::Api),
+            Default::default(),
+        )
+        .map_err(|err| SubmoduleError(format!("Invalid .gitmodules: {err}")))?;
+        let file = Self { config };
+        file.modules()?;
+        Ok(file)
+    }
+
+    /// Loads the working-copy file; an absent file represents no declarations.
+    pub fn load(root: &Path) -> Result<Self, SubmoduleError> {
+        let path = root.join(".gitmodules");
+        let bytes = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => fs::read(path)?,
+            Ok(_) => return Err(SubmoduleError(".gitmodules must be a regular file".into())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(err) => return Err(err.into()),
+        };
+        Self::parse(&bytes)
+    }
+
+    /// Returns validated, non-overlapping declarations in file order.
+    pub fn modules(&self) -> Result<Vec<Submodule>, SubmoduleError> {
+        let mut modules: Vec<Submodule> = Vec::new();
+        let mut names = HashSet::new();
+        for section in self
+            .config
+            .sections_by_name("submodule")
+            .into_iter()
+            .flatten()
+        {
+            let name = section
+                .header()
+                .subsection_name()
+                .ok_or_else(|| SubmoduleError("Submodule declaration has no name".into()))?
+                .to_str()
+                .map_err(|err| SubmoduleError(err.to_string()))?
+                .to_owned();
+            let value = |key: &str| -> Result<String, SubmoduleError> {
+                section
+                    .value(key)
+                    .ok_or_else(|| SubmoduleError(format!("Submodule {name:?} has no {key}")))?
+                    .to_str()
+                    .map(str::to_owned)
+                    .map_err(|err| SubmoduleError(err.to_string()))
+            };
+            let path_string = value("path")?;
+            let path = validate_path(&path_string)?;
+            let url = value("url")?;
+            if url.is_empty()
+                || !names.insert(name.clone())
+                || modules.iter().any(|other| {
+                    other.path == path
+                        || other.path.starts_with(&path)
+                        || path.starts_with(&other.path)
+                })
+            {
+                return Err(SubmoduleError(format!(
+                    "Duplicate, overlapping, or invalid submodule {name:?}"
+                )));
+            }
+            modules.push(Submodule { name, path, url });
+        }
+        Ok(modules)
+    }
+
+    /// Adds a declaration using its path as the logical name.
+    pub fn add(&mut self, path: &RepoPathBuf, url: &str) -> Result<(), SubmoduleError> {
+        let name = path.as_internal_file_string();
+        let mut section = self
+            .config
+            .new_section("submodule", Some(name.into()))
+            .map_err(|err| SubmoduleError(err.to_string()))?;
+        section
+            .push("path", Some(BStr::new(name)))
+            .map_err(|err| SubmoduleError(err.to_string()))?;
+        section
+            .push("url", Some(BStr::new(url)))
+            .map_err(|err| SubmoduleError(err.to_string()))?;
+        self.modules()?;
+        Ok(())
+    }
+
+    /// Removes one declaration, retaining unrelated sections.
+    pub fn remove(&mut self, name: &str) {
+        self.config.remove_section("submodule", name);
+    }
+
+    /// Serializes the retained Git configuration.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.config.to_bstring().into()
+    }
+}
+
+/// Rejects paths which cannot safely contain a child workspace.
+pub fn validate_path(path: &str) -> Result<RepoPathBuf, SubmoduleError> {
+    if path.is_empty()
+        || path == ".gitmodules"
+        || path.contains('\\')
+        || path.contains(':')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".." | ".jj" | ".git"))
+    {
+        return Err(SubmoduleError(format!("Unsafe submodule path {path:?}")));
+    }
+    RepoPathBuf::from_internal_string(path).map_err(|err| SubmoduleError(err.to_string()))
+}
+
+/// Resolves a child path, refusing symlinked parent components and Git layouts.
+pub fn child_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
+    validate_path(path.as_internal_file_string())?;
+    let mut disk = root.to_owned();
+    for part in path.as_internal_file_string().split('/') {
+        disk.push(part);
+        match fs::symlink_metadata(&disk) {
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(SubmoduleError(format!(
+                    "Submodule path is not a directory: {}",
+                    disk.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    if fs::symlink_metadata(disk.join(".git")).is_ok() {
+        return Err(SubmoduleError(format!(
+            "Ordinary Git submodule at {} is unsupported; migrate it to kk separately",
+            disk.display()
+        )));
+    }
+    if fs::symlink_metadata(disk.join(".jj")).is_ok_and(|metadata| !metadata.is_dir()) {
+        return Err(SubmoduleError(format!(
+            "Submodule metadata must be a directory: {}",
+            disk.display()
+        )));
+    }
+    Ok(disk)
+}
+
+/// Offline registration and the last gitlink recorded from a child workspace.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct SubmoduleState {
+    /// Resolved URL used to initialize this submodule.
+    pub url: String,
+    /// Last successfully checked out commit.
+    pub checkout: Option<String>,
+    /// Last gitlink accepted by a parent snapshot or explicit update.
+    pub recorded: Option<String>,
+}
+
+/// Synchronization state specific to one workspace, never shared across siblings.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct SubmoduleStates {
+    /// Entries keyed by normalized repository path.
+    #[serde(default)]
+    pub modules: BTreeMap<String, SubmoduleState>,
+}
+
+impl SubmoduleStates {
+    /// Loads state without creating any directories.
+    pub fn load(root: &Path) -> Result<Self, SubmoduleError> {
+        match fs::read_to_string(root.join(".jj/working_copy/submodules.toml")) {
+            Ok(text) => toml_edit::de::from_str(&text)
+                .map_err(|err| SubmoduleError(format!("Invalid submodule workspace state: {err}"))),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Atomically saves state alongside the workspace's other local metadata.
+    pub fn save(&self, root: &Path) -> Result<(), SubmoduleError> {
+        let bytes =
+            toml_edit::ser::to_string(self).map_err(|err| SubmoduleError(err.to_string()))?;
+        write_atomic(
+            &root.join(".jj/working_copy/submodules.toml"),
+            bytes.as_bytes(),
+        )
+    }
+}
+
+/// Replaces a file atomically without following a destination symlink.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SubmoduleError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| SubmoduleError("Missing parent directory".into()))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(bytes)?;
+    temporary
+        .persist(path)
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    Ok(())
+}
+
+/// Resolves relative declarations against origin, a sole remote, or the workspace.
+pub fn resolve_url(root: &Path, repo: &dyn Repo, source: &str) -> Result<String, SubmoduleError> {
+    let relative = source.starts_with("./") || source.starts_with("../");
+    let git_repo =
+        git::get_git_repo(repo.store()).map_err(|err| SubmoduleError(err.to_string()))?;
+    let names =
+        git::get_all_remote_names(repo.store()).map_err(|err| SubmoduleError(err.to_string()))?;
+    let name = names
+        .iter()
+        .find(|name| name.as_str() == "origin")
+        .or_else(|| (names.len() == 1).then(|| &names[0]));
+    let mut url = if relative {
+        if let Some(name) = name {
+            let remote = git_repo
+                .find_remote(name.as_str())
+                .map_err(|err| SubmoduleError(err.to_string()))?;
+            let base = remote
+                .url(gix::remote::Direction::Fetch)
+                .ok_or_else(|| SubmoduleError("Submodule parent remote has no URL".into()))?;
+            resolve_relative_url(
+                base.to_bstring()
+                    .to_str()
+                    .map_err(|err| SubmoduleError(err.to_string()))?,
+                source,
+            )?
+        } else if names.is_empty() {
+            gix::url::parse(root.join(source).to_string_lossy().as_bytes())
+                .map_err(|err| SubmoduleError(err.to_string()))?
+        } else {
+            return Err(SubmoduleError(
+                "Relative submodule URL requires origin or a single remote".into(),
+            ));
+        }
+    } else {
+        gix::url::parse(source).map_err(|err| SubmoduleError(err.to_string()))?
+    };
+    url.canonicalize(root)
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    String::from_utf8(url.to_bstring().into()).map_err(|err| SubmoduleError(err.to_string()))
+}
+
+fn resolve_relative_url(base: &str, relative: &str) -> Result<gix::Url, SubmoduleError> {
+    let mut url = gix::url::parse(base).map_err(|err| SubmoduleError(err.to_string()))?;
+    let path = url
+        .path
+        .to_str()
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    let combined = format!("{}/{relative}", path.trim_end_matches('/'));
+    let absolute = combined.starts_with('/');
+    let mut parts = Vec::new();
+    for part in combined.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(SubmoduleError(
+                        "Submodule URL escapes its remote path".into(),
+                    ));
+                }
+            }
+            part => parts.push(part),
+        }
+    }
+    url.path = format!(
+        "{}{joined}",
+        if absolute { "/" } else { "" },
+        joined = parts.join("/")
+    )
+    .into();
+    Ok(url)
+}
+
+/// Protects a child commit referred to by parent history from child GC.
+pub fn retain_commit(repo: &dyn Repo, id: &CommitId) -> Result<(), SubmoduleError> {
+    let git_repo =
+        git::get_git_repo(repo.store()).map_err(|err| SubmoduleError(err.to_string()))?;
+    let oid = gix::ObjectId::from_hex(id.hex().as_bytes())
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    if oid.kind() != git_repo.object_hash() || oid.is_null() {
+        return Err(SubmoduleError(
+            "Submodule commit has an incompatible object format or is root()".into(),
+        ));
+    }
+    git_repo
+        .reference(
+            format!("refs/jj/submodules/{}", id.hex()),
+            oid,
+            gix::refs::transaction::PreviousValue::Any,
+            "retain submodule gitlink",
+        )
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    Ok(())
+}
+
+/// Fetches a pinned commit not advertised by a remote branch.
+pub fn fetch_commit(
+    repo: &dyn Repo,
+    id: &CommitId,
+    options: git::GitSubprocessOptions,
+    callback: &mut dyn git::GitSubprocessCallback,
+) -> Result<(), SubmoduleError> {
+    use crate::git_subprocess::GitFetchStatus;
+    use crate::git_subprocess::GitSubprocessContext;
+
+    let backend =
+        git::get_git_backend(repo.store()).map_err(|err| SubmoduleError(err.to_string()))?;
+    let context = GitSubprocessContext::from_git_backend(backend, options);
+    let reference = git::RefSpec::forced(id.hex(), format!("refs/jj/submodules/{}", id.hex()));
+    match context
+        .spawn_fetch(
+            crate::ref_name::RemoteName::new("origin"),
+            &[reference],
+            &[],
+            callback,
+            None,
+        )
+        .map_err(|err| SubmoduleError(err.to_string()))?
+    {
+        GitFetchStatus::Updates(_) => Ok(()),
+        GitFetchStatus::NoRemoteRef(_) => Err(SubmoduleError(format!(
+            "Submodule remote does not provide commit {}",
+            id.hex()
+        ))),
+    }
+}
+
+/// Reports untracked (including ignored) files before a potentially destructive operation.
+pub async fn check_files(root: &Path, commit: &crate::commit::Commit) -> Result<(), SubmoduleError> {
+    if commit.has_conflict() {
+        return Err(SubmoduleError(format!(
+            "Submodule has conflicts: {}",
+            root.display()
+        )));
+    }
+    let mut tracked = HashSet::new();
+    let mut gitlinks = HashSet::new();
+    let mut entries = commit.tree().entries_matching(&EverythingMatcher);
+    while let Some((path, value)) = entries.next().await {
+        let value = value.map_err(|err| SubmoduleError(err.to_string()))?;
+        let path = path.as_internal_file_string().to_owned();
+        if matches!(value.as_normal(), Some(TreeValue::GitSubmodule(_))) {
+            gitlinks.insert(path.clone());
+        }
+        tracked.insert(path);
+    }
+    let declared: HashSet<_> = ModulesFile::load(root)?
+        .modules()?
+        .into_iter()
+        .map(|module| module.path.as_internal_file_string().to_owned())
+        .collect();
+    fn visit(
+        root: &Path,
+        directory: &Path,
+        tracked: &HashSet<String>,
+        gitlinks: &HashSet<String>,
+        declared: &HashSet<String>,
+    ) -> Result<(), SubmoduleError> {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            if directory == root && entry.file_name() == ".jj" {
+                continue;
+            }
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|err| SubmoduleError(err.to_string()))?;
+            let relative = relative
+                .to_str()
+                .ok_or_else(|| {
+                    SubmoduleError(format!(
+                        "Submodule contains a non-UTF-8 path: {}",
+                        path.display()
+                    ))
+                })?
+                .replace('\\', "/");
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                // Only declared gitlinks are checked independently by the coordinator.
+                if gitlinks.contains(&relative) && declared.contains(&relative) {
+                    continue;
+                }
+                visit(root, &path, tracked, gitlinks, declared)?;
+            } else if !tracked.contains(&relative) || gitlinks.contains(&relative) {
+                return Err(SubmoduleError(format!(
+                    "Submodule has untracked or ignored file: {}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+    visit(root, root, &tracked, &gitlinks, &declared)
+}
+
+/// Refuses unpublished active commits, and optionally historical retained gitlinks.
+pub async fn check_published(repo: &dyn Repo, retained: bool) -> Result<(), SubmoduleError> {
+    let remote_heads: Vec<_> = repo
+        .view()
+        .all_remote_bookmarks()
+        .chain(repo.view().all_remote_tags())
+        .filter(|(symbol, _)| symbol.remote.as_str() != "git")
+        .flat_map(|(_, reference)| reference.target.adds().flatten().cloned())
+        .collect();
+    let mut candidates: HashSet<_> = repo.view().heads().iter().cloned().collect();
+    if retained {
+        let git_repo =
+            git::get_git_repo(repo.store()).map_err(|err| SubmoduleError(err.to_string()))?;
+        let references = git_repo
+            .references()
+            .map_err(|err| SubmoduleError(err.to_string()))?;
+        for reference in references
+            .prefixed("refs/jj/submodules/")
+            .map_err(|err| SubmoduleError(err.to_string()))?
+        {
+            let reference = reference.map_err(|err| SubmoduleError(err.to_string()))?;
+            if let Some(id) = reference.target().try_id() {
+                candidates.insert(CommitId::from_bytes(id.as_bytes()));
+            }
+        }
+    }
+    for id in candidates {
+        if id == *repo.store().root_commit_id() {
+            continue;
+        }
+        let mut published = false;
+        for head in &remote_heads {
+            if repo
+                .index()
+                .is_ancestor(&id, head)
+                .await
+                .map_err(|err| SubmoduleError(err.to_string()))?
+            {
+                published = true;
+                break;
+            }
+        }
+        if !published {
+            return Err(SubmoduleError(format!(
+                "Submodule has unpublished commit {}",
+                id.hex()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Gets a resolved gitlink without guessing a side of a conflict.
+pub async fn gitlink(
+    repo: &dyn Repo,
+    workspace: &crate::ref_name::WorkspaceName,
+    path: &RepoPathBuf,
+) -> Result<Option<CommitId>, SubmoduleError> {
+    let id = repo
+        .view()
+        .get_wc_commit_id(workspace)
+        .ok_or_else(|| SubmoduleError("No working-copy commit".into()))?;
+    let commit = repo
+        .store()
+        .get_commit_async(id)
+        .await
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    let value = commit
+        .tree()
+        .path_value(path)
+        .await
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    match value.as_resolved() {
+        Some(Some(TreeValue::GitSubmodule(id))) if id != repo.store().root_commit_id() => {
+            Ok(Some(id.clone()))
+        }
+        Some(Some(TreeValue::GitSubmodule(_))) => Err(SubmoduleError(
+            "A submodule pin must be a non-root Git commit".into(),
+        )),
+        Some(None) => Ok(None),
+        _ => Err(SubmoduleError(format!(
+            "Submodule path is conflicted or is not a gitlink: {path:?}"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modules_preserve_unrelated_config() {
+        let mut file = ModulesFile::parse(b"# comment\n[other]\n key = value\n").unwrap();
+        let path = validate_path("deps/a b").unwrap();
+        file.add(&path, "../a.git").unwrap();
+        assert_eq!(
+            ModulesFile::parse(&file.to_bytes())
+                .unwrap()
+                .modules()
+                .unwrap()[0]
+                .url,
+            "../a.git"
+        );
+        assert_eq!(file.modules().unwrap()[0].path, path);
+        assert!(
+            String::from_utf8(file.to_bytes())
+                .unwrap()
+                .contains("# comment")
+        );
+        file.remove("deps/a b");
+        assert!(file.modules().unwrap().is_empty());
+        assert!(
+            String::from_utf8(file.to_bytes())
+                .unwrap()
+                .contains("key = value")
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_and_overlapping_paths() {
+        for path in ["", "/a", "../a", "a/../b", "a/", ".jj/a", "a/.git", "a\\b"] {
+            assert!(validate_path(path).is_err(), "{path}");
+        }
+        assert!(
+            ModulesFile::parse(
+                b"[submodule \"a\"]\npath=a\nurl=x\n[submodule \"b\"]\npath=a/b\nurl=y\n"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn relative_remote_urls() {
+        for (base, expected) in [
+            ("https://host/org/main.git", "https://host/org/sub.git"),
+            ("user@host:org/main.git", "user@host:org/sub.git"),
+            ("/repos/main.git", "/repos/sub.git"),
+        ] {
+            assert_eq!(
+                resolve_relative_url(base, "../sub.git")
+                    .unwrap()
+                    .to_bstring(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn state_is_local_to_each_workspace() {
+        let temporary = tempfile::tempdir().unwrap();
+        let first = temporary.path().join("first");
+        let second = temporary.path().join("second");
+        fs::create_dir_all(first.join(".jj/working_copy")).unwrap();
+        fs::create_dir_all(second.join(".jj/working_copy")).unwrap();
+        let mut state = SubmoduleStates::default();
+        state.modules.insert(
+            "deps/child".into(),
+            SubmoduleState {
+                url: "remote".into(),
+                checkout: Some("old".into()),
+                recorded: Some("new".into()),
+            },
+        );
+        state.save(&first).unwrap();
+        assert_eq!(
+            SubmoduleStates::load(&first).unwrap().modules["deps/child"]
+                .recorded
+                .as_deref(),
+            Some("new")
+        );
+        assert!(SubmoduleStates::load(&second).unwrap().modules.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_child_paths() {
+        let temporary = tempfile::tempdir().unwrap();
+        let outside = temporary.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, temporary.path().join("link")).unwrap();
+        assert!(child_path(temporary.path(), &validate_path("link/child").unwrap()).is_err());
+        assert!(!outside.join("child").exists());
+    }
+}

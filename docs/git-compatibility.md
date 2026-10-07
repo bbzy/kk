@@ -56,8 +56,8 @@ a comparison with Git, including how workflows are different, see the
   however.
 * **Bare repositories: Yes.** kk uses internal bare storage and can clone
   an existing bare Git repository.
-* **Submodules: No.** They will not show up in the working copy, but they will
-  not be lost either.
+* **Submodules: Yes.** Use `kk submodule` to manage Git-compatible gitlinks
+  with kk child repositories. See [Submodules](#submodules).
 * **Partial clones: No.**
 * **Shallow clones: Kind of.** Shallow commits all have the virtual root commit
   as their parent. However, deepening or fully unshallowing a repository is
@@ -70,6 +70,60 @@ a comparison with Git, including how workflows are different, see the
   You can sign commits automatically [by configuration](config.md#commit-signing),
   or use the `jj sign` command.
 * **Git LFS: No.** ([#80](https://github.com/jj-vcs/jj/issues/80))
+
+## Submodules
+
+kk stores submodules as standard Git gitlinks and `.gitmodules` declarations,
+while each checked-out submodule is an independent kk repository with internal
+bare Git storage. Ordinary Git submodule directories are rejected and must be
+migrated separately.
+
+```shell
+kk submodule add <URL> <PATH>
+kk submodule init
+kk submodule update --recursive
+kk submodule status --recursive
+kk submodule remove <PATH>
+```
+
+`init` registers declarations without downloading content. `update` initializes
+missing repositories and checks out the exact recorded commit as the child's
+`@`, without creating an extra empty working-copy commit. Without `--recursive`,
+management commands operate on direct submodules. `init --recursive` can only
+inspect child repositories already present locally; use `update --recursive`
+to download missing descendants. `init`, `update`, and `status` accept optional
+submodule paths.
+
+Cloning or switching the parent repository does not download or check out child
+repositories. Run `kk submodule update` after switching to synchronize them.
+Until that update, parent snapshots preserve the selected gitlink rather than
+recording the stale child checkout.
+
+Normal parent snapshots first snapshot initialized child workspaces, including
+already checked-out descendants, and record each child's current `@` as its
+submodule commit. Child files are never tracked as ordinary parent files.
+Historical operations and `--ignore-working-copy` do not snapshot children.
+Referenced child commits are retained locally across garbage collection.
+
+Publish child commits using their existing bookmarks and `kk git push` before
+publishing a parent commit that references them. Parent push does not publish
+submodules. The gitlink records the full `@` commit, including empty working-copy
+commits. Publishing through the child's trunk can create another empty `@` under
+kk's usual immutability rules; use a mutable bookmark to publish the exact
+revision intended for the parent, and `kk new` before modifying a published
+child revision. `update` refuses to leave unpublished work behind when switching a
+child's revision. `remove` deletes the declaration, gitlink, and child directory
+only after checking all selected repositories and descendants for conflicts,
+untracked or ignored files, and unpublished active or retained commits.
+Publication checks use the most recently imported remote references; publish
+or fetch child references as needed before retrying.
+
+Relative URLs are resolved against `origin`, otherwise the sole remote, or the
+workspace when no remote exists. Multiple remotes without `origin` require an
+absolute URL. Parent and child Git object formats must match. kk updates pinned
+commits directly; it does not execute Git-specific merge, rebase, or custom
+submodule update strategies. Resolve declaration or gitlink conflicts with
+existing revision and restore commands before updating.
 
 ## Creating an empty repo
 

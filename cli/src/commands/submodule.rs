@@ -1,0 +1,744 @@
+// Copyright 2026 The kk Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
+
+use futures::FutureExt as _;
+use jj_lib::backend::CommitId;
+use jj_lib::backend::CopyId;
+use jj_lib::backend::TreeValue;
+use jj_lib::git;
+use jj_lib::git::GitFetch;
+use jj_lib::git::GitFetchRefExpression;
+use jj_lib::git::GitSettings;
+use jj_lib::matchers::Matcher as _;
+use jj_lib::matchers::PrefixMatcher;
+use jj_lib::merged_tree_builder::MergedTreeBuilder;
+use jj_lib::object_id::ObjectId as _;
+use jj_lib::ref_name::RemoteName;
+use jj_lib::repo::Repo as _;
+use jj_lib::repo_path::RepoPathBuf;
+use jj_lib::str_util::StringExpression;
+use jj_lib::submodule;
+use jj_lib::submodule::ModulesFile;
+use jj_lib::submodule::Submodule;
+use jj_lib::submodule::SubmoduleState;
+use jj_lib::submodule::SubmoduleStates;
+use jj_lib::workspace::Workspace;
+
+use crate::cli_util::CommandHelper;
+use crate::cli_util::WorkspaceCommandHelper;
+use crate::command_error::CommandError;
+use crate::command_error::user_error;
+use crate::git_util::GitSubprocessUi;
+use crate::git_util::load_git_import_options;
+use crate::ui::Ui;
+
+/// Manage Git-compatible submodules using kk child repositories
+#[derive(clap::Subcommand, Clone, Debug)]
+pub(crate) enum SubmoduleCommand {
+    Add(AddArgs),
+    /// Register submodules without downloading them
+    Init(PathsArgs),
+    /// Initialize and check out the recorded submodule commits
+    Update(PathsArgs),
+    /// Show recorded and actual submodule revisions
+    Status(PathsArgs),
+    Remove(RemoveArgs),
+}
+
+/// Add a kk repository as a submodule
+#[derive(clap::Args, Clone, Debug)]
+pub(crate) struct AddArgs {
+    /// Git repository URL or bare repository path
+    #[arg(value_name = "URL", value_hint = clap::ValueHint::Url)]
+    url: String,
+    /// Destination within this workspace
+    #[arg(value_name = "PATH", value_hint = clap::ValueHint::DirPath)]
+    path: String,
+}
+
+#[derive(clap::Args, Clone, Debug)]
+pub(crate) struct PathsArgs {
+    /// Include nested submodules
+    #[arg(long)]
+    recursive: bool,
+    /// Submodule paths; omitted means all direct submodules
+    #[arg(value_name = "PATH", value_hint = clap::ValueHint::DirPath)]
+    paths: Vec<String>,
+}
+
+/// Remove declarations and clean, published child repositories
+#[derive(clap::Args, Clone, Debug)]
+pub(crate) struct RemoveArgs {
+    /// Submodule paths to remove
+    #[arg(required = true, value_name = "PATH", value_hint = clap::ValueHint::DirPath)]
+    paths: Vec<String>,
+}
+
+pub(crate) async fn cmd_submodule(
+    ui: &mut Ui,
+    command: &CommandHelper,
+    args: &SubmoduleCommand,
+) -> Result<(), CommandError> {
+    let mut parent = command.workspace_helper(ui).await?;
+    match args {
+        SubmoduleCommand::Add(args) => add(ui, &mut parent, args).await,
+        SubmoduleCommand::Init(args) => {
+            parent.check_working_copy_writable()?;
+            let modules = select(&parent, &args.paths)?;
+            init(ui, &mut parent, modules, args.recursive).await
+        }
+        SubmoduleCommand::Update(args) => {
+            parent.check_working_copy_writable()?;
+            let modules = select(&parent, &args.paths)?;
+            update(ui, &mut parent, modules, args.recursive).await
+        }
+        SubmoduleCommand::Status(args) => {
+            let modules = select(&parent, &args.paths)?;
+            status(ui, &parent, modules, args.recursive, "").await
+        }
+        SubmoduleCommand::Remove(args) => remove(ui, &mut parent, &args.paths).await,
+    }
+}
+
+fn select(
+    parent: &WorkspaceCommandHelper,
+    paths: &[String],
+) -> Result<Vec<Submodule>, CommandError> {
+    let modules = ModulesFile::load(parent.workspace_root())?.modules()?;
+    if paths.is_empty() {
+        return Ok(modules);
+    }
+    let selected = paths
+        .iter()
+        .map(|path| parent.parse_file_path(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    for path in &selected {
+        if !modules.iter().any(|module| module.path == *path) {
+            return Err(user_error(format!(
+                "No submodule at {}",
+                parent.format_file_path(path)
+            )));
+        }
+    }
+    Ok(modules
+        .into_iter()
+        .filter(|module| selected.contains(&module.path))
+        .collect())
+}
+
+async fn save_states(
+    parent: &mut WorkspaceCommandHelper,
+    states: &SubmoduleStates,
+) -> Result<(), CommandError> {
+    let root = parent.workspace_root().to_owned();
+    let operation = parent.repo().op_id().clone();
+    let (locked, _) = parent.start_working_copy_mutation().await?;
+    states.save(&root)?;
+    locked.finish(operation).await?;
+    Ok(())
+}
+
+async fn init(
+    ui: &Ui,
+    parent: &mut WorkspaceCommandHelper,
+    modules: Vec<Submodule>,
+    recursive: bool,
+) -> Result<(), CommandError> {
+    let mut states = SubmoduleStates::load(parent.workspace_root())?;
+    for module in &modules {
+        submodule::child_path(parent.workspace_root(), &module.path)?;
+        let url =
+            submodule::resolve_url(parent.workspace_root(), parent.repo().as_ref(), &module.url)?;
+        states
+            .modules
+            .entry(module.path.as_internal_file_string().to_owned())
+            .or_default()
+            .url = url;
+    }
+    save_states(parent, &states).await?;
+    for module in modules {
+        writeln!(
+            ui.status(),
+            "Registered submodule {}.",
+            parent.format_file_path(&module.path)
+        )?;
+        if recursive {
+            let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
+            if disk.join(".jj").is_dir() {
+                let mut child = parent.child_workspace_helper(ui, &disk).await?;
+                let children = select(&child, &[])?;
+                Box::pin(init(ui, &mut child, children, true)).await?;
+            } else {
+                writeln!(
+                    ui.status(),
+                    "Run `kk submodule update --recursive` to discover nested submodules at {}.",
+                    parent.format_file_path(&module.path)
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn create_child(
+    ui: &Ui,
+    parent: &WorkspaceCommandHelper,
+    path: &Path,
+    url: &str,
+) -> Result<WorkspaceCommandHelper, CommandError> {
+    if path.exists() && fs::read_dir(path)?.next().is_some() {
+        return Err(user_error(format!(
+            "Submodule directory is not empty: {}",
+            path.display()
+        )));
+    }
+    fs::create_dir_all(path)?;
+    let command = parent.command_helper();
+    let (settings, _) = command.settings_for_new_workspace(ui, path)?;
+    let kind = git::get_git_repo(parent.repo().store())?.object_hash();
+    let (workspace, repo) = Workspace::init_internal_git(&settings, path, jj_lib::ref_name::WorkspaceName::DEFAULT, kind).await?;
+    let mut tx = repo.start_transaction();
+    git::add_remote(tx.repo_mut(), RemoteName::new("origin"), url, None)?;
+    tx.commit("initialize submodule origin").await?;
+    drop(workspace);
+    parent.child_workspace_helper(ui, path).await
+}
+
+async fn fetch(
+    ui: &Ui,
+    child: WorkspaceCommandHelper,
+    target: Option<&CommitId>,
+) -> Result<(WorkspaceCommandHelper, Option<CommitId>), CommandError> {
+    let root = child.workspace_root().to_owned();
+    let command = child.command_helper().clone();
+    let settings = GitSettings::from_settings(child.settings())?;
+    let options = git::GitImportOptions {
+        // Fetching a pinned dependency must not move or abandon its current revision.
+        abandon_unreachable_commits: false,
+        record_synthetic_predecessors: false,
+        ..load_git_import_options(ui, &settings, &child.settings().remote_settings()?)?
+    };
+    let mut tx = child.repo().start_transaction();
+    let branch = {
+        let mut fetch = GitFetch::new(tx.repo_mut(), settings.to_subprocess_options(), &options)?;
+        fetch.fetch(
+            RemoteName::new("origin"),
+            &GitFetchRefExpression {
+                bookmark: StringExpression::all(),
+                tag: StringExpression::all(),
+            },
+            &mut GitSubprocessUi::new(ui),
+            None,
+        )?;
+        fetch.import_refs().await?;
+        fetch.get_default_branch(RemoteName::new("origin"))?
+    };
+    let default_id = branch.and_then(|branch| {
+        tx.repo()
+            .view()
+            .get_remote_bookmark(branch.to_remote_symbol(RemoteName::new("origin")))
+            .target
+            .as_normal()
+            .cloned()
+    });
+    if let Some(target) = target {
+        if tx.repo().store().get_commit_async(target).await.is_err() {
+            submodule::fetch_commit(
+                tx.repo(),
+                target,
+                settings.to_subprocess_options(),
+                &mut GitSubprocessUi::new(ui),
+            )?;
+        }
+        let commit = tx.repo().store().get_commit_async(target).await?;
+        tx.repo_mut().add_head(&commit).await?;
+    }
+    tx.repo_mut().rebase_descendants().await?;
+    let repo = tx.commit("fetch submodule").await?;
+    let workspace = command.load_workspace_at(&root, child.settings())?;
+    let operation = workspace.repo_loader().load_operation(repo.op_id()).await?;
+    let repo = workspace.repo_loader().load_at(&operation).await?;
+    Ok((command.for_workable_repo(ui, workspace, repo)?, default_id))
+}
+
+async fn update(
+    ui: &Ui,
+    parent: &mut WorkspaceCommandHelper,
+    modules: Vec<Submodule>,
+    recursive: bool,
+) -> Result<(), CommandError> {
+    let sparse = PrefixMatcher::new(parent.working_copy().sparse_patterns()?);
+    for module in modules {
+        if !sparse.matches(&module.path) {
+            writeln!(
+                ui.status(),
+                "Skipping sparse-excluded submodule {}.",
+                parent.format_file_path(&module.path)
+            )?;
+            continue;
+        }
+        writeln!(
+            ui.status(),
+            "Updating submodule {}.",
+            parent.format_file_path(&module.path)
+        )?;
+        let path = submodule::child_path(parent.workspace_root(), &module.path)?;
+        let target = submodule::gitlink(
+            parent.repo().as_ref(),
+            parent.workspace_name(),
+            &module.path,
+        )
+        .await?
+        .ok_or_else(|| {
+            user_error(format!(
+                "Missing gitlink for {}",
+                parent.format_file_path(&module.path)
+            ))
+        })?;
+        let mut states = SubmoduleStates::load(parent.workspace_root())?;
+        let state = states
+            .modules
+            .get(module.path.as_internal_file_string())
+            .cloned()
+            .unwrap_or_default();
+        let url =
+            submodule::resolve_url(parent.workspace_root(), parent.repo().as_ref(), &module.url)?;
+        let newly_created = !path.join(".jj").exists();
+        let mut child = if newly_created {
+            create_child(ui, parent, &path, &url).await?
+        } else {
+            parent.child_workspace_helper(ui, &path).await?
+        };
+        if !newly_created {
+            Box::pin(child.maybe_snapshot(ui)).await?;
+            let current = child
+                .get_wc_commit_id()
+                .ok_or_else(|| user_error("Submodule has no working-copy revision"))?
+                .clone();
+            let commit = child.repo().store().get_commit_async(&current).await?;
+            submodule::check_files(&path, &commit).await?;
+            if current != target
+                && !(state.checkout.is_none()
+                    && commit.is_discardable(child.repo().index()).await?)
+            {
+                submodule::check_published(child.repo().as_ref(), false).await?;
+            }
+        }
+        let kind = git::get_git_repo(parent.repo().store())?.object_hash();
+        if git::get_git_repo(child.repo().store())?.object_hash() != kind {
+            return Err(user_error(
+                "Parent and submodule Git object formats must match.",
+            ));
+        }
+        // The declaration is authoritative; keep origin aligned with it.
+        let mut tx = child.repo().start_transaction();
+        if git::get_all_remote_names(child.repo().store())?
+            .iter()
+            .any(|name| name.as_str() == "origin")
+        {
+            git::set_remote_urls(
+                tx.repo().store(),
+                RemoteName::new("origin"),
+                Some(&url),
+                None,
+            )?;
+        } else {
+            git::add_remote(tx.repo_mut(), RemoteName::new("origin"), &url, None)?;
+        }
+        tx.commit("synchronize submodule URL").await?;
+        child = parent.child_workspace_helper(ui, &path).await?;
+        if child
+            .repo()
+            .store()
+            .get_commit_async(&target)
+            .await
+            .is_err()
+        {
+            (child, _) = fetch(ui, child, Some(&target)).await?;
+        }
+        let commit = child.repo().store().get_commit_async(&target).await?;
+        child.check_out_submodule(&commit).await?;
+        submodule::retain_commit(child.repo().as_ref(), &target)?;
+        states.modules.insert(
+            module.path.as_internal_file_string().to_owned(),
+            SubmoduleState {
+                url,
+                checkout: Some(target.hex()),
+                recorded: Some(target.hex()),
+            },
+        );
+        save_states(parent, &states).await?;
+        writeln!(
+            ui.status(),
+            "Updated submodule {} to {}",
+            parent.format_file_path(&module.path),
+            target.hex()
+        )?;
+        if recursive {
+            let children = select(&child, &[])?;
+            Box::pin(update(ui, &mut child, children, true)).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn rewrite_modules(
+    ui: &Ui,
+    parent: &mut WorkspaceCommandHelper,
+    file: &ModulesFile,
+    changes: Vec<(RepoPathBuf, Option<CommitId>)>,
+) -> Result<(), CommandError> {
+    parent.check_working_copy_writable()?;
+    let id = parent
+        .get_wc_commit_id()
+        .ok_or_else(|| user_error("No working-copy revision"))?
+        .clone();
+    parent.check_rewritable([&id]).await?;
+    let commit = parent.repo().store().get_commit_async(&id).await?;
+    let mut tree = MergedTreeBuilder::new(commit.tree());
+    let modules_path = RepoPathBuf::from_internal_string(".gitmodules").expect("valid path");
+    let bytes = file.to_bytes();
+    let file_id = parent
+        .repo()
+        .store()
+        .write_file(&modules_path, &mut bytes.as_slice())
+        .await?;
+    tree.set_or_remove(
+        modules_path,
+        Some(TreeValue::File {
+            id: file_id,
+            executable: false,
+            copy_id: CopyId::new(vec![]),
+        }),
+    );
+    for (path, id) in changes {
+        tree.set_or_remove(
+            path,
+            id.map(TreeValue::GitSubmodule),
+        );
+    }
+    let tree = tree.write_tree().await?;
+    let mut tx = parent.start_transaction();
+    tx.repo_mut()
+        .rewrite_commit(&commit)
+        .await
+        .set_tree(tree)
+        .write()
+        .await?;
+    tx.finish(ui, "update submodule declarations").await?;
+    Ok(())
+}
+
+async fn add(
+    ui: &Ui,
+    parent: &mut WorkspaceCommandHelper,
+    args: &AddArgs,
+) -> Result<(), CommandError> {
+    parent.check_working_copy_writable()?;
+    let path = parent.parse_file_path(&args.path)?;
+    submodule::validate_path(path.as_internal_file_string())?;
+    let disk = submodule::child_path(parent.workspace_root(), &path)?;
+    let mut file = ModulesFile::load(parent.workspace_root())?;
+    let url = submodule::resolve_url(parent.workspace_root(), parent.repo().as_ref(), &args.url)?;
+    // Validate the prospective declaration before performing network operations.
+    file.add(&path, &args.url)?;
+    let value = parent
+        .repo()
+        .store()
+        .get_commit_async(
+            parent
+                .get_wc_commit_id()
+                .ok_or_else(|| user_error("No working-copy revision"))?,
+        )
+        .await?
+        .tree()
+        .path_value(&path)
+        .await?;
+    if !value.is_absent() {
+        return Err(user_error("Submodule destination is already tracked."));
+    }
+    let existing = disk.join(".jj").is_dir();
+    let result: Result<_, CommandError> = async {
+        let mut child = if existing {
+            parent.child_workspace_helper(ui, &disk).await?
+        } else {
+            let child = create_child(ui, parent, &disk, &url).await?;
+            let (mut child, id) = fetch(ui, child, None).await?;
+            let id =
+                id.ok_or_else(|| user_error("Submodule remote has no default branch commit."))?;
+            let commit = child.repo().store().get_commit_async(&id).await?;
+            child.check_out_submodule(&commit).await?;
+            child
+        };
+        Box::pin(child.maybe_snapshot(ui)).await?;
+        if child.repo().store().commit_id_length() != parent.repo().store().commit_id_length() {
+            return Err(user_error(
+                "Parent and submodule Git object formats must match.",
+            ));
+        }
+        let id = child
+            .get_wc_commit_id()
+            .ok_or_else(|| user_error("Submodule has no working-copy revision"))?
+            .clone();
+        submodule::retain_commit(child.repo().as_ref(), &id)?;
+        rewrite_modules(ui, parent, &file, vec![(path.clone(), Some(id.clone()))]).await?;
+        let mut states = SubmoduleStates::load(parent.workspace_root())?;
+        states.modules.insert(
+            path.as_internal_file_string().to_owned(),
+            SubmoduleState {
+                url,
+                checkout: Some(id.hex()),
+                recorded: Some(id.hex()),
+            },
+        );
+        save_states(parent, &states).await?;
+        Ok(())
+    }
+    .await;
+    if result.is_err() && !existing && disk.join(".jj").is_dir() {
+        // Only a failed newly-created clone can be removed, never an adopted repository.
+        if submodule::gitlink(parent.repo().as_ref(), parent.workspace_name(), &path)
+            .await?
+            .is_none()
+        {
+            fs::remove_dir_all(&disk)?;
+        }
+    }
+    result
+}
+
+async fn status(
+    ui: &Ui,
+    parent: &WorkspaceCommandHelper,
+    modules: Vec<Submodule>,
+    recursive: bool,
+    prefix: &str,
+) -> Result<(), CommandError> {
+    let states = SubmoduleStates::load(parent.workspace_root())?;
+    for module in modules {
+        let display = format!("{prefix}{}", module.path.as_internal_file_string());
+        let target = submodule::gitlink(
+            parent.repo().as_ref(),
+            parent.workspace_name(),
+            &module.path,
+        )
+        .await;
+        let expected = target
+            .as_ref()
+            .ok()
+            .and_then(|id| id.as_ref())
+            .map(|id| id.hex())
+            .unwrap_or_else(|| "-".into());
+        let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
+        let state = states.modules.get(module.path.as_internal_file_string());
+        let child = if disk.join(".jj").is_dir() {
+            Some(parent.child_workspace_helper(ui, &disk).await?)
+        } else {
+            None
+        };
+        let actual = child
+            .as_ref()
+            .and_then(|child| child.get_wc_commit_id())
+            .map(|id| id.hex())
+            .unwrap_or_else(|| "-".into());
+        let child_conflicted = if let Some(child) = &child
+            && let Some(id) = child.get_wc_commit_id()
+        {
+            child
+                .repo()
+                .store()
+                .get_commit_async(id)
+                .await?
+                .has_conflict()
+        } else {
+            false
+        };
+        let label = if target.is_err() || child_conflicted {
+            "conflicted"
+        } else if state.is_none() {
+            "uninitialized"
+        } else if state.is_some_and(|state| state.checkout.is_none()) || child.is_none() {
+            "not-checked-out"
+        } else if state.and_then(|state| state.recorded.as_ref()) != Some(&expected) {
+            "needs-update"
+        } else if expected != actual
+            || state.and_then(|state| state.checkout.as_ref()) != Some(&actual)
+        {
+            "local-work"
+        } else {
+            "synced"
+        };
+        writeln!(ui.stdout(), "{label} {display} {expected} {actual}")?;
+        if recursive && let Some(child) = child {
+            let children = select(&child, &[])?;
+            Box::pin(status(ui, &child, children, true, &format!("{display}/"))).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn check_clean(
+    ui: &Ui,
+    child: &mut WorkspaceCommandHelper,
+    retained: bool,
+) -> Result<(), CommandError> {
+    Box::pin(child.maybe_snapshot(ui)).await?;
+    let commit = child
+        .repo()
+        .store()
+        .get_commit_async(
+            child
+                .get_wc_commit_id()
+                .ok_or_else(|| user_error("Submodule has no working-copy revision"))?,
+        )
+        .await?;
+    submodule::check_files(child.workspace_root(), &commit).await?;
+    submodule::check_published(child.repo().as_ref(), retained).await?;
+    for module in select(child, &[])? {
+        let disk = submodule::child_path(child.workspace_root(), &module.path)?;
+        if disk.join(".jj").is_dir() {
+            let mut nested = child.child_workspace_helper(ui, &disk).await?;
+            Box::pin(check_clean(ui, &mut nested, retained)).await?;
+        } else if disk.exists() && fs::read_dir(&disk)?.next().is_some() {
+            return Err(user_error(format!(
+                "Unmanaged submodule contents at {}",
+                disk.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn remove(
+    ui: &Ui,
+    parent: &mut WorkspaceCommandHelper,
+    paths: &[String],
+) -> Result<(), CommandError> {
+    parent.check_working_copy_writable()?;
+    let modules = select(parent, paths)?;
+    let mut file = ModulesFile::load(parent.workspace_root())?;
+    let mut states = SubmoduleStates::load(parent.workspace_root())?;
+    for module in &modules {
+        let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
+        if disk.join(".jj").is_dir() {
+            let mut child = parent.child_workspace_helper(ui, &disk).await?;
+            check_clean(ui, &mut child, true).await?;
+        } else if disk.exists() && fs::read_dir(&disk)?.next().is_some() {
+            return Err(user_error(format!(
+                "Submodule directory is not empty: {}",
+                disk.display()
+            )));
+        }
+        file.remove(&module.name);
+        states.modules.remove(module.path.as_internal_file_string());
+    }
+    rewrite_modules(
+        ui,
+        parent,
+        &file,
+        modules
+            .iter()
+            .map(|module| (module.path.clone(), None))
+            .collect(),
+    )
+    .await?;
+    save_states(parent, &states).await?;
+    for module in modules {
+        let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
+        if disk.exists() {
+            fs::remove_dir_all(disk)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) type SubmoduleSnapshot = (Vec<(RepoPathBuf, CommitId, CommitId)>, SubmoduleStates);
+
+/// Snapshots initialized descendants before the parent lock is acquired.
+pub(crate) fn snapshot_submodules<'a>(
+    ui: &'a Ui,
+    parent: &'a WorkspaceCommandHelper,
+) -> futures::future::LocalBoxFuture<'a, Result<SubmoduleSnapshot, CommandError>> {
+    async move {
+        let states = SubmoduleStates::load(parent.workspace_root())?;
+        if states.modules.is_empty()
+            || parent.get_wc_commit_id().is_none()
+            || parent.command_helper().global_args().no_integrate_operation
+        {
+            return Ok((Vec::new(), states));
+        }
+        let commit = parent
+            .repo()
+            .store()
+            .get_commit_async(
+                parent
+                    .get_wc_commit_id()
+                    .ok_or_else(|| user_error("No working-copy revision"))?,
+            )
+            .await?;
+        let modules_path = RepoPathBuf::from_internal_string(".gitmodules").expect("valid path");
+        if commit
+            .tree()
+            .path_value(&modules_path)
+            .await?
+            .as_resolved()
+            .is_none()
+        {
+            return Ok((Vec::new(), states));
+        }
+        let sparse = PrefixMatcher::new(parent.working_copy().sparse_patterns()?);
+        let mut updates = Vec::new();
+        for module in ModulesFile::load(parent.workspace_root())?.modules()? {
+            let Some(state) = states.modules.get(module.path.as_internal_file_string()) else {
+                continue;
+            };
+            if state.checkout.is_none() || !sparse.matches(&module.path) {
+                continue;
+            }
+            let Some(expected) = submodule::gitlink(
+                parent.repo().as_ref(),
+                parent.workspace_name(),
+                &module.path,
+            )
+            .await
+            .ok()
+            .flatten() else {
+                continue;
+            };
+            if state.recorded.as_deref() != Some(expected.hex().as_str()) {
+                continue;
+            }
+            let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
+            if !disk.join(".jj").is_dir() {
+                continue;
+            }
+            let mut child = parent.child_workspace_helper(ui, &disk).await?;
+            child.maybe_snapshot(ui).boxed_local().await?;
+            let actual = child
+                .get_wc_commit_id()
+                .ok_or_else(|| user_error("Submodule has no working-copy revision"))?
+                .clone();
+            if actual != expected {
+                submodule::retain_commit(child.repo().as_ref(), &actual)?;
+                updates.push((module.path, expected, actual));
+            }
+        }
+        Ok((updates, states))
+    }
+    .boxed_local()
+}

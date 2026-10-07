@@ -392,6 +392,13 @@ impl From<io::Error> for CommandError {
     }
 }
 
+#[cfg(feature = "git")]
+impl From<jj_lib::submodule::SubmoduleError> for CommandError {
+    fn from(error: jj_lib::submodule::SubmoduleError) -> Self {
+        user_error(error.to_string())
+    }
+}
+
 impl From<jj_lib::file_util::PathError> for CommandError {
     fn from(err: jj_lib::file_util::PathError) -> Self {
         user_error(err)
