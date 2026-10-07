@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The core library powering the Jujutsu Version Control System. It contains
+//! The core library powering the kk Version Control System. It contains
 //! all "base" types such as `Commit` and the `Backend` trait.
 
 #![warn(missing_docs)]
@@ -40,6 +40,7 @@ pub mod content_hash;
 pub mod copies;
 pub mod dag_walk;
 pub mod dag_walk_async;
+pub mod derived_data;
 pub mod diff;
 pub mod files;
 pub mod fileset_backend;
@@ -49,6 +50,9 @@ pub mod hex_util;
 pub mod index;
 pub mod index_store;
 pub mod iter_util;
+pub mod lfs_cache;
+pub mod lfs_directory;
+pub mod lfs_pointer;
 pub mod matchers;
 pub mod merge;
 pub mod merged_tree;
