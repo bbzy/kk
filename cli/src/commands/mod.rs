@@ -20,6 +20,8 @@ mod bench;
 mod bisect;
 mod bookmark;
 #[cfg(feature = "git")]
+mod bundle;
+#[cfg(feature = "git")]
 mod clone;
 mod commit;
 mod config;
@@ -76,6 +78,8 @@ mod squash;
 mod status;
 #[cfg(feature = "git")]
 pub(crate) mod submodule;
+#[cfg(feature = "git")]
+mod sync_current;
 mod tag;
 mod undo;
 mod unsign;
@@ -126,6 +130,9 @@ enum Command {
     Bisect(bisect::BisectCommand),
     #[command(subcommand)]
     Bookmark(bookmark::BookmarkCommand),
+    #[cfg(feature = "git")]
+    #[command(subcommand)]
+    Bundle(bundle::BundleCommand),
     #[cfg(feature = "git")]
     Clone(clone::CloneArgs),
     Commit(commit::CommitArgs),
@@ -193,6 +200,8 @@ enum Command {
     #[command(subcommand)]
     Submodule(submodule::SubmoduleCommand),
     #[cfg(feature = "git")]
+    SyncCurrent(sync_current::SyncCurrentArgs),
+    #[cfg(feature = "git")]
     SyncFromGit(git_sync::FromArgs),
     #[cfg(feature = "git")]
     SyncToGit(git_sync::ToArgs),
@@ -221,6 +230,8 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Bench(args) => bench::cmd_bench(ui, command_helper, args).await,
         Command::Bisect(args) => bisect::cmd_bisect(ui, command_helper, args).await,
         Command::Bookmark(args) => bookmark::cmd_bookmark(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::Bundle(args) => bundle::cmd_bundle(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::Clone(args) => clone::cmd_clone(ui, command_helper, args).await,
         Command::Commit(args) => commit::cmd_commit(ui, command_helper, args).await,
@@ -279,6 +290,8 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Status(args) => status::cmd_status(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::Submodule(args) => submodule::cmd_submodule(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::SyncCurrent(args) => sync_current::cmd_sync_current(ui, command_helper, args),
         #[cfg(feature = "git")]
         Command::SyncFromGit(args) => git_sync::from_git(ui, command_helper, args).await,
         #[cfg(feature = "git")]

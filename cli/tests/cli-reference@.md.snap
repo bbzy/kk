@@ -28,6 +28,11 @@ This document contains the help content for the `kk` command-line program.
 * [`kk bookmark set`↴](#kk-bookmark-set)
 * [`kk bookmark track`↴](#kk-bookmark-track)
 * [`kk bookmark untrack`↴](#kk-bookmark-untrack)
+* [`kk bundle`↴](#kk-bundle)
+* [`kk bundle pack`↴](#kk-bundle-pack)
+* [`kk bundle apply`↴](#kk-bundle-apply)
+* [`kk bundle sync-to`↴](#kk-bundle-sync-to)
+* [`kk bundle sync-from`↴](#kk-bundle-sync-from)
 * [`kk clone`↴](#kk-clone)
 * [`kk commit`↴](#kk-commit)
 * [`kk config`↴](#kk-config)
@@ -115,6 +120,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk submodule load`↴](#kk-submodule-load)
 * [`kk submodule list`↴](#kk-submodule-list)
 * [`kk submodule remove`↴](#kk-submodule-remove)
+* [`kk sync-current`↴](#kk-sync-current)
 * [`kk sync-from-git`↴](#kk-sync-from-git)
 * [`kk sync-to-git`↴](#kk-sync-to-git)
 * [`kk tag`↴](#kk-tag)
@@ -168,6 +174,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `arrange` — Interactively arrange the commit graph
 * `bisect` — Find a bad revision by bisection
 * `bookmark` — Manage bookmarks [default alias: b]
+* `bundle` — Transfer commit graphs and LFS contents through files or SSH
 * `clone` — Create a new repo backed by a clone of a Git repo
 * `commit` — Update the description and create a new change on top [default alias: ci]
 * `config` — Manage config options
@@ -212,6 +219,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `squash` — Move changes from a revision into another revision
 * `status` — Show high-level repo status [default alias: st]
 * `submodule` — Manage Git-compatible submodules using kk child repositories
+* `sync-current` — Synchronize one revision and check out a child change over SSH
 * `sync-from-git` — Import local Git commits and explicitly selected references, without checkout
 * `sync-to-git` — Export local commits and explicitly selected references to Git, without checkout
 * `tag` — Manage tags
@@ -738,6 +746,90 @@ If you want to forget a local bookmark while also untracking the corresponding r
    If no remote names are given, all remote bookmarks matching the bookmark names will be untracked.
 
    [string pattern syntax]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
+
+
+
+## `kk bundle`
+
+Transfer commit graphs and LFS contents through files or SSH
+
+**Usage:** `kk bundle <COMMAND>`
+
+###### **Subcommands:**
+
+* `pack` — Pack commits with one external parent, including replay baselines and LFS contents
+* `apply` — Restore a bundle at its original parent or replay it onto another commit
+* `sync-to` — Synchronize commits and LFS contents to a kk workspace over SSH
+* `sync-from` — Synchronize commits and LFS contents from a kk workspace over SSH
+
+
+
+## `kk bundle pack`
+
+Pack commits with one external parent, including replay baselines and LFS contents
+
+**Usage:** `kk bundle pack <REVSET> <FILE>`
+
+###### **Arguments:**
+
+* `<REVSET>` — Commits to include; branches and merges are allowed
+* `<FILE>` — Output bundle file (must not already exist)
+
+
+
+## `kk bundle apply`
+
+Restore a bundle at its original parent or replay it onto another commit
+
+Leaves the current workspace and bookmarks in place. Existing and replayed conflicts are preserved. No remote configuration or network access is needed.
+
+**Usage:** `kk bundle apply [OPTIONS] <FILE>`
+
+###### **Arguments:**
+
+* `<FILE>` — Bundle file to apply
+
+###### **Options:**
+
+* `--onto <REVISION>` — Replay onto this parent; the original parent need not exist locally
+
+
+
+## `kk bundle sync-to`
+
+Synchronize commits and LFS contents to a kk workspace over SSH
+
+Defaults to the current revision only. Select ancestors explicitly with `-r '::@'` to deepen history. Missing objects are transferred in one bundle. Missing or empty destination directories are initialized automatically. Existing remote changes are saved before switching to the selected revision. Bookmarks and remote configuration are not transferred.
+
+**Usage:** `kk bundle sync-to [OPTIONS] <DESTINATION>`
+
+###### **Arguments:**
+
+* `<DESTINATION>` — SSH destination in [user@]host:path form
+
+###### **Options:**
+
+* `-r <REVSET>` — Exact revisions to synchronize; use '::@' to include ancestors [default: @]
+* `--no-edit` — Leave the remote working-copy revision and files unchanged
+
+
+
+## `kk bundle sync-from`
+
+Synchronize commits and LFS contents from a kk workspace over SSH
+
+Snapshots the remote working copy and defaults to its current revision only. Revisions are resolved remotely. Saves local changes before switching to the selected revision. Outside a workspace, initializes an empty destination with the source's hash algorithm. Bookmarks and configuration are not transferred.
+
+**Usage:** `kk bundle sync-from [OPTIONS] <SOURCE>`
+
+###### **Arguments:**
+
+* `<SOURCE>` — SSH source in [user@]host:path form
+
+###### **Options:**
+
+* `-r <REVSET>` — Exact remote revisions to synchronize; use '::@' to include ancestors [default: @]
+* `--no-edit` — Leave the local working-copy revision and files unchanged
 
 
 
@@ -3649,6 +3741,24 @@ Remove declarations and clean, published working copies, retaining shared reposi
 ###### **Arguments:**
 
 * `<PATH>` — Submodule paths to remove
+
+
+
+## `kk sync-current`
+
+Synchronize one revision and check out a child change over SSH
+
+By default, snapshots the source working copy once. With `-r`, selects a recorded revision without snapshotting or switching the source working copy. The receiver saves its own edits and checks out a new child of the selected revision. Submodules use the selected revision's pins. Missing submodule objects or LFS contents are reported and left unmaterialized.
+
+**Usage:** `kk sync-current [OPTIONS] <DESTINATION>`
+
+###### **Arguments:**
+
+* `<DESTINATION>` — SSH destination in [user@]host:path form
+
+###### **Options:**
+
+* `-r`, `--revision <REVSET>` — Select exactly one recorded non-root commit
 
 
 

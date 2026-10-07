@@ -27,9 +27,16 @@ Changes that have not been released yet are described in the
 
 ### Breaking changes
 
+* Remote builds moved to craft-on-remote (`cor craft`). Remove any custom
+  `ui.open_rbuild` bindings. Use `kk sync-current` to prepare remote checkouts.
+
 * `kk shallow` now removes all eligible ancestors of immutable heads by default,
   keeping one immutable snapshot per branch unless references or development
   bases require more. Use `--before "7 days ago"` for a time cutoff.
+
+* `kk bundle sync-to` now selects only `@` by default, and `-r` selects exactly
+  its revset. Use `-r '::@' --no-edit` to include ancestors. SSH protocol V2
+  requires matching support at both ends.
 
 * `jj bookmark set` and `jj bookmark move` now move bookmarks backwards or
   sideways with a warning instead of failing. `--allow-backwards` is deprecated.
@@ -67,11 +74,27 @@ Changes that have not been released yet are described in the
 
 ### New features
 
+* `kk bundle sync-from [user@]host:path` pulls selected remote snapshots and LFS
+  contents incrementally over SSH. It defaults to remote `@`, saves local work
+  before switching, and supports `-r` and `--no-edit`. Empty local destinations
+  are initialized automatically using the source hash format.
+
 * Newly tracked files above `snapshot.max-new-file-size` automatically use LFS.
   Already tracked ordinary files keep their storage format. kk maintains a
   generated, versioned `.kklfs` list without editing `.gitattributes`. Explicit
   filter attributes take precedence; deleted paths and entries covered by
   repository attributes are removed.
+
+* `kk bundle sync-to [user@]host:path` uses system SSH to transfer missing
+  snapshot commits, trees, blobs, and selected LFS contents in one V3 bundle.
+  It preserves commit identities with shallow boundaries and supports incremental
+  deepening with journaled index recovery. It initializes empty destinations
+  and saves remote work before switching revisions. The `-r` option selects
+  history, and `--no-edit` leaves the remote working copy unchanged.
+
+* `kk bundle pack <REVSET> <FILE>` transfers commit graphs and LFS payloads
+  without remotes. `kk bundle apply <FILE>` restores exact commits;
+  `--onto <REVISION>` replays the graph without requiring its original parent.
 
 * `kk fetch --unshallow` restores available remote history after a shallow clone
   or `kk shallow`, refreshing the commit graph even when remote refs do not move.

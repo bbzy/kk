@@ -47,6 +47,7 @@ repository and its registered workspaces in place.
 - [Git compatibility and migration](docs/git-compatibility.md)
 - [Offline Git synchronization](docs/git-sync.md)
 - [Shallow history](docs/shallow.md)
+- [Commit bundles and SSH synchronization](docs/bundle.md)
 
 ## Upstream and license
 
