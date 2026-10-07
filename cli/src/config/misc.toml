@@ -25,7 +25,6 @@ disabled-branches = []
 # no builtin aliases
 
 [git]
-colocate = true
 object-hash = "sha1"
 private-commits = "none()"
 confirm-before-push = "never"

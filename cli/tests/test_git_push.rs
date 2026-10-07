@@ -394,12 +394,12 @@ fn test_git_push_parent_bookmark() {
 #[test]
 fn test_git_push_tag_in_default_target() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     origin_dir.run_jj(["commit", "-morigin"]).success();
+    origin_dir.export_git_refs();
     origin_dir.run_jj(["tag", "set", "-r@-", "tag1"]).success();
+    origin_dir.export_git_refs();
     test_env
         .run_jj_in(".", ["git", "clone", "--tag=*", "origin", "local"])
         .success();
@@ -1865,20 +1865,22 @@ fn test_git_push_mixed() {
 #[test]
 fn test_git_push_bookmarks_and_tags_of_same_name() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     origin_dir.run_jj(["describe", "-morigin"]).success();
+    origin_dir.export_git_refs();
     origin_dir.run_jj(["new"]).success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj(["bookmark", "set", "-r@-", "foo", "bar"])
         .success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj(["tag", "set", "-r@-", "foo", "bar"])
         .success();
+    origin_dir.export_git_refs();
     test_env
-        .run_jj_in(".", ["git", "clone", "origin", "local"])
+        .run_jj_in(".", ["git", "clone", "origin/.jj/repo/store/git", "local"])
         .success();
     let work_dir = test_env.work_dir("local");
     work_dir.run_jj(["bookmark", "track", "*"]).success();
@@ -1947,7 +1949,7 @@ fn test_git_push_allow_new_heuristics() {
     set_up(&test_env);
     let work_dir = test_env.work_dir("local");
     test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "upstream"])
+        .run_jj_in(".", ["git", "init", "upstream"])
         .success();
     work_dir
         .run_jj([
@@ -1955,12 +1957,7 @@ fn test_git_push_allow_new_heuristics() {
             "remote",
             "add",
             "upstream",
-            test_env
-                .work_dir("upstream")
-                .root()
-                .join(".git")
-                .to_str()
-                .unwrap(),
+            test_env.work_dir("upstream").git_dir().to_str().unwrap(),
         ])
         .success();
     work_dir.run_jj(["describe", "-m", "foo"]).success();
@@ -2526,7 +2523,6 @@ fn test_git_push_deleted_remote_conflict() {
             [
                 "git",
                 "clone",
-                "--no-colocate",
                 "--config=remotes.origin.auto-track-bookmarks='*'",
                 origin_git_repo_path.to_str().unwrap(),
                 "local",
@@ -3424,12 +3420,8 @@ fn test_git_push_rejected_by_remote() -> TestResult {
 #[test]
 fn test_git_push_unmapped_refs() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "local"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["git", "init", "local"]).success();
     let local_dir = test_env.work_dir("local");
 
     // Set up remote with refspecs that map only specific branch
@@ -3443,16 +3435,22 @@ fn test_git_push_unmapped_refs() {
     local_dir
         .run_jj(["git", "remote", "set-url", "origin", "../origin"])
         .success();
+    local_dir.export_git_refs();
 
     local_dir.run_jj(["commit", "-mcommit1"]).success();
+    local_dir.export_git_refs();
     local_dir
         .run_jj(["bookmark", "set", "-r@-", "bookmark1"])
         .success();
+    local_dir.export_git_refs();
     local_dir.run_jj(["commit", "-mcommit2"]).success();
+    local_dir.export_git_refs();
     local_dir
         .run_jj(["bookmark", "set", "-r@-", "bookmark2"])
         .success();
+    local_dir.export_git_refs();
     local_dir.run_jj(["bookmark", "track", "*"]).success();
+    local_dir.export_git_refs();
 
     // bookmark1 isn't mapped in Git, but can still be pushed
     let output = local_dir.run_jj(["git", "push", "--bookmark=bookmark1"]);

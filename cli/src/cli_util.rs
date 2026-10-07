@@ -49,7 +49,6 @@ use indoc::indoc;
 use indoc::writedoc;
 use itertools::Itertools as _;
 use jj_frontend::revset_util::default_ignored_remote_name;
-use jj_frontend::runner::GitImportExportLock;
 use jj_frontend::runner::ReadonlyUserRepo;
 use jj_frontend::runner::RebaseReason;
 use jj_frontend::runner::RunnerError;
@@ -171,8 +170,6 @@ use crate::command_error::CommandError;
 use crate::command_error::handle_command_result;
 use crate::command_error::internal_error;
 use crate::command_error::internal_error_with_message;
-#[cfg(feature = "git")]
-use crate::command_error::print_error_sources;
 use crate::command_error::print_parse_diagnostics;
 use crate::command_error::user_error;
 use crate::commit_templater::CommitTemplateLanguage;
@@ -483,23 +480,15 @@ impl CommandHelper {
     ) -> Result<(WorkspaceCommandHelper, SnapshotStats, bool), CommandError> {
         let workspace = self.load_workspace()?;
         let env = self.workspace_environment(ui, &workspace)?;
-        // Acquire the lock to ensure that the loaded repo points to the head
-        // operation whose refs should be synchronized with the Git repo. This
-        // prevents races with other processes during Git HEAD and refs
-        // import/export.
-        let git_import_export_lock = self
-            .is_working_copy_writable()
-            .then(|| env.base.lock_git_import_export(&workspace))
-            .transpose()?;
         let mut workspace_command = self.load_from_workspace(ui, workspace, env).await?;
-        let Some(git_import_export_lock) = git_import_export_lock else {
+        if !self.is_working_copy_writable() {
             return Ok((workspace_command, SnapshotStats::default(), false));
-        };
+        }
 
         let old_repo = workspace_command.repo().clone();
         let snapshot_config = workspace_command.load_snapshot_config(ui)?;
         let (workspace_command, stats) = match workspace_command
-            .snapshot_impl(ui, &snapshot_config, &git_import_export_lock)
+            .snapshot_impl(ui, &snapshot_config)
             .await
         {
             Ok(stats) => (workspace_command, stats),
@@ -518,7 +507,7 @@ impl CommandHelper {
                     env,
                     ..
                 } = workspace_command;
-                self.recover_stale_working_copy_impl(ui, workspace, env, &git_import_export_lock)
+                self.recover_stale_working_copy_impl(ui, workspace, env)
                     .await?
             }
             Err(err) => return Err(err.into()),
@@ -644,8 +633,7 @@ impl CommandHelper {
     ) -> Result<(WorkspaceCommandHelper, SnapshotStats), CommandError> {
         let workspace = self.load_workspace()?;
         let env = self.workspace_environment(ui, &workspace)?;
-        let git_import_export_lock = env.base.lock_git_import_export(&workspace)?;
-        self.recover_stale_working_copy_impl(ui, workspace, env, &git_import_export_lock)
+        self.recover_stale_working_copy_impl(ui, workspace, env)
             .await
     }
 
@@ -654,7 +642,6 @@ impl CommandHelper {
         ui: &Ui,
         workspace: Workspace,
         env: WorkspaceCommandEnvironment,
-        git_import_export_lock: &GitImportExportLock,
     ) -> Result<(WorkspaceCommandHelper, SnapshotStats), CommandError> {
         let op_id = workspace.working_copy().operation_id();
         match workspace.repo_loader().load_operation(op_id).await {
@@ -679,7 +666,7 @@ impl CommandHelper {
                 // merged repo wouldn't change because the old one wins, but it's probably
                 // fine if we picked the new wc_commit_id.
                 let stale_stats = workspace_command
-                    .snapshot_working_copy(ui, &snapshot_config, git_import_export_lock)
+                    .snapshot_working_copy(ui, &snapshot_config)
                     .await?;
 
                 let stale_wc_commit = workspace_command.get_wc_commit().await?.unwrap();
@@ -716,44 +703,6 @@ impl CommandHelper {
                     }
                     WorkingCopyFreshness::WorkingCopyStale
                     | WorkingCopyFreshness::SiblingOperation => {
-                        // Reset Git HEAD first if the repo is colocated
-                        #[cfg(feature = "git")]
-                        if workspace_command.env.base.working_copy_shared_with_git()
-                            && workspace_command.runner.options.integrate_operation
-                        {
-                            let workspace_name = workspace_command.env.workspace_name();
-                            let workspace_root = workspace_command.env.workspace_root();
-                            let mut tx = workspace_command
-                                .runner
-                                .options
-                                .start_transaction(repo, workspace_name);
-                            let mut event_handler = CliRunnerEventHandler::new(
-                                ui,
-                                &workspace_command.env,
-                                &workspace_command.commit_summary_template_text,
-                            );
-                            try_reset_git_head(
-                                &mut event_handler,
-                                tx.repo_mut(),
-                                workspace_name,
-                                workspace_root,
-                                (Some(&stale_wc_commit), &desired_wc_commit),
-                                git_import_export_lock,
-                            )
-                            .await?;
-                            if tx.repo().has_changes() {
-                                let repo = workspace_command
-                                    .runner
-                                    .options
-                                    .maybe_commit_transaction(tx, "reset git head")
-                                    .await?;
-                                workspace_command.runner.user_repo = ReadonlyUserRepo::new(
-                                    repo,
-                                    workspace_command.runner.env.new_id_prefix_context(),
-                                );
-                            }
-                        }
-
                         let stats = update_stale_working_copy(
                             locked_ws,
                             workspace_command.runner.user_repo.repo().op_id().clone(),
@@ -777,12 +726,9 @@ impl CommandHelper {
                     }
                 }
 
-                // There may be Git refs to import, so snapshot again. Git HEAD
-                // will also be imported if it was updated after the working
-                // copy became stale. The result wouldn't be ideal, but there
-                // should be no data loss at least.
+                // Snapshot again after updating the stale working copy.
                 let fresh_stats = workspace_command
-                    .snapshot_impl(ui, &snapshot_config, git_import_export_lock)
+                    .snapshot_impl(ui, &snapshot_config)
                     .await?;
                 let merged_stats = {
                     let SnapshotStats {
@@ -808,11 +754,7 @@ impl CommandHelper {
                 let mut workspace_command = self.load_from_workspace(ui, workspace, env).await?;
                 let snapshot_config = workspace_command.load_snapshot_config(ui)?;
                 let stats = workspace_command
-                    .create_and_check_out_recovery_commit(
-                        ui,
-                        &snapshot_config,
-                        git_import_export_lock,
-                    )
+                    .create_and_check_out_recovery_commit(ui, &snapshot_config)
                     .await?;
                 Ok((workspace_command, stats))
             }
@@ -1414,12 +1356,6 @@ impl<'a> CliRunnerEventHandler<'a> {
             RunnerEvent::GitRefsExported(stats) => {
                 crate::git_util::print_git_export_stats(ui, &stats)?;
             }
-            #[cfg(feature = "git")]
-            RunnerEvent::GitHeadResetFailed(err) => {
-                use std::error::Error as _;
-                writeln!(ui.warning_default(), "{err}")?;
-                print_error_sources(ui, err.source())?;
-            }
         }
         Ok(())
     }
@@ -1556,10 +1492,7 @@ impl WorkspaceOperationRunner {
                 .await
                 .map_err(RunnerError::EventHandling)?;
         }
-        // Acquire git import/export lock before finishing the transaction to ensure
-        // Git HEAD export happens atomically with the transaction commit.
-        let git_import_export_lock = self.lock_git_import_export()?;
-        self.finish_transaction_locked(event_handler, tx, description, &git_import_export_lock)
+        self.finish_transaction_locked(event_handler, tx, description)
             .await
     }
 
@@ -1584,14 +1517,6 @@ impl WorkspaceOperationRunner {
         }
     }
 
-    /// Acquires a lock for git import/export operations if the workspace is
-    /// colocated with Git. Returns a token that can be passed to functions
-    /// that need to import from or export to Git. For non-colocated repos,
-    /// returns a token with no lock inside.
-    fn lock_git_import_export(&self) -> Result<GitImportExportLock, RunnerError> {
-        self.env.lock_git_import_export(&self.workspace)
-    }
-
     /// Note that unless you have a good reason not to do so, you should always
     /// call [`print_snapshot_stats`] with the [`SnapshotStats`] returned by
     /// this function to present possible untracked files to the user.
@@ -1600,195 +1525,9 @@ impl WorkspaceOperationRunner {
         &mut self,
         event_handler: &mut dyn RunnerEventHandler,
         config: &SnapshotConfig,
-        git_import_export_lock: &GitImportExportLock,
     ) -> Result<SnapshotStats, RunnerError> {
         assert!(self.may_snapshot_working_copy);
-        #[cfg(feature = "git")]
-        if self.env.working_copy_shared_with_git() {
-            self.import_git_head(event_handler, git_import_export_lock)
-                .await?;
-        }
-        // Because the Git refs (except HEAD) aren't imported yet, the ref
-        // pointing to the new working-copy commit might not be exported.
-        // In that situation, the ref would be conflicted anyway, so export
-        // failure is okay.
-        let stats = self
-            .snapshot_working_copy(event_handler, config, git_import_export_lock)
-            .await?;
-
-        // import_git_refs() can rebase the working-copy commit.
-        #[cfg(feature = "git")]
-        if let Some(import_options) = &config.git_import_options {
-            self.import_export_git_refs(event_handler, import_options, git_import_export_lock)
-                .await?;
-        }
-        Ok(stats)
-    }
-
-    /// Imports new HEAD from the colocated Git repo.
-    ///
-    /// If the Git HEAD has changed, this function checks out the new Git HEAD.
-    /// The old working-copy commit will be abandoned if it's discardable. The
-    /// working-copy state will be reset to point to the new Git HEAD. The
-    /// working-copy contents won't be updated.
-    #[cfg(feature = "git")]
-    #[instrument(skip_all)]
-    async fn import_git_head(
-        &mut self,
-        event_handler: &mut dyn RunnerEventHandler,
-        git_import_export_lock: &GitImportExportLock,
-    ) -> Result<(), RunnerError> {
-        assert!(self.may_snapshot_working_copy);
-        let workspace_name = self.workspace_name().to_owned();
-        let workspace_root = self.workspace_root().to_owned();
-        let mut tx = self.start_transaction();
-        jj_lib::git::import_head(tx.repo_mut(), &workspace_name, &workspace_root).await?;
-        if !tx.repo().has_changes() {
-            return Ok(());
-        }
-
-        let old_git_head = self.repo().view().git_head(&workspace_name).clone();
-        let new_git_head = tx.repo().view().git_head(&workspace_name);
-        if let Some(new_git_head_id) = new_git_head.as_normal() {
-            let new_git_head_commit = tx.repo().store().get_commit_async(new_git_head_id).await?;
-            let wc_commit = tx
-                .repo_mut()
-                .check_out(workspace_name, &new_git_head_commit)
-                .await?;
-            let mut locked_ws = self.workspace.start_working_copy_mutation().await?;
-            // The working copy was presumably updated by the git command that updated
-            // HEAD, so we just need to reset our working copy
-            // state to it without updating working copy files.
-            locked_ws.locked_wc().reset(&wc_commit).await?;
-            tx.repo_mut().rebase_descendants().await?;
-            let repo = self
-                .options
-                .maybe_commit_transaction(tx, "import git head")
-                .await?;
-            self.user_repo = ReadonlyUserRepo::new(repo, self.env.new_id_prefix_context());
-            if self.options.integrate_operation {
-                locked_ws
-                    .finish(self.user_repo.repo().op_id().clone())
-                    .await?;
-            }
-            event_handler
-                .event(RunnerEvent::GitHeadImported {
-                    first_import: old_git_head.is_absent(),
-                })
-                .await
-                .map_err(RunnerError::EventHandling)?;
-            if !self.options.integrate_operation {
-                event_handler
-                    .event(RunnerEvent::OperationLeftUnpublished {
-                        op_id: self.repo().op_id().clone(),
-                        is_snapshot: false,
-                    })
-                    .await
-                    .map_err(RunnerError::EventHandling)?;
-            }
-        } else {
-            // Unlikely, but the HEAD ref got deleted by git?
-            let num_rebased = tx.repo_mut().rebase_descendants().await?;
-            if num_rebased > 0 {
-                event_handler
-                    .event(RunnerEvent::DescendantsRebased {
-                        num_rebased,
-                        reason: RebaseReason::RewrittenCommits,
-                    })
-                    .await
-                    .map_err(RunnerError::EventHandling)?;
-            }
-            self.finish_transaction_locked(
-                event_handler,
-                tx,
-                "import git head",
-                git_import_export_lock,
-            )
-            .await?;
-        }
-        Ok(())
-    }
-
-    /// Imports bookmarks and tags from the underlying Git repo, abandons old
-    /// branches, and exports previously modified refs if any.
-    ///
-    /// If the working-copy branch is rebased, and if update is allowed, the
-    /// new working-copy commit will be checked out.
-    ///
-    /// This function does not import the Git HEAD, but the HEAD may be reset to
-    /// the working copy parent if the repository is colocated.
-    #[cfg(feature = "git")]
-    #[instrument(skip_all)]
-    async fn import_export_git_refs(
-        &mut self,
-        event_handler: &mut dyn RunnerEventHandler,
-        import_options: &jj_lib::git::GitImportOptions,
-        git_import_export_lock: &GitImportExportLock,
-    ) -> Result<(), RunnerError> {
-        assert!(self.env.working_copy_shared_with_git());
-        let mut tx = self.start_transaction();
-        let stats = jj_lib::git::import_refs(tx.repo_mut(), import_options).await?;
-        event_handler
-            .event(RunnerEvent::GitRefsImported(stats))
-            .await
-            .map_err(RunnerError::EventHandling)?;
-
-        if !tx.repo().has_changes() {
-            if self.may_update_working_copy {
-                let maybe_wc_commit = tx
-                    .repo()
-                    .view()
-                    .get_wc_commit_id(self.workspace_name())
-                    .map(|commit_id| tx.repo().store().get_commit(commit_id))
-                    .transpose()?;
-                if let Some(wc_commit) = &maybe_wc_commit {
-                    try_reset_git_head(
-                        event_handler,
-                        tx.repo_mut(),
-                        self.workspace_name(),
-                        self.workspace_root(),
-                        (Some(wc_commit), wc_commit),
-                        git_import_export_lock,
-                    )
-                    .await?;
-                }
-                let stats = jj_lib::git::export_refs(tx.repo_mut())?;
-                event_handler
-                    .event(RunnerEvent::GitRefsExported(stats))
-                    .await
-                    .map_err(RunnerError::EventHandling)?;
-                if tx.repo().has_changes() {
-                    let new_repo = tx.commit("export git refs").await?;
-                    self.user_repo =
-                        ReadonlyUserRepo::new(new_repo, self.env.new_id_prefix_context());
-                }
-            }
-            return Ok(());
-        }
-
-        let num_rebased = self.rebase_mutable_descendants(&mut tx).await?;
-        if num_rebased > 0 {
-            event_handler
-                .event(RunnerEvent::DescendantsRebased {
-                    num_rebased,
-                    reason: RebaseReason::RewrittenInGit,
-                })
-                .await
-                .map_err(RunnerError::EventHandling)?;
-        }
-        // This also exports previously modified refs if any.
-        self.finish_transaction_locked(
-            event_handler,
-            tx,
-            "import git refs",
-            git_import_export_lock,
-        )
-        .await?;
-        event_handler
-            .event(RunnerEvent::GitRefsImportFinished)
-            .await
-            .map_err(RunnerError::EventHandling)?;
-        Ok(())
+        self.snapshot_working_copy(event_handler, config).await
     }
 
     async fn prepare_working_copy_mutation(&self) -> Result<Commit, RunnerError> {
@@ -1829,8 +1568,6 @@ impl WorkspaceOperationRunner {
         &mut self,
         event_handler: &mut dyn RunnerEventHandler,
         config: &SnapshotConfig,
-        #[cfg_attr(not(feature = "git"), expect(unused_variables))]
-        git_import_export_lock: &GitImportExportLock,
     ) -> Result<SnapshotStats, RunnerError> {
         assert!(self.may_snapshot_working_copy);
         let workspace_name = self.workspace_name().to_owned();
@@ -1904,23 +1641,6 @@ impl WorkspaceOperationRunner {
                     .map_err(RunnerError::EventHandling)?;
             }
 
-            #[cfg(feature = "git")]
-            if self.env.working_copy_shared_with_git() && self.options.integrate_operation {
-                try_reset_git_head(
-                    event_handler,
-                    mut_repo,
-                    &workspace_name,
-                    self.env.workspace_root(),
-                    (Some(&wc_commit), &new_wc_commit),
-                    git_import_export_lock,
-                )
-                .await?;
-                let stats = jj_lib::git::export_refs(mut_repo)?;
-                event_handler
-                    .event(RunnerEvent::GitRefsExported(stats))
-                    .await
-                    .map_err(RunnerError::EventHandling)?;
-            }
 
             let repo = self
                 .options
@@ -1938,20 +1658,6 @@ impl WorkspaceOperationRunner {
             }
         }
 
-        #[cfg(feature = "git")]
-        if self.env.working_copy_shared_with_git()
-            && !new_tree.has_conflict()
-            // Conflicts written by the Git backend always have a
-            // `.jjconflict-side-0` directory.
-            && new_tree
-                .has_dir(RepoPath::from_internal_string(".jjconflict-side-0").unwrap())
-                .await?
-        {
-            event_handler
-                .event(RunnerEvent::JjConflictFilesInWorkingCopy)
-                .await
-                .map_err(RunnerError::EventHandling)?;
-        }
 
         if self.options.integrate_operation {
             locked_ws
@@ -1969,8 +1675,6 @@ impl WorkspaceOperationRunner {
         event_handler: &mut dyn RunnerEventHandler,
         mut tx: Transaction,
         description: impl Into<String>,
-        #[cfg_attr(not(feature = "git"), expect(unused_variables))]
-        git_import_export_lock: &GitImportExportLock,
     ) -> Result<(), RunnerError> {
         let old_repo = tx.base_repo().clone();
 
@@ -2018,25 +1722,6 @@ impl WorkspaceOperationRunner {
             maybe_new_wc_commit
         };
 
-        #[cfg(feature = "git")]
-        if self.env.working_copy_shared_with_git() && self.may_update_working_copy {
-            if let Some(wc_commit) = &maybe_new_wc_commit {
-                try_reset_git_head(
-                    event_handler,
-                    tx.repo_mut(),
-                    self.workspace_name(),
-                    self.workspace_root(),
-                    (maybe_old_wc_commit.as_ref(), wc_commit),
-                    git_import_export_lock,
-                )
-                .await?;
-            }
-            let stats = jj_lib::git::export_refs(tx.repo_mut())?;
-            event_handler
-                .event(RunnerEvent::GitRefsExported(stats))
-                .await
-                .map_err(RunnerError::EventHandling)?;
-        }
 
         let repo = self
             .options
@@ -2178,12 +1863,11 @@ impl WorkspaceCommandHelper {
         &mut self,
         ui: &Ui,
         config: &SnapshotConfig,
-        git_import_export_lock: &GitImportExportLock,
     ) -> Result<SnapshotStats, RunnerError> {
         let mut event_handler =
             CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text);
         self.runner
-            .snapshot_impl(&mut event_handler, config, git_import_export_lock)
+            .snapshot_impl(&mut event_handler, config)
             .await
     }
 
@@ -2193,12 +1877,11 @@ impl WorkspaceCommandHelper {
         &mut self,
         ui: &Ui,
         config: &SnapshotConfig,
-        git_import_export_lock: &GitImportExportLock,
     ) -> Result<SnapshotStats, RunnerError> {
         let mut event_handler =
             CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text);
         self.runner
-            .snapshot_working_copy(&mut event_handler, config, git_import_export_lock)
+            .snapshot_working_copy(&mut event_handler, config)
             .await
     }
 
@@ -2225,9 +1908,8 @@ impl WorkspaceCommandHelper {
             return Ok(());
         }
         let config = self.load_snapshot_config(ui)?;
-        let git_import_export_lock = self.runner.lock_git_import_export()?;
         let stats = self
-            .snapshot_impl(ui, &config, &git_import_export_lock)
+            .snapshot_impl(ui, &config)
             .await?;
         print_snapshot_stats(ui, &stats, self.env().path_converter())?;
         Ok(())
@@ -2257,7 +1939,6 @@ impl WorkspaceCommandHelper {
         &mut self,
         ui: &Ui,
         snapshot_config: &SnapshotConfig,
-        git_import_export_lock: &GitImportExportLock,
     ) -> Result<SnapshotStats, CommandError> {
         self.check_working_copy_writable()?;
 
@@ -2287,9 +1968,7 @@ to the current parents may contain changes from multiple commits.
         self.runner.user_repo =
             ReadonlyUserRepo::new(repo, self.runner.env.new_id_prefix_context());
 
-        let stats = self
-            .snapshot_impl(ui, snapshot_config, git_import_export_lock)
-            .await?;
+        let stats = self.snapshot_impl(ui, snapshot_config).await?;
         Ok(stats)
     }
 
@@ -2299,10 +1978,6 @@ to the current parents may contain changes from multiple commits.
 
     pub fn workspace_name(&self) -> &WorkspaceName {
         self.runner.workspace.workspace_name()
-    }
-
-    pub fn working_copy_shared_with_git(&self) -> bool {
-        self.env.base.working_copy_shared_with_git()
     }
 
     pub fn format_file_path(&self, file: &RepoPath) -> String {
@@ -2352,24 +2027,10 @@ to the current parents may contain changes from multiple commits.
         let auto_tracking_matcher = self.env.auto_tracking_matcher(ui)?;
         let base_ignores = self.base_ignores()?;
         let max_new_file_size = self.env.max_new_file_size()?;
-        #[cfg(feature = "git")]
-        let git_import_options = if self.env.base.working_copy_shared_with_git() {
-            let git_settings = jj_lib::git::GitSettings::from_settings(self.settings())?;
-            let remote_settings = self.settings().remote_settings()?;
-            Some(crate::git_util::load_git_import_options(
-                ui,
-                &git_settings,
-                &remote_settings,
-            )?)
-        } else {
-            None
-        };
         Ok(SnapshotConfig {
             auto_tracking_matcher,
             base_ignores,
             max_new_file_size,
-            #[cfg(feature = "git")]
-            git_import_options,
         })
     }
 
@@ -2857,60 +2518,6 @@ to the current parents may contain changes from multiple commits.
     }
 }
 
-#[cfg(feature = "git")]
-pub async fn export_working_copy_changes_to_git(
-    ui: &Ui,
-    mut_repo: &mut MutableRepo,
-    workspace_root: &Path,
-    old_tree: &MergedTree,
-    new_tree: &MergedTree,
-) -> Result<(), CommandError> {
-    let repo = mut_repo.base_repo().as_ref();
-    jj_lib::git::update_intent_to_add(repo, workspace_root, old_tree, new_tree).await?;
-    let stats = jj_lib::git::export_refs(mut_repo)?;
-    crate::git_util::print_git_export_stats(ui, &stats)?;
-    Ok(())
-}
-#[cfg(not(feature = "git"))]
-pub async fn export_working_copy_changes_to_git(
-    _ui: &Ui,
-    _mut_repo: &mut MutableRepo,
-    _workspace_root: &Path,
-    _old_tree: &MergedTree,
-    _new_tree: &MergedTree,
-) -> Result<(), CommandError> {
-    Ok(())
-}
-
-#[cfg(feature = "git")]
-async fn try_reset_git_head(
-    event_handler: &mut dyn RunnerEventHandler,
-    mut_repo: &mut MutableRepo,
-    workspace_name: &WorkspaceName,
-    workspace_root: &Path,
-    diff_wc_commit: (Option<&Commit>, &Commit),
-    _git_import_export_lock: &GitImportExportLock,
-) -> Result<(), RunnerError> {
-    // Export Git HEAD while holding the git-head lock to prevent races:
-    // - Between two finish_transaction calls updating HEAD
-    // - With import_git_head importing HEAD concurrently
-    // This can still fail if HEAD was updated concurrently by another jj
-    // process (overlapping transaction) or a non-jj process (e.g., git
-    // checkout). In that case, the actual state will be imported on the next
-    // snapshot.
-    match jj_lib::git::reset_head(mut_repo, workspace_name, workspace_root, diff_wc_commit).await {
-        Ok(()) => Ok(()),
-        Err(err @ jj_lib::git::GitResetHeadError::UpdateHeadRef(_)) => {
-            event_handler
-                .event(RunnerEvent::GitHeadResetFailed(err))
-                .await
-                .map_err(RunnerError::EventHandling)?;
-            Ok(())
-        }
-        Err(err) => Err(err.into()),
-    }
-}
-
 /// Reports changes to the repo and the working copy using the workspace's
 /// templates.
 struct WorkspaceReporter<'a> {
@@ -3326,6 +2933,9 @@ pub fn find_workspace_dir(cwd: &Path) -> &Path {
 
 fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>) -> CommandError {
     match err {
+        WorkspaceLoadError::GitWorkingDirectory => user_error(err).hinted(
+            "Use jj to access this workspace, or clone its Git repository into a new kk workspace.",
+        ),
         WorkspaceLoadError::NoWorkspaceHere(wc_path) => {
             // Prefer user-specified path instead of absolute wc_path if any.
             let short_wc_path = user_wc_path.map_or(wc_path.as_ref(), Path::new);
@@ -3333,9 +2943,8 @@ fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>)
             let git_dir = wc_path.join(".git");
             if git_dir.is_dir() {
                 user_error(message).hinted(
-                    "It looks like this is a git repo. You can create a jj repo backed by it by \
-                     running this:
-jj git init",
+                    "It looks like this is a Git repository. Clone it into a separate kk workspace \
+                     with `kk git clone`.",
                 )
             } else {
                 user_error(message)
@@ -3351,9 +2960,23 @@ jj git init",
                 err,
             )
         }
-        WorkspaceLoadError::StoreLoadError(
-            err @ (StoreLoadError::ReadError { .. } | StoreLoadError::Backend(_)),
-        ) => internal_error_with_message("The repository appears broken or inaccessible", err),
+        WorkspaceLoadError::StoreLoadError(StoreLoadError::Backend(err)) => {
+            #[cfg(feature = "git")]
+            if matches!(
+                err.0
+                    .downcast_ref::<jj_lib::git_backend::GitBackendLoadError>(),
+                Some(jj_lib::git_backend::GitBackendLoadError::UnsupportedLayout)
+            ) {
+                return user_error(err).hinted(
+                    "Use jj to access this repository, or clone its Git repository into a new kk workspace.",
+                );
+            }
+
+            internal_error_with_message("The repository appears broken or inaccessible", err)
+        }
+        WorkspaceLoadError::StoreLoadError(err @ StoreLoadError::ReadError { .. }) => {
+            internal_error_with_message("The repository appears broken or inaccessible", err)
+        }
         WorkspaceLoadError::StoreLoadError(StoreLoadError::Signing(err)) => user_error(err),
         WorkspaceLoadError::WorkingCopyState(err) => internal_error(err),
         WorkspaceLoadError::DecodeRepoPath(_) | WorkspaceLoadError::Path(_) => user_error(err),

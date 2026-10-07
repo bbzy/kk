@@ -345,43 +345,6 @@ pub fn status(repo: &gix::Repository) -> Vec<GitStatus> {
     status
 }
 
-pub struct IndexManager<'a> {
-    index: gix::index::File,
-    repo: &'a gix::Repository,
-}
-
-impl<'a> IndexManager<'a> {
-    pub fn new(repo: &'a gix::Repository) -> Self {
-        let index = jj_lib::git::open_index_or_empty(repo).unwrap();
-        Self { index, repo }
-    }
-
-    pub fn add_file(&mut self, name: &str, data: &[u8]) {
-        std::fs::write(self.repo.workdir().unwrap().join(name), data).unwrap();
-        let blob_oid = self.repo.write_blob(data).unwrap().detach();
-
-        self.index.dangerously_push_entry(
-            gix::index::entry::Stat::default(),
-            blob_oid,
-            gix::index::entry::Flags::from_stage(gix::index::entry::Stage::Unconflicted),
-            gix::index::entry::Mode::FILE,
-            name.as_bytes().into(),
-        );
-    }
-
-    pub fn sync_index(&mut self) {
-        self.index.sort_entries();
-        self.index.verify_entries().unwrap();
-        // Same contract as `update_intent_to_add_impl` in lib/src/git.rs: the
-        // entry mutations above leave any loaded cache-tree stale, and
-        // `write()` would re-emit it as-is.
-        self.index.remove_tree();
-        self.index
-            .write(gix::index::write::Options::default())
-            .unwrap();
-    }
-}
-
 pub fn add_remote(repo_dir: impl AsRef<Path>, remote_name: &str, url: &str) {
     let output = Command::new("git")
         .current_dir(repo_dir)

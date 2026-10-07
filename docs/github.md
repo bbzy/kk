@@ -64,26 +64,11 @@ flag for each of them, or pass multiple `-b` arguments, one for every branch.
 
 [sync-issue]: https://github.com/jj-vcs/jj/issues/1039
 
-## Working in a Git colocated workspaces
+## Working with Git tools
 
-After doing `jj git init`, which
-[colocates](git-compatibility.md#colocated-jujutsugit-workspaces) the `.jj` and
-`.git` directories, Git will be in a [detached HEAD state][detached], which is
-unusual, as Git mainly works with named branches; jj does not.
-
-In a colocated workspace, every `jj` command will automatically synchronize
-Jujutsu's view of the repo with Git's view. For example, `jj commit` updates the
-HEAD of the Git repository, enabling an incremental migration.
-
-```shell
-$ nvim docs/tutorial.md
-$ # Do some more work.
-$ jj commit -m "Update tutorial"
-# Create a bookmark on the working-copy commit's parent
-$ jj bookmark create doc-update -r @-
-$ jj bookmark track doc-update
-$ jj git push
-```
+kk does not share a working directory with Git. Use `kk git fetch` and
+`kk git push` for GitHub synchronization. Git-aware tooling may need the
+explicit repository path printed by `kk git root`.
 
 ## Working in a Jujutsu repository
 

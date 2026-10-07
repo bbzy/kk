@@ -80,63 +80,6 @@ fn test_init_internal_git(object_hash: gix::hash::Kind) -> TestResult {
     Ok(())
 }
 
-#[test_case(gix::hash::Kind::Sha1 ; "sha1")]
-#[test_case(gix::hash::Kind::Sha256; "sha256")]
-fn test_init_colocated_git(object_hash: gix::hash::Kind) -> TestResult {
-    let settings = testutils::user_settings();
-    let temp_dir = testutils::new_temp_dir();
-    let (canonical, uncanonical) = canonicalize(temp_dir.path());
-    let (workspace, repo) =
-        Workspace::init_colocated_git(&settings, &uncanonical, WorkspaceName::DEFAULT, object_hash)
-            .block_on()?;
-    let git_backend: &GitBackend = repo.store().backend_impl().unwrap();
-    let repo_path = canonical.join(".jj").join("repo");
-    assert_eq!(workspace.workspace_root(), &canonical);
-    assert_eq!(git_backend.git_repo_path(), canonical.join(".git"));
-    assert_eq!(git_backend.git_repo().workdir(), Some(canonical.as_ref()));
-    assert_eq!(
-        std::fs::read_to_string(repo_path.join("store").join("git_target"))?,
-        "../../../.git"
-    );
-
-    // Just test that we can write a commit to the store
-    let mut tx = repo.start_transaction();
-    write_random_commit(tx.repo_mut());
-    Ok(())
-}
-
-#[test]
-fn test_init_external_git() -> TestResult {
-    let settings = testutils::user_settings();
-    let temp_dir = testutils::new_temp_dir();
-    let (canonical, uncanonical) = canonicalize(temp_dir.path());
-    let git_repo_path = uncanonical.join("git");
-    git::init(&git_repo_path);
-    std::fs::create_dir(uncanonical.join("jj"))?;
-    let (workspace, repo) = Workspace::init_external_git(
-        &settings,
-        &uncanonical.join("jj"),
-        WorkspaceName::DEFAULT,
-        &git_repo_path.join(".git"),
-    )
-    .block_on()?;
-    let git_backend: &GitBackend = repo.store().backend_impl().unwrap();
-    assert_eq!(workspace.workspace_root(), &canonical.join("jj"));
-    assert_eq!(
-        git_backend.git_repo_path(),
-        canonical.join("git").join(".git")
-    );
-    assert_eq!(
-        git_backend.git_repo().workdir(),
-        Some(canonical.join("git").as_ref())
-    );
-
-    // Just test that we can write a commit to the store
-    let mut tx = repo.start_transaction();
-    write_random_commit(tx.repo_mut());
-    Ok(())
-}
-
 #[test_case(TestRepoBackend::Simple ; "simple backend")]
 #[test_case(TestRepoBackend::Git ; "git backend")]
 fn test_init_with_default_config(backend: TestRepoBackend) -> TestResult {
@@ -207,14 +150,14 @@ fn test_init_load_non_utf8_path() -> TestResult {
         return Ok(());
     }
 
-    let git_repo_path = test_env.root().join(OsStr::from_bytes(b"git\xe0"));
-    assert!(git_repo_path.to_str().is_none());
-    git::init(&git_repo_path);
-
     // Workspace can be created
     let workspace_root = test_env.root().join(OsStr::from_bytes(b"jj\xe0"));
     std::fs::create_dir(&workspace_root)?;
-    Workspace::init_external_git(
+    Workspace::init_internal_git(&settings, &workspace_root, gix::hash::Kind::default())
+        .block_on()?;
+
+    // Workspace can be loaded
+    let workspace = Workspace::load(
         &settings,
         &workspace_root,
         WorkspaceName::DEFAULT,

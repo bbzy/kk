@@ -44,7 +44,6 @@ use crate::command_error::CommandError;
 use crate::command_error::cli_error;
 use crate::command_error::user_error;
 use crate::command_error::user_error_with_message;
-use crate::commands::git::maybe_add_gitignore;
 use crate::config::ConfigEnv;
 use crate::git_util::GitSubprocessUi;
 use crate::git_util::absolute_git_url;
@@ -74,36 +73,6 @@ pub struct GitCloneArgs {
     /// Name of the newly created remote
     #[arg(long = "remote", default_value = "origin")]
     remote_name: RemoteNameBuf,
-
-    /// Colocate the Jujutsu repo with the git repo
-    ///
-    /// Specifies that the `jj` repo should also be a valid `git` repo, allowing
-    /// the use of both `jj` and `git` commands in the same directory.
-    ///
-    /// The repository will contain a `.git` dir in the top-level. Regular Git
-    /// tools will be able to operate on the repo.
-    ///
-    /// **This is the default**, and this option has no effect, unless the
-    /// [git.colocate config] is set to `false`.
-    ///
-    /// [git.colocate config]:
-    ///     https://docs.jj-vcs.dev/latest/config/#default-colocation
-    #[arg(long)]
-    colocate: bool,
-
-    /// Disable colocation of the Jujutsu repo with the git repo
-    ///
-    /// Prevent Git tools that are unaware of `jj` and regular Git commands from
-    /// operating on the repo. The Git repository that stores most of the repo
-    /// data will be hidden inside a sub-directory of the `.jj` directory.
-    ///
-    /// See [colocation docs] for some minor advantages of non-colocated
-    /// workspaces.
-    ///
-    /// [colocation docs]:
-    ///     https://docs.jj-vcs.dev/latest/git-compatibility/#colocated-jujutsugit-workspaces
-    #[arg(long, conflicts_with = "colocate")]
-    no_colocate: bool,
 
     /// Create a shallow clone of the given depth
     #[arg(long)]
@@ -199,11 +168,6 @@ pub async fn cmd_git_clone(
     fs::create_dir_all(&wc_path)
         .map_err(|err| user_error_with_message(format!("Failed to create {wc_path_str}"), err))?;
 
-    let colocate = if command.settings().get_bool("git.colocate")? {
-        !args.no_colocate
-    } else {
-        args.colocate
-    };
     let is_specific = args.branches.is_some() || args.tags.is_some();
     let specific_bookmark_expr = match &args.branches {
         Some(texts) => Some(parse_union_name_patterns(ui, texts)?),
@@ -229,7 +193,6 @@ pub async fn cmd_git_clone(
             command,
             &canonical_wc_path,
             WorkspaceName::DEFAULT,
-            colocate,
             object_hash.into(),
         )
         .await?;
@@ -263,9 +226,8 @@ pub async fn cmd_git_clone(
         Ok((workspace_command, default_branch, config_env))
     };
     let remove_repo_dirs = || -> io::Result<()> {
-        let sub_dirs = [Some(".jj"), colocate.then_some(".git")];
-        for &name in sub_dirs.iter().flatten() {
-            let dir = canonical_wc_path.join(name);
+        {
+            let dir = canonical_wc_path.join(".jj");
             fs::remove_dir_all(&dir).or_else(|err| match err.kind() {
                 io::ErrorKind::NotFound => Ok(()),
                 _ => Err(err),
@@ -365,17 +327,11 @@ async fn init_workspace(
     command: &CommandHelper,
     wc_path: &Path,
     workspace_name: &WorkspaceName,
-    colocate: bool,
     object_hash: gix::hash::Kind,
 ) -> Result<(WorkspaceCommandHelper, ConfigEnv), CommandError> {
     let (settings, config_env) = command.settings_for_new_workspace(ui, wc_path)?;
-    let (workspace, repo) = if colocate {
-        Workspace::init_colocated_git(&settings, wc_path, workspace_name, object_hash).await?
-    } else {
-        Workspace::init_internal_git(&settings, wc_path, workspace_name, object_hash).await?
-    };
+    let (workspace, repo) = Workspace::init_internal_git(&settings, wc_path, workspace_name, object_hash).await?;
     let workspace_command = command.for_workable_repo(ui, workspace, repo)?;
-    maybe_add_gitignore(&workspace_command)?;
     Ok((workspace_command, config_env))
 }
 

@@ -102,40 +102,10 @@ Alternatively, you can use [jj-fzf](https://github.com/tim-janik/jj-fzf), where 
 
 The wiki lists additional TUIs and GUIs beyond the terminal: [GUI-and-TUI](https://github.com/jj-vcs/jj/wiki/GUI-and-TUI)
 
-### <a name="should-i-co-locate-my-repository"></a>Should I colocate my repository?
+### <a name="should-i-co-locate-my-repository"></a>Can kk share a Git working directory?
 
-Colocating a Jujutsu repository allows you to use both Jujutsu and Git in the
-same working copy. The benefits of doing so are:
-
-- You can use Git commands when you're not sure how to do something with
-  Jujutsu, Jujutsu hasn't yet implemented a feature (e.g., tagging), or you
-  simply prefer Git in some situations.
-
-- Tooling that expects a Git repository still works (IDEs, build tooling, etc.)
-
-The [colocation documentation describes the
-drawbacks](git-compatibility.md#colocated-jujutsugit-repos) but the most
-important ones are:
-
-- Interleaving `git` and `jj` commands may create confusing bookmark conflicts
-  or divergent changes.
-
-- If the working copy commit or its parent contain any conflicted files, tools
-  expecting a Git repo may interpret the commit contents or its diff in a wrong
-  and confusing way. You should avoid doing mutating operations with Git tools
-  and ignore the confusing information such tools present for conflicted commits
-  (unless you are curious about [the details of how `jj` stores
-  conflicts](technical/conflicts.md)). See
-  [\#3979](https://github.com/jj-vcs/jj/issues/3979) for plans to improve
-  this situation.
-
-- Jujutsu commands may be a little slower in very large repositories due to
-  importing and exporting changes to Git. Most repositories are not noticeably
-  affected by this.
-
-If you primarily use Jujutsu to modify the repository, the drawbacks are
-unlikely to affect you. Try colocating while you learn Jujutsu, then switch if
-you find a specific reason not to colocate.
+No. kk uses internal bare Git storage and rejects colocated and external-backed
+repositories. Use `kk git clone <source> <destination>` for a separate workspace.
 
 ### `jj` is said to record the working copy after `jj log` and every other command. Where can I see these automatic "saves"?
 

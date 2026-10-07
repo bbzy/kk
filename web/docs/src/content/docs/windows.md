@@ -14,13 +14,6 @@ Git's [`core.autocrlf`][git-autocrlf][^1], but does not currently honor
 keep the `working-copy.eol-conversion` setting and the `core.autocrlf` git
 config in sync[^1].
 
-:::note
-If you created a colocated git workspace, forget to keep these 2 settings in
-sync, and result in a dirty working copy with only EOL diffs, you can set
-the `working-copy.eol-conversion` setting correctly and run `jj abandon` to
-fix it.
-:::
-
 The line endings conversion won't be applied to files detected as a binary files
 via a heuristics[^2] regardless of the settings. This behavior is subject to
 change when we support the text git attribute.
@@ -55,9 +48,8 @@ This setting ensures Git will check out files with LF line endings without
 converting them to CRLF. You'll want to make sure any tooling you use,
 especially IDEs, preserve LF line endings.
 
-[^1]: This poses the question if we should support reading the `core.autocrlf`
-      setting in colocated workspaces. See details at the
-      [issue][read-git-config-issue].
+[^1]: kk uses `working-copy.eol-conversion`; Git working-directory settings
+      do not configure kk's line-ending conversion.
 [^2]: To detect if a file is binary, Jujutsu currently checks if there is 0 byte
       in the file which is different from the algorithm of
       [`gitoxide`][gitoxide-is-binary] or [`git`][git-is-binary]. Jujutsu
@@ -129,5 +121,5 @@ system. This requires Windows 10 version 14972 or higher, as well as Developer
 Mode. If those conditions are not satisfied, `jj` will materialize symlinks as
 ordinary files.
 
-For colocated workspaces, Git support must also be enabled using the
-`git config` option `core.symlinks=true`.
+kk uses its own working copy; Git working-directory settings do not control
+symlink materialization in kk.

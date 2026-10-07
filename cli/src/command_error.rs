@@ -262,8 +262,6 @@ impl From<WorkspaceEnvironmentError> for CommandError {
             WorkspaceEnvironmentError::Config(err) => err.into(),
             WorkspaceEnvironmentError::InvalidImmutableHeads(_)
             | WorkspaceEnvironmentError::InvalidShortPrefixes(_) => config_error(err),
-            #[cfg(feature = "git")]
-            WorkspaceEnvironmentError::GitRepoAtWorkdir(err) => err.into(),
         }
     }
 }
@@ -286,7 +284,6 @@ impl From<RunnerError> for CommandError {
             RunnerError::NothingCheckedOut | RunnerError::ConcurrentWorkingCopyOperation => {
                 user_error(err)
             }
-            RunnerError::GitImportExportLock(_) => user_error(err),
             RunnerError::InvalidImmutableHeads(_) => config_error(err),
             RunnerError::CheckOut { .. } => internal_error(err),
             RunnerError::StaleWorkingCopy(err) => match err {
@@ -336,8 +333,6 @@ See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
             RunnerError::GitImport(err) => err.into(),
             #[cfg(feature = "git")]
             RunnerError::GitExport(err) => err.into(),
-            #[cfg(feature = "git")]
-            RunnerError::GitResetHead(err) => err.into(),
             RunnerError::EventHandling(err) => match err.downcast::<CliEventHandlerError>() {
                 Ok(err) => err.0,
                 Err(err) => internal_error(err),
@@ -498,6 +493,7 @@ impl From<WorkspaceStoreError> for CommandError {
 impl From<WorkspaceInitError> for CommandError {
     fn from(err: WorkspaceInitError) -> Self {
         match err {
+            WorkspaceInitError::GitWorkingDirectory => user_error(err),
             WorkspaceInitError::DestinationExists(_) => {
                 user_error("The target repo already exists")
             }
@@ -690,7 +686,6 @@ impl From<TrailerParseError> for CommandError {
 
 #[cfg(feature = "git")]
 mod git {
-    use jj_lib::git::GitCreateWorktreeError;
     use jj_lib::git::GitDefaultRefspecError;
     use jj_lib::git::GitExportError;
     use jj_lib::git::GitFetchError;
@@ -698,9 +693,7 @@ mod git {
     use jj_lib::git::GitPushError;
     use jj_lib::git::GitRefExpansionError;
     use jj_lib::git::GitRemoteManagementError;
-    use jj_lib::git::GitResetHeadError;
     use jj_lib::git::UnexpectedGitBackendError;
-    use jj_lib::git_backend::GitRepoAtWorkdirError;
 
     use super::CommandError;
     use super::user_error;
@@ -713,8 +706,7 @@ mod git {
     impl From<GitImportError> for CommandError {
         fn from(err: GitImportError) -> Self {
             let hint = match &err {
-                GitImportError::MissingHeadTarget { .. }
-                | GitImportError::MissingRefAncestor { .. } => Some(
+                GitImportError::MissingRefAncestor { .. } => Some(
                     "\
 Is this Git repository a partial clone (cloned with the --filter argument)?
 jj currently does not support partial clones. To use jj with this repository, try re-cloning with \
@@ -725,7 +717,6 @@ jj currently does not support partial clones. To use jj with this repository, tr
                 GitImportError::Index(_) => None,
                 GitImportError::RevsetEvaluation(_) => None,
                 GitImportError::Git(_) => None,
-                GitImportError::GitRepoAtWorkdir(_) => None,
                 GitImportError::UnexpectedBackend(_) => None,
             };
             let mut cmd_err =
@@ -800,29 +791,12 @@ jj currently does not support partial clones. To use jj with this repository, tr
         }
     }
 
-    impl From<GitCreateWorktreeError> for CommandError {
-        fn from(err: GitCreateWorktreeError) -> Self {
-            user_error(err)
-        }
-    }
-
-    impl From<GitResetHeadError> for CommandError {
-        fn from(err: GitResetHeadError) -> Self {
-            user_error_with_message("Failed to reset Git HEAD state", err)
-        }
-    }
-
     impl From<UnexpectedGitBackendError> for CommandError {
         fn from(err: UnexpectedGitBackendError) -> Self {
             user_error(err)
         }
     }
 
-    impl From<GitRepoAtWorkdirError> for CommandError {
-        fn from(err: GitRepoAtWorkdirError) -> Self {
-            user_error(err)
-        }
-    }
 }
 
 impl From<RevsetEvaluationError> for CommandError {

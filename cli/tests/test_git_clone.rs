@@ -267,248 +267,6 @@ fn test_git_clone_choose_dest_path() {
 }
 
 #[test]
-fn test_git_clone_colocate() -> TestResult {
-    let test_env = TestEnvironment::default();
-    let root_dir = test_env.work_dir("");
-    test_env.add_config("remotes.origin.auto-track-bookmarks = '*'");
-    let git_repo_path = test_env.env_root().join("source");
-    let git_repo = git::init(git_repo_path);
-
-    // Clone an empty repo
-    let output = root_dir.run_jj(["git", "clone", "source", "empty", "--colocate"]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Fetching into new repo in "$TEST_ENV/empty"
-    Nothing changed.
-    [EOF]
-    "#);
-
-    // git_target path should be relative to the store
-    let empty_dir = test_env.work_dir("empty");
-    let git_target_file_contents =
-        String::from_utf8(empty_dir.read_file(".jj/repo/store/git_target").into())?;
-    insta::assert_snapshot!(
-        git_target_file_contents.replace(path::MAIN_SEPARATOR, "/"),
-        @"../../../.git");
-
-    set_up_non_empty_git_repo(&git_repo);
-
-    // Clone with relative source path
-    let output = root_dir.run_jj(["git", "clone", "source", "clone", "--colocate"]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Fetching into new repo in "$TEST_ENV/clone"
-    bookmark: main@origin [new] tracked
-    Setting the revset alias `trunk()` to `main@origin`.
-    Working copy  (@) now at: uuqppmxq 3711b3b5 (empty) (no description set)
-    Parent commit (@-)      : qomsplrm ebeb70d8 main | message
-    Added 1 files, modified 0 files, removed 0 files
-    [EOF]
-    "#);
-    let clone_dir = test_env.work_dir("clone");
-    assert!(clone_dir.root().join("file").exists());
-    assert!(clone_dir.root().join(".git").exists());
-
-    eprintln!(
-        "{:?}",
-        git_repo.head().expect("Repo head should be set").name()
-    );
-
-    let jj_git_repo = git::open(clone_dir.root());
-    assert_eq!(
-        jj_git_repo
-            .head_id()
-            .expect("Clone Repo HEAD should be set.")
-            .detach(),
-        git_repo
-            .head_id()
-            .expect("Repo HEAD should be set.")
-            .detach(),
-    );
-    // ".jj" directory should be ignored at Git side.
-    let git_statuses = git::status(&jj_git_repo);
-    insta::assert_debug_snapshot!(git_statuses, @r#"
-    [
-        GitStatus {
-            path: ".jj/.gitignore",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: ".jj/repo",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: ".jj/working_copy",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-    ]
-    "#);
-
-    // The old default bookmark "master" shouldn't exist.
-    insta::assert_snapshot!(get_bookmark_output(&clone_dir), @"
-    main: qomsplrm ebeb70d8 message
-      @git: qomsplrm ebeb70d8 message
-      @origin: qomsplrm ebeb70d8 message
-    [EOF]
-    ");
-
-    // Subsequent fetch should just work even if the source path was relative
-    let output = clone_dir.run_jj(["git", "fetch"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Fetching from Git remotes: origin
-    Nothing changed.
-    [EOF]
-    ");
-
-    // Failed clone should clean up the destination directory
-    root_dir.create_dir("bad");
-    let output = root_dir.run_jj(["git", "clone", "--colocate", "bad", "failed"]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Fetching into new repo in "$TEST_ENV/failed"
-    Error: Could not find repository at '$TEST_ENV/bad'
-    [EOF]
-    [exit status: 1]
-    "#);
-    assert!(!test_env.env_root().join("failed").exists());
-
-    // Failed clone shouldn't remove the existing destination directory
-    let failed_dir = root_dir.create_dir("failed");
-    let output = root_dir.run_jj(["git", "clone", "--colocate", "bad", "failed"]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Fetching into new repo in "$TEST_ENV/failed"
-    Error: Could not find repository at '$TEST_ENV/bad'
-    [EOF]
-    [exit status: 1]
-    "#);
-    assert!(failed_dir.root().exists());
-    assert!(!failed_dir.root().join(".git").exists());
-    assert!(!failed_dir.root().join(".jj").exists());
-
-    // Failed clone (if attempted) shouldn't remove the existing workspace
-    let output = root_dir.run_jj(["git", "clone", "--colocate", "bad", "clone"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: Destination path exists and is not an empty directory
-    [EOF]
-    [exit status: 1]
-    ");
-    assert!(clone_dir.root().join(".git").exists());
-    assert!(clone_dir.root().join(".jj").exists());
-
-    // Try cloning into an existing workspace
-    let output = root_dir.run_jj(["git", "clone", "source", "clone", "--colocate"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: Destination path exists and is not an empty directory
-    [EOF]
-    [exit status: 1]
-    ");
-
-    // Try cloning into an existing file
-    root_dir.write_file("file", "contents");
-    let output = root_dir.run_jj(["git", "clone", "source", "file", "--colocate"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: Destination path exists and is not an empty directory
-    [EOF]
-    [exit status: 1]
-    ");
-
-    // Try cloning into non-empty, non-workspace directory
-    clone_dir.remove_dir_all(".jj");
-    let output = root_dir.run_jj(["git", "clone", "source", "clone", "--colocate"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: Destination path exists and is not an empty directory
-    [EOF]
-    [exit status: 1]
-    ");
-
-    // Clone into a nested path
-    let output = root_dir.run_jj([
-        "git",
-        "clone",
-        "source",
-        "nested/path/to/repo",
-        "--colocate",
-    ]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Fetching into new repo in "$TEST_ENV/nested/path/to/repo"
-    bookmark: main@origin [new] tracked
-    Setting the revset alias `trunk()` to `main@origin`.
-    Working copy  (@) now at: vzqnnsmr fea36bca (empty) (no description set)
-    Parent commit (@-)      : qomsplrm ebeb70d8 main | message
-    Added 1 files, modified 0 files, removed 0 files
-    [EOF]
-    "#);
-    Ok(())
-}
-
-#[test]
-fn test_git_clone_colocate_via_config() {
-    let test_env = TestEnvironment::default();
-    let root_dir = test_env.work_dir("");
-    let git_repo_path = test_env.env_root().join("source");
-    let git_repo = git::init(git_repo_path);
-
-    test_env.add_config("git.colocate = true");
-
-    set_up_non_empty_git_repo(&git_repo);
-
-    let output = root_dir.run_jj(["git", "clone", "source", "clone"]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Fetching into new repo in "$TEST_ENV/clone"
-    bookmark: main@origin [new] tracked
-    Setting the revset alias `trunk()` to `main@origin`.
-    Working copy  (@) now at: sqpuoqvx 1ca44815 (empty) (no description set)
-    Parent commit (@-)      : qomsplrm ebeb70d8 main | message
-    Added 1 files, modified 0 files, removed 0 files
-    [EOF]
-    "#);
-    let clone_dir = test_env.work_dir("clone");
-    assert!(clone_dir.root().join("file").exists());
-    assert!(clone_dir.root().join(".git").exists());
-}
-
-#[test]
-fn test_git_clone_no_colocate() {
-    let test_env = TestEnvironment::default();
-    let root_dir = test_env.work_dir("");
-    let git_repo_path = test_env.env_root().join("source");
-    let git_repo = git::init(git_repo_path);
-
-    test_env.add_config("git.colocate = true");
-
-    set_up_non_empty_git_repo(&git_repo);
-
-    let output = root_dir.run_jj(["git", "clone", "--no-colocate", "source", "clone"]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Fetching into new repo in "$TEST_ENV/clone"
-    bookmark: main@origin [new] tracked
-    Setting the revset alias `trunk()` to `main@origin`.
-    Working copy  (@) now at: sqpuoqvx 1ca44815 (empty) (no description set)
-    Parent commit (@-)      : qomsplrm ebeb70d8 main | message
-    Added 1 files, modified 0 files, removed 0 files
-    [EOF]
-    "#);
-    let clone_dir = test_env.work_dir("clone");
-    assert!(clone_dir.root().join("file").exists());
-    assert!(!clone_dir.root().join(".git").exists());
-}
-
-#[test]
 fn test_git_clone_default_bookmarks_and_tags() {
     let test_env = TestEnvironment::default();
     let root_dir = test_env.work_dir("");
@@ -615,7 +373,7 @@ fn test_git_clone_tags() {
 
     git::set_symbolic_reference(&source_git_repo, "HEAD", "refs/heads/main");
 
-    let output = root_dir.run_jj(["git", "clone", "source", "default", "--colocate"]);
+    let output = root_dir.run_jj(["git", "clone", "source", "default"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Fetching into new repo in "$TEST_ENV/default"
@@ -1484,13 +1242,14 @@ fn test_git_clone_auto_track_bookmarks() {
         ",
     );
 
-    root_dir
-        .run_jj(["git", "init", "--colocate", "origin"])
-        .success();
+    root_dir.run_jj(["git", "init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     origin_dir.run_jj(["b", "c", "mine/foo"]).success();
+    origin_dir.export_git_refs();
     origin_dir.run_jj(["b", "c", "not-mine/foo"]).success();
+    origin_dir.export_git_refs();
     origin_dir.run_jj(["commit", "-mfoo"]).success();
+    origin_dir.export_git_refs();
     let output = origin_dir.run_jj(["show", "@-"]);
     insta::assert_snapshot!(output, @"
     Commit ID: d7828da83253475bf10c2ae6bd3f0f84bf4604c1

@@ -2,7 +2,7 @@
   Git command: >
     `git init`
   Jujutsu command: >
-    `jj git init [--no-colocate]`
+    `kk git init`
   Notes: ''
 
 - Use case: Clone an existing repo

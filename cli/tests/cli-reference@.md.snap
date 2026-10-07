@@ -59,10 +59,6 @@ This document contains the help content for the `kk` command-line program.
 * [`kk gerrit upload`↴](#kk-gerrit-upload)
 * [`kk git`↴](#kk-git)
 * [`kk git clone`↴](#kk-git-clone)
-* [`kk git colocation`↴](#kk-git-colocation)
-* [`kk git colocation disable`↴](#kk-git-colocation-disable)
-* [`kk git colocation enable`↴](#kk-git-colocation-enable)
-* [`kk git colocation status`↴](#kk-git-colocation-status)
 * [`kk git export`↴](#kk-git-export)
 * [`kk git fetch`↴](#kk-git-fetch)
 * [`kk git import`↴](#kk-git-import)
@@ -1437,7 +1433,7 @@ Stop tracking specified paths in the working copy
 
 * `<FILESETS>` — Paths to untrack. They must already be ignored.
 
-   The paths could be ignored via a .gitignore or .git/info/exclude (in colocated workspaces).
+   The paths can be ignored via .gitignore or the internal Git repository's info/exclude file.
 
 
 
@@ -1715,11 +1711,10 @@ See this [comparison], including a [table of commands].
 ###### **Subcommands:**
 
 * `clone` — Create a new repo backed by a clone of a Git repo
-* `colocation` — Manage Jujutsu repository colocation with Git
 * `export` — Update the underlying Git repo with changes made in the repo
 * `fetch` — Fetch from a Git remote
 * `import` — Update repo with changes made in the underlying Git repo
-* `init` — Create a new Git backed repo
+* `init` — Create a new repository with internal bare Git storage
 * `push` — Push to a Git remote
 * `remote` — Manage Git remotes
 * `root` — Show the underlying Git directory of a repository using the Git backend
@@ -1744,22 +1739,6 @@ Create a new repo backed by a clone of a Git repo
 * `--remote <REMOTE_NAME>` — Name of the newly created remote
 
   Default value: `origin`
-* `--colocate` — Colocate the Jujutsu repo with the git repo
-
-   Specifies that the `kk` repo should also be a valid `git` repo, allowing the use of both `kk` and `git` commands in the same directory.
-
-   The repository will contain a `.git` dir in the top-level. Regular Git tools will be able to operate on the repo.
-
-   **This is the default**, and this option has no effect, unless the [git.colocate config] is set to `false`.
-
-   [git.colocate config]: https://docs.jj-vcs.dev/latest/config/#default-colocation
-* `--no-colocate` — Disable colocation of the Jujutsu repo with the git repo
-
-   Prevent Git tools that are unaware of `kk` and regular Git commands from operating on the repo. The Git repository that stores most of the repo data will be hidden inside a sub-directory of the `.jj` directory.
-
-   See [colocation docs] for some minor advantages of non-colocated workspaces.
-
-   [colocation docs]: https://docs.jj-vcs.dev/latest/git-compatibility/#colocated-jujutsugit-workspaces
 * `--depth <DEPTH>` — Create a shallow clone of the given depth
 * `-b`, `--branch <BRANCH>` — Name of the branch to fetch and use as the parent of the working-copy change (can be repeated)
 
@@ -1790,53 +1769,9 @@ Create a new repo backed by a clone of a Git repo
 
 
 
-## `kk git colocation`
-
-Manage Jujutsu repository colocation with Git
-
-**Usage:** `kk git colocation <COMMAND>`
-
-###### **Subcommands:**
-
-* `disable` — Convert into a non-colocated Jujutsu/Git repository
-* `enable` — Convert into a colocated Jujutsu/Git repository
-* `status` — Show the current colocation status
-
-
-
-## `kk git colocation disable`
-
-Convert into a non-colocated Jujutsu/Git repository
-
-This moves the Git repository that is at the root of the Jujutsu workspace into the .jj directory. Once this is done you will no longer be able to use Git commands directly in the Jujutsu workspace.
-
-**Usage:** `kk git colocation disable`
-
-
-
-## `kk git colocation enable`
-
-Convert into a colocated Jujutsu/Git repository
-
-This moves the underlying Git repository that is found inside the .jj directory to the root of the Jujutsu workspace. This allows you to use Git commands directly in the Jujutsu workspace.
-
-**Usage:** `kk git colocation enable`
-
-
-
-## `kk git colocation status`
-
-Show the current colocation status
-
-**Usage:** `kk git colocation status`
-
-
-
 ## `kk git export`
 
 Update the underlying Git repo with changes made in the repo
-
-By default, this command does nothing in colocated workspaces because the export happens automatically. Use `--ignore-working-copy` to forcibly export changes.
 
 **Usage:** `kk git export`
 
@@ -1890,65 +1825,31 @@ Commits that are no longer reachable from any branch in the Git repo will be con
 
 If a working-copy commit gets abandoned, it will be given a new, empty commit. This is true in general; it is not specific to this command.
 
-By default, this command does nothing in colocated workspaces because the import happens automatically. Use `--ignore-working-copy` to forcibly import changes.
-
 **Usage:** `kk git import`
 
 
 
 ## `kk git init`
 
-Create a new Git backed repo.
-
-To use an existing Git repository as the backing store, run `kk git init` from that repository's root directory. This is the usual way to start using Jujutsu in an existing Git checkout. See [colocation docs].
-
-If the setting `git.colocate` has the value `false`, then new repositories will not be colocated. Pass `--colocate` to override this.
-
-[colocation docs]: https://docs.jj-vcs.dev/latest/git-compatibility/#creating-a-repo-backed-by-an-existing-git-repo
+Create a new repository with internal bare Git storage
 
 **Usage:** `kk git init [OPTIONS] [DESTINATION]`
 
 ###### **Arguments:**
 
-* `<DESTINATION>` — The destination directory where the `kk` repo will be created. If the directory does not exist, it will be created. If no directory is given, the current directory is used
+* `<DESTINATION>` — The destination directory where the kk repository will be created. If the directory does not exist, it will be created. If no directory is given, the current directory is used.
+
+   Git data is stored in `$destination/.jj/repo/store/git`. The destination must not contain a `.git` directory or worktree file.
 
   Default value: `.`
 
 ###### **Options:**
 
-* `--colocate` — Colocate the workspace of the Jujutsu repo with the Git repo
-
-   Specifies that the workspace of the `kk` repo should also be a valid `git` repo, allowing the use of both `kk` and `git` commands in the same directory. The workspace will contain a `.git` dir in the top-level, so regular Git tools will be able to operate on the repo.
-
-   **This is the default** (and this option has no effect) unless the [`git.colocate` config] is set to `false`.
-
-   The `--colocate` option is equivalent to `--git-repo=DESTINATION`. These options are mutually exclusive.
-
-   [`git.colocate` config]: https://docs.jj-vcs.dev/latest/config/#default-colocation
-* `--no-colocate` — Disable colocation for the workspace of the Jujutsu repo with the Git repo
-
-   Prevent Git tools that are unaware of `kk` and regular Git commands from operating on the repo. The Git repository that stores most of the repo data will be hidden inside a sub-directory of the `.jj` directory.
-
-   See [colocation docs] for some minor advantages of non-colocated workspaces.
-
-   [colocation docs]: https://docs.jj-vcs.dev/latest/git-compatibility/#colocated-jujutsugit-workspaces
 * `--object-hash <OBJECT_HASH>` — Object hash algorithm for the newly created Git repository.
 
-   Corresponds to `git init`'s `--object-format` option. If not given, the [git.object-hash config] determines the default value.
-
-   Note that the object hash cannot currently be changed for an existing repo, and not all code forges support SHA-256 repositories yet. See also Git's [hash-function-transition] document for an in-depth explanation of the migration towards stronger hash functions.
-
-   [git.object-hash config]: https://docs.jj-vcs.dev/latest/config/#default-object-hash-format [hash-function-transition]: https://git-scm.com/docs/hash-function-transition
+   Corresponds to `git init`'s `--object-format` option. If not given, the `git.object-hash` configuration determines the default value.
 
   Possible values: `sha1`, `sha256`
-
-* `--git-repo <GIT_REPO>` — Specifies a path to an **existing** git repository to be used as the backing git repo for the newly created `kk` repo.
-
-   If the specified `--git-repo` path is the same as `DESTINATION`, then a [colocated workspace] will be created, and both `kk` and `git` commands will work on the repo. The `git.colocate` setting is ignored in this case.
-
-   If the specified `--git-repo` path is outside of the given `DESTINATION`, then the Jujutsu workspace will store a reference to the external Git repository (not a colocated workspace). This option is mutually exclusive with `--colocate`.
-
-   [colocated workspace]: https://docs.jj-vcs.dev/latest/git-compatibility/#colocated-jujutsugit-workspaces
 
 
 

@@ -152,14 +152,13 @@ fn test_gerrit_upload_default_revision() {
 #[test]
 fn test_gerrit_upload_default_revision_already_in_trunk() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "main", &[]);
+    remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     test_env.add_config(r#"gerrit.default-remote="origin""#);
@@ -236,14 +235,13 @@ fn test_gerrit_upload_option_failure() {
 #[test]
 fn test_gerrit_upload_failure() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
+    remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
 
@@ -329,14 +327,13 @@ fn test_gerrit_upload_object_format_mismatch() {
 #[test]
 fn test_gerrit_upload_local_implicit_change_ids() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
+    remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -460,14 +457,13 @@ fn test_gerrit_upload_local_implicit_change_id_link() {
 review-url = "https://gerrit.example.com/"
         "#,
     );
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
+    remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -552,14 +548,13 @@ review-url = "https://gerrit.example.com/"
 #[test]
 fn test_gerrit_upload_local_explicit_change_ids() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
+    remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -662,14 +657,13 @@ fn test_gerrit_upload_local_explicit_change_ids() {
 #[test]
 fn test_gerrit_upload_local_mixed_change_ids() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
+    remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -757,14 +751,13 @@ fn test_gerrit_upload_local_mixed_change_ids() {
 #[test]
 fn test_gerrit_upload_bad_change_ids() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
+    remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -871,17 +864,16 @@ fn test_gerrit_upload_bad_change_ids() {
 #[test]
 fn test_gerrit_upload_rejected_by_remote() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
+    remote_dir.export_git_refs();
 
     // create a hook on the remote that prevents pushing
     let hook_path = test_env
         .env_root()
         .join("remote")
-        .join(".git")
+        .join(".jj/repo/store/git")
         .join("hooks")
         .join("update");
 
@@ -894,7 +886,7 @@ fn test_gerrit_upload_rejected_by_remote() -> TestResult {
     }
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);

@@ -1027,9 +1027,7 @@ fn test_at_operation_sibling_operation() {
 #[test]
 fn test_op_recover_from_bad_gc() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "repo", "--colocate"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let git_object_path = |hex: &str| {
         let (shard, file_name) = hex.split_at(2);
@@ -1039,10 +1037,15 @@ fn test_op_recover_from_bad_gc() -> TestResult {
     };
 
     work_dir.run_jj(["describe", "-m1"]).success();
-    work_dir.run_jj(["describe", "-m2"]).success(); // victim
-    work_dir.run_jj(["abandon"]).success(); // break predecessors chain
+    work_dir.export_git_refs();
+    work_dir.run_jj(["describe", "-m2"]).success();
+    work_dir.export_git_refs(); // victim
+    work_dir.run_jj(["abandon"]).success();
+    work_dir.export_git_refs(); // break predecessors chain
     work_dir.run_jj(["new", "-m3"]).success();
+    work_dir.export_git_refs();
     work_dir.run_jj(["describe", "-m4"]).success();
+    work_dir.export_git_refs();
 
     let output = work_dir
         .run_jj(["op", "log", "--no-graph", r#"-Tid.short() ++ "\n""#])
@@ -1071,6 +1074,7 @@ fn test_op_recover_from_bad_gc() -> TestResult {
     work_dir
         .run_jj(["--at-op=@-", "describe", "-m4.1"])
         .success();
+    work_dir.export_git_refs();
 
     let output = work_dir.run_jj(["--at-op", head_op_id, "debug", "reindex"]);
     insta::assert_snapshot!(output, @"

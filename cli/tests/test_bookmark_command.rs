@@ -1039,60 +1039,6 @@ fn test_bookmark_rename_overwrite() {
 }
 
 #[test]
-fn test_bookmark_rename_colocated() {
-    let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "repo", "--colocate"])
-        .success();
-    let work_dir = test_env.work_dir("repo");
-
-    work_dir.run_jj(["describe", "-m=commit-0"]).success();
-    work_dir.run_jj(["bookmark", "create", "blocal"]).success();
-
-    // Make sure that git tracking bookmarks don't cause a warning
-    let output = work_dir.run_jj(["bookmark", "rename", "blocal", "blocal1"]);
-    insta::assert_snapshot!(output, @"");
-
-    // overwrite-existing in a colocated repo with a real remote:
-    // @git is filtered out by remote_matcher, but @origin should be handled.
-    let git_repo_path = test_env.env_root().join("git-repo");
-    git::init_bare(git_repo_path);
-    work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
-        .success();
-
-    work_dir.run_jj(["new"]).success();
-    work_dir.run_jj(["describe", "-m=commit-1"]).success();
-    work_dir.run_jj(["bookmark", "create", "bpushed"]).success();
-    work_dir.run_jj(["git", "push", "-b=bpushed"]).success();
-    // blocal1 is local-only (no tracked @origin). Overwriting bpushed should
-    // warn about bpushed@origin tracking being dropped, while @git stays quiet.
-    let output = work_dir.run_jj([
-        "bookmark",
-        "rename",
-        "--overwrite-existing",
-        "blocal1",
-        "bpushed",
-    ]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Warning: Tracking of remote bookmark bpushed@origin was dropped.
-    Hint: Use `jj bookmark track` to re-track if needed.
-    Warning: The working-copy commit became immutable; a new commit has been created on top of it.
-    Working copy  (@) now at: znkkpsqq cf8db4ba (empty) (no description set)
-    Parent commit (@-)      : royxmykx b6e46c10 bpushed@origin | (empty) commit-1
-    [EOF]
-    ");
-    let output = work_dir.run_jj(["bookmark", "list", "--all", "bpushed"]);
-    insta::assert_snapshot!(output, @"
-    bpushed: qpvuntsm f18f73f2 (empty) commit-0
-      @git: qpvuntsm f18f73f2 (empty) commit-0
-    bpushed@origin: royxmykx b6e46c10 (empty) commit-1
-    [EOF]
-    ");
-}
-
-#[test]
 fn test_bookmark_forget_glob() {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["git", "init", "repo"]).success();
@@ -2897,13 +2843,7 @@ fn test_bookmark_list_tracked() -> TestResult {
     test_env
         .run_jj_in(
             ".",
-            [
-                "git",
-                "clone",
-                "--colocate",
-                remote_git_path.to_str().unwrap(),
-                "local",
-            ],
+            ["git", "clone", remote_git_path.to_str().unwrap(), "local"],
         )
         .success();
 
@@ -3239,9 +3179,7 @@ fn test_bookmark_list_sort_overriding_config() {
 fn test_create_and_set_auto_track_bookmarks() {
     let test_env = TestEnvironment::default();
     let root_dir = test_env.work_dir("");
-    root_dir
-        .run_jj(["git", "init", "--colocate", "origin"])
-        .success();
+    root_dir.run_jj(["git", "init", "origin"]).success();
 
     // auto-tracking an unknown remote (upstream) will have no effect
     test_env.add_config(
@@ -3258,7 +3196,13 @@ fn test_create_and_set_auto_track_bookmarks() {
     root_dir.run_jj(["git", "init", "repo"]).success();
     let repo_dir = test_env.work_dir("repo");
     repo_dir
-        .run_jj(["git", "remote", "add", "origin", "../origin/.git"])
+        .run_jj([
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "../origin/.jj/repo/store/git",
+        ])
         .success();
     repo_dir
         .run_jj(["git", "remote", "add", "fork", "dummy"])
@@ -3327,9 +3271,7 @@ fn test_create_and_set_auto_track_bookmarks() {
 fn test_create_and_set_auto_track_created_bookmarks() {
     let test_env = TestEnvironment::default();
     let root_dir = test_env.work_dir("");
-    root_dir
-        .run_jj(["git", "init", "--colocate", "origin"])
-        .success();
+    root_dir.run_jj(["git", "init", "origin"]).success();
 
     test_env.add_config(
         "
@@ -3342,7 +3284,13 @@ fn test_create_and_set_auto_track_created_bookmarks() {
     root_dir.run_jj(["git", "init", "repo"]).success();
     let repo_dir = test_env.work_dir("repo");
     repo_dir
-        .run_jj(["git", "remote", "add", "origin", "../origin/.git"])
+        .run_jj([
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "../origin/.jj/repo/store/git",
+        ])
         .success();
 
     repo_dir

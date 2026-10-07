@@ -62,9 +62,7 @@ fn test_undo_merge_operation() {
 fn test_undo_push_operation() {
     let test_env = TestEnvironment::default();
 
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
     test_env
         .run_jj_in(".", ["git", "clone", "origin", "repo"])
         .success();

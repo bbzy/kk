@@ -526,143 +526,46 @@ fn test_conflict_marker_length_stored_in_working_copy() -> TestResult {
 #[test]
 fn test_submodule_ignored() {
     let test_env = TestEnvironment::default();
-
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "submodule"])
-        .success();
-    let submodule_dir = test_env.work_dir("submodule");
-    submodule_dir.write_file("sub", "sub");
-    submodule_dir
-        .run_jj(["commit", "-m", "Submodule commit"])
-        .success();
-
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "repo"])
-        .success();
-    let work_dir = test_env.work_dir("repo");
-
-    // There's no particular reason to run this with jj util exec, it's just that
-    // the infra makes it easier to run this way.
-    let output = work_dir.run_jj([
-        "util",
-        "exec",
-        "--",
-        "git",
-        "-c",
-        // Git normally doesn't allow file:// in submodules.
-        "protocol.file.allow=always",
-        "submodule",
-        "add",
-        &format!("{}/submodule", test_env.env_root().display()),
+    let submodule = testutils::git::init(test_env.env_root().join("submodule"));
+    let sub_commit = testutils::git::add_commit(
+        &submodule,
+        "refs/heads/main",
         "sub",
-    ]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Cloning into '$TEST_ENV/repo/sub'...
-    done.
-    [EOF]
-    ");
-    // Use git to commit since jj won't play nice with the submodule.
-    work_dir
-        .run_jj([
-            "util",
-            "exec",
-            "--",
-            "git",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "user.name=Test user",
-            "commit",
-            "-m",
-            "Add submodule",
-        ])
-        .success();
+        b"sub",
+        "Submodule commit",
+        &[],
+    )
+    .commit_id;
+    let source = testutils::git::init(test_env.env_root().join("source"));
+    let mut tree = source
+        .edit_tree(gix::ObjectId::empty_tree(source.object_hash()))
+        .unwrap();
+    tree.upsert("sub", gix::object::tree::EntryKind::Commit, sub_commit)
+        .unwrap();
+    let tree_id = tree.write().unwrap().detach();
+    testutils::git::write_commit(&source, "refs/heads/main", tree_id, "Add submodule", &[]);
+    testutils::git::set_symbolic_reference(&source, "HEAD", "refs/heads/main");
 
-    // This should be empty. We shouldn't track the submodule itself.
-    let output = work_dir.run_jj(["diff", "--summary"]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    ignoring git submodule at "sub"
-    Done importing changes from the underlying Git repo.
-    [EOF]
-    "#);
-
-    // Switch to a historical commit before the submodule was checked in.
-    work_dir.run_jj(["prev"]).success();
-    // jj new (or equivalently prev) should always leave you with an empty working
-    // copy.
-    let output = work_dir.run_jj(["diff", "--summary"]);
-    insta::assert_snapshot!(output, @"");
-}
-
-#[test]
-fn test_snapshot_jjconflict_trees() -> TestResult {
-    let test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(".", ["git", "init", "repo", "--colocate"])
+        .run_jj_in(".", ["git", "clone", "source", "repo"])
         .success();
     let work_dir = test_env.work_dir("repo");
-
-    // Create a conflict in the working copy
-    work_dir.write_file(
-        "file",
-        indoc! {"
-            line 1
-            line 2
-            line 3
-        "},
+    assert!(!work_dir.root().join(".git").exists());
+    assert!(
+        work_dir
+            .run_jj(["diff", "--summary"])
+            .success()
+            .stdout
+            .raw()
+            .is_empty()
     );
-    work_dir.run_jj(["new", "-m", "side-a"]).success();
-    work_dir.write_file(
-        "file",
-        indoc! {"
-            line 1
-            line 2 - left
-            line 3 - left
-        "},
+    work_dir.run_jj(["new", "root()"]).success();
+    assert!(
+        work_dir
+            .run_jj(["diff", "--summary"])
+            .success()
+            .stdout
+            .raw()
+            .is_empty()
     );
-    work_dir
-        .run_jj(["new", "subject(side-a)-", "-m", "side-b"])
-        .success();
-    work_dir.write_file(
-        "file",
-        indoc! {"
-            line 1
-            line 2 - right
-            line 3
-        "},
-    );
-    work_dir.run_jj(["new"]).success();
-    work_dir
-        .run_jj(["rebase", "-s", "subject(side-b)", "-o", "subject(side-a)"])
-        .success();
-
-    // Run `git reset --hard HEAD` to simulate checking out the branch with Git.
-    let output = std::process::Command::new("git")
-        .current_dir(work_dir.root())
-        .args(["reset", "--hard", "HEAD"])
-        .output()?;
-    assert!(output.status.success());
-
-    // We should see a warning regarding '.jjconflict' trees being checked out.
-    let output = work_dir.run_jj(["st"]);
-    insta::assert_snapshot!(output.to_string().replace('\\', "/"), @"
-    Working copy changes:
-    A .jjconflict-base-0/file
-    A .jjconflict-side-0/file
-    A .jjconflict-side-1/file
-    A JJ-CONFLICT-README
-    M file
-    Working copy  (@) : zsuskuln 2681a418 (no description set)
-    Parent commit (@-): kkmpptxz aadeb8eb (conflict) side-b
-    Hint: Conflict in parent commit has been resolved in working copy.
-    [EOF]
-    ------- stderr -------
-    Warning: The working copy contains '.jjconflict' files. These files are used by `jj` internally and should not be present in the working copy.
-    Hint: You may have used a regular `git` command to check out a conflicted commit.
-    Hint: You can use `jj abandon` to discard the working copy changes.
-    [EOF]
-    ");
-    Ok(())
 }

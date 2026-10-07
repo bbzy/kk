@@ -19,8 +19,8 @@ Jujutsu maps its bookmarks to Git branches when interacting with Git repos. For
 example, `jj git push --bookmark foo` will push the state of the `foo` bookmark
 to the `foo` branch on the Git remote. Similarly, if you create a `bar` branch
 in the backing Git repo, then a subsequent `jj git import` will create a `bar`
-bookmark (reminder: that import happens automatically in
-[colocated workspaces][colocated-workspaces]).
+bookmark. In kk, this import is explicit; ordinary commands do not
+synchronize backing Git refs.
 
 ## Remotes and tracked bookmarks
 

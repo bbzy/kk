@@ -137,12 +137,10 @@ fn test_bookmark_names() {
     test_env.run_jj_in(".", ["git", "init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "upstream"])
+        .run_jj_in(".", ["git", "init", "upstream"])
         .success();
     let _upstream_dir = test_env.work_dir("upstream");
 
@@ -155,10 +153,22 @@ fn test_bookmark_names() {
 
     // add various remote branches
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../origin"])
+        .run_jj([
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "../origin/.jj/repo/store/git",
+        ])
         .success();
     work_dir
-        .run_jj(["git", "remote", "add", "upstream", "../upstream"])
+        .run_jj([
+            "git",
+            "remote",
+            "add",
+            "upstream",
+            "../upstream/.jj/repo/store/git",
+        ])
         .success();
     work_dir
         .run_jj(["bookmark", "create", "-r@", "aaa-tracked"])
@@ -189,15 +199,19 @@ fn test_bookmark_names() {
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "aaa-untracked"])
         .success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj(["desc", "-r", "aaa-untracked", "-m", "x"])
         .success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "bbb-untracked"])
         .success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj(["desc", "-r", "bbb-untracked", "-m", "x"])
         .success();
+    origin_dir.export_git_refs();
     work_dir.run_jj(["git", "fetch", "--all-remotes"]).success();
 
     insta::assert_snapshot!(work_dir.run_jj(["bookmark", "list", "--all"]), @"
@@ -1600,7 +1614,6 @@ fn test_config_unset() {
     let output = test_env.complete_fish(["config", "unset", ""]);
     insta::assert_snapshot!(output.take_stdout_n_lines(5), @r#"
     template-aliases."format_time_range(time_range)"	user: 'time_range.start() ++ " - " ++ time_range.end()'
-    git.colocate	user: false
     --user	Target the user-level config
     --repo	Target the repo-level config
     --workspace	Target the workspace-level config

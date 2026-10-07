@@ -535,36 +535,6 @@ pub fn print_push_stats(ui: &Ui, stats: &GitPushStats) -> io::Result<()> {
     Ok(())
 }
 
-/// Disconnects the Git worktree backing a jj workspace, if there is one.
-///
-/// The workspace has already been forgotten by the time this runs, and a
-/// leftover gitlink or stale worktree metadata isn't worth failing the command
-/// over, so errors are reported as warnings.
-pub fn unlink_git_worktree(
-    ui: &Ui,
-    store: &Arc<Store>,
-    subprocess_options: GitSubprocessOptions,
-    worktree_path: &Path,
-) -> Result<(), CommandError> {
-    match git::unlink_worktree(store, subprocess_options, worktree_path) {
-        Ok(false) => {}
-        Ok(true) => writeln!(
-            ui.status(),
-            r#"Removed Git worktree for "{}"."#,
-            worktree_path.display()
-        )?,
-        Err(err) => {
-            writeln!(
-                ui.warning_default(),
-                r#"Failed to remove Git worktree for "{}"."#,
-                worktree_path.display()
-            )?;
-            print_error_sources(ui, Some(&err))?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::MAIN_SEPARATOR;

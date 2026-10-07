@@ -73,14 +73,12 @@ impl Default for TestEnvironment {
             command_number: RefCell::new(0),
         };
         // Use absolute timestamps in the operation log to make tests independent of the
-        // current time. Use non-colocated workspaces by default for simplicity.
+        // current time.
         env.add_config(
             r#"
 [template-aliases]
 'format_time_range(time_range)' = 'time_range.start() ++ " - " ++ time_range.end()'
 
-[git]
-colocate = false
         "#,
         );
 
@@ -343,6 +341,113 @@ impl TestWorkDir<'_> {
     /// Path to the working directory.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Returns the internal backing directory, or a standalone Git fixture's directory.
+    pub fn git_dir(&self) -> PathBuf {
+        let internal = self.root.join(".jj/repo/store/git");
+        if internal.exists() {
+            internal
+        } else {
+            self.root.join(".git")
+        }
+    }
+
+    /// Imports an existing disposable Git fixture into internal bare storage.
+    pub fn init_git_fixture(&self) -> CommandOutput {
+        let git = gix::open(self.root.join(".git")).unwrap();
+        let head = git.head_id().ok().map(|id| id.to_string());
+        let object_hash = match git.object_hash() {
+            gix::hash::Kind::Sha1 => "sha1",
+            gix::hash::Kind::Sha256 => "sha256",
+            _ => unreachable!("unsupported Git hash algorithm in fixture"),
+        };
+        drop(git);
+        let backup = tempfile::tempdir_in(&self.env.tmp_dir).unwrap();
+        std::fs::rename(self.root.join(".git"), backup.path().join("git")).unwrap();
+        let output = self
+            .run_jj(["git", "init", "--object-hash", object_hash])
+            .success();
+        let count = *self.env.command_number.borrow();
+        let git_path = self.git_dir();
+        let result = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&git_path)
+            .args(["fetch", "--quiet", "--no-tags"])
+            .arg(backup.path().join("git"))
+            .arg("+refs/*:refs/*")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        for name in ["config", "HEAD"] {
+            std::fs::copy(backup.path().join("git").join(name), git_path.join(name)).unwrap();
+        }
+        if backup.path().join("git/info/exclude").exists() {
+            std::fs::create_dir_all(git_path.join("info")).unwrap();
+            std::fs::copy(
+                backup.path().join("git/info/exclude"),
+                git_path.join("info/exclude"),
+            )
+            .unwrap();
+        }
+        let result = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&git_path)
+            .args(["config", "core.bare", "true"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let _ = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&git_path)
+            .args(["config", "--unset", "core.worktree"])
+            .output()
+            .unwrap();
+        self.run_jj(["git", "import"]).success();
+        if let Some(head) = head {
+            self.run_jj(["new", &head]).success();
+        }
+        *self.env.command_number.borrow_mut() = count;
+        // Retarget sibling clone fixtures after relocating their source's Git data.
+        for entry in std::fs::read_dir(&self.env.env_root).unwrap() {
+            let entry = entry.unwrap();
+            let peer_git = entry.path().join(".jj/repo/store/git");
+            if peer_git == git_path || !peer_git.join("config").exists() {
+                continue;
+            }
+            let result = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(&peer_git)
+                .args(["config", "--get-regexp", r"^remote\..*\.url$"])
+                .output()
+                .unwrap();
+            for line in String::from_utf8(result.stdout).unwrap().lines() {
+                if let Some((key, value)) = line.split_once(' ')
+                    && (Path::new(value) == self.root || Path::new(value) == self.root.join(".git"))
+                {
+                    let result = std::process::Command::new("git")
+                        .arg("--git-dir")
+                        .arg(&peer_git)
+                        .args(["config", key])
+                        .arg(&git_path)
+                        .output()
+                        .unwrap();
+                    assert!(result.status.success());
+                }
+            }
+        }
+        output
+    }
+
+    /// Publishes fixture refs without consuming a random seed for a data change.
+    pub fn export_git_refs(&self) {
+        let count = *self.env.command_number.borrow();
+        self.run_jj(["git", "export"]).success();
+        *self.env.command_number.borrow_mut() = count;
     }
 
     /// Runs `jj args..` in the working directory, returns the output.

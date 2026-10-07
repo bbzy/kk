@@ -199,15 +199,15 @@ fn test_status_conflicted_bookmarks() {
     ");
 
     // create remote
-    test_env
-        .run_jj_in(".", ["git", "init", "origin", "--colocate"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
-    let origin_git_repo_path = origin_dir.root().join(".git");
+    let origin_git_repo_path = origin_dir.git_dir();
     origin_dir
         .run_jj(["bookmark", "create", "remote_bookmark"])
         .success();
+    origin_dir.export_git_refs();
     origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.export_git_refs();
 
     // fetch remote bookmark with empty changes
     work_dir
@@ -224,6 +224,7 @@ fn test_status_conflicted_bookmarks() {
     // update remote
     origin_dir.write_file("file.txt", "");
     origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.export_git_refs();
 
     // create conflicted remote bookmark
     work_dir.run_jj(["git", "fetch", "--at-op", "@-"]).success();

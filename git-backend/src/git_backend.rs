@@ -20,7 +20,6 @@ use std::fmt::Debug;
 use std::fmt::Error;
 use std::fmt::Formatter;
 use std::fs;
-use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -117,10 +116,6 @@ pub struct GitBackendSettings {
 pub enum GitBackendInitError {
     #[error("Failed to initialize git repository")]
     InitRepository(#[source] gix::Error),
-    #[error("Failed to open git repository")]
-    OpenRepository(#[source] gix::Error),
-    #[error("Failed to encode git repository path")]
-    EncodeRepositoryPath(#[source] BadPathEncoding),
     #[error(transparent)]
     Path(PathError),
 }
@@ -133,6 +128,10 @@ impl From<Box<GitBackendInitError>> for BackendInitError {
 
 #[derive(Debug, Error)]
 pub enum GitBackendLoadError {
+    #[error(
+        "kk only supports internal bare Git repositories; colocated and external Git backing are unsupported"
+    )]
+    UnsupportedLayout,
     #[error("Failed to open git repository")]
     OpenRepository(#[source] gix::Error),
     #[error("Failed to decode git repository path")]
@@ -160,16 +159,6 @@ impl From<GitBackendError> for BackendError {
     fn from(err: GitBackendError) -> Self {
         Self::Other(err.into())
     }
-}
-
-#[derive(Debug, Error)]
-pub enum GitRepoAtWorkdirError {
-    #[error("No Git repository found at {path}")]
-    NotFound { path: PathBuf, source: gix::Error },
-    #[error("Unrelated Git repository found at {path}")]
-    Unrelated { path: PathBuf },
-    #[error("Failed to open Git repository")]
-    Other(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 #[derive(Debug, Error)]
@@ -240,60 +229,11 @@ impl GitBackend {
             gix_open_opts_from_settings(settings),
         )
         .map_err(GitBackendInitError::InitRepository)?;
-        Self::init_with_repo(store_path, git_repo_path, git_repo, settings)
-    }
-
-    /// Initializes backend by creating a new Git repo at the specified
-    /// workspace path. The workspace directory must exist.
-    pub fn init_colocated(
-        settings: &GitBackendSettings,
-        store_path: &Path,
-        workspace_root: &Path,
-        object_hash: gix::hash::Kind,
-    ) -> Result<Self, Box<GitBackendInitError>> {
-        let canonical_workspace_root = {
-            let path = store_path.join(workspace_root);
-            file_util::canonicalize(&path)
-                .context(&path)
-                .map_err(GitBackendInitError::Path)?
-        };
-        let git_repo = gix::ThreadSafeRepository::init_opts(
-            canonical_workspace_root,
-            gix::create::Kind::WithWorktree,
-            gix::create::Options {
-                object_hash: Some(object_hash),
-                ..Default::default()
-            },
-            gix_open_opts_from_settings(settings),
-        )
-        .map_err(GitBackendInitError::InitRepository)?;
-        let git_repo_path = workspace_root.join(".git");
-        Self::init_with_repo(store_path, &git_repo_path, git_repo, settings)
-    }
-
-    /// Initializes backend with an existing Git repo at the specified path.
-    pub fn init_external(
-        settings: &GitBackendSettings,
-        store_path: &Path,
-        git_repo_path: &Path,
-    ) -> Result<Self, Box<GitBackendInitError>> {
-        let canonical_git_repo_path = {
-            let path = store_path.join(git_repo_path);
-            canonicalize_git_repo_path(&path)
-                .context(&path)
-                .map_err(GitBackendInitError::Path)?
-        };
-        let git_repo = gix::ThreadSafeRepository::open_opts(
-            canonical_git_repo_path,
-            gix_open_opts_from_settings(settings),
-        )
-        .map_err(GitBackendInitError::OpenRepository)?;
-        Self::init_with_repo(store_path, git_repo_path, git_repo, settings)
+        Self::init_with_repo(store_path, git_repo, settings)
     }
 
     fn init_with_repo(
         store_path: &Path,
-        git_repo_path: &Path,
         repo: gix::ThreadSafeRepository,
         settings: &GitBackendSettings,
     ) -> Result<Self, Box<GitBackendInitError>> {
@@ -302,20 +242,7 @@ impl GitBackend {
             .context(&extra_path)
             .map_err(GitBackendInitError::Path)?;
         let target_path = store_path.join("git_target");
-        let git_repo_path = if cfg!(windows) && git_repo_path.is_relative() {
-            // When a repository is created in Windows, format the path with *forward
-            // slashes* and not backwards slashes. This makes it possible to use the same
-            // repository under Windows Subsystem for Linux.
-            //
-            // This only works for relative paths. If the path is absolute, there's not much
-            // we can do, and it simply won't work inside and outside WSL at the same time.
-            file_util::slash_path(git_repo_path)
-        } else {
-            git_repo_path.into()
-        };
-        let git_repo_path_bytes = file_util::path_to_bytes(&git_repo_path)
-            .map_err(GitBackendInitError::EncodeRepositoryPath)?;
-        fs::write(&target_path, git_repo_path_bytes)
+        fs::write(&target_path, b"git")
             .context(&target_path)
             .map_err(GitBackendInitError::Path)?;
         let extra_metadata_store = TableStore::init(
@@ -337,15 +264,26 @@ impl GitBackend {
             let git_repo_path = file_util::path_from_bytes(&git_repo_path_bytes)
                 .map_err(GitBackendLoadError::DecodeRepositoryPath)?;
             let git_repo_path = store_path.join(git_repo_path);
-            canonicalize_git_repo_path(&git_repo_path)
+            fs::canonicalize(&git_repo_path)
                 .context(&git_repo_path)
                 .map_err(GitBackendLoadError::Path)?
         };
+        let canonical_store_path = fs::canonicalize(store_path)
+            .context(store_path)
+            .map_err(GitBackendLoadError::Path)?;
+        if git_repo_path != canonical_store_path.join("git") {
+            return Err(Box::new(GitBackendLoadError::UnsupportedLayout));
+        }
+
         let repo = gix::ThreadSafeRepository::open_opts(
-            git_repo_path,
+            &git_repo_path,
             gix_open_opts_from_settings(settings),
         )
         .map_err(GitBackendLoadError::OpenRepository)?;
+        if !repo.to_thread_local().is_bare() {
+            return Err(Box::new(GitBackendLoadError::UnsupportedLayout));
+        }
+
         let extra_metadata_store = TableStore::load(
             store_path.join("extra"),
             repo.to_thread_local().object_hash().len_in_bytes(),
@@ -359,49 +297,8 @@ impl GitBackend {
 
     /// Returns a new thread-local handle for the underlying Git repository.
     ///
-    /// Use [`Self::open_git_repo_at_workdir()`] for worktree operations.
     pub fn git_repo(&self) -> gix::Repository {
         self.base_repo.to_thread_local()
-    }
-
-    /// Reopens the repository at the given workspace path. Returns a new
-    /// thread-local handle.
-    pub fn open_git_repo_at_workdir(
-        &self,
-        path: &Path,
-    ) -> Result<gix::Repository, GitRepoAtWorkdirError> {
-        // Try the open repository first.
-        let open_repo = self.git_repo();
-        if let Some(workdir) = open_repo.workdir()
-            && (workdir == path || file_util::canonicalize(path).is_ok_and(|path| workdir == path))
-        {
-            return Ok(open_repo);
-        }
-
-        // The input path doesn't include ".git".
-        let opts = open_repo.open_options().clone().open_path_as_is(false);
-        let work_repo = gix::ThreadSafeRepository::open_opts(path, opts)
-            .map_err(|source| {
-                if source.is_not_found() {
-                    let path = path.to_owned();
-                    GitRepoAtWorkdirError::NotFound { path, source }
-                } else {
-                    GitRepoAtWorkdirError::Other(source.into())
-                }
-            })?
-            .to_thread_local();
-        let canonicalize = |path: &Path| {
-            file_util::canonicalize(path).map_err(|err| GitRepoAtWorkdirError::Other(err.into()))
-        };
-        if open_repo.common_dir() == work_repo.common_dir()
-            || canonicalize(open_repo.common_dir())? == canonicalize(work_repo.common_dir())?
-        {
-            // The last (path, work_repo) can be cached if needed.
-            Ok(work_repo)
-        } else {
-            let path = path.to_owned();
-            Err(GitRepoAtWorkdirError::Unrelated { path })
-        }
     }
 
     /// Path to the `.git` directory or the repository itself if it's bare.
@@ -635,21 +532,6 @@ impl GitBackend {
             deserialize_extras(&mut commit, extras);
         }
         Ok(commit)
-    }
-}
-
-/// Canonicalizes the given `path` except for the last `".git"` component.
-///
-/// The last path component matters when opening a Git repo without `core.bare`
-/// config. This config is usually set, but the "repo" tool will set up such
-/// repositories and symlinks. Opening such repo with fully-canonicalized path
-/// would turn a colocated Git repo into a bare repo.
-pub fn canonicalize_git_repo_path(path: &Path) -> io::Result<PathBuf> {
-    if path.ends_with(".git") {
-        let workdir = path.parent().unwrap();
-        file_util::canonicalize(workdir).map(|dir| dir.join(".git"))
-    } else {
-        file_util::canonicalize(path)
     }
 }
 
@@ -1683,84 +1565,14 @@ mod tests {
     const GIT_USER: &str = "Someone";
     const GIT_EMAIL: &str = "someone@example.com";
 
-    fn git_config() -> Vec<bstr::BString> {
-        vec![
-            format!("user.name = {GIT_USER}").into(),
-            format!("user.email = {GIT_EMAIL}").into(),
-            "init.defaultBranch = master".into(),
-        ]
-    }
-
-    fn open_options() -> gix::open::Options {
-        gix::open::Options::isolated()
-            .config_overrides(git_config())
-            .strict_config(true)
-    }
-
-    fn git_init(directory: impl AsRef<Path>, object_hash: gix::hash::Kind) -> gix::Repository {
-        gix::ThreadSafeRepository::init_opts(
-            directory,
-            gix::create::Kind::WithWorktree,
-            gix::create::Options {
-                object_hash: Some(object_hash),
-                ..Default::default()
-            },
-            open_options(),
-        )
-        .unwrap()
-        .to_thread_local()
-    }
-
-    #[test]
-    fn open_git_repo_at_workdir() -> TestResult {
-        let settings = backend_settings();
-        let temp_dir = new_temp_dir();
-        let store_path = temp_dir.path().join("store");
-        fs::create_dir(&store_path)?;
-
-        let git_repo_path = temp_dir.path().join("git1");
-        let git_repo = git_init(&git_repo_path, gix::hash::Kind::default());
-        let other_git_repo_path = temp_dir.path().join("git2");
-        let _other_git_repo = git_init(&other_git_repo_path, gix::hash::Kind::default());
-
-        let worktree_dir = temp_dir.path().join("git1-wt");
-        let output = Command::new("git")
-            .args(["worktree", "add", "--orphan"])
-            .arg(&worktree_dir)
-            .current_dir(&git_repo_path)
-            .output()?;
-        assert!(output.status.success(), "{output:?}");
-
-        let backend = GitBackend::init_external(&settings, &store_path, git_repo.path())?;
-
-        assert_matches!(
-            backend.open_git_repo_at_workdir(&git_repo_path),
-            Ok(repo) if repo.workdir() == Some(backend.git_repo().workdir().unwrap())
-        );
-        assert_matches!(
-            backend.open_git_repo_at_workdir(&worktree_dir),
-            Ok(repo) if repo.workdir() == Some(worktree_dir.as_ref())
-        );
-        assert_matches!(
-            backend.open_git_repo_at_workdir(&temp_dir.path().join("unknown")),
-            Err(GitRepoAtWorkdirError::NotFound { .. })
-        );
-        assert_matches!(
-            backend.open_git_repo_at_workdir(&other_git_repo_path),
-            Err(GitRepoAtWorkdirError::Unrelated { .. })
-        );
-
-        Ok(())
-    }
-
     #[test_case(gix::hash::Kind::Sha1 ; "sha1")]
     #[test_case(gix::hash::Kind::Sha256; "sha256")]
     fn read_plain_git_commit(object_hash: gix::hash::Kind) -> TestResult {
         let settings = backend_settings();
         let temp_dir = new_temp_dir();
         let store_path = temp_dir.path();
-        let git_repo_path = temp_dir.path().join("git");
-        let git_repo = git_init(git_repo_path, object_hash);
+        let backend = GitBackend::init_internal(&settings, store_path, object_hash)?;
+        let git_repo = backend.git_repo();
 
         // Add a commit with some files in
         let blob1 = git_repo.write_blob(b"content1")?.detach();
@@ -1827,8 +1639,6 @@ mod tests {
             .detach();
         git_repo.find_reference("refs/heads/dummy2")?.delete()?;
         let commit_id2 = CommitId::from_bytes(git_commit_id2.as_bytes());
-
-        let backend = GitBackend::init_external(&settings, store_path, git_repo.path())?;
 
         // Import the head commit and its ancestors
         backend.import_head_commits([&commit_id2])?;
@@ -1924,8 +1734,8 @@ mod tests {
         let settings = backend_settings();
         let temp_dir = new_temp_dir();
         let store_path = temp_dir.path();
-        let git_repo_path = temp_dir.path().join("git");
-        let git_repo = git_init(&git_repo_path, object_hash);
+        let backend = GitBackend::init_internal(&settings, store_path, object_hash)?;
+        let git_repo = backend.git_repo();
 
         let signature = gix::actor::Signature {
             name: GIT_USER.into(),
@@ -1941,8 +1751,6 @@ mod tests {
             empty_tree_id,
             [] as [gix::ObjectId; 0],
         )?;
-
-        let backend = GitBackend::init_external(&settings, store_path, git_repo.path())?;
 
         // read_commit() without import_head_commits() works as of now. This might be
         // changed later.
@@ -1968,8 +1776,8 @@ mod tests {
         let settings = backend_settings();
         let temp_dir = new_temp_dir();
         let store_path = temp_dir.path();
-        let git_repo_path = temp_dir.path().join("git");
-        let git_repo = git_init(git_repo_path, object_hash);
+        let backend = GitBackend::init_internal(&settings, store_path, object_hash)?;
+        let git_repo = backend.git_repo();
 
         let signature = gix::actor::Signature {
             name: GIT_USER.into(),
@@ -1999,8 +1807,6 @@ mod tests {
         commit.extra_headers.push((field.into(), secure_sig.into()));
 
         let git_commit_id = git_repo.write_object(&commit)?;
-
-        let backend = GitBackend::init_external(&settings, store_path, git_repo.path())?;
 
         let commit = backend
             .read_commit(&CommitId::from_bytes(git_commit_id.as_bytes()))
@@ -2096,10 +1902,9 @@ mod tests {
         fs::create_dir(&store_path)?;
         let empty_store_path = temp_dir.path().join("empty_store");
         fs::create_dir(&empty_store_path)?;
-        let git_repo_path = temp_dir.path().join("git");
-        let git_repo = git_init(git_repo_path, object_hash);
+        let backend = GitBackend::init_internal(&settings, &store_path, object_hash)?;
+        let git_repo = backend.git_repo();
 
-        let backend = GitBackend::init_external(&settings, &store_path, git_repo.path())?;
         let original_change_id = ChangeId::from_hex("1111eeee1111eeee1111eeee1111eeee");
         let commit = Commit {
             parents: vec![backend.root_commit_id().clone()],
@@ -2124,7 +1929,19 @@ mod tests {
         // initialize a new store without those files, but reuse the same git
         // storage. This change-id must be derived from the git commit header.
         let no_extra_backend =
-            GitBackend::init_external(&settings, &empty_store_path, git_repo.path())?;
+            GitBackend::init_internal(&settings, &empty_store_path, object_hash)?;
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(no_extra_backend.git_repo_path())
+            .args(["fetch", "--quiet", "--no-tags"])
+            .arg(backend.git_repo_path())
+            .arg("+refs/*:refs/*")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let no_extra_commit = no_extra_backend
             .read_commit(&initial_commit_id)
             .block_on()?;
@@ -2155,7 +1972,6 @@ mod tests {
         };
         let tree_id = git_repo.write_object(&tree)?.detach();
 
-        let backend = GitBackend::init_external(&settings, store_path, git_repo.path())?;
         let result = backend
             .read_tree(RepoPath::root(), &TreeId::from_bytes(tree_id.as_bytes()))
             .block_on();
@@ -2205,7 +2021,6 @@ mod tests {
         let before = commit("refs/heads/before", before_tree)?.detach();
         let after = commit("refs/heads/after", after_tree)?.detach();
 
-        let backend = GitBackend::init_external(&settings, store_path, git_repo.path())?;
         let copy_records = |root: gix::ObjectId, head: gix::ObjectId| -> TestResult<Vec<_>> {
             Ok(backend
                 .get_copy_records(
@@ -2281,10 +2096,9 @@ mod tests {
         let settings = backend_settings();
         let temp_dir = new_temp_dir();
         let store_path = temp_dir.path();
-        let git_repo_path = temp_dir.path().join("git");
-        let git_repo = git_init(&git_repo_path, object_hash);
+        let backend = GitBackend::init_internal(&settings, store_path, object_hash)?;
+        let git_repo = backend.git_repo();
 
-        let backend = GitBackend::init_external(&settings, store_path, git_repo.path())?;
         let mut commit = Commit {
             parents: vec![],
             predecessors: vec![],
@@ -2377,10 +2191,9 @@ mod tests {
         let settings = backend_settings();
         let temp_dir = new_temp_dir();
         let store_path = temp_dir.path();
-        let git_repo_path = temp_dir.path().join("git");
-        let git_repo = git_init(&git_repo_path, object_hash);
+        let backend = GitBackend::init_internal(&settings, store_path, object_hash)?;
+        let git_repo = backend.git_repo();
 
-        let backend = GitBackend::init_external(&settings, store_path, git_repo.path())?;
         let create_tree = |i| {
             let blob_id = git_repo.write_blob(format!("content {i}")).unwrap();
             let mut tree_builder = git_repo.empty_tree().edit().unwrap();

@@ -88,19 +88,19 @@ fn test_git_remotes() {
     [EOF]
     [exit status: 1]
     ");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "bar"]
-    	url = http://example.com/repo/bar
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    [remote "baz"]
-    	url = http://example.com/repo/baz
-    	pushurl = git@example.com:repo/baz
-    	fetch = +refs/heads/*:refs/remotes/baz/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"bar\"]
+    \turl = http://example.com/repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    [remote \"baz\"]
+    \turl = http://example.com/repo/baz
+    \tpushurl = git@example.com:repo/baz
+    \tfetch = +refs/heads/*:refs/remotes/baz/*
+    ");
 
     // named remote that cannot be parsed
     work_dir.write_file(
@@ -355,15 +355,15 @@ fn test_git_remote_set_url() {
     foo http://example.com/repo/bar
     [EOF]
     ");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = http://example.com/repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = http://example.com/repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     // explicitly set the push url to the same value as fetch works.
     let output = work_dir.run_jj([
         "git",
@@ -374,16 +374,16 @@ fn test_git_remote_set_url() {
         "https://example.com/repo/bar",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = http://example.com/repo/bar
-    	pushurl = https://example.com/repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = http://example.com/repo/bar
+    \tpushurl = https://example.com/repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     let output = work_dir.run_jj([
         "git",
         "remote",
@@ -393,16 +393,16 @@ fn test_git_remote_set_url() {
         "git@example.com:repo/bar",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = http://example.com/repo/bar
-    	pushurl = git@example.com:repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = http://example.com/repo/bar
+    \tpushurl = git@example.com:repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     let output = work_dir.run_jj([
         "git",
         "remote",
@@ -412,16 +412,16 @@ fn test_git_remote_set_url() {
         "http://example.com/repo/bar2",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = http://example.com/repo/bar2
-    	pushurl = git@example.com:repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = http://example.com/repo/bar2
+    \tpushurl = git@example.com:repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     let output = work_dir.run_jj([
         "git",
         "remote",
@@ -430,16 +430,16 @@ fn test_git_remote_set_url() {
         "http://example.com/repo/bar",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = http://example.com/repo/bar
-    	pushurl = git@example.com:repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = http://example.com/repo/bar
+    \tpushurl = git@example.com:repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     let output = work_dir.run_jj([
         "git",
         "remote",
@@ -469,16 +469,16 @@ fn test_git_remote_set_url() {
         "git@example.com:/repo/baz",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = https://example.com/repo/baz
-    	pushurl = git@example.com:/repo/baz
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = https://example.com/repo/baz
+    \tpushurl = git@example.com:/repo/baz
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
     let output = work_dir.run_jj([
         "git",
         "remote",
@@ -490,16 +490,16 @@ fn test_git_remote_set_url() {
         "git@example.com:/repo/bar",
     ]);
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "foo"]
-    	url = https://example.com/repo/bar
-    	pushurl = git@example.com:/repo/bar
-    	fetch = +refs/heads/*:refs/remotes/foo/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"foo\"]
+    \turl = https://example.com/repo/bar
+    \tpushurl = git@example.com:/repo/bar
+    \tfetch = +refs/heads/*:refs/remotes/foo/*
+    ");
 
     // Without URL arguments
     let output = work_dir.run_jj(["git", "remote", "set-url", "foo"]);
@@ -508,7 +508,7 @@ fn test_git_remote_set_url() {
     error: the following required arguments were not provided:
       <URL|--push <PUSH>|--fetch <FETCH>>
 
-    Usage: jj git remote set-url <REMOTE> <URL|--push <PUSH>|--fetch <FETCH>>
+    Usage: kk git remote set-url <REMOTE> <URL|--push <PUSH>|--fetch <FETCH>>
 
     For more information, try '--help'.
     [EOF]
@@ -588,18 +588,18 @@ fn test_git_remote_rename() {
     baz http://example.com/repo/baz
     [EOF]
     ");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "baz"]
-    	url = http://example.com/repo/baz
-    	fetch = +refs/heads/*:refs/remotes/baz/*
-    [remote "bar"]
-    	url = http://example.com/repo/foo
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"baz\"]
+    \turl = http://example.com/repo/baz
+    \tfetch = +refs/heads/*:refs/remotes/baz/*
+    [remote \"bar\"]
+    \turl = http://example.com/repo/foo
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    ");
 }
 
 #[test]
@@ -793,7 +793,7 @@ fn test_git_remote_named_git() {
     let work_dir = test_env.work_dir("repo");
     git::init(work_dir.root());
     git::add_remote(work_dir.root(), "git", "http://example.com/repo/repo");
-    work_dir.run_jj(["git", "init", "--git-repo=."]).success();
+    work_dir.init_git_fixture().success();
     work_dir
         .run_jj(["bookmark", "create", "-r@", "main"])
         .success();
@@ -809,15 +809,15 @@ fn test_git_remote_named_git() {
     Done importing changes from the underlying Git repo.
     [EOF]
     ");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = false
-    	logallrefupdates = true
-    	repositoryformatversion = 0
-    [remote "bar"]
-    	url = http://example.com/repo/repo
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = true
+    \trepositoryformatversion = 0
+    [remote \"bar\"]
+    \turl = http://example.com/repo/repo
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    ");
     // @git bookmark shouldn't be renamed.
     let output = work_dir.run_jj(["log", "-rmain@git", "-Tbookmarks"]);
     insta::assert_snapshot!(output, @"
@@ -837,18 +837,18 @@ fn test_git_remote_named_git() {
     ");
 
     // Reinitialize the repo with remote named 'git'.
-    work_dir.remove_dir_all(".jj");
-    git::rename_remote(work_dir.root(), "bar", "git");
-    work_dir.run_jj(["git", "init", "--git-repo=."]).success();
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    work_dir.export_git_refs();
+    git::rename_remote(work_dir.git_dir(), "bar", "git");
+    work_dir.run_jj(["git", "import"]).success();
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = false
-    	logallrefupdates = true
-    	repositoryformatversion = 0
-    [remote "git"]
-    	url = http://example.com/repo/repo
-    	fetch = +refs/heads/*:refs/remotes/git/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = true
+    \trepositoryformatversion = 0
+    [remote \"git\"]
+    \turl = http://example.com/repo/repo
+    \tfetch = +refs/heads/*:refs/remotes/git/*
+    ");
 
     // The remote can also be removed.
     let output = work_dir.run_jj(["git", "remote", "remove", "git"]);
@@ -857,10 +857,11 @@ fn test_git_remote_named_git() {
     insta::assert_snapshot!(output, @"");
     insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = false
+    \tbare = true
     	logallrefupdates = true
     	repositoryformatversion = 0
     ");
+    work_dir.export_git_refs();
     // @git bookmark shouldn't be removed.
     let output = work_dir.run_jj(["log", "-rmain@git", "-Tbookmarks"]);
     insta::assert_snapshot!(output, @"
@@ -883,7 +884,7 @@ fn test_git_remote_with_slashes() {
         "slash/origin",
         "http://example.com/repo/repo",
     );
-    work_dir.run_jj(["git", "init", "--git-repo=."]).success();
+    work_dir.init_git_fixture().success();
     work_dir
         .run_jj(["bookmark", "create", "-r@", "main"])
         .success();
@@ -927,15 +928,16 @@ fn test_git_remote_with_slashes() {
     ");
 
     // Reinitialize the repo with remote with slashes
-    work_dir.remove_dir_all(".jj");
-    git::rename_remote(work_dir.root(), "origin", "slash/origin");
-    work_dir.run_jj(["git", "init", "--git-repo=."]).success();
+    work_dir.export_git_refs();
+    git::rename_remote(work_dir.git_dir(), "origin", "slash/origin");
+    work_dir.run_jj(["git", "import"]).success();
 
     // The remote can also be removed.
     let output = work_dir.run_jj(["git", "remote", "remove", "slash/origin"]);
     insta::assert_snapshot!(output, @"");
     let output = work_dir.run_jj(["git", "remote", "list"]);
     insta::assert_snapshot!(output, @"");
+    work_dir.export_git_refs();
     // @git bookmark shouldn't be removed.
     let output = work_dir.run_jj(["log", "-rmain@git", "-Tbookmarks"]);
     insta::assert_snapshot!(output, @"
@@ -969,18 +971,18 @@ fn test_git_remote_with_branch_config() -> TestResult {
     let output = work_dir.run_jj(["git", "remote", "rename", "foo", "bar"]);
     insta::assert_snapshot!(output, @"");
 
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [branch "test"]
-    	remote = bar
-    	merge = refs/heads/test
-    [remote "bar"]
-    	url = http://example.com/repo
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [branch \"test\"]
+    \tremote = bar
+    \tmerge = refs/heads/test
+    [remote \"bar\"]
+    \turl = http://example.com/repo
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    ");
     Ok(())
 }
 
@@ -1025,15 +1027,15 @@ fn test_git_remote_with_global_git_remote_config() {
     // `jj git remote set-url` as well. It would be hard to change due
     // to gitoxide’s model, but hopefully it’s relatively harmless.
     insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "bar"]
-    	url = htps://example.com/repo/foo
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"bar\"]
+    \turl = htps://example.com/repo/foo
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    ");
     // This has the unfortunate consequence that the original remote
     // still exists after renaming.
     let output = work_dir.run_jj(["git", "remote", "list"]);
@@ -1068,18 +1070,18 @@ fn test_git_remote_with_global_git_remote_config() {
     origin https://example.com/repo/origin/2
     [EOF]
     ");
-    insta::assert_snapshot!(read_git_config(work_dir.root()), @r#"
+    insta::assert_snapshot!(read_git_config(work_dir.root()), @"
     [core]
-    	bare = true
-    	logallrefupdates = false
-    	repositoryformatversion = 0
-    [remote "bar"]
-    	url = htps://example.com/repo/foo
-    	fetch = +refs/heads/*:refs/remotes/bar/*
-    [remote "origin"]
-    	url = https://example.com/repo/origin/2
-    	fetch = +refs/heads/*:refs/remotes/origin/*
-    "#);
+    \tbare = true
+    \tlogallrefupdates = false
+    \trepositoryformatversion = 0
+    [remote \"bar\"]
+    \turl = htps://example.com/repo/foo
+    \tfetch = +refs/heads/*:refs/remotes/bar/*
+    [remote \"origin\"]
+    \turl = https://example.com/repo/origin/2
+    \tfetch = +refs/heads/*:refs/remotes/origin/*
+    ");
 }
 
 #[test]

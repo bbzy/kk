@@ -1890,19 +1890,11 @@ signature details.
 
 ## Git settings
 
-### Default colocation
+### Repository layout
 
-When creating a Git-backed Jujutsu repository, they use "colocated" mode by
-default, which places the `.git` directory next to the `.jj` directory.
-Colocation allows some amount of two-way interoperability, but it can perform
-worse in large repos.
-
-The setting `git.colocate` is a boolean option that controls whether or not the
-`jj git init` and `jj git clone` commands should create colocated workspace by
-default. Set `git.colocate` to `false` to disable it.
-
-See [Colocated Jujutsu/Git workspaces](git-compatibility.md#colocated-jujutsugit-workspaces)
-for more information.
+kk stores Git data in an internal bare repository at `.jj/repo/store/git`.
+Colocation and external backing repositories are unsupported. The legacy
+`git.colocate` setting has no effect.
 
 ### Default object hash format
 

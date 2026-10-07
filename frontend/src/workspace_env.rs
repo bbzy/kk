@@ -29,7 +29,6 @@ use jj_lib::conflicts::ConflictMarkerStyle;
 use jj_lib::fileset::FilesetAliasesMap;
 use jj_lib::fileset::FilesetParseContext;
 use jj_lib::id_prefix::IdPrefixContext;
-use jj_lib::lock::FileLock;
 use jj_lib::ref_name::RemoteName;
 use jj_lib::ref_name::WorkspaceName;
 use jj_lib::ref_name::WorkspaceNameBuf;
@@ -52,7 +51,6 @@ use thiserror::Error;
 use tracing::instrument;
 
 use crate::revset_util::default_ignored_remote_name;
-use crate::runner::GitImportExportLock;
 use crate::runner::RunnerError;
 
 /// Error from loading a [`WorkspaceEnvironment`].
@@ -67,10 +65,6 @@ pub enum WorkspaceEnvironmentError {
     /// The configured `revsets.short-prefixes` couldn't be parsed.
     #[error("Invalid `revsets.short-prefixes`")]
     InvalidShortPrefixes(#[source] RevsetParseError),
-    /// The Git repo at the workspace root couldn't be opened.
-    #[cfg(feature = "git")]
-    #[error(transparent)]
-    GitRepoAtWorkdir(#[from] jj_lib::git_backend::GitRepoAtWorkdirError),
 }
 
 /// Non-fatal problems found while loading a [`WorkspaceEnvironment`].
@@ -110,7 +104,6 @@ pub struct WorkspaceEnvironment {
     pub(crate) revset_aliases_map: RevsetAliasesMap,
     default_ignored_remote: Option<&'static RemoteName>,
     path_converter: RepoPathUiConverter,
-    pub(crate) working_copy_shared_with_git: bool,
     workspace_name: WorkspaceNameBuf,
     immutable_heads_expression: Arc<UserRevsetExpression>,
     short_prefixes_expression: Option<Arc<UserRevsetExpression>>,
@@ -135,10 +128,6 @@ impl WorkspaceEnvironment {
             cwd: cwd.to_owned(),
             base: workspace.workspace_root().to_owned(),
         };
-        #[cfg(feature = "git")]
-        let working_copy_shared_with_git = crate::git_util::is_colocated_git_workspace(workspace)?;
-        #[cfg(not(feature = "git"))]
-        let working_copy_shared_with_git = false;
         let mut env = Self {
             settings: settings.clone(),
             revset_extensions,
@@ -146,7 +135,6 @@ impl WorkspaceEnvironment {
             revset_aliases_map,
             default_ignored_remote,
             path_converter,
-            working_copy_shared_with_git,
             workspace_name: workspace.workspace_name().to_owned(),
             immutable_heads_expression: RevsetExpression::root(),
             short_prefixes_expression: None,
@@ -191,29 +179,9 @@ impl WorkspaceEnvironment {
         &mut self.revset_aliases_map
     }
 
-    /// Whether the working copy is shared with a Git repository.
-    pub fn working_copy_shared_with_git(&self) -> bool {
-        self.working_copy_shared_with_git
-    }
-
     /// Settings for this workspace.
     pub fn settings(&self) -> &UserSettings {
         &self.settings
-    }
-
-    /// Acquires a lock for Git import/export operations if the workspace is
-    /// supposed to be colocated.
-    pub fn lock_git_import_export(
-        &self,
-        workspace: &Workspace,
-    ) -> Result<GitImportExportLock, RunnerError> {
-        let lock = if self.working_copy_shared_with_git {
-            let lock_path = workspace.repo_path().join("git_import_export.lock");
-            Some(FileLock::lock(lock_path).map_err(RunnerError::GitImportExportLock)?)
-        } else {
-            None
-        };
-        Ok(GitImportExportLock { _lock: lock })
     }
 
     /// Parsing context for fileset expressions specified by command arguments.

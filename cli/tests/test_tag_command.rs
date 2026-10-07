@@ -237,17 +237,17 @@ fn test_tag_track_untrack() {
     let test_env = TestEnvironment::default();
 
     // Set up remote
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     origin_dir.run_jj(["commit", "-mcommit 1"]).success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj(["tag", "set", "-r@-", "tag1", "tag2", "tag3", "tag4"])
         .success();
+    origin_dir.export_git_refs();
 
     // Remote tags are tracked by default
-    let output = test_env.run_jj_in(".", ["git", "clone", "origin", "local"]);
+    let output = test_env.run_jj_in(".", ["git", "clone", "origin/.jj/repo/store/git", "local"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Fetching into new repo in "$TEST_ENV/local"
@@ -325,6 +325,7 @@ fn test_tag_track_untrack() {
 
     // Fetch new commit: only tracking tags should be merged
     origin_dir.run_jj(["commit", "-mcommit 3"]).success();
+    origin_dir.export_git_refs();
     origin_dir
         .run_jj([
             "tag",
@@ -337,6 +338,7 @@ fn test_tag_track_untrack() {
             "tag4",
         ])
         .success();
+    origin_dir.export_git_refs();
     let output = local_dir.run_jj(["git", "fetch"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -371,34 +373,50 @@ fn test_tag_track_untrack_multiple_remotes() {
 
     // Set up remotes
     test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote1"])
+        .run_jj_in(".", ["git", "init", "remote1"])
         .success();
     let remote1_dir = test_env.work_dir("remote1");
     remote1_dir.run_jj(["commit", "-mcommit 1"]).success();
+    remote1_dir.export_git_refs();
     remote1_dir
         .run_jj(["tag", "set", "-r@-", "tag1", "tag2", "tag3"])
         .success();
+    remote1_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote2"])
+        .run_jj_in(".", ["git", "init", "remote2"])
         .success();
     let remote2_dir = test_env.work_dir("remote2");
     remote2_dir.run_jj(["commit", "-mcommit 2"]).success();
+    remote2_dir.export_git_refs();
     remote2_dir
         .run_jj(["tag", "set", "-r@-", "tag2", "tag3", "tag4"])
         .success();
+    remote2_dir.export_git_refs();
 
     // Set up colocated repo where pseudo @git remote exists
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "local"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "local"]).success();
     let local_dir = test_env.work_dir("local");
     local_dir
-        .run_jj(["git", "remote", "add", "remote1", "../remote1"])
+        .run_jj([
+            "git",
+            "remote",
+            "add",
+            "remote1",
+            "../remote1/.jj/repo/store/git",
+        ])
         .success();
+    local_dir.export_git_refs();
     local_dir
-        .run_jj(["git", "remote", "add", "remote2", "../remote2"])
+        .run_jj([
+            "git",
+            "remote",
+            "add",
+            "remote2",
+            "../remote2/.jj/repo/store/git",
+        ])
         .success();
+    local_dir.export_git_refs();
 
     // Remote tags are tracked by default
     let output = local_dir.run_jj(["git", "fetch", "--remote=*"]);
@@ -446,6 +464,7 @@ fn test_tag_track_untrack_multiple_remotes() {
             "tag3",
         ])
         .success();
+    local_dir.export_git_refs();
 
     // Untrack by name@remote syntax
     let output = local_dir.run_jj(["tag", "untrack", "tag1@git", "tag2@remote1", "tag2@unknown"]);
@@ -827,15 +846,15 @@ fn test_tag_list_remotes() {
 
     // TODO: set up remote tags in a similar way to test_bookmark_list_tracked()
 
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "local"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "local"]).success();
     let local_dir = test_env.work_dir("local");
 
     local_dir
         .run_jj(["new", "root()", "-m", "local-only"])
         .success();
+    local_dir.export_git_refs();
     local_dir.run_jj(["tag", "set", "local-only"]).success();
+    local_dir.export_git_refs();
 
     let output = local_dir.run_jj(["tag", "list", "--all-remotes"]);
     insta::assert_snapshot!(output, @"

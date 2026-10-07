@@ -230,16 +230,15 @@ fn test_evolog_isolated_node_color() {
 fn test_evolog_template() {
     let test_env = TestEnvironment::default();
 
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     origin_dir
         .run_jj(["bookmark", "set", "-r@", "main"])
         .success();
+    origin_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "origin", "local"])
+        .run_jj_in(".", ["git", "clone", "origin/.jj/repo/store/git", "local"])
         .success();
     let work_dir = test_env.work_dir("local");
 

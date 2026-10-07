@@ -12,13 +12,6 @@ Git's [`core.autocrlf`][git-autocrlf][^1], but does not currently honor
 keep the `working-copy.eol-conversion` setting and the `core.autocrlf` Git
 config in sync[^1].
 
-!!! note
-
-    If you created a colocated workspace and forgot to keep these two settings
-    in sync, resulting in a dirty working copy with only EOL diffs, you can set
-    the `working-copy.eol-conversion` setting correctly and run `jj abandon` to
-    fix it.
-
 Regardless of this setting, the line endings conversion is skipped on binary
 files based on a [heuristic](config.md#binary-file-detection). This behavior is
 subject to change when we support the `text` Git attribute.
@@ -43,10 +36,8 @@ and committed exactly as authored, ensuring Git will check out files with LF
 line endings without converting them to CRLF. You'll want to make sure any
 tooling you use, especially IDEs, preserve LF line endings.
 
-[^1]: This poses the question of whether we should support reading the
-      `core.autocrlf` setting in colocated workspaces. See details at the
-      [issue][read-git-config-issue].
-
+[^1]: kk uses `working-copy.eol-conversion`; Git working-directory settings
+      do not configure kk's line-ending conversion.
 [git-autocrlf]: https://git-scm.com/book/en/v2/Customizing-Git-Git-Configuration#_core_autocrlf
 [read-git-config-issue]: https://github.com/jj-vcs/jj/issues/4048
 
@@ -111,5 +102,5 @@ system. This requires Windows 10 version 14972 or higher, as well as Developer
 Mode. If those conditions are not satisfied, `jj` will materialize symlinks as
 ordinary files.
 
-For colocated workspaces, Git support must also be enabled using the
-`git config` option `core.symlinks=true`.
+kk uses its own working copy; Git working-directory settings do not control
+symlink materialization in kk.

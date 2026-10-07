@@ -320,9 +320,7 @@ fn test_git_head_race_condition() -> TestResult {
     // operations.
 
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "repo"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create a large initial working copy to make snapshotting slower
@@ -332,6 +330,7 @@ fn test_git_head_race_condition() -> TestResult {
         work_dir.write_file(&filename, &content);
     }
     work_dir.run_jj(["commit", "-m", "initial"]).success();
+    work_dir.export_git_refs();
 
     // Remember the initial commit for later verification
     let initial_commit = work_dir
@@ -351,6 +350,7 @@ fn test_git_head_race_condition() -> TestResult {
         work_dir
             .run_jj(["commit", "-m", &format!("commit {i}")])
             .success();
+        work_dir.export_git_refs();
     }
 
     // Extract environment from TestEnvironment to use in spawned processes
@@ -427,6 +427,7 @@ fn test_git_head_race_condition() -> TestResult {
     // First ensure we're not already on the initial commit (prev/next loop may have
     // ended there)
     work_dir.run_jj(["new"]).success();
+    work_dir.export_git_refs();
     // Use git to checkout the initial commit, then trigger import
     std::process::Command::new("git")
         .current_dir(work_dir.root())

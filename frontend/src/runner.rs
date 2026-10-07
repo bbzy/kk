@@ -24,8 +24,6 @@ use jj_lib::backend::CommitId;
 use jj_lib::commit::Commit;
 use jj_lib::gitignore::GitIgnoreFile;
 use jj_lib::id_prefix::IdPrefixContext;
-use jj_lib::lock::FileLock;
-use jj_lib::lock::FileLockError;
 use jj_lib::matchers::Matcher;
 use jj_lib::matchers::NothingMatcher;
 use jj_lib::object_id::ObjectId as _;
@@ -50,13 +48,6 @@ use jj_lib::working_copy::WorkingCopyStateError;
 use thiserror::Error;
 
 use crate::workspace_env::WorkspaceEnvironmentError;
-
-/// A token that holds a lock for git import/export operations in colocated
-/// repositories. For non-colocated repos, this is an empty token (no actual
-/// lock held). The lock is automatically released when this token is dropped.
-pub struct GitImportExportLock {
-    pub(crate) _lock: Option<FileLock>,
-}
 
 /// A [`ReadonlyRepo`] along with data derived from it and the user's config.
 ///
@@ -229,9 +220,6 @@ pub enum RunnerEvent {
     /// Refs were exported to Git. There may also have been failures.
     #[cfg(feature = "git")]
     GitRefsExported(jj_lib::git::GitExportStats),
-    /// Git HEAD couldn't be updated to the working-copy commit's parent.
-    #[cfg(feature = "git")]
-    GitHeadResetFailed(jj_lib::git::GitResetHeadError),
 }
 
 /// Why descendant commits were rebased.
@@ -269,10 +257,6 @@ pub struct SnapshotConfig {
     pub base_ignores: Arc<GitIgnoreFile>,
     /// New files larger than this aren't tracked automatically.
     pub max_new_file_size: u64,
-    /// Options for importing Git refs. Only present if the working copy is
-    /// shared with Git.
-    #[cfg(feature = "git")]
-    pub git_import_options: Option<jj_lib::git::GitImportOptions>,
 }
 
 impl SnapshotConfig {
@@ -302,9 +286,6 @@ pub enum RunnerError {
     /// The working copy was changed concurrently.
     #[error("Concurrent working copy operation. Try again.")]
     ConcurrentWorkingCopyOperation,
-    /// The lock for importing from and exporting to Git couldn't be taken.
-    #[error("Failed to take lock for Git import/export")]
-    GitImportExportLock(#[source] FileLockError),
     /// The configured `immutable_heads()` couldn't be resolved.
     #[error("Invalid `revset-aliases.immutable_heads()`")]
     InvalidImmutableHeads(#[source] RevsetResolutionError),
@@ -362,9 +343,6 @@ pub enum RunnerError {
     #[error(transparent)]
     GitExport(#[from] jj_lib::git::GitExportError),
     /// Error resetting Git HEAD.
-    #[cfg(feature = "git")]
-    #[error(transparent)]
-    GitResetHead(#[from] jj_lib::git::GitResetHeadError),
     /// The caller failed to handle a [`RunnerEvent`].
     #[error(transparent)]
     EventHandling(Box<dyn std::error::Error + Send + Sync>),

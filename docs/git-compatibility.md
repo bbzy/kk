@@ -54,8 +54,8 @@ a comparison with Git, including how workflows are different, see the
   the whole workspace first. There's [no garbage collection and repacking of
   Jujutsu's own data structures yet](https://github.com/jj-vcs/jj/issues/12),
   however.
-* **Bare repositories: Yes.** You can use `jj git init --git-repo=<path>` to
-  create a repo backed by a bare Git repo.
+* **Bare repositories: Yes.** kk uses internal bare storage and can clone
+  an existing bare Git repository.
 * **Submodules: No.** They will not show up in the working copy, but they will
   not be lost either.
 * **Partial clones: No.**
@@ -73,50 +73,19 @@ a comparison with Git, including how workflows are different, see the
 
 ## Creating an empty repo
 
-To create an empty repo using the Git backend, use `jj git init <name>`. This
-creates a [colocated](#colocated-jujutsugit-workspaces) Jujutsu workspace,
-there will be a `.jj` directory and a `.git` directory.
+Use `kk git init <name>`. Git data is stored in `.jj/repo/store/git`; the
+workspace has no top-level `.git` directory. Initialization refuses a
+destination containing a `.git` directory or worktree file.
 
-## Creating a repo backed by an existing Git repo
+## Using an existing Git repository
 
-There are two common ways to start using Jujutsu with a Git repository you
-already have on disk.
+Use `kk git clone <path-to-existing-Git-repo> <destination>` to copy its
+history into a separate kk workspace. The source may be a regular Git
+worktree or a bare repository. kk does not share the source's working copy or
+object database.
 
-### In the same working copy (colocated)
-
-To create a Jujutsu repo *in the Git repository itself* (a repo with a
-[colocated](#colocated-jujutsugit-workspaces) workspace), change into that
-directory and run:
-
-```shell
-$ cd path/to/git-repo
-$ jj git init
-```
-
-Jujutsu reuses the existing Git repository as its backing store, so both `.jj/`
-and `.git/` live at the top level of the same working copy and you can use both
-`jj` and `git` commands there. This is the usual way to start using Jujutsu on
-an existing local Git checkout.
-
-### In a separate working copy
-
-To create a Jujutsu repo that shares commits with an existing Git repo but has
-its own working-copy files (similar to a
-[Git worktree](https://git-scm.com/docs/git-worktree)), create it in a directory
-that is not already a Git checkout and point it at the Git repo:
-
-```shell
-$ cd path/to/new/jj-repo
-$ jj git init --git-repo=path/to/git-repo
-```
-
-(`path/to/git-repo` may be absolute, or relative to the current directory.) See
-`jj git init --help` for other arguments.
-
-The working-copy files and the record of the working-copy commit will be
-separate, but the commits will be accessible in both repos. Use `jj git import`
-to update the Jujutsu repo with changes made in the Git repo. Use
-`jj git export` to update the Git repo with changes made in the Jujutsu repo.
+To clone another kk repository, obtain its backing directory with
+`kk git root` and use that directory as the source.
 
 ## Creating a repo by cloning a Git repo
 
@@ -128,125 +97,19 @@ into a directory by the same name.
 By default, the remote repository will be named `origin`. You can use a name of
 your choice by adding `--remote <remote name>` to the `jj git clone` command.
 
-## <a name="colocated-jujutsugit-repos"></a>Colocated Jujutsu/Git workspaces
+## <a name="colocated-jujutsugit-repos"></a>Repository layout and Git interoperability
 
-A colocated Jujutsu workspace is a hybrid Jujutsu/Git workspace. This is the
-default for Git-backed workspace created with `jj git init` or `jj git clone`.
-The Git repo and the Jujutsu workspace then share the same working copy. Jujutsu
-will import and export from and to the Git repo on every `jj` command
-automatically.
+kk supports internal bare Git storage only. Existing colocated and
+external-backed repositories are rejected without conversion; use jj to
+access them or clone their Git history into a new kk workspace.
 
-This mode is very convenient when tools (e.g. build tools) expect a Git repo to
-be present.
+Ordinary kk commands do not synchronize a Git working copy, Git index, or
+Git HEAD. Fetch and push exchange data with remotes. Use `kk git import` and
+`kk git export` explicitly when inspecting or modifying refs in the internal
+Git repository. `kk git root` prints its path.
 
-It is allowed to mix `jj` and `git` commands in such a workspace in any order.
-However, it may be easier to keep track of what is going on if you mostly use
-read-only `git` commands and use `jj` to make changes to the repo. One reason
-for this (see below for more) is that `jj` commands will usually put the Git
-repo in a "detached HEAD" state, since in `jj` there is not concept of a
-"currently tracked branch". Before doing mutating Git commands, you may need to
-tell Git what the current branch should be with a `git switch` command.
-
-You can undo the results of mutating `git` commands using `jj undo` and `jj op
-restore`. Inside `jj op log`, changes by `git` will be represented as an "import
-git refs" operation.
-
-You can disable colocation with the `--no-colocate` flag on the commands `jj git
-init` and `jj git clone` or by setting the configuration `git.colocate = false`.
-Much of the repo data will still be stored in the Git repository format, but the
-Git repository will be hidden inside a sub-directory of the `.jj` directory.
-Moreover, unless you explicitly use the `jj git import` and `jj git export`
-commands, that Git repository will either have no branches at all (not even a
-main branch) or will have branches that are out of date with jj's bookmarks.
-
-Colocation can be disabled because it does have some disadvantages:
-
-* Interleaving `jj` and `git` commands increases the chance of confusing branch
-  conflicts or [conflicted (AKA divergent) change
-  ids](glossary.md#divergent-change). These never lose data, but can be
-  annoying.
-
-    Such interleaving can happen unknowingly. For example, some IDEs can cause
-  it because they automatically run `git fetch` in the background from time to
-  time.
-
-* In colocated workspaces with a very large number of branches or other refs,
-  `jj` commands can get noticeably slower because of the automatic
-  `jj git import` executed on each command. This can be mitigated by
-  occasionally running `jj util gc` to speed up the import (that command
-  includes packing the Git refs).
-
-* Git tools will have trouble with revisions that contain conflicted files.
-  While `jj` renders these files with conflict markers in the working copy, they
-  are stored in a non-human-readable fashion inside the repo. Git tools will
-  often see this non-human-readable representation.
-
-* When a `jj` branch is conflicted, the position of the branch in the Git repo
-  will disagree with one or more of the conflicted positions. The state of that
-  branch in git will be labeled as though it belongs to a remote named "git",
-  e.g. `branch@git`.
-
-* Jujutsu will ignore Git's staging area. It will not understand merge conflicts
-  as Git represents them, unfinished `git rebase` states, as well as other less
-  common states a Git repository can be in.
-
-* Colocated workspaces are less resilient to
-  [concurrency](technical/concurrency.md#syncing-with-rsync-nfs-dropbox-etc)
-  issues if you share the repo using an NFS filesystem or Dropbox. In general,
-  such use of Jujutsu is not currently thoroughly tested.
-
-* There may still be bugs when interleaving mutating `jj` and `git` commands,
-  usually having to do with a branch pointer ending up in the wrong place. We
-  are working on the known ones, and are not aware of any major ones. Please
-  report any new ones you find, or if any of the known bugs are less minor than
-  they appear.
-
-### Converting a workspace into a colocated workspace
-
-A Jujutsu workspace backed by a Git repo has a full Git repo inside. Such a
-workspace can be converted into a colocated workspace using the
-`jj git colocation` command.
-
-To check the current colocation status of your workspace:
-
-```bash
-jj git colocation status
-```
-
-To convert to a colocated workspace:
-
-```bash
-jj git colocation enable
-```
-
-To convert to a non-colocated workspace:
-
-```bash
-jj git colocation disable
-```
-
-The `jj git colocation enable` command automates the following manual process:
-
-```bash
-# Ignore the .jj directory in Git
-echo '/*' > .jj/.gitignore
-# Move the Git repo
-mv .jj/repo/store/git .git
-# Tell jj where to find it (do not use on Windows! See below.)
-echo -n '../../../.git' > .jj/repo/store/git_target
-# Make the Git repository non-bare and set HEAD
-git config --unset core.bare
-# Convince jj to update .git/HEAD to point to the working-copy commit's parent
-jj new && jj undo
-```
-
-!!! warning
-
-    On Windows, the `echo` command will append line endings and cause `jj`
-    to complain about the contents of `git_target`.
-
-    Instead of the `echo -n ...` line, use:
-    `Set-Content -Path .jj/repo/store/git_target -Value ../../../.git -NoNewLine`
+Multiple kk workspaces can share one kk repository through `kk workspace`.
+Each workspace must be independent of a Git working directory.
 
 ## Branches
 

@@ -665,10 +665,14 @@ fn test_git_fetch_from_remote_named_git() {
     init_git_remote(&test_env, "git");
 
     git::init(work_dir.root());
-    git::add_remote(work_dir.root(), "git", "../git");
+    git::add_remote(
+        work_dir.root(),
+        "git",
+        test_env.env_root().join("git").to_str().unwrap(),
+    );
 
     // Existing remote named 'git' shouldn't block the repo initialization.
-    work_dir.run_jj(["git", "init", "--git-repo=."]).success();
+    work_dir.init_git_fixture().success();
 
     // Try fetching from the remote named 'git'.
     let output = work_dir.run_jj(["git", "fetch", "--remote=git"]);
@@ -728,10 +732,14 @@ fn test_git_fetch_from_remote_with_slashes() {
     init_git_remote(&test_env, "source");
 
     git::init(work_dir.root());
-    git::add_remote(work_dir.root(), "slash/origin", "../source");
+    git::add_remote(
+        work_dir.root(),
+        "slash/origin",
+        test_env.env_root().join("source").to_str().unwrap(),
+    );
 
     // Existing remote with slash shouldn't block the repo initialization.
-    work_dir.run_jj(["git", "init", "--git-repo=."]).success();
+    work_dir.init_git_fixture().success();
 
     // Try fetching from the remote named 'git'.
     let output = work_dir.run_jj(["git", "fetch", "--remote=slash/origin"]);
@@ -807,45 +815,6 @@ fn test_git_fetch_conflicting_bookmarks() {
       - (absent)
       + kkmpptxz 2b17ac71 (empty) (no description set)
       + ppspxspk 4acd0343 message
-      @rem1 (behind by 1 commits): ppspxspk 4acd0343 message
-    [EOF]
-    ");
-}
-
-#[test]
-fn test_git_fetch_conflicting_bookmarks_colocated() {
-    let test_env = TestEnvironment::default();
-    test_env.add_config("remotes.rem1.auto-track-bookmarks = '*'");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "repo"])
-        .success();
-    let work_dir = test_env.work_dir("repo");
-    add_git_remote(&test_env, &work_dir, "rem1");
-    insta::assert_snapshot!(get_bookmark_output(&work_dir), @"");
-
-    // Create a rem1 bookmark locally
-    work_dir.run_jj(["new", "root()"]).success();
-    work_dir
-        .run_jj(["bookmark", "create", "-r@", "rem1"])
-        .success();
-    insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
-    rem1: zsuskuln c2934cfb (empty) (no description set)
-      @git: zsuskuln c2934cfb (empty) (no description set)
-      @rem1 (not created yet)
-    [EOF]
-    ");
-
-    work_dir
-        .run_jj(["git", "fetch", "--remote", "rem1", "--branch", "rem1"])
-        .success();
-    // This should result in a CONFLICTED bookmark
-    // See https://github.com/jj-vcs/jj/pull/1146#discussion_r1112372340 for the bug this tests for.
-    insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
-    rem1 (conflicted):
-      - (absent)
-      + zsuskuln c2934cfb (empty) (no description set)
-      + ppspxspk 4acd0343 message
-      @git (behind by 1 commits): zsuskuln c2934cfb (empty) (no description set)
       @rem1 (behind by 1 commits): ppspxspk 4acd0343 message
     [EOF]
     ");
@@ -943,15 +912,14 @@ fn test_git_fetch_tags_by_name() -> TestResult {
 
 // Helper functions to test obtaining multiple bookmarks at once and changed
 // bookmarks
-fn create_colocated_repo_and_bookmarks_from_trunk1(work_dir: &TestWorkDir) -> String {
-    // Create a colocated workspace in `source` to populate it more easily
-    work_dir
-        .run_jj(["git", "init", "--git-repo", "."])
-        .success();
+fn create_git_repo_and_bookmarks_from_trunk1(work_dir: &TestWorkDir) -> String {
+    // Populate an internal source repository and explicitly export its refs.
+    work_dir.init_git_fixture().success();
     create_commit(work_dir, "trunk1", &[]);
     create_commit(work_dir, "a1", &["trunk1"]);
     create_commit(work_dir, "a2", &["trunk1"]);
     create_commit(work_dir, "b", &["trunk1"]);
+    work_dir.export_git_refs();
     format!(
         "   ===== Source git repo contents =====\n{}",
         get_log_output(work_dir)
@@ -965,6 +933,7 @@ fn create_trunk2_and_rebase_bookmarks(work_dir: &TestWorkDir) -> String {
             .run_jj(["rebase", "-b", br, "-o", "trunk2"])
             .success();
     }
+    work_dir.export_git_refs();
     format!(
         "   ===== Source git repo contents =====\n{}",
         get_log_output(work_dir)
@@ -989,7 +958,7 @@ fn test_git_fetch_all() {
     "#);
     let target_dir = test_env.work_dir("target");
 
-    let source_log = create_colocated_repo_and_bookmarks_from_trunk1(&source_dir);
+    let source_log = create_git_repo_and_bookmarks_from_trunk1(&source_dir);
     insta::assert_snapshot!(source_log, @r#"
        ===== Source git repo contents =====
     @  bc83465a3090 "b" b
@@ -1149,7 +1118,7 @@ fn test_git_fetch_some_of_many_bookmarks() {
     "#);
     let target_dir = test_env.work_dir("target");
 
-    let source_log = create_colocated_repo_and_bookmarks_from_trunk1(&source_dir);
+    let source_log = create_git_repo_and_bookmarks_from_trunk1(&source_dir);
     insta::assert_snapshot!(source_log, @r#"
        ===== Source git repo contents =====
     @  bc83465a3090 "b" b
@@ -1537,7 +1506,7 @@ fn test_git_fetch_undo() {
     "#);
     let target_dir = test_env.work_dir("target");
 
-    create_colocated_repo_and_bookmarks_from_trunk1(&source_dir);
+    create_git_repo_and_bookmarks_from_trunk1(&source_dir);
     source_dir
         .run_jj(["tag", "set", "-rtrunk1", "tag1"])
         .success();
@@ -1623,7 +1592,7 @@ fn test_fetch_undo_what() {
     "#);
     let work_dir = test_env.work_dir("target");
 
-    let source_log = create_colocated_repo_and_bookmarks_from_trunk1(&source_dir);
+    let source_log = create_git_repo_and_bookmarks_from_trunk1(&source_dir);
     insta::assert_snapshot!(source_log, @r#"
        ===== Source git repo contents =====
     @  bc83465a3090 "b" b
@@ -1835,7 +1804,7 @@ fn test_git_fetch_removed_bookmark() {
     "#);
     let target_dir = test_env.work_dir("target");
 
-    let source_log = create_colocated_repo_and_bookmarks_from_trunk1(&source_dir);
+    let source_log = create_git_repo_and_bookmarks_from_trunk1(&source_dir);
     insta::assert_snapshot!(source_log, @r#"
        ===== Source git repo contents =====
     @  bc83465a3090 "b" b
@@ -1937,7 +1906,7 @@ fn test_git_fetch_removed_parent_bookmark() {
     "#);
     let target_dir = test_env.work_dir("target");
 
-    let source_log = create_colocated_repo_and_bookmarks_from_trunk1(&source_dir);
+    let source_log = create_git_repo_and_bookmarks_from_trunk1(&source_dir);
     insta::assert_snapshot!(source_log, @r#"
        ===== Source git repo contents =====
     @  bc83465a3090 "b" b
@@ -2166,17 +2135,18 @@ fn test_git_fetch_remotely_rewritten() {
     let test_env = TestEnvironment::default();
 
     // Add bookmarked revision to the remote repo
-    test_env
-        .run_jj_in(".", ["git", "init", "remote", "--colocate"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     remote_dir.run_jj(["describe", "-moriginal"]).success();
+    remote_dir.export_git_refs();
     remote_dir.run_jj(["new", "-mbookmarked"]).success();
+    remote_dir.export_git_refs();
     remote_dir.run_jj(["bookmark", "set", "book"]).success();
+    remote_dir.export_git_refs();
 
     // Check out bookmarked revision
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir.run_jj(["new", "book@origin"]).success();
@@ -2193,6 +2163,7 @@ fn test_git_fetch_remotely_rewritten() {
     remote_dir
         .run_jj(["describe", "-r@-", "-mmodified"])
         .success();
+    remote_dir.export_git_refs();
 
     // Fetch the rewritten revisions
     let output = local_dir.run_jj(["git", "fetch"]);
@@ -2279,17 +2250,18 @@ fn test_git_fetch_remotely_rewritten_no_synthetic_predecessors() {
     test_env.add_config("git.record-synthetic-predecessors = false");
 
     // Add bookmarked revision to the remote repo
-    test_env
-        .run_jj_in(".", ["git", "init", "remote", "--colocate"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     remote_dir.run_jj(["describe", "-moriginal"]).success();
+    remote_dir.export_git_refs();
     remote_dir.run_jj(["new", "-mbookmarked"]).success();
+    remote_dir.export_git_refs();
     remote_dir.run_jj(["bookmark", "set", "book"]).success();
+    remote_dir.export_git_refs();
 
     // Check out bookmarked revision
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir.run_jj(["new", "book@origin"]).success();
@@ -2305,6 +2277,7 @@ fn test_git_fetch_remotely_rewritten_no_synthetic_predecessors() {
     remote_dir
         .run_jj(["describe", "-r@-", "-mmodified"])
         .success();
+    remote_dir.export_git_refs();
 
     // Fetch the rewritten revision
     let output = local_dir.run_jj(["git", "fetch"]);
@@ -2347,19 +2320,22 @@ fn test_git_fetch_remotely_rewritten_descendants() {
     let test_env = TestEnvironment::default();
 
     // Add bookmarked branches to the remote repo
-    test_env
-        .run_jj_in(".", ["git", "init", "remote", "--colocate"])
-        .success();
+    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     remote_dir.run_jj(["describe", "-moriginal"]).success();
+    remote_dir.export_git_refs();
     remote_dir.run_jj(["new", "-mbookmarked 1"]).success();
+    remote_dir.export_git_refs();
     remote_dir.run_jj(["bookmark", "set", "book1"]).success();
+    remote_dir.export_git_refs();
     remote_dir.run_jj(["new", "@-", "-mbookmarked 2"]).success();
+    remote_dir.export_git_refs();
     remote_dir.run_jj(["bookmark", "set", "book2"]).success();
+    remote_dir.export_git_refs();
 
     // Check out the base revision
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir
@@ -2380,6 +2356,7 @@ fn test_git_fetch_remotely_rewritten_descendants() {
     remote_dir
         .run_jj(["describe", "-r@-", "-mmodified"])
         .success();
+    remote_dir.export_git_refs();
 
     // Fetch one of the rewritten branches
     let output = local_dir.run_jj(["git", "fetch", "--branch=book1"]);
@@ -2724,13 +2701,14 @@ fn test_git_fetch_auto_track_bookmarks() {
         ",
     );
 
-    root_dir
-        .run_jj(["git", "init", "--colocate", "origin"])
-        .success();
+    root_dir.run_jj(["git", "init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     origin_dir.run_jj(["b", "c", "mine/foo"]).success();
+    origin_dir.export_git_refs();
     origin_dir.run_jj(["b", "c", "not-mine/foo"]).success();
+    origin_dir.export_git_refs();
     origin_dir.run_jj(["commit", "-mfoo"]).success();
+    origin_dir.export_git_refs();
     let output = origin_dir.run_jj(["show", "@-"]);
     insta::assert_snapshot!(output, @"
     Commit ID: d7828da83253475bf10c2ae6bd3f0f84bf4604c1
@@ -2747,7 +2725,13 @@ fn test_git_fetch_auto_track_bookmarks() {
     root_dir.run_jj(["git", "init", "repo"]).success();
     let repo_dir = test_env.work_dir("repo");
     repo_dir
-        .run_jj(["git", "remote", "add", "origin", "../origin/.git"])
+        .run_jj([
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "../origin/.jj/repo/store/git",
+        ])
         .success();
 
     let output = repo_dir.run_jj(["git", "fetch"]);
