@@ -58,6 +58,7 @@ use super::mutable::MutableCommitIndexSegment;
 use super::readonly::ReadonlyCommitIndexSegment;
 use super::rev_walk::filter_slice_by_range;
 use super::revset_engine;
+use super::skeleton::GraphCacheSource;
 
 // Invalid commit IDs should be rejected by the revset frontend, but there
 // are a few edge cases that break the precondition:
@@ -418,7 +419,16 @@ impl CompositeCommitIndex {
         let mut items1 = BinaryHeap::from(set1);
         let mut items2 = BinaryHeap::from(set2);
         let mut result = Vec::new();
+        let mut steps = 0;
         while let (Some(&pos1), Some(&pos2)) = (items1.peek(), items2.peek()) {
+            if steps == super::merge_base::HEAP_STEPS
+                && let Some(max) = super::merge_base::bounded_max(pos1.max(pos2), &result)
+            {
+                return super::merge_base::sweep(max, items1, items2, result, |pos| {
+                    self.entry_by_pos(pos).parent_positions()
+                });
+            }
+            steps += 1;
             match pos1.cmp(&pos2) {
                 Ordering::Greater => shift_to_parents(
                     &mut items1,
@@ -522,6 +532,72 @@ impl CompositeCommitIndex {
         heads
     }
 
+    /// Find heads of a wide projected merge in descending, deduplicated positions.
+    pub(super) fn wide_merge_heads(
+        &self,
+        candidates: Vec<GlobalCommitPosition>,
+    ) -> Vec<GlobalCommitPosition> {
+        debug_assert!(candidates.is_sorted_by(|a, b| a > b));
+        if candidates.len() < 2 {
+            return candidates;
+        }
+        let lowest = *candidates.last().unwrap();
+        let highest = candidates[0];
+        // Limit scratch space to 1 MiB, independent of total repository size.
+        let word_count = (highest.0 - lowest.0) as usize / 64 + 1;
+        if word_count > (1024 * 1024) / size_of::<u64>() {
+            return self.heads_pos(candidates);
+        }
+        let (min_generation, max_generation) = candidates
+            .iter()
+            .map(|&pos| self.entry_by_pos(pos).generation_number())
+            .minmax()
+            .into_option()
+            .unwrap();
+        if min_generation == max_generation {
+            return candidates;
+        }
+        let mut covered = vec![0u64; word_count];
+        let mut remaining = candidates.as_slice();
+        let mut heads = Vec::new();
+        for word in (0..word_count).rev() {
+            let mut selected = 0u64;
+            while let Some((&pos, rest)) = remaining.split_first() {
+                let offset = (pos.0 - lowest.0) as usize;
+                if offset / 64 != word {
+                    break;
+                }
+                selected |= 1u64 << (offset % 64);
+                remaining = rest;
+            }
+            // Children precede parents in this scan. A covered candidate has
+            // already been reached from a higher candidate and is not a head.
+            while selected | covered[word] != 0 {
+                let bit = 63 - (selected | covered[word]).leading_zeros();
+                let mask = 1u64 << bit;
+                let pos = GlobalCommitPosition(lowest.0 + (word as u32 * 64 + bit));
+                if selected & mask != 0 && covered[word] & mask == 0 {
+                    heads.push(pos);
+                }
+                if pos == lowest {
+                    return heads;
+                }
+                selected &= !mask;
+                covered[word] &= !mask;
+                let entry = self.entry_by_pos(pos);
+                if entry.generation_number() > min_generation {
+                    for parent in entry.parent_positions() {
+                        if parent >= lowest {
+                            let offset = (parent.0 - lowest.0) as usize;
+                            covered[offset / 64] |= 1u64 << (offset % 64);
+                        }
+                    }
+                }
+            }
+        }
+        heads
+    }
+
     /// Find the heads of a range of positions `roots..heads`, applying a filter
     /// to the commits in the range. The heads are sorted in descending order.
     /// The filter will also be called in descending index position order.
@@ -571,6 +647,8 @@ enum CompositeCommitIndexSegment {
 pub(super) struct CompositeIndex {
     commits: CompositeCommitIndexSegment,
     changed_paths: Arc<CompositeChangedPathIndex>,
+    graph_cache: Option<GraphCacheSource>,
+    pub(super) sweep_parents: Option<Arc<super::compressed::SweepParentCache>>,
 }
 
 impl CompositeIndex {
@@ -581,6 +659,8 @@ impl CompositeIndex {
         Self {
             commits: CompositeCommitIndexSegment::Readonly(commits),
             changed_paths,
+            graph_cache: None,
+            sweep_parents: Some(Arc::default()),
         }
     }
 
@@ -591,6 +671,8 @@ impl CompositeIndex {
         Self {
             commits: CompositeCommitIndexSegment::Mutable(commits),
             changed_paths,
+            graph_cache: None,
+            sweep_parents: None,
         }
     }
 
@@ -605,6 +687,14 @@ impl CompositeIndex {
             CompositeCommitIndexSegment::Mutable(segment) => segment,
         };
         Some((commits, self.changed_paths))
+    }
+
+    pub(super) fn graph_cache(&self) -> Option<&GraphCacheSource> {
+        self.graph_cache.as_ref()
+    }
+
+    pub(super) fn set_graph_cache(&mut self, source: Option<GraphCacheSource>) {
+        self.graph_cache = source;
     }
 
     pub(super) fn commits(&self) -> &CompositeCommitIndex {
@@ -671,7 +761,27 @@ impl Index for CompositeIndex {
         ancestor_id: &CommitId,
         descendant_id: &CommitId,
     ) -> IndexResult<bool> {
-        Ok(self.commits().is_ancestor(ancestor_id, descendant_id)?)
+        let commits = self.commits();
+        let ancestor = commits.commit_id_to_pos(ancestor_id)?;
+        let descendant = commits.commit_id_to_pos(descendant_id)?;
+        if ancestor >= descendant {
+            return Ok(ancestor == descendant);
+        }
+        let entry = commits.entry_by_pos(descendant);
+        if entry.parent_positions().contains(&ancestor) {
+            return Ok(true);
+        }
+        if entry.generation_number() <= commits.entry_by_pos(ancestor).generation_number() {
+            return Ok(false);
+        }
+        if let Some(reader) = super::compressed::reader(self) {
+            Ok(
+                super::compressed::Reachability::new(Some(reader), vec![descendant])
+                    .contains(self, ancestor),
+            )
+        } else {
+            Ok(commits.is_ancestor(ancestor_id, descendant_id)?)
+        }
     }
 
     async fn common_ancestors(
@@ -679,7 +789,24 @@ impl Index for CompositeIndex {
         set1: &[CommitId],
         set2: &[CommitId],
     ) -> IndexResult<Vec<CommitId>> {
-        Ok(self.commits().common_ancestors(set1, set2)?)
+        let commits = self.commits();
+        if self.graph_cache().is_none() {
+            return Ok(commits.common_ancestors(set1, set2)?);
+        }
+        let positions1 = set1
+            .iter()
+            .map(|id| commits.commit_id_to_pos(id))
+            .try_collect()?;
+        let positions2 = set2
+            .iter()
+            .map(|id| commits.commit_id_to_pos(id))
+            .try_collect()?;
+        Ok(
+            super::compressed::common_ancestors(self, positions1, positions2)
+                .into_iter()
+                .map(|pos| commits.entry_by_pos(pos).commit_id())
+                .collect(),
+        )
     }
 
     fn all_heads_for_gc(&self) -> IndexResult<Box<dyn Iterator<Item = CommitId> + '_>> {
@@ -690,7 +817,19 @@ impl Index for CompositeIndex {
         &self,
         candidate_ids: &mut (dyn Iterator<Item = &CommitId> + Send),
     ) -> IndexResult<Vec<CommitId>> {
-        Ok(self.commits().heads(candidate_ids)?)
+        let commits = self.commits();
+        if self.graph_cache().is_none() {
+            return Ok(commits.heads(candidate_ids)?);
+        }
+        let mut positions: Vec<_> = candidate_ids
+            .map(|id| commits.commit_id_to_pos(id))
+            .try_collect()?;
+        positions.sort_unstable_by(|a, b| b.cmp(a));
+        positions.dedup();
+        Ok(super::compressed::heads(self, positions)
+            .into_iter()
+            .map(|pos| commits.entry_by_pos(pos).commit_id())
+            .collect())
     }
 
     async fn changed_paths_in_commit(

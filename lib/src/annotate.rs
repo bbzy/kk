@@ -224,7 +224,18 @@ impl FileAnnotator {
         repo: &dyn Repo,
         domain: &Arc<ResolvedRevsetExpression>,
     ) -> Result<(), RevsetEvaluationError> {
-        process_commits(repo, &mut self.state, domain, &self.file_path).await
+        self.compute_with_predicate(repo, domain, RevsetFilterPredicate::FileOrUnknown)
+            .await
+    }
+
+    pub(crate) async fn compute_with_predicate(
+        &mut self,
+        repo: &dyn Repo,
+        domain: &Arc<ResolvedRevsetExpression>,
+        predicate: fn(FilesetExpression) -> RevsetFilterPredicate,
+    ) -> Result<(), RevsetEvaluationError> {
+        let predicate = predicate(FilesetExpression::file_path(self.file_path.clone()));
+        process_commits(repo, &mut self.state, domain, &self.file_path, predicate).await
     }
 
     /// Remaining commit ids to visit from.
@@ -425,13 +436,17 @@ async fn process_commits(
     state: &mut AnnotationState,
     domain: &Arc<ResolvedRevsetExpression>,
     file_name: &RepoPath,
+    predicate: RevsetFilterPredicate,
 ) -> Result<(), RevsetEvaluationError> {
-    let predicate = RevsetFilterPredicate::File(FilesetExpression::file_path(file_name.to_owned()));
     // TODO: If the domain isn't a contiguous range, changes masked out by it
     // might not be caught by the closest ancestor revision. For example,
     // domain=merges() would pick up almost nothing because merge revisions
     // are usually empty. Perhaps, we want to query `files(file_path,
     // within_sub_graph=domain)`, not `domain & files(file_path)`.
+    let progress = repo
+        .store()
+        .progress()
+        .start("Annotating file", "commits", None);
     let heads = RevsetExpression::commits(state.commit_source_map.keys().cloned().collect());
     let revset = heads
         .union(&domain.intersection(&heads.ancestors()).filtered(predicate))
@@ -467,6 +482,7 @@ async fn process_commits(
             break;
         };
         process_commit(&mut prefetcher, state, &commit_id, &edge_list).await?;
+        progress.advance(1);
         debug_assert_eq!(
             state.num_empty_sources,
             state
@@ -570,14 +586,20 @@ async fn process_commit(
         }
     }
 
-    // Once we've looked at all parents of a commit, any leftover lines must be
-    // original to the current commit, so we save this information in
-    // original_line_map.
-    for (current_line_number, starting_line_number) in current_source.line_map {
-        state.original_line_map[starting_line_number] = Ok(LineOrigin {
-            commit: current_source.commit.clone(),
-            line_number: current_line_number,
-        });
+    // A missing parent could explain any lines left after the visible comparisons.
+    if !current_source.line_map.is_empty() {
+        let has_missing_parents = !current_source.commit.missing_parent_ids()?.is_empty();
+        for (current_line_number, starting_line_number) in current_source.line_map {
+            let origin = LineOrigin {
+                commit: current_source.commit.clone(),
+                line_number: current_line_number,
+            };
+            state.original_line_map[starting_line_number] = if has_missing_parents {
+                Err(origin)
+            } else {
+                Ok(origin)
+            };
+        }
     }
 
     Ok(())

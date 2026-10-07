@@ -26,15 +26,19 @@
 mod protos;
 
 mod bit_set;
+mod cache_io;
 mod changed_path;
 mod composite;
+mod compressed;
 mod entry;
+mod merge_base;
 mod mutable;
 mod readonly;
 mod rev_walk;
 mod rev_walk_queue;
 mod revset_engine;
 mod revset_graph_iterator;
+mod skeleton;
 mod store;
 
 pub use self::mutable::DefaultMutableIndex;
@@ -65,6 +69,7 @@ mod tests {
     use jj_core::backend::CommitId;
     use jj_core::index::Index as _;
     use jj_core::object_id::HexPrefix;
+    use jj_core::object_id::ObjectId as _;
     use jj_core::object_id::PrefixResolution;
     use jj_core::revset_backend::PARENTS_RANGE_FULL;
     use pollster::FutureExt as _;
@@ -219,6 +224,143 @@ mod tests {
         let id_0 = CommitId::from_hex("000000");
         let id_1 = CommitId::from_hex("111111");
         index.add_commit_data(id_1, new_change_id(), &[id_0]);
+    }
+
+    #[test_case(0; "entire index")]
+    #[test_case(17; "keep base segment")]
+    fn squash_contiguous_segments(base_len: usize) {
+        let ids: Vec<_> = (0..base_len + 6)
+            .map(|i| CommitId::new(vec![0, 0, !(i as u8)]))
+            .collect();
+        let mut new_change = change_id_generator();
+        let mut segment = MutableCommitIndexSegment::full(TEST_FIELD_LENGTHS);
+        for i in 0..base_len {
+            segment.add_commit_data(ids[i].clone(), new_change(), &ids[i.saturating_sub(1)..i]);
+        }
+        if base_len > 0 {
+            segment = MutableCommitIndexSegment::incremental(segment.freeze());
+        }
+        let mut expected = segment.clone();
+        let repeated = new_change();
+        // Three rows, two rows, then one row trigger two successive squashes.
+        for i in base_len..ids.len() {
+            let parents = if i == ids.len() - 1 {
+                &ids[i - 5..i]
+            } else {
+                &ids[i.saturating_sub(1)..i]
+            };
+            segment.add_commit_data(ids[i].clone(), repeated.clone(), parents);
+            expected.add_commit_data(ids[i].clone(), repeated.clone(), parents);
+            if matches!(i - base_len, 2 | 4) {
+                segment = MutableCommitIndexSegment::incremental(segment.freeze());
+            }
+        }
+        let dir = new_temp_dir();
+        let squashed = Arc::new(segment).save_with_ancestors(dir.path()).unwrap();
+        assert_eq!(squashed.num_parent_commits() as usize, base_len);
+        assert_eq!(squashed.num_local_commits(), 6);
+        assert_eq!(squashed.id(), expected.freeze().id());
+    }
+
+    #[test_case("change position")]
+    #[test_case("commit position")]
+    #[test_case("generation")]
+    fn squash_rebuilds_invalid_derived_data(field: &str) -> TestResult {
+        let mut segment = MutableCommitIndexSegment::full(TEST_FIELD_LENGTHS);
+        let mut change_id = change_id_generator();
+        segment.add_commit_data(CommitId::from_hex("000001"), change_id(), &[]);
+        segment.add_commit_data(CommitId::from_hex("000002"), change_id(), &[]);
+        let dir = new_temp_dir();
+        let first = segment.save_in(dir.path())?;
+        let mut bytes = std::fs::read(dir.path().join(first.id().hex()))?;
+        // Two roots with distinct changes. Break one derived field while
+        // leaving all parent positions, IDs and change ordinals intact.
+        let graph = 8 + 16;
+        let lookup = graph + 2 * (16 + TEST_FIELD_LENGTHS.commit_id);
+        let (offset, value) = match field {
+            "change position" => (bytes.len() - 4, 2_u32),
+            "commit position" => (lookup + 4, 0),
+            "generation" => (graph, 17),
+            _ => unreachable!(),
+        };
+        bytes[offset..][..4].copy_from_slice(&value.to_le_bytes());
+        let damaged = ReadonlyCommitIndexSegment::load_with_parent_file(
+            &mut &bytes[8..],
+            first.id().clone(),
+            None,
+            TEST_FIELD_LENGTHS,
+        )?;
+        let mut tail = MutableCommitIndexSegment::incremental(damaged);
+        let id = CommitId::from_hex("000003");
+        let change = change_id();
+        tail.add_commit_data(id.clone(), change.clone(), &[]);
+        segment.add_commit_data(id, change, &[]);
+        let actual = Arc::new(tail).save_with_ancestors(dir.path())?;
+        assert_eq!(actual.id(), segment.freeze().id());
+        Ok(())
+    }
+
+    #[test_case(20, 0, 7; "sha1 full")]
+    #[test_case(32, 0, 7; "sha256 full")]
+    #[test_case(20, 129, 7; "unpublished prefix")]
+    #[test_case(32, 129, 0; "no new commits")]
+    #[test_case(20, 129, 6; "below half")]
+    fn save_consecutive_segments(width: usize, prefix: usize, tail: usize) -> TestResult {
+        let lengths = FieldLengths {
+            commit_id: width,
+            change_id: 16,
+        };
+        let count = prefix + 42 + tail;
+        let ids: Vec<_> = (0..count)
+            .map(|i| CommitId::new(vec![i.wrapping_mul(73) as u8; width]))
+            .collect();
+        let mut input = MutableCommitIndexSegment::full(lengths);
+        let mut reference = input.clone();
+        let root = new_temp_dir();
+        let other = new_temp_dir();
+        // Two old runs of 28 and 14. Seven rows meet the inclusive threshold;
+        // six leave both runs untouched. The prefix is too large to coalesce.
+        for i in 0..count {
+            if i > 0 && [prefix, prefix + 28, prefix + 42].contains(&i) {
+                let part = input.freeze();
+                input = MutableCommitIndexSegment::incremental(part);
+                if i == prefix || tail < 7 {
+                    reference = MutableCommitIndexSegment::incremental(reference.freeze());
+                }
+            }
+            let n = match i % 7 {
+                0 => 5,
+                1 => 2,
+                _ => 1,
+            };
+            let parents = &ids[i.saturating_sub(n)..i];
+            // Mix singletons and repeated changes within and across segments.
+            let key = if i % 3 == 0 { 200 + i % 4 } else { i };
+            let change = ChangeId::new(vec![key as u8; 16]);
+            input.add_commit_data(ids[i].clone(), change.clone(), parents);
+            reference.add_commit_data(ids[i].clone(), change, parents);
+        }
+        if tail == 0 {
+            input = MutableCommitIndexSegment::incremental(input.freeze());
+        }
+        let expected = reference.save_in(other.path())?;
+        let saved = Arc::new(input).save_with_ancestors(root.path())?;
+        assert_eq!(saved.id(), expected.id());
+        assert_eq!(
+            std::fs::read(root.path().join(saved.id().hex()))?,
+            std::fs::read(other.path().join(expected.id().hex()))?
+        );
+        let reopened = ReadonlyCommitIndexSegment::load(root.path(), saved.id().clone(), lengths)?;
+        for (i, id) in ids.iter().enumerate() {
+            let pos = GlobalCommitPosition(i as u32);
+            let actual = reopened.as_composite().entry_by_id(id).unwrap();
+            let original = expected.as_composite().entry_by_pos(pos);
+            assert_eq!(actual.position(), pos);
+            assert_eq!(actual.change_id(), original.change_id());
+            assert_eq!(actual.generation_number(), original.generation_number());
+            assert_eq!(actual.parent_positions(), original.parent_positions());
+        }
+        Ok(())
     }
 
     #[test_case(false, false; "full in memory")]

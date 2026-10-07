@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::collections::BinaryHeap;
 use std::collections::HashSet;
 use std::collections::hash_map::HashMap;
@@ -31,12 +33,14 @@ use bstr::BString;
 use futures::StreamExt as _;
 use futures::stream::LocalBoxStream;
 use itertools::Itertools as _;
+use jj_core::backend::BackendError;
 use jj_core::backend::BackendResult;
 use jj_core::backend::ChangeId;
 use jj_core::backend::CommitId;
 use jj_core::backend::MillisSinceEpoch;
 use jj_core::commit::Commit;
 use jj_core::commit::merge_commit_trees_no_resolve;
+use jj_core::commit::require_complete_parents;
 use jj_core::conflict_labels::ConflictLabels;
 use jj_core::conflicts::MaterializedTreeValue;
 use jj_core::conflicts::materialize_tree_value;
@@ -44,7 +48,10 @@ use jj_core::diff::ContentDiff;
 use jj_core::diff::DiffHunkKind;
 use jj_core::files;
 use jj_core::files::MergeOptions;
+use jj_core::fileset_backend::FilePattern;
+use jj_core::fileset_backend::FilesetExpression;
 use jj_core::graph::GraphNode;
+use jj_core::matchers::EverythingMatcher;
 use jj_core::matchers::FilesMatcher;
 use jj_core::matchers::Matcher;
 use jj_core::matchers::Visit;
@@ -52,8 +59,10 @@ use jj_core::merge::Merge;
 use jj_core::object_id::HexPrefix;
 use jj_core::object_id::PrefixResolution;
 use jj_core::repo_path::RepoPath;
+use jj_core::repo_path::RepoPathBuf;
 use jj_core::revset_backend::DiffMatchSide;
 use jj_core::revset_backend::GENERATION_RANGE_FULL;
+use jj_core::revset_backend::PARENTS_RANGE_FULL;
 use jj_core::revset_backend::ResolvedExpression;
 use jj_core::revset_backend::ResolvedPredicateExpression;
 use jj_core::revset_backend::Revset;
@@ -68,6 +77,7 @@ use pollster::FutureExt as _;
 
 use super::composite::AsCompositeIndex;
 use super::composite::CompositeIndex;
+use super::compressed;
 use super::entry::GlobalCommitPosition;
 use super::rev_walk::EagerRevWalk;
 use super::rev_walk::PeekableRevWalk;
@@ -75,6 +85,12 @@ use super::rev_walk::RevWalk;
 use super::rev_walk::RevWalkBuilder;
 use super::revset_graph_iterator::RevsetGraphWalk;
 use crate::bit_set::AncestorsBitSet;
+
+mod annotation_paths;
+mod selected_file;
+
+use self::annotation_paths::AnnotationPaths;
+use self::selected_file::SelectedFile;
 
 type BoxedPredicateFn<'a> = Box<
     dyn FnMut(&CompositeIndex, GlobalCommitPosition) -> Result<bool, RevsetEvaluationError> + 'a,
@@ -102,6 +118,15 @@ impl<T: ToPredicateFn + ?Sized> ToPredicateFn for Box<T> {
 }
 
 trait InternalRevset: fmt::Debug + ToPredicateFn {
+    fn compressed_spec(&self) -> Option<CompressedRevset> {
+        None
+    }
+
+    /// An optional predicate supporting repeated, unordered membership queries.
+    fn membership(&self) -> Option<BoxedPredicateFn<'static>> {
+        None
+    }
+
     // All revsets currently iterate in order of descending index position
     fn positions<'a>(&self) -> BoxedRevWalk<'a>
     where
@@ -109,6 +134,14 @@ trait InternalRevset: fmt::Debug + ToPredicateFn {
 }
 
 impl<T: InternalRevset + ?Sized> InternalRevset for Box<T> {
+    fn compressed_spec(&self) -> Option<CompressedRevset> {
+        <T as InternalRevset>::compressed_spec(self)
+    }
+
+    fn membership(&self) -> Option<BoxedPredicateFn<'static>> {
+        <T as InternalRevset>::membership(self)
+    }
+
     fn positions<'a>(&self) -> BoxedRevWalk<'a>
     where
         Self: 'a,
@@ -120,17 +153,80 @@ impl<T: InternalRevset + ?Sized> InternalRevset for Box<T> {
 pub(super) struct RevsetImpl<I> {
     inner: Box<dyn InternalRevset>,
     index: I,
+    cached_positions: Option<Rc<RefCell<SharedPositions>>>,
+}
+
+/// All readers advance one underlying walk and replay its selected positions.
+struct SharedPositions {
+    walk: Option<BoxedRevWalk<'static>>,
+    positions: Vec<GlobalCommitPosition>,
+    error: Option<Arc<RevsetEvaluationError>>,
+}
+
+struct SharedPositionsWalk {
+    shared: Rc<RefCell<SharedPositions>>,
+    offset: usize,
+    finished: bool,
+}
+
+impl RevWalk<CompositeIndex> for SharedPositionsWalk {
+    type Item = Result<GlobalCommitPosition, RevsetEvaluationError>;
+
+    fn next(&mut self, index: &CompositeIndex) -> Option<Self::Item> {
+        if self.finished {
+            return None;
+        }
+
+        let mut shared = self.shared.borrow_mut();
+        if self.offset == shared.positions.len() {
+            let next = shared.walk.as_mut().and_then(|walk| walk.next(index));
+            match next {
+                Some(Ok(position)) => shared.positions.push(position),
+                Some(Err(error)) => {
+                    shared.error = Some(Arc::new(error));
+                    shared.walk = None;
+                }
+                None => shared.walk = None,
+            }
+        }
+
+        if let Some(&position) = shared.positions.get(self.offset) {
+            self.offset += 1;
+            Some(Ok(position))
+        } else {
+            self.finished = true;
+            shared
+                .error
+                .clone()
+                .map(|error| Err(RevsetEvaluationError::Shared(error)))
+        }
+    }
 }
 
 impl<I: AsCompositeIndex + Clone> RevsetImpl<I> {
     fn new(inner: Box<dyn InternalRevset>, index: I) -> Self {
-        Self { inner, index }
+        Self {
+            inner,
+            index,
+            cached_positions: None,
+        }
+    }
+
+    fn position_walk(&self) -> BoxedRevWalk<'static> {
+        match &self.cached_positions {
+            Some(shared) => Box::new(SharedPositionsWalk {
+                shared: shared.clone(),
+                offset: 0,
+                finished: false,
+            }),
+            None => self.inner.positions(),
+        }
     }
 
     fn positions(
         &self,
     ) -> impl Iterator<Item = Result<GlobalCommitPosition, RevsetEvaluationError>> {
-        self.inner.positions().attach(self.index.as_composite())
+        self.position_walk().attach(self.index.as_composite())
     }
 
     pub fn iter_graph_impl(
@@ -138,7 +234,7 @@ impl<I: AsCompositeIndex + Clone> RevsetImpl<I> {
         skip_transitive_edges: bool,
     ) -> impl Iterator<Item = Result<GraphNode<CommitId>, RevsetEvaluationError>> + use<I> {
         let index = self.index.clone();
-        let walk = self.inner.positions();
+        let walk = self.position_walk();
         let mut graph_walk = RevsetGraphWalk::new(walk, skip_transitive_edges);
         iter::from_fn(move || graph_walk.next(index.as_composite()))
     }
@@ -154,14 +250,23 @@ impl<I> fmt::Debug for RevsetImpl<I> {
 
 #[async_trait(?Send)]
 impl<I: AsCompositeIndex + Clone> Revset for RevsetImpl<I> {
+    fn enable_result_cache(&mut self) {
+        if self.cached_positions.is_none() {
+            self.cached_positions = Some(Rc::new(RefCell::new(SharedPositions {
+                walk: Some(self.inner.positions()),
+                positions: Vec::new(),
+                error: None,
+            })));
+        }
+    }
+
     fn stream<'a>(&self) -> LocalBoxStream<'a, Result<CommitId, RevsetEvaluationError>>
     where
         Self: 'a,
     {
         let index = self.index.clone();
         let mut walk = self
-            .inner
-            .positions()
+            .position_walk()
             .map(|index, pos| Ok(index.commits().entry_by_pos(pos?).commit_id()));
         futures::stream::iter(iter::from_fn(move || walk.next(index.as_composite()))).boxed_local()
     }
@@ -173,7 +278,7 @@ impl<I: AsCompositeIndex + Clone> Revset for RevsetImpl<I> {
         Self: 'a,
     {
         let index = self.index.clone();
-        let mut walk = self.inner.positions().map(|index, pos| {
+        let mut walk = self.position_walk().map(|index, pos| {
             let entry = index.commits().entry_by_pos(pos?);
             Ok((entry.commit_id(), entry.change_id()))
         });
@@ -218,7 +323,19 @@ impl<I: AsCompositeIndex + Clone> Revset for RevsetImpl<I> {
     where
         Self: 'a,
     {
-        let positions = PositionsAccumulator::new(self.index.clone(), self.inner.positions());
+        if let Some(predicate) = self.inner.membership() {
+            let predicate = RefCell::new(predicate);
+            let index = self.index.clone();
+            return Box::new(move |commit_id| {
+                let index = index.as_composite();
+                let result = match index.commits().try_commit_id_to_pos(commit_id) {
+                    Some(pos) => predicate.borrow_mut()(index, pos),
+                    None => Ok(false),
+                };
+                Box::pin(ready(result))
+            });
+        }
+        let positions = PositionsAccumulator::new(self.index.clone(), self.position_walk());
         Box::new(move |commit_id| {
             let result = positions.contains(commit_id);
             Box::pin(ready(result))
@@ -248,6 +365,14 @@ impl<'a, I: AsCompositeIndex> PositionsAccumulator<'a, I> {
             return Ok(false);
         };
 
+        self.contains_position(position)
+    }
+
+    fn contains_position(
+        &self,
+        position: GlobalCommitPosition,
+    ) -> Result<bool, RevsetEvaluationError> {
+        let index = self.index.as_composite();
         let mut inner = self.inner.borrow_mut();
         inner.consume_to(index, position)?;
         let found = inner
@@ -291,6 +416,146 @@ impl PositionsAccumulatorInner<'_> {
 }
 
 /// Adapter for precomputed `GlobalCommitPosition`s.
+/// Keep construction and head evaluation lazy; opening the shared cache happens
+/// on first consumption, so empty/limited consumers retain their old behaviour.
+#[derive(Clone, Debug)]
+enum CompressedHeads {
+    Positions(Vec<GlobalCommitPosition>),
+    Union(Box<Self>, Box<Self>),
+    Common(Box<Self>, Box<Self>),
+}
+
+impl CompressedHeads {
+    fn resolve(&self, index: &CompositeIndex) -> Vec<GlobalCommitPosition> {
+        match self {
+            Self::Positions(positions) => positions.clone(),
+            Self::Union(left, right) => {
+                let mut positions = left.resolve(index);
+                positions.extend(right.resolve(index));
+                positions
+            }
+            Self::Common(left, right) => {
+                compressed::common_ancestors(index, left.resolve(index), right.resolve(index))
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Positions(positions) if positions.is_empty())
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self::Union(Box::new(self), Box::new(other))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CompressedRevset {
+    heads: CompressedHeads,
+    roots: CompressedHeads,
+}
+
+struct CompressedWalk {
+    spec: CompressedRevset,
+    walk: Option<BoxedRevWalk<'static>>,
+}
+
+impl RevWalk<CompositeIndex> for CompressedWalk {
+    type Item = Result<GlobalCommitPosition, RevsetEvaluationError>;
+
+    fn next(&mut self, index: &CompositeIndex) -> Option<Self::Item> {
+        let walk = self.walk.get_or_insert_with(|| {
+            if let Some(reader) = compressed::reader(index) {
+                Box::new(
+                    compressed::Ancestors::new(
+                        reader,
+                        self.spec.heads.resolve(index),
+                        self.spec.roots.resolve(index),
+                    )
+                    .map(|_index, pos| Ok(pos)),
+                )
+            } else {
+                Box::new(
+                    RevWalkBuilder::new(index)
+                        .wanted_heads(self.spec.heads.resolve(index))
+                        .unwanted_roots(self.spec.roots.resolve(index))
+                        .ancestors()
+                        .detach()
+                        .map(|_index, pos| Ok(pos)),
+                )
+            }
+        });
+        walk.next(index)
+    }
+}
+
+struct TopologyMembership {
+    wanted: compressed::Reachability,
+    excluded: compressed::Reachability,
+}
+
+enum CompressedMembership {
+    Topology(Box<TopologyMembership>),
+    Original(PositionsAccumulator<'static, CompositeIndex>),
+}
+
+impl InternalRevset for CompressedRevset {
+    fn compressed_spec(&self) -> Option<CompressedRevset> {
+        Some(self.clone())
+    }
+
+    fn membership(&self) -> Option<BoxedPredicateFn<'static>> {
+        let spec = self.clone();
+        let mut state = None;
+        Some(Box::new(move |index, pos| {
+            let state = state.get_or_insert_with(|| {
+                if let Some(reader) = compressed::reader(index) {
+                    CompressedMembership::Topology(Box::new(TopologyMembership {
+                        wanted: compressed::Reachability::new(
+                            Some(reader.clone()),
+                            spec.heads.resolve(index),
+                        ),
+                        excluded: compressed::Reachability::new(
+                            Some(reader),
+                            spec.roots.resolve(index),
+                        ),
+                    }))
+                } else {
+                    CompressedMembership::Original(PositionsAccumulator::new(
+                        index.clone(),
+                        spec.positions(),
+                    ))
+                }
+            });
+            match state {
+                CompressedMembership::Topology(state) => {
+                    Ok(state.wanted.contains(index, pos) && !state.excluded.contains(index, pos))
+                }
+                CompressedMembership::Original(positions) => positions.contains_position(pos),
+            }
+        }))
+    }
+
+    fn positions<'a>(&self) -> BoxedRevWalk<'a>
+    where
+        Self: 'a,
+    {
+        Box::new(CompressedWalk {
+            spec: self.clone(),
+            walk: None,
+        })
+    }
+}
+
+impl ToPredicateFn for CompressedRevset {
+    fn to_predicate_fn<'a>(&self) -> BoxedPredicateFn<'a>
+    where
+        Self: 'a,
+    {
+        self.membership().unwrap()
+    }
+}
+
 #[derive(Debug)]
 struct EagerRevset {
     positions: Vec<GlobalCommitPosition>,
@@ -305,6 +570,11 @@ impl EagerRevset {
 }
 
 impl InternalRevset for EagerRevset {
+    fn membership(&self) -> Option<BoxedPredicateFn<'static>> {
+        let positions: HashSet<_> = self.positions.iter().copied().collect();
+        Some(Box::new(move |_index, pos| Ok(positions.contains(&pos))))
+    }
+
     fn positions<'a>(&self) -> BoxedRevWalk<'a>
     where
         Self: 'a,
@@ -434,6 +704,14 @@ where
     S1: InternalRevset,
     S2: InternalRevset,
 {
+    fn membership(&self) -> Option<BoxedPredicateFn<'static>> {
+        let mut left = self.set1.membership()?;
+        let mut right = self.set2.membership()?;
+        Some(Box::new(move |index, pos| {
+            Ok(left(index, pos)? || right(index, pos)?)
+        }))
+    }
+
     fn positions<'a>(&self) -> BoxedRevWalk<'a>
     where
         Self: 'a,
@@ -522,10 +800,28 @@ where
     S1: InternalRevset,
     S2: InternalRevset,
 {
+    fn membership(&self) -> Option<BoxedPredicateFn<'static>> {
+        let mut left = self.set1.membership()?;
+        let mut right = self.set2.membership()?;
+        Some(Box::new(move |index, pos| {
+            Ok(left(index, pos)? && right(index, pos)?)
+        }))
+    }
+
     fn positions<'a>(&self) -> BoxedRevWalk<'a>
     where
         Self: 'a,
     {
+        if let Some(mut predicate) = self
+            .set2
+            .membership()
+            .filter(|_| self.set1.membership().is_some())
+        {
+            return Box::new(self.set1.positions().filter_map(move |index, pos| {
+                pos.and_then(|pos| Ok(predicate(index, pos)?.then_some(pos)))
+                    .transpose()
+            }));
+        }
         Box::new(intersection_by(
             self.set1.positions(),
             self.set2.positions(),
@@ -630,10 +926,28 @@ where
     S1: InternalRevset,
     S2: InternalRevset,
 {
+    fn membership(&self) -> Option<BoxedPredicateFn<'static>> {
+        let mut left = self.set1.membership()?;
+        let mut right = self.set2.membership()?;
+        Some(Box::new(move |index, pos| {
+            Ok(left(index, pos)? && !right(index, pos)?)
+        }))
+    }
+
     fn positions<'a>(&self) -> BoxedRevWalk<'a>
     where
         Self: 'a,
     {
+        if let Some(mut predicate) = self
+            .set2
+            .membership()
+            .filter(|_| self.set1.membership().is_some())
+        {
+            return Box::new(self.set1.positions().filter_map(move |index, pos| {
+                pos.and_then(|pos| Ok((!predicate(index, pos)?).then_some(pos)))
+                    .transpose()
+            }));
+        }
         Box::new(difference_by(
             self.set1.positions(),
             self.set2.positions(),
@@ -733,6 +1047,7 @@ pub(super) fn evaluate<I: AsCompositeIndex + Clone>(
     let context = EvaluationContext {
         store: store.clone(),
         index: index.as_composite(),
+        explicit_positions: OnceCell::new(),
     };
     let internal_revset = context.evaluate(expression)?;
     Ok(RevsetImpl::new(internal_revset, index))
@@ -741,6 +1056,7 @@ pub(super) fn evaluate<I: AsCompositeIndex + Clone>(
 struct EvaluationContext<'index> {
     store: Arc<Store>,
     index: &'index CompositeIndex,
+    explicit_positions: OnceCell<(&'index [CommitId], Vec<GlobalCommitPosition>)>,
 }
 
 fn to_u32_generation_range(range: &Range<u64>) -> Result<Range<u32>, RevsetEvaluationError> {
@@ -753,10 +1069,40 @@ fn to_u32_generation_range(range: &Range<u64>) -> Result<Range<u32>, RevsetEvalu
     Ok(start..end)
 }
 
-impl EvaluationContext<'_> {
+impl<'index> EvaluationContext<'index> {
+    fn ancestor_walk(
+        &self,
+        parents: &Range<u32>,
+    ) -> Result<RevWalkBuilder<'_>, RevsetEvaluationError> {
+        let builder = RevWalkBuilder::new(self.index).wanted_parents_range(parents.clone());
+        if parents == &PARENTS_RANGE_FULL {
+            return Ok(builder);
+        }
+        let mut boundaries = BTreeMap::new();
+        let index = self.index.commits();
+        for id in self.store.backend().incomplete_parent_commits()? {
+            let Some(pos) = index.try_commit_id_to_pos(&id) else {
+                continue;
+            };
+            let commit = self.store.get_commit(&id)?;
+            let visible = commit.parent_ids();
+            let selected = commit
+                .raw_parent_ids()?
+                .into_iter()
+                .enumerate()
+                .filter(|(slot, parent)| {
+                    parents.contains(&(*slot as u32)) && visible.contains(parent)
+                })
+                .filter_map(|(_, parent)| index.try_commit_id_to_pos(&parent))
+                .collect();
+            boundaries.insert(pos, selected);
+        }
+        Ok(builder.boundary_parents(boundaries))
+    }
+
     fn evaluate(
         &self,
-        expression: &ResolvedExpression,
+        expression: &'index ResolvedExpression,
     ) -> Result<Box<dyn InternalRevset>, RevsetEvaluationError> {
         let index = self.index;
         match expression {
@@ -770,9 +1116,20 @@ impl EvaluationContext<'_> {
             } => {
                 let head_set = self.evaluate(heads)?;
                 let head_positions = head_set.positions().attach(index);
-                let builder = RevWalkBuilder::new(index)
-                    .wanted_heads(head_positions.try_collect()?)
-                    .wanted_parents_range(parents_range.clone());
+                let head_positions: Vec<_> = head_positions.try_collect()?;
+                if generation == &GENERATION_RANGE_FULL
+                    && parents_range == &PARENTS_RANGE_FULL
+                    && index.graph_cache().is_some()
+                    && index.readonly_commits().is_some()
+                {
+                    return Ok(Box::new(CompressedRevset {
+                        heads: CompressedHeads::Positions(head_positions),
+                        roots: CompressedHeads::Positions(Vec::new()),
+                    }));
+                }
+                let builder = self
+                    .ancestor_walk(parents_range)?
+                    .wanted_heads(head_positions);
                 if generation == &GENERATION_RANGE_FULL {
                     let walk = builder.ancestors().detach();
                     Ok(Box::new(RevWalkRevset { walk }))
@@ -802,9 +1159,20 @@ impl EvaluationContext<'_> {
                     |pos1, pos2| pos1.cmp(pos2).reverse(),
                 )
                 .attach(index);
-                let builder = RevWalkBuilder::new(index)
-                    .wanted_heads(head_positions.try_collect()?)
-                    .wanted_parents_range(parents_range.clone())
+                let head_positions: Vec<_> = head_positions.try_collect()?;
+                if generation == &GENERATION_RANGE_FULL
+                    && parents_range == &PARENTS_RANGE_FULL
+                    && index.graph_cache().is_some()
+                    && index.readonly_commits().is_some()
+                {
+                    return Ok(Box::new(CompressedRevset {
+                        heads: CompressedHeads::Positions(head_positions),
+                        roots: CompressedHeads::Positions(root_positions),
+                    }));
+                }
+                let builder = self
+                    .ancestor_walk(parents_range)?
+                    .wanted_heads(head_positions)
                     .unwanted_roots(root_positions);
                 if generation == &GENERATION_RANGE_FULL {
                     let walk = builder.ancestors().detach();
@@ -913,9 +1281,10 @@ impl EvaluationContext<'_> {
             }
             ResolvedExpression::Heads(candidates) => {
                 let candidate_set = self.evaluate(candidates)?;
-                let positions = index
-                    .commits()
-                    .heads_pos(candidate_set.positions().attach(index).try_collect()?);
+                let positions = compressed::heads(
+                    index,
+                    candidate_set.positions().attach(index).try_collect()?,
+                );
                 Ok(Box::new(EagerRevset { positions }))
             }
             ResolvedExpression::HeadsRange {
@@ -939,14 +1308,16 @@ impl EvaluationContext<'_> {
                 .try_collect()?;
                 let positions = if let Some(filter) = filter {
                     let mut filter = self.evaluate_predicate(filter)?.to_predicate_fn();
-                    index.commits().heads_from_range_and_filter(
+                    compressed::heads_from_range_and_filter(
+                        index,
                         root_positions,
                         head_positions,
                         parents_range,
                         |pos| filter(index, pos),
                     )?
                 } else {
-                    let Ok(positions) = index.commits().heads_from_range_and_filter::<Infallible>(
+                    let Ok(positions) = compressed::heads_from_range_and_filter::<Infallible>(
+                        index,
                         root_positions,
                         head_positions,
                         parents_range,
@@ -1102,6 +1473,15 @@ impl EvaluationContext<'_> {
             ResolvedExpression::Union(expression1, expression2) => {
                 let set1 = self.evaluate(expression1)?;
                 let set2 = self.evaluate(expression2)?;
+                if let (Some(left), Some(right)) = (set1.compressed_spec(), set2.compressed_spec())
+                    && left.roots.is_empty()
+                    && right.roots.is_empty()
+                {
+                    return Ok(Box::new(CompressedRevset {
+                        heads: left.heads.union(right.heads),
+                        roots: left.roots,
+                    }));
+                }
                 Ok(Box::new(UnionRevset { set1, set2 }))
             }
             ResolvedExpression::FilterWithin {
@@ -1114,11 +1494,26 @@ impl EvaluationContext<'_> {
             ResolvedExpression::Intersection(expression1, expression2) => {
                 let set1 = self.evaluate(expression1)?;
                 let set2 = self.evaluate(expression2)?;
+                if let (Some(left), Some(right)) = (set1.compressed_spec(), set2.compressed_spec())
+                {
+                    return Ok(Box::new(CompressedRevset {
+                        heads: CompressedHeads::Common(Box::new(left.heads), Box::new(right.heads)),
+                        roots: left.roots.union(right.roots),
+                    }));
+                }
                 Ok(Box::new(IntersectionRevset { set1, set2 }))
             }
             ResolvedExpression::Difference(expression1, expression2) => {
                 let set1 = self.evaluate(expression1)?;
                 let set2 = self.evaluate(expression2)?;
+                if let (Some(left), Some(right)) = (set1.compressed_spec(), set2.compressed_spec())
+                    && right.roots.is_empty()
+                {
+                    return Ok(Box::new(CompressedRevset {
+                        heads: left.heads,
+                        roots: left.roots.union(right.heads),
+                    }));
+                }
                 Ok(Box::new(DifferenceRevset { set1, set2 }))
             }
         }
@@ -1126,7 +1521,7 @@ impl EvaluationContext<'_> {
 
     fn evaluate_predicate(
         &self,
-        expression: &ResolvedPredicateExpression,
+        expression: &'index ResolvedPredicateExpression,
     ) -> Result<Box<dyn ToPredicateFn>, RevsetEvaluationError> {
         match expression {
             ResolvedPredicateExpression::Filter(predicate) => {
@@ -1184,14 +1579,44 @@ impl EvaluationContext<'_> {
 
     fn revset_for_commit_ids(
         &self,
-        commit_ids: &[CommitId],
+        commit_ids: &'index [CommitId],
     ) -> Result<EagerRevset, RevsetEvaluationError> {
-        let mut positions: Vec<_> = commit_ids
-            .iter()
-            .map(|id| self.index.commits().commit_id_to_pos(id))
-            .try_collect()?;
+        // A rewrite asks for descendants of the remapped commits minus those
+        // same commits. Visibility resolution also prepends both lists to
+        // the heads. Reuse only exact copies within this index evaluation.
+        let mut rest = commit_ids;
+        let mut positions = Vec::new();
+        if let Some((ids, known)) = self.explicit_positions.get()
+            && let Some(suffix) = rest.strip_prefix(*ids)
+        {
+            rest = suffix;
+            while let Some(suffix) = rest.strip_prefix(*ids) {
+                rest = suffix;
+            }
+            positions = known.clone();
+            if rest.is_empty() {
+                return Ok(EagerRevset { positions });
+            }
+        }
+        // Resolving multiple heads probes unrelated graph pages in each
+        // segment. Keep single-revision queries demand-paged.
+        if rest.len() >= 4
+            && let Some(segment) = self.index.readonly_commits()
+        {
+            segment.prefetch();
+        }
+
+        positions.reserve(rest.len());
+        for id in rest {
+            positions.push(self.index.commits().commit_id_to_pos(id)?);
+        }
         positions.sort_unstable_by_key(|&pos| Reverse(pos));
         positions.dedup();
+        // Keep at most one list of positions. The expression owns the IDs.
+        if (64..=65_536).contains(&commit_ids.len()) {
+            self.explicit_positions
+                .get_or_init(|| (commit_ids, positions.clone()));
+        }
         Ok(EagerRevset { positions })
     }
 
@@ -1291,7 +1716,13 @@ fn build_predicate_fn(
             let parent_count_range = parent_count_range.clone();
             box_pure_predicate_fn(move |index, pos| {
                 let entry = index.commits().entry_by_pos(pos);
-                Ok(parent_count_range.contains(&entry.num_parents()))
+                let id = entry.commit_id();
+                let count = if store.backend().missing_parent_ids(&id)?.is_empty() {
+                    entry.num_parents()
+                } else {
+                    store.get_commit(&id)?.raw_parent_ids()?.len() as u32
+                };
+                Ok(parent_count_range.contains(&count))
             })
         }
         RevsetFilterPredicate::Description(expression) => {
@@ -1360,17 +1791,41 @@ fn build_predicate_fn(
                 Ok(expression.matches(committer_date))
             })
         }
-        RevsetFilterPredicate::File(expr) => {
-            let matcher: Rc<dyn Matcher> = expr.to_matcher().into();
-            box_pure_predicate_fn(move |index, pos| {
-                if let Some(mut paths) = index.changed_paths().changed_paths(pos) {
-                    return Ok(paths.any(|path| matcher.matches(path)));
+        RevsetFilterPredicate::File(expr)
+        | RevsetFilterPredicate::FileOrUnknown(expr)
+        | RevsetFilterPredicate::RepeatedFileOrUnknown(expr) => {
+            let cached_path = match predicate {
+                RevsetFilterPredicate::RepeatedFileOrUnknown(FilesetExpression::Pattern(
+                    FilePattern::FilePath(path),
+                )) => Some((store.extension_cache::<AnnotationPaths>(), path.clone())),
+                _ => None,
+            };
+            let selected_file = match predicate {
+                RevsetFilterPredicate::FileOrUnknown(FilesetExpression::Pattern(
+                    FilePattern::FilePath(path),
+                )) if !path.is_root() && store.backend().tree_entry_reader().is_some() => {
+                    Some(Rc::new(SelectedFile::new(path)))
                 }
-                let entry = index.commits().entry_by_pos(pos);
-                let commit = store.get_commit(&entry.commit_id())?;
-                Ok(has_diff_from_parent(&store, index, &commit, &*matcher).block_on()?)
+                _ => None,
+            };
+            let matcher: Rc<dyn Matcher> = expr.to_matcher().into();
+            let include_unknown = !matches!(predicate, RevsetFilterPredicate::File(_));
+            box_pure_predicate_fn(move |index, pos| {
+                let result = has_changed_paths(
+                    &store,
+                    index,
+                    pos,
+                    &*matcher,
+                    cached_path.as_ref(),
+                    selected_file.as_deref(),
+                );
+                Ok(match_known_diff(result, true, include_unknown)?)
             })
         }
+        RevsetFilterPredicate::Empty => box_pure_predicate_fn(move |index, pos| {
+            let result = has_changed_paths(&store, index, pos, &EverythingMatcher, None, None);
+            Ok(match_known_diff(result, false, false)?)
+        }),
         RevsetFilterPredicate::DiffLines { text, files, side } => {
             let text_matcher = Rc::new(text.to_matcher());
             let files_matcher: Rc<dyn Matcher> = files.to_matcher().into();
@@ -1391,7 +1846,7 @@ fn build_predicate_fn(
                 };
                 let entry = index.commits().entry_by_pos(pos);
                 let commit = store.get_commit(&entry.commit_id())?;
-                Ok(matches_diff_from_parent(
+                let result = matches_diff_from_parent(
                     &store,
                     index,
                     &commit,
@@ -1399,13 +1854,13 @@ fn build_predicate_fn(
                     files_matcher,
                     side,
                 )
-                .block_on()?)
+                .block_on();
+                Ok(match_known_diff(result, true, false)?)
             })
         }
         RevsetFilterPredicate::HasConflict => box_pure_predicate_fn(move |index, pos| {
             let entry = index.commits().entry_by_pos(pos);
-            let commit = store.get_commit(&entry.commit_id())?;
-            Ok(commit.has_conflict())
+            Ok(store.commit_has_conflict(&entry.commit_id())?)
         }),
         RevsetFilterPredicate::Signed => box_pure_predicate_fn(move |index, pos| {
             let entry = index.commits().entry_by_pos(pos);
@@ -1423,13 +1878,54 @@ fn build_predicate_fn(
     }
 }
 
+fn match_known_diff(
+    result: BackendResult<bool>,
+    expected: bool,
+    include_unknown: bool,
+) -> BackendResult<bool> {
+    match result {
+        Ok(matched) => Ok(matched == expected),
+        Err(BackendError::MissingParentHistory { .. }) => Ok(include_unknown),
+        Err(err) => Err(err),
+    }
+}
+
+fn has_changed_paths(
+    store: &Arc<Store>,
+    index: &CompositeIndex,
+    pos: GlobalCommitPosition,
+    matcher: &dyn Matcher,
+    cached_path: Option<&(Arc<AnnotationPaths>, RepoPathBuf)>,
+    selected_file: Option<&SelectedFile>,
+) -> BackendResult<bool> {
+    let entry = index.commits().entry_by_pos(pos);
+    let id = entry.commit_id();
+    let matched = if let Some(mut paths) = index.changed_paths().changed_paths(pos) {
+        Some(paths.any(|path| matcher.matches(path)))
+    } else if entry.num_parents() == 1
+        && let Some((cache, path)) = cached_path
+    {
+        cache.matches(store, &id, path)
+    } else {
+        None
+    };
+    if let Some(matched) = matched {
+        // Older indexes may contain a comparison against projected parents.
+        require_complete_parents(store, &id)?;
+        return Ok(matched);
+    }
+    let commit = store.get_commit(&id)?;
+    has_diff_from_parent(store, index, &commit, matcher, selected_file).block_on()
+}
+
 async fn has_diff_from_parent(
     store: &Arc<Store>,
     index: &CompositeIndex,
     commit: &Commit,
     matcher: &dyn Matcher,
+    selected_file: Option<&SelectedFile>,
 ) -> BackendResult<bool> {
-    let parents = commit.parents().await?;
+    let parents = commit.complete_parents().await?;
     if let [parent] = parents.as_slice() {
         // Fast path: no need to load the root tree
         let unchanged = commit.tree_ids() == parent.tree_ids();
@@ -1443,6 +1939,13 @@ async fn has_diff_from_parent(
     // Conflict resolution is expensive, try that only for matched files.
     let from_tree = merge_commit_trees_no_resolve(store, index, &parents).await?;
     let to_tree = commit.tree();
+    if let Some(file) = selected_file
+        && let Some(reader) = store.backend().tree_entry_reader()
+        && let Some(before) = from_tree.tree_ids().as_resolved()
+        && let Some(after) = to_tree.tree_ids().as_resolved()
+    {
+        return file.changed(reader, before, after);
+    }
     // TODO: handle copy tracking
     let mut tree_diff = from_tree.diff(&to_tree, matcher);
     // TODO: Resolve values concurrently
@@ -1465,7 +1968,7 @@ async fn matches_diff_from_parent(
     files_matcher: &dyn Matcher,
     side: DiffMatchSide,
 ) -> BackendResult<bool> {
-    let parents = commit.parents().await?;
+    let parents = commit.complete_parents().await?;
     // Conflict resolution is expensive, try that only for matched files.
     let from_tree = merge_commit_trees_no_resolve(store, index, &parents).await?;
     let to_tree = commit.tree();
@@ -1556,11 +2059,34 @@ async fn to_file_content(
 }
 
 #[cfg(test)]
+pub(super) fn ancestor_query_for_test(
+    index: CompositeIndex,
+    heads: Vec<GlobalCommitPosition>,
+    compressed: bool,
+) -> RevsetImpl<CompositeIndex> {
+    let inner: Box<dyn InternalRevset> = if compressed {
+        Box::new(CompressedRevset {
+            heads: CompressedHeads::Positions(heads),
+            roots: CompressedHeads::Positions(Vec::new()),
+        })
+    } else {
+        Box::new(RevWalkRevset {
+            walk: RevWalkBuilder::new(&index)
+                .wanted_heads(heads)
+                .ancestors()
+                .detach(),
+        })
+    };
+    RevsetImpl::new(inner, index)
+}
+
+#[cfg(test)]
 #[rustversion::attr(
     since(1.89),
     expect(clippy::cloned_ref_to_slice_refs, reason = "makes tests more readable")
 )]
 mod tests {
+    use futures::TryStreamExt as _;
     use indoc::indoc;
     use jj_core::files::FileMergeHunkLevel;
     use jj_core::merge::SameChange;
@@ -1571,6 +2097,95 @@ mod tests {
     use crate::readonly::FieldLengths;
     use crate::test_util::TestResult;
 
+    #[test]
+    fn compressed_sets_match_full_sets_and_membership_order() {
+        use tempfile::TempDir;
+
+        use crate::skeleton::tests::cached_index;
+        let parents = [
+            vec![],
+            vec![0],
+            vec![1],
+            vec![0],
+            vec![3],
+            vec![2, 4],
+            vec![5],
+            vec![6],
+            vec![4],
+            vec![8],
+        ];
+        for readonly_missing in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let mut cached = cached_index(dir.path(), &parents);
+            if readonly_missing {
+                let source = cached
+                    .as_composite()
+                    .graph_cache()
+                    .unwrap()
+                    .clone()
+                    .readonly();
+                cached.set_graph_cache(source);
+            } else {
+                cached
+                    .as_composite()
+                    .graph_cache()
+                    .unwrap()
+                    .shared(cached.as_composite().commits())
+                    .unwrap();
+            }
+            let index = cached.as_composite();
+            let base = |heads: Vec<GlobalCommitPosition>, roots: Vec<GlobalCommitPosition>| {
+                RevWalkBuilder::new(index)
+                    .wanted_heads(heads)
+                    .unwanted_roots(roots)
+                    .ancestors()
+                    .collect::<HashSet<_>>()
+            };
+            let left = base(vec![GlobalCommitPosition(7)], vec![GlobalCommitPosition(1)]);
+            let right = base(vec![GlobalCommitPosition(9)], vec![]);
+            let intersection: HashSet<_> = left.intersection(&right).copied().collect();
+            let difference: HashSet<_> = left.difference(&right).copied().collect();
+            for (spec, expected) in [
+                (
+                    CompressedRevset {
+                        heads: CompressedHeads::Common(
+                            Box::new(CompressedHeads::Positions(vec![GlobalCommitPosition(7)])),
+                            Box::new(CompressedHeads::Positions(vec![GlobalCommitPosition(9)])),
+                        ),
+                        roots: CompressedHeads::Positions(vec![GlobalCommitPosition(1)]),
+                    },
+                    intersection,
+                ),
+                (
+                    CompressedRevset {
+                        heads: CompressedHeads::Positions(vec![GlobalCommitPosition(7)]),
+                        roots: CompressedHeads::Positions(vec![
+                            GlobalCommitPosition(1),
+                            GlobalCommitPosition(9),
+                        ]),
+                    },
+                    difference,
+                ),
+            ] {
+                let mut expected_order: Vec<_> = expected.iter().copied().collect();
+                expected_order.sort_unstable_by(|a, b| b.cmp(a));
+                let mut revset = RevsetImpl::new(Box::new(spec), index.clone());
+                revset.enable_result_cache();
+                assert_eq!(
+                    revset.positions().collect::<Result<Vec<_>, _>>().unwrap(),
+                    expected_order
+                );
+                let contains = revset.containing_fn();
+                for pos in [0, 7, 4, 2, 9, 1, 6, 3, 8, 5, 0] {
+                    let pos = GlobalCommitPosition(pos);
+                    let id = index.commits().entry_by_pos(pos).commit_id();
+                    assert_eq!(contains(&id).block_on().unwrap(), expected.contains(&pos));
+                }
+                assert!(!contains(&CommitId::new(vec![255; 4])).block_on().unwrap());
+            }
+        }
+    }
+
     const TEST_FIELD_LENGTHS: FieldLengths = FieldLengths {
         commit_id: 3,
         change_id: 16,
@@ -1580,6 +2195,121 @@ mod tests {
     fn change_id_generator() -> impl FnMut() -> ChangeId {
         let mut iter = (1_u128..).map(|n| ChangeId::new(n.to_le_bytes().into()));
         move || iter.next().unwrap()
+    }
+
+    fn counted_query(
+        fail: bool,
+    ) -> (
+        RevsetImpl<CompositeIndex>,
+        Rc<std::cell::Cell<usize>>,
+        Vec<CommitId>,
+    ) {
+        let mut index = DefaultMutableIndex::full(TEST_FIELD_LENGTHS);
+        let mut change_id = change_id_generator();
+        let ids = ["000000", "111111", "222222"]
+            .map(CommitId::from_hex)
+            .to_vec();
+        for (i, id) in ids.iter().enumerate() {
+            index.add_commit_data(id.clone(), change_id(), &ids[i.saturating_sub(1)..i]);
+        }
+
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let counter = calls.clone();
+        let candidates = EagerRevset {
+            positions: [2, 1, 0].map(GlobalCommitPosition).to_vec(),
+        };
+        let predicate = as_pure_predicate_fn(move |_, pos| {
+            counter.set(counter.get() + 1);
+            if fail && pos == GlobalCommitPosition(1) {
+                Err(RevsetEvaluationError::Other(
+                    "deferred query failure".into(),
+                ))
+            } else {
+                Ok(true)
+            }
+        });
+        let query = RevsetImpl::new(
+            Box::new(FilterRevset {
+                candidates,
+                predicate,
+            }),
+            index.as_composite().clone(),
+        );
+        (query, calls, ids)
+    }
+
+    #[test]
+    fn test_shared_query_interleaved_consumers() -> TestResult {
+        let (mut query, calls, ids) = counted_query(false);
+        let expected_graph = query.iter_graph_impl(true).collect::<Result<Vec<_>, _>>()?;
+        calls.set(0);
+        query.enable_result_cache();
+        query.enable_result_cache();
+        assert_eq!(calls.get(), 0);
+        let mut first = query.stream();
+        let mut pairs = query.commit_change_ids();
+        assert_eq!(first.next().block_on().transpose()?, Some(ids[2].clone()));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(pairs.next().block_on().transpose()?.unwrap().0, ids[2]);
+        assert_eq!(calls.get(), 1);
+        let contains = query.containing_fn();
+        assert!(contains(&ids[0]).block_on()?);
+        assert_eq!(calls.get(), 3);
+        assert_eq!(
+            first.try_collect::<Vec<_>>().block_on()?,
+            vec![ids[1].clone(), ids[0].clone()]
+        );
+        assert_eq!(pairs.try_collect::<Vec<_>>().block_on()?.len(), 2);
+        assert_eq!(
+            query.stream_graph().try_collect::<Vec<_>>().block_on()?,
+            expected_graph
+        );
+        assert_eq!(query.count_estimate().block_on()?, (3, Some(3)));
+        assert!(!query.is_empty().block_on()?);
+        assert_eq!(calls.get(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn test_shared_query_deferred_error_replay() -> TestResult {
+        let (mut query, calls, ids) = counted_query(true);
+        query.enable_result_cache();
+        let mut first = query.stream();
+        assert_eq!(first.next().block_on().transpose()?, Some(ids[2].clone()));
+        assert_eq!(calls.get(), 1);
+        let mut second = query.stream();
+        assert_eq!(second.next().block_on().transpose()?, Some(ids[2].clone()));
+        let error = second.next().block_on().unwrap().unwrap_err();
+        assert_eq!(error.to_string(), "deferred query failure");
+        assert_eq!(calls.get(), 2);
+        assert_eq!(
+            first.next().block_on().unwrap().unwrap_err().to_string(),
+            error.to_string()
+        );
+        assert!(first.next().block_on().is_none());
+        assert!(second.next().block_on().is_none());
+        assert_eq!(calls.get(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn test_shared_query_empty_and_disabled() -> TestResult {
+        let (query, calls, _) = counted_query(false);
+        query.stream().try_collect::<Vec<_>>().block_on()?;
+        query.stream().try_collect::<Vec<_>>().block_on()?;
+        assert_eq!(calls.get(), 6);
+        let mut empty = RevsetImpl::new(Box::new(EagerRevset::empty()), query.index.clone());
+        empty.enable_result_cache();
+        assert!(empty.is_empty().block_on()?);
+        assert!(
+            empty
+                .stream_graph()
+                .try_collect::<Vec<_>>()
+                .block_on()?
+                .is_empty()
+        );
+        assert_eq!(empty.count_estimate().block_on()?, (0, Some(0)));
+        Ok(())
     }
 
     fn try_collect_vec<T, E>(iter: impl IntoIterator<Item = Result<T, E>>) -> Result<Vec<T>, E> {

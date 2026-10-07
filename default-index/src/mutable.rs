@@ -27,6 +27,7 @@ use async_trait::async_trait;
 use blake2::Blake2b512;
 use digest::Digest as _;
 use itertools::Itertools as _;
+use jj_core::backend::BackendError;
 use jj_core::backend::BackendResult;
 use jj_core::backend::ChangeId;
 use jj_core::backend::CommitId;
@@ -48,10 +49,10 @@ use jj_core::store::Store;
 use jj_local_util::file_util::IoResultExt as _;
 use jj_local_util::file_util::PathError;
 use jj_local_util::file_util::new_temp_file_with_default_permissions;
-use jj_local_util::file_util::persist_content_addressed_temp_file;
 use smallvec::SmallVec;
 use smallvec::smallvec;
 
+use super::cache_io;
 use super::changed_path::CompositeChangedPathIndex;
 use super::changed_path::collect_changed_paths;
 use super::composite::AsCompositeIndex;
@@ -152,6 +153,10 @@ impl MutableCommitIndexSegment {
             );
             entry.parent_positions.push(parent_entry.position());
         }
+        self.push_entry(entry);
+    }
+
+    fn push_entry(&mut self, entry: MutableGraphEntry) {
         let local_pos = LocalCommitPosition(u32::try_from(self.graph.len()).unwrap());
         self.commit_lookup
             .insert(entry.commit_id.clone(), local_pos);
@@ -170,6 +175,69 @@ impl MutableCommitIndexSegment {
             let parent_ids = entry.parents().map(|entry| entry.commit_id()).collect_vec();
             self.add_commit_data(entry.commit_id(), entry.change_id(), &parent_ids);
         }
+    }
+
+    // Only for squashing consecutive segments of the same index. Unlike merge_in(),
+    // no commits are reordered or deduplicated, so global parent positions survive.
+    fn append_contiguous_segment(&mut self, segment: &DynCommitIndexSegment) {
+        debug_assert_eq!(
+            self.as_composite().num_commits(),
+            segment.num_parent_commits()
+        );
+        for pos in (0..segment.num_local_commits()).map(LocalCommitPosition) {
+            let parent_positions = segment.parent_positions(pos);
+            // As in add_commit_data(), derive generations from the rebuilt prefix.
+            let generation_number = parent_positions
+                .iter()
+                .map(|&parent| self.as_composite().entry_by_pos(parent).generation_number() + 1)
+                .max()
+                .unwrap_or(0);
+            self.push_entry(MutableGraphEntry {
+                commit_id: segment.commit_id(pos),
+                change_id: segment.change_id(pos),
+                generation_number,
+                parent_positions,
+            });
+        }
+    }
+
+    fn sorted_commits<'a>(
+        &'a self,
+        files: &'a [Arc<ReadonlyCommitIndexSegment>],
+        base: u32,
+    ) -> impl Iterator<Item = (&'a [u8], u32)> {
+        let past = files.iter().map(move |file| {
+            let offset = file.num_parent_commits() - base;
+            file.sorted_commits()
+                .map(move |(id, pos)| (id, offset + pos))
+        });
+        let offset = self.num_parent_commits - base;
+        past.kmerge().merge(
+            self.commit_lookup
+                .iter()
+                .map(move |(id, pos)| (id.as_bytes(), offset + pos.0)),
+        )
+    }
+
+    fn sorted_changes<'a>(
+        &'a self,
+        files: &'a [Arc<ReadonlyCommitIndexSegment>],
+        base: u32,
+    ) -> impl Iterator<Item = (&'a [u8], u32)> {
+        // Break ties by relocated position so a change's commits stay in
+        // graph order regardless of which segment supplied them.
+        let past = files.iter().map(move |file| {
+            let offset = file.num_parent_commits() - base;
+            file.sorted_changes()
+                .map(move |(id, pos)| (id, offset + pos))
+        });
+        let offset = self.num_parent_commits - base;
+        past.kmerge()
+            .merge(self.change_lookup.iter().flat_map(move |(id, positions)| {
+                positions
+                    .iter()
+                    .map(move |pos| (id.as_bytes(), offset + pos.0))
+            }))
     }
 
     pub(super) fn merge_in(&mut self, other: &Arc<ReadonlyCommitIndexSegment>) {
@@ -197,7 +265,9 @@ impl MutableCommitIndexSegment {
         }
     }
 
-    fn serialize_parent_filename(&self, buf: &mut Vec<u8>) {
+    fn serialize_header(&self) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend(COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION.to_le_bytes());
         if let Some(parent_file) = &self.parent_file {
             let hex = parent_file.id().hex();
             buf.extend(u32::try_from(hex.len()).unwrap().to_le_bytes());
@@ -205,6 +275,7 @@ impl MutableCommitIndexSegment {
         } else {
             buf.extend(0_u32.to_le_bytes());
         }
+        buf
     }
 
     fn serialize_local_entries(&self, buf: &mut Vec<u8>) {
@@ -221,7 +292,6 @@ impl MutableCommitIndexSegment {
         // We'll write the actual values later
         let parent_overflow_offset = buf.len();
         buf.extend(0_u32.to_le_bytes());
-        let change_overflow_offset = buf.len();
         buf.extend(0_u32.to_le_bytes());
 
         // Positions of change ids in the sorted table
@@ -236,32 +306,7 @@ impl MutableCommitIndexSegment {
         for entry in &self.graph {
             buf.extend(entry.generation_number.to_le_bytes());
 
-            match entry.parent_positions.as_slice() {
-                [] => {
-                    buf.extend((!0_u32).to_le_bytes());
-                    buf.extend((!0_u32).to_le_bytes());
-                }
-                [GlobalCommitPosition(pos1)] => {
-                    assert!(*pos1 < OVERFLOW_FLAG);
-                    buf.extend(pos1.to_le_bytes());
-                    buf.extend((!0_u32).to_le_bytes());
-                }
-                [GlobalCommitPosition(pos1), GlobalCommitPosition(pos2)] => {
-                    assert!(*pos1 < OVERFLOW_FLAG);
-                    assert!(*pos2 < OVERFLOW_FLAG);
-                    buf.extend(pos1.to_le_bytes());
-                    buf.extend(pos2.to_le_bytes());
-                }
-                positions => {
-                    let overflow_pos = u32::try_from(parent_overflow.len()).unwrap();
-                    let num_parents = u32::try_from(positions.len()).unwrap();
-                    assert!(overflow_pos < OVERFLOW_FLAG);
-                    assert!(num_parents < OVERFLOW_FLAG);
-                    buf.extend((!overflow_pos).to_le_bytes());
-                    buf.extend((!num_parents).to_le_bytes());
-                    parent_overflow.extend_from_slice(positions);
-                }
-            }
+            serialize_parents(buf, &entry.parent_positions, &mut parent_overflow);
 
             buf.extend(change_id_pos_map[&entry.change_id].to_le_bytes());
 
@@ -283,39 +328,124 @@ impl MutableCommitIndexSegment {
 
         let mut change_overflow = vec![];
         for positions in self.change_lookup.values() {
-            match positions.as_slice() {
-                [] => panic!("change id lookup entry must not be empty"),
-                // Optimize for imported commits
-                [LocalCommitPosition(pos1)] => {
-                    assert!(*pos1 < OVERFLOW_FLAG);
-                    buf.extend(pos1.to_le_bytes());
-                }
-                positions => {
-                    let overflow_pos = u32::try_from(change_overflow.len()).unwrap();
-                    assert!(overflow_pos < OVERFLOW_FLAG);
-                    buf.extend((!overflow_pos).to_le_bytes());
-                    change_overflow.extend_from_slice(positions);
-                }
-            }
-        }
-
-        let num_parent_overflow = u32::try_from(parent_overflow.len()).unwrap();
-        buf[parent_overflow_offset..][..4].copy_from_slice(&num_parent_overflow.to_le_bytes());
-        for GlobalCommitPosition(pos) in parent_overflow {
+            let pos = encode_change_positions(positions, &mut change_overflow);
             buf.extend(pos.to_le_bytes());
         }
 
-        let num_change_overflow = u32::try_from(change_overflow.len()).unwrap();
-        buf[change_overflow_offset..][..4].copy_from_slice(&num_change_overflow.to_le_bytes());
-        for LocalCommitPosition(pos) in change_overflow {
-            buf.extend(pos.to_le_bytes());
-        }
+        serialize_overflows(
+            buf,
+            parent_overflow_offset,
+            parent_overflow,
+            change_overflow,
+        );
     }
 
-    /// If the mutable segment has more than half the commits of its parent
-    /// segment, return mutable segment with the commits from both. This is done
-    /// recursively, so the stack of index segments has O(log n) files.
-    pub(super) fn maybe_squash_with_ancestors(self: Arc<Self>) -> Arc<Self> {
+    // A contiguous suffix retains every global graph position. Emit the graph
+    // once in topological order. The two lookup orders can then be streamed
+    // separately without rebuilding either ordered map.
+    fn serialize_squashed(
+        &self,
+        files: &[Arc<ReadonlyCommitIndexSegment>],
+        base: u32,
+        count: u32,
+        buf: &mut Vec<u8>,
+    ) -> Option<()> {
+        let header = buf.len();
+        buf.extend(count.to_le_bytes());
+        buf.extend([0; 12]);
+        let mut parent_overflow = Vec::new();
+        let mut generations = Vec::<u32>::with_capacity(count as usize);
+        let stride = 16 + self.field_lengths.commit_id;
+        let graph = buf.len();
+        buf.reserve(count as usize * (stride + 8 + self.field_lengths.change_id));
+        let mut write_row = |id: &[u8], parents: &[GlobalCommitPosition]| {
+            // Recompute generations just like append_contiguous_segment, even
+            // if a saved generation in the input was stale.
+            let generation = parents
+                .iter()
+                .map(|&pos| {
+                    if pos.0 < base {
+                        self.as_composite().entry_by_pos(pos).generation_number() + 1
+                    } else {
+                        generations[(pos.0 - base) as usize] + 1
+                    }
+                })
+                .max()
+                .unwrap_or(0);
+            generations.push(generation);
+            buf.extend(generation.to_le_bytes());
+            serialize_parents(buf, parents, &mut parent_overflow);
+            buf.extend(0_u32.to_le_bytes()); // Filled in change ID order below.
+            buf.extend_from_slice(id);
+        };
+        for file in files.iter().rev() {
+            for pos in (0..file.num_local_commits()).map(LocalCommitPosition) {
+                write_row(file.commit_id_bytes(pos), &file.parent_positions(pos));
+            }
+        }
+        for entry in &self.graph {
+            assert_eq!(
+                entry.commit_id.as_bytes().len(),
+                self.field_lengths.commit_id
+            );
+            write_row(entry.commit_id.as_bytes(), &entry.parent_positions);
+        }
+        drop(generations);
+
+        let mut last_id = None;
+        let mut commits = 0;
+        for (id, pos) in self.sorted_commits(files, base) {
+            if last_id.is_some_and(|prev| prev >= id) {
+                return None;
+            }
+            last_id = Some(id);
+            buf.extend(pos.to_le_bytes());
+            commits += 1;
+        }
+        if commits != count {
+            return None;
+        }
+
+        let mut change_positions = Vec::new();
+        let mut change_overflow = Vec::new();
+        let mut previous = None;
+        let mut changes = 0;
+        for (id, group) in &self.sorted_changes(files, base).chunk_by(|&(id, _)| id) {
+            assert_eq!(id.len(), self.field_lengths.change_id);
+            let ordinal = u32::try_from(change_positions.len()).unwrap();
+            buf.extend_from_slice(id);
+            let mut positions = SmallLocalCommitPositionsVec::new();
+            for pair @ (_, pos) in group {
+                if previous.is_some_and(|prev| prev >= pair) {
+                    return None;
+                }
+                previous = Some(pair);
+                let offset = graph + pos as usize * stride + 12;
+                buf[offset..][..4].copy_from_slice(&ordinal.to_le_bytes());
+                positions.push(LocalCommitPosition(pos));
+                changes += 1;
+            }
+            change_positions.push(encode_change_positions(&positions, &mut change_overflow));
+        }
+        if changes != count {
+            return None;
+        }
+        let num_changes = u32::try_from(change_positions.len()).unwrap();
+        buf[header + 4..][..4].copy_from_slice(&num_changes.to_le_bytes());
+        for pos in change_positions {
+            buf.extend(pos.to_le_bytes());
+        }
+        serialize_overflows(buf, header + 8, parent_overflow, change_overflow);
+        Some(())
+    }
+
+    /// If the mutable segment has at least half the commits of its parent
+    /// segment, save both as one segment. Applying the same rule to each
+    /// ancestor keeps the stack of segments at O(log n) files.
+    pub(super) fn save_with_ancestors(
+        self: Arc<Self>,
+        dir: &Path,
+    ) -> Result<Arc<ReadonlyCommitIndexSegment>, PathError> {
         let mut num_new_commits = self.num_local_commits();
         let mut files_to_squash = vec![];
         let mut base_parent_file = None;
@@ -331,7 +461,7 @@ impl MutableCommitIndexSegment {
         }
 
         if files_to_squash.is_empty() {
-            return self;
+            return self.save_in(dir);
         }
 
         let mut squashed = if let Some(parent_file) = base_parent_file {
@@ -339,35 +469,84 @@ impl MutableCommitIndexSegment {
         } else {
             Self::full(self.field_lengths)
         };
-        for parent_file in files_to_squash.iter().rev() {
-            squashed.add_commits_from(parent_file.as_ref());
+        if let Some(parent) = &squashed.parent_file {
+            parent.ensure_published(dir)?;
         }
-        squashed.add_commits_from(self.as_ref());
-        Arc::new(squashed)
+        let mut buf = squashed.serialize_header();
+        let offset = buf.len();
+        if self
+            .serialize_squashed(
+                &files_to_squash,
+                squashed.num_parent_commits,
+                num_new_commits,
+                &mut buf,
+            )
+            .is_some()
+        {
+            return squashed.publish(dir, &buf, offset);
+        }
+
+        // Derived lookup data was incomplete or unordered. Rebuild from
+        // the graph as before, never publishing a partial buffer.
+        drop(buf);
+        squashed.graph.reserve_exact(num_new_commits as usize);
+        for parent_file in files_to_squash.iter().rev() {
+            squashed.append_contiguous_segment(parent_file.as_ref());
+        }
+        squashed.append_contiguous_segment(self.as_ref());
+        squashed.save_in(dir)
+    }
+
+    pub(super) fn freeze(&self) -> Arc<ReadonlyCommitIndexSegment> {
+        if self.num_local_commits() == 0
+            && let Some(parent) = &self.parent_file
+        {
+            return parent.clone();
+        }
+        let mut bytes = self.serialize_header();
+        let offset = bytes.len();
+        self.serialize_local_entries(&mut bytes);
+        let id = CommitIndexSegmentId::from_bytes(&Blake2b512::digest(&bytes));
+        let segment = ReadonlyCommitIndexSegment::load_with_parent_file(
+            &mut &bytes[offset..],
+            id,
+            self.parent_file.clone(),
+            self.field_lengths,
+        )
+        .expect("serialized index");
+        segment.mark_unpublished();
+        segment
     }
 
     pub(super) fn save_in(&self, dir: &Path) -> Result<Arc<ReadonlyCommitIndexSegment>, PathError> {
+        if let Some(parent) = &self.parent_file {
+            parent.ensure_published(dir)?;
+        }
         if self.num_local_commits() == 0
             && let Some(parent_file) = &self.parent_file
         {
             return Ok(parent_file.clone());
         }
 
-        let mut buf = Vec::new();
-        buf.extend(COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION.to_le_bytes());
-        self.serialize_parent_filename(&mut buf);
+        let mut buf = self.serialize_header();
         let local_entries_offset = buf.len();
         self.serialize_local_entries(&mut buf);
-        let mut hasher = Blake2b512::new();
-        hasher.update(&buf);
-        let index_file_id = CommitIndexSegmentId::from_bytes(&hasher.finalize());
+        self.publish(dir, &buf, local_entries_offset)
+    }
+
+    fn publish(
+        &self,
+        dir: &Path,
+        buf: &[u8],
+        local_entries_offset: usize,
+    ) -> Result<Arc<ReadonlyCommitIndexSegment>, PathError> {
+        let index_file_id = CommitIndexSegmentId::from_bytes(&Blake2b512::digest(buf));
         let index_file_path = dir.join(index_file_id.hex());
 
         let mut temp_file = new_temp_file_with_default_permissions(dir).context(dir)?;
         let file = temp_file.as_file_mut();
-        file.write_all(&buf).context(temp_file.path())?;
-        persist_content_addressed_temp_file(temp_file, &index_file_path)
-            .context(&index_file_path)?;
+        file.write_all(buf).context(temp_file.path())?;
+        cache_io::publish(temp_file, &index_file_path).context(&index_file_path)?;
 
         Ok(ReadonlyCommitIndexSegment::load_with_parent_file(
             &mut &buf[local_entries_offset..],
@@ -376,6 +555,79 @@ impl MutableCommitIndexSegment {
             self.field_lengths,
         )
         .expect("in-memory index data should be valid and readable"))
+    }
+}
+
+fn serialize_parents(
+    buf: &mut Vec<u8>,
+    positions: &[GlobalCommitPosition],
+    overflow: &mut Vec<GlobalCommitPosition>,
+) {
+    match positions {
+        [] => {
+            buf.extend((!0_u32).to_le_bytes());
+            buf.extend((!0_u32).to_le_bytes());
+        }
+        [GlobalCommitPosition(pos1)] => {
+            assert!(*pos1 < OVERFLOW_FLAG);
+            buf.extend(pos1.to_le_bytes());
+            buf.extend((!0_u32).to_le_bytes());
+        }
+        [GlobalCommitPosition(pos1), GlobalCommitPosition(pos2)] => {
+            assert!(*pos1 < OVERFLOW_FLAG);
+            assert!(*pos2 < OVERFLOW_FLAG);
+            buf.extend(pos1.to_le_bytes());
+            buf.extend(pos2.to_le_bytes());
+        }
+        positions => {
+            let overflow_pos = u32::try_from(overflow.len()).unwrap();
+            let num_parents = u32::try_from(positions.len()).unwrap();
+            assert!(overflow_pos < OVERFLOW_FLAG);
+            assert!(num_parents < OVERFLOW_FLAG);
+            buf.extend((!overflow_pos).to_le_bytes());
+            buf.extend((!num_parents).to_le_bytes());
+            overflow.extend_from_slice(positions);
+        }
+    }
+}
+
+fn encode_change_positions(
+    positions: &[LocalCommitPosition],
+    overflow: &mut Vec<LocalCommitPosition>,
+) -> u32 {
+    match positions {
+        [] => panic!("change id lookup entry must not be empty"),
+        // Optimize for imported commits
+        [LocalCommitPosition(pos1)] => {
+            assert!(*pos1 < OVERFLOW_FLAG);
+            *pos1
+        }
+        positions => {
+            let overflow_pos = u32::try_from(overflow.len()).unwrap();
+            assert!(overflow_pos < OVERFLOW_FLAG);
+            overflow.extend_from_slice(positions);
+            !overflow_pos
+        }
+    }
+}
+
+fn serialize_overflows(
+    buf: &mut Vec<u8>,
+    parent_overflow_offset: usize,
+    parent_overflow: Vec<GlobalCommitPosition>,
+    change_overflow: Vec<LocalCommitPosition>,
+) {
+    let change_overflow_offset = parent_overflow_offset + 4;
+    let num_parent_overflow = u32::try_from(parent_overflow.len()).unwrap();
+    buf[parent_overflow_offset..][..4].copy_from_slice(&num_parent_overflow.to_le_bytes());
+    for GlobalCommitPosition(pos) in parent_overflow {
+        buf.extend(pos.to_le_bytes());
+    }
+
+    let num_change_overflow = u32::try_from(change_overflow.len()).unwrap();
+    buf[change_overflow_offset..][..4].copy_from_slice(&num_change_overflow.to_le_bytes());
+    for LocalCommitPosition(pos) in change_overflow {
+        buf.extend(pos.to_le_bytes());
     }
 }
 
@@ -455,6 +707,14 @@ impl CommitIndexSegment for MutableCommitIndexSegment {
 pub struct DefaultMutableIndex(CompositeIndex);
 
 impl DefaultMutableIndex {
+    /// Creates a transient graph index for a store without an operation log.
+    pub fn for_store(store: &jj_core::store::Store) -> Self {
+        Self::full(FieldLengths {
+            commit_id: store.commit_id_length(),
+            change_id: store.change_id_length(),
+        })
+    }
+
     pub(super) fn full(lengths: FieldLengths) -> Self {
         let commits = Arc::new(MutableCommitIndexSegment::full(lengths));
         // Changed-path index isn't enabled by default.
@@ -472,10 +732,9 @@ impl DefaultMutableIndex {
         ));
         let mut changed_paths = parent_index.changed_paths().clone();
         changed_paths.make_mutable();
-        Self(CompositeIndex::from_mutable(
-            commits,
-            Arc::new(changed_paths),
-        ))
+        let mut composite = CompositeIndex::from_mutable(commits, Arc::new(changed_paths));
+        composite.set_graph_cache(parent_index.as_composite().graph_cache().cloned());
+        Self(composite)
     }
 
     pub(super) fn into_segment(
@@ -526,8 +785,13 @@ impl DefaultMutableIndex {
     // CompositeChangedPathIndex::add_commit() isn't implemented because we need
     // a commit index to merge parent trees, which means we need to borrow self.
     async fn add_commit_changed_paths(&mut self, commit: &Commit) -> BackendResult<()> {
-        let paths = collect_changed_paths(self, commit).await?;
-        self.0.changed_paths_mut().add_changed_paths(paths);
+        match collect_changed_paths(self, commit).await {
+            Ok(paths) => self.0.changed_paths_mut().add_changed_paths(paths),
+            // Path entries are contiguous. Leaving the cursor here lets the
+            // commit graph advance without claiming an unknown diff is empty.
+            Err(BackendError::MissingParentHistory { .. }) => {}
+            Err(err) => return Err(err),
+        }
         Ok(())
     }
 

@@ -428,7 +428,7 @@ impl<St: ExpressionState> RevsetExpression<St> {
 
     /// Find any empty commits.
     pub fn is_empty() -> Arc<Self> {
-        Self::filter(RevsetFilterPredicate::File(FilesetExpression::all())).negated()
+        Self::filter(RevsetFilterPredicate::Empty)
     }
 }
 
@@ -717,6 +717,19 @@ impl<St: ExpressionState<CommitRef = RevsetCommitRef>> RevsetExpression<St> {
 }
 
 impl UserRevsetExpression {
+    /// An operation scope can pull in an index outside the current repo view.
+    pub(crate) fn uses_other_operations(self: &Arc<Self>) -> bool {
+        try_transform_expression(
+            self,
+            |node| match node.as_ref() {
+                Self::AtOperation { .. } => Err(()),
+                _ => Ok(ControlFlow::Continue(())),
+            },
+            |_| Ok(None),
+        )
+        .is_err()
+    }
+
     /// Resolve a user-provided expression. Symbols will be resolved using the
     /// provided [`SymbolResolver`].
     pub async fn resolve_user_expression<'a>(
@@ -768,9 +781,29 @@ impl fmt::Debug for ResolvedRevset<'_> {
 }
 
 impl ResolvedRevset<'_> {
+    /// Whether ID enumeration uses only index operations, without commit filters.
+    pub fn is_index_only(&self) -> bool {
+        self.expression.is_index_only()
+    }
+
     /// Optimizes and evaluates this expression.
     pub fn evaluate(&self) -> Result<Box<dyn Revset>, RevsetEvaluationError> {
         let expr = optimize(self.expression.clone()).to_backend_expression(self.repo);
+        self.evaluation_index()?
+            .evaluate_revset(&expr, self.repo.store())
+    }
+
+    /// Replays a previously completed result of this expression and repo view.
+    /// Keeps the merged index needed for commits from other operations.
+    pub fn evaluate_from_commit_ids(
+        &self,
+        commit_ids: Vec<CommitId>,
+    ) -> Result<Box<dyn Revset>, RevsetEvaluationError> {
+        self.evaluation_index()?
+            .evaluate_revset(&ResolvedExpression::Commits(commit_ids), self.repo.store())
+    }
+
+    fn evaluation_index(&self) -> Result<&dyn jj_core::index::Index, RevsetEvaluationError> {
         let merged_index = if self.other_repos.is_empty() {
             self.repo.index()
         } else {
@@ -779,7 +812,7 @@ impl ResolvedRevset<'_> {
                 .get_or_try_init(|| Self::merge_indexes(self.repo, &self.other_repos))?;
             merged.as_index()
         };
-        merged_index.evaluate_revset(&expr, self.repo.store())
+        Ok(merged_index)
     }
 
     /// Returns the resolved expression and all the repos brought into context
@@ -814,6 +847,50 @@ impl ResolvedRevset<'_> {
 }
 
 impl ResolvedRevsetExpression {
+    /// Conservatively identifies streams whose lookahead needs no commit data.
+    fn is_index_only(self: &Arc<Self>) -> bool {
+        let mut pending = vec![self];
+        let mut seen = HashSet::new();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(Arc::as_ptr(expression)) {
+                continue;
+            }
+            match expression.as_ref() {
+                Self::None
+                | Self::All
+                | Self::VisibleHeads
+                | Self::VisibleHeadsOrReferenced
+                | Self::Root
+                | Self::Commits(_) => {}
+                Self::Ancestors { heads, .. }
+                | Self::Descendants { roots: heads, .. }
+                | Self::Heads(heads)
+                | Self::Roots(heads)
+                | Self::ForkPoint(heads)
+                | Self::MergePoint(heads)
+                | Self::NotIn(heads)
+                | Self::WithinReference {
+                    candidates: heads, ..
+                }
+                | Self::WithinVisibility {
+                    candidates: heads, ..
+                } => pending.push(heads),
+                Self::Range { roots, heads, .. }
+                | Self::DagRange { roots, heads }
+                | Self::Reachable {
+                    sources: roots,
+                    domain: heads,
+                }
+                | Self::Union(roots, heads)
+                | Self::Intersection(roots, heads)
+                | Self::Difference(roots, heads)
+                | Self::Coalesce(roots, heads) => pending.extend([roots, heads]),
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// Optimizes and evaluates this expression.
     pub fn evaluate(
         self: Arc<Self>,
@@ -2801,6 +2878,36 @@ impl CommitPrefixResolver<'_> {
         repo: &dyn Repo,
         prefix: &HexPrefix,
     ) -> Result<Option<CommitId>, RevsetResolutionError> {
+        // A subset of this same index cannot change a unique match. Imported
+        // IDs and expressions evaluated against another view can do so.
+        let full = prefix
+            .as_full_bytes()
+            .filter(|bytes| bytes.len() == repo.store().commit_id_length());
+        if let Some(ctx) = self.context
+            && std::ptr::addr_eq(repo, self.context_repo)
+            && ctx.try_global_lookup_first(full.is_some())
+        {
+            if let Some(bytes) = full {
+                // A full ID can stop at the first segment that contains it.
+                let id = CommitId::from_bytes(bytes);
+                let found = repo
+                    .index()
+                    .has_id(&id)
+                    .await
+                    .map_err(|err| RevsetResolutionError::Other(err.into()))?;
+                return Ok(found.then_some(id));
+            }
+
+            if let PrefixResolution::SingleMatch(id) = repo
+                .index()
+                .resolve_commit_id_prefix(prefix)
+                .await
+                .map_err(|err| RevsetResolutionError::Other(err.into()))?
+            {
+                return Ok(Some(id));
+            }
+        }
+
         let index = match self.context {
             Some(ctx) => ctx
                 .populate(self.context_repo)
@@ -4114,6 +4221,36 @@ mod tests {
     }
 
     #[test]
+    fn index_only_prefetch_accepts_graph_and_set_operations() {
+        let commits = ResolvedRevsetExpression::commits(vec![CommitId::from_bytes(&[1; 20])]);
+        let expression = commits
+            .ancestors()
+            .union(&commits.descendants())
+            .intersection(&ResolvedRevsetExpression::all());
+        assert!(expression.is_index_only());
+    }
+
+    #[test]
+    fn index_only_prefetch_rejects_nested_filters_and_metadata_operations() {
+        let commits = ResolvedRevsetExpression::commits(vec![CommitId::from_bytes(&[1; 20])]);
+        let filtered =
+            commits.filtered(RevsetFilterPredicate::Description(StringExpression::all()));
+        assert!(!filtered.is_index_only());
+        assert!(!commits.union(&filtered).ancestors().is_index_only());
+        assert!(!commits.latest(1).is_index_only());
+        assert!(!Arc::new(ResolvedRevsetExpression::AsFilter(commits)).is_index_only());
+    }
+
+    #[test]
+    fn index_only_prefetch_handles_shared_expression_nodes() {
+        let mut expression = ResolvedRevsetExpression::root();
+        for _ in 0..20 {
+            expression = expression.union(&expression);
+        }
+        assert!(expression.is_index_only());
+    }
+
+    #[test]
     fn test_parse_revset() -> TestResult {
         let settings = insta_settings();
         let _guard = settings.bind_to_scope();
@@ -4497,7 +4634,7 @@ mod tests {
         assert!(parse("mine(foo)").is_err());
         insta::assert_debug_snapshot!(
             parse_with_workspace("empty()", WorkspaceName::DEFAULT)?,
-            @"NotIn(Filter(File(All)))");
+            @"Filter(Empty)");
         assert!(parse_with_workspace("empty(foo)", WorkspaceName::DEFAULT).is_err());
         assert!(parse_with_workspace("file()", WorkspaceName::DEFAULT).is_err());
         insta::assert_debug_snapshot!(
@@ -5534,8 +5671,7 @@ mod tests {
         let settings = insta_settings();
         let _guard = settings.bind_to_scope();
 
-        // '~empty()' -> '~~file(*)' -> 'file(*)'
-        insta::assert_debug_snapshot!(optimize(parse("~empty()")?), @"Filter(File(All))");
+        insta::assert_debug_snapshot!(optimize(parse("~empty()")?), @"AsFilter(NotIn(Filter(Empty)))");
 
         // '& baz' can be moved into the filter node, and form a difference node.
         insta::assert_debug_snapshot!(

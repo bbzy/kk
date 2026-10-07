@@ -50,10 +50,10 @@ use jj_local_util::file_util;
 use jj_local_util::file_util::IoResultExt as _;
 use jj_local_util::file_util::PathError;
 use jj_local_util::file_util::new_temp_file_with_default_permissions;
-use jj_local_util::file_util::persist_temp_file;
 use prost::Message as _;
 use thiserror::Error;
 
+use super::cache_io;
 use super::changed_path::ChangedPathIndexSegmentId;
 use super::changed_path::CompositeChangedPathIndex;
 use super::changed_path::collect_changed_paths;
@@ -65,9 +65,23 @@ use super::readonly::DefaultReadonlyIndex;
 use super::readonly::FieldLengths;
 use super::readonly::ReadonlyCommitIndexSegment;
 use super::readonly::ReadonlyIndexLoadError;
+use super::skeleton::GraphCacheSource;
 
 // BLAKE2b-512 hash length in hex string
 const SEGMENT_FILE_NAME_LENGTH: usize = 64 * 2;
+
+impl DefaultIndexStoreError {
+    fn is_cache_miss(&self) -> bool {
+        match self {
+            Self::LoadAssociation(error) => matches!(
+                error.source.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            ),
+            Self::LoadIndex(error) => error.is_corrupt_or_not_found(),
+            _ => false,
+        }
+    }
+}
 
 /// Error that may occur during `DefaultIndexStore` initialization.
 #[derive(Debug, Error)]
@@ -162,6 +176,21 @@ impl DefaultIndexStore {
         Ok(())
     }
 
+    /// Capture the small operation-to-segment association across a read pause.
+    /// A read-only index built entirely in memory may have no on-disk link.
+    pub fn operation_link(&self, id: &OperationId) -> io::Result<Option<Vec<u8>>> {
+        let dir = self.op_links_dir();
+        for name in [format!("{}.v2", id.hex()), id.hex()] {
+            match fs::read(dir.join(name)) {
+                Ok(bytes) => return Ok(Some(bytes)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err),
+            }
+        }
+
+        Ok(None)
+    }
+
     /// Directory for mapping from operations to segments. (jj >= 0.33)
     fn op_links_dir(&self) -> PathBuf {
         self.dir.join("op_links")
@@ -182,14 +211,47 @@ impl DefaultIndexStore {
         op_id: &OperationId,
         lengths: FieldLengths,
     ) -> Result<DefaultReadonlyIndex, DefaultIndexStoreError> {
-        let op_link_file = self.op_links_dir().join(op_id.hex());
-        let data = fs::read(&op_link_file)
-            .context(&op_link_file)
-            .map_err(DefaultIndexStoreError::LoadAssociation)?;
-        let proto = crate::protos::default_index::SegmentControl::decode(&*data)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
-            .context(&op_link_file)
-            .map_err(DefaultIndexStoreError::LoadAssociation)?;
+        let modern = self.op_links_dir().join(format!("{}.v2", op_id.hex()));
+        let load = |path: &Path,
+                    checked: bool|
+         -> Result<
+            crate::protos::default_index::SegmentControl,
+            DefaultIndexStoreError,
+        > {
+            let data = fs::read(path)
+                .context(path)
+                .map_err(DefaultIndexStoreError::LoadAssociation)?;
+            let payload = if checked {
+                cache_io::decode_link(op_id.as_bytes(), &data)
+                    .context(path)
+                    .map_err(DefaultIndexStoreError::LoadAssociation)?
+            } else {
+                &data
+            };
+            let proto = crate::protos::default_index::SegmentControl::decode(payload)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+                .context(path)
+                .map_err(DefaultIndexStoreError::LoadAssociation)?;
+            if proto.commit_segment_id.len() != 64
+                || proto
+                    .changed_path_segment_ids
+                    .iter()
+                    .any(|id| id.len() != 64)
+                || (proto.changed_path_start_commit_pos.is_none()
+                    && !proto.changed_path_segment_ids.is_empty())
+            {
+                return Err(DefaultIndexStoreError::LoadAssociation(PathError {
+                    path: path.to_owned(),
+                    source: io::Error::new(io::ErrorKind::InvalidData, "invalid index link IDs"),
+                }));
+            }
+            Ok(proto)
+        };
+        let proto = match load(&modern, true) {
+            Ok(proto) => proto,
+            Err(err) if err.is_cache_miss() => load(&self.op_links_dir().join(op_id.hex()), false)?,
+            Err(err) => return Err(err),
+        };
         let commit_segment_id = CommitIndexSegmentId::new(proto.commit_segment_id);
         let changed_path_start_commit_pos = proto
             .changed_path_start_commit_pos
@@ -217,10 +279,29 @@ impl DefaultIndexStore {
         } else {
             CompositeChangedPathIndex::null()
         };
-        Ok(DefaultReadonlyIndex::from_segment(
-            commits,
-            Arc::new(changed_paths),
-        ))
+        if changed_paths.start_commit_pos().is_some_and(|start| {
+            start
+                .0
+                .checked_add(changed_paths.num_commits())
+                .is_none_or(|end| end > commits.as_composite().num_commits())
+        }) {
+            return Err(DefaultIndexStoreError::LoadIndex(
+                ReadonlyIndexLoadError::invalid_data(
+                    "changed-path",
+                    op_id.hex(),
+                    "invalid commit range",
+                ),
+            ));
+        }
+        let source = GraphCacheSource::for_index(
+            &self.dir,
+            &commits,
+            commits.as_composite().num_commits(),
+            true,
+        );
+        let mut index = DefaultReadonlyIndex::from_segment(commits, Arc::new(changed_paths));
+        index.set_graph_cache(source);
+        Ok(index)
     }
 
     /// Rebuilds index for the given `operation`.
@@ -233,8 +314,18 @@ impl DefaultIndexStore {
         operation: &Operation,
         store: &Arc<Store>,
     ) -> Result<DefaultReadonlyIndex, DefaultIndexStoreError> {
+        let mutable = self
+            .build_mutable_index_at_operation(operation, store)
+            .await?;
+        self.save_mutable_index(mutable, operation.id())
+    }
+
+    async fn build_mutable_index_at_operation(
+        &self,
+        operation: &Operation,
+        store: &Arc<Store>,
+    ) -> Result<DefaultMutableIndex, DefaultIndexStoreError> {
         tracing::info!("scanning operations to index");
-        let op_links_dir = self.op_links_dir();
         let field_lengths = FieldLengths {
             commit_id: store.commit_id_length(),
             change_id: store.change_id_length(),
@@ -242,14 +333,22 @@ impl DefaultIndexStore {
         // Pick the latest existing ancestor operation as the parent segment.
         let mut unindexed_ops = Vec::new();
         let mut parent_op = None;
+        let mut maybe_parent_index = None;
         let mut ancestors = pin!(op_walk::walk_ancestors(slice::from_ref(operation)));
+        let scan = store
+            .progress()
+            .start("Scanning operations to index", "operations", None);
         while let Some(op) = ancestors.next().await {
+            scan.advance(1);
             let op = op?;
-            if op_links_dir.join(op.id().hex()).is_file() {
-                parent_op = Some(op);
-                break;
-            } else {
-                unindexed_ops.push(op);
+            match self.load_index_at_operation(op.id(), field_lengths) {
+                Ok(index) => {
+                    parent_op = Some(op);
+                    maybe_parent_index = Some(index);
+                    break;
+                }
+                Err(err) if err.is_cache_miss() => unindexed_ops.push(op),
+                Err(err) => return Err(err),
             }
         }
         let ops_to_visit = if let Some(op) = &parent_op {
@@ -261,6 +360,8 @@ impl DefaultIndexStore {
         } else {
             unindexed_ops
         };
+        drop(scan);
+        let finding = store.progress().stage("Finding commits to index");
         tracing::info!(
             ops_count = ops_to_visit.len(),
             "collecting head commits to index"
@@ -276,19 +377,10 @@ impl DefaultIndexStore {
                 }
             }
         }
-        let mut mutable_index;
-        let maybe_parent_index;
-        match &parent_op {
-            None => {
-                mutable_index = DefaultMutableIndex::full(field_lengths);
-                maybe_parent_index = None;
-            }
-            Some(op) => {
-                let parent_index = self.load_index_at_operation(op.id(), field_lengths)?;
-                mutable_index = parent_index.start_modification();
-                maybe_parent_index = Some(parent_index);
-            }
-        }
+        let mut mutable_index = match &maybe_parent_index {
+            Some(index) => index.start_modification(),
+            None => DefaultMutableIndex::full(field_lengths),
+        };
 
         tracing::info!(
             ?maybe_parent_index,
@@ -331,6 +423,11 @@ impl DefaultIndexStore {
             |_| panic!("graph has cycle"),
         )
         .await?;
+        drop(finding);
+        let progress =
+            store
+                .progress()
+                .start("Indexing history", "commits", Some(commits.len() as u64));
         for (CommitByCommitterTimestamp(commit), op_id) in commits.iter().rev() {
             mutable_index.add_commit(commit).await.map_err(|source| {
                 DefaultIndexStoreError::IndexCommits {
@@ -338,12 +435,10 @@ impl DefaultIndexStore {
                     source,
                 }
             })?;
+            progress.advance(1);
         }
 
-        let index = self.save_mutable_index(mutable_index, operation.id())?;
-        tracing::info!(?index, commits_count = commits.len(), "saved new index");
-
-        Ok(index)
+        Ok(mutable_index)
     }
 
     /// Builds changed-path index for the specified operation.
@@ -463,17 +558,27 @@ impl DefaultIndexStore {
         // Create directories in case the store was initialized by jj < 0.33.
         self.ensure_base_dirs()
             .map_err(DefaultIndexStoreError::SaveIndex)?;
+        let graph_base = index.as_composite().graph_cache().cloned();
         let (commits, mut changed_paths) = index.into_segment();
         let commits = commits
-            .maybe_squash_with_ancestors()
-            .save_in(&self.commit_segments_dir())
+            .save_with_ancestors(&self.commit_segments_dir())
             .map_err(DefaultIndexStoreError::SaveIndex)?;
         let changed_paths_mut = Arc::make_mut(&mut changed_paths);
         changed_paths_mut.maybe_squash_with_ancestors();
         changed_paths_mut
             .save_in(&self.changed_path_segments_dir())
             .map_err(DefaultIndexStoreError::SaveIndex)?;
-        let index = DefaultReadonlyIndex::from_segment(commits, changed_paths);
+        let source = GraphCacheSource::for_index(
+            &self.dir,
+            &commits,
+            commits.as_composite().num_commits(),
+            true,
+        );
+        if let Some(base) = graph_base {
+            base.update(&source, commits.as_composite());
+        }
+        let mut index = DefaultReadonlyIndex::from_segment(commits, changed_paths);
+        index.set_graph_cache(source);
         self.associate_index_with_operation(&index, op_id)
             .map_err(|source| DefaultIndexStoreError::AssociateIndex {
                 op_id: op_id.to_owned(),
@@ -503,11 +608,13 @@ impl DefaultIndexStore {
         };
         let dir = self.op_links_dir();
         let mut temp_file = new_temp_file_with_default_permissions(&dir).context(&dir)?;
-        let file = temp_file.as_file_mut();
-        file.write_all(&proto.encode_to_vec())
+        let bytes = cache_io::encode_link(op_id.as_bytes(), &proto.encode_to_vec());
+        temp_file
+            .as_file_mut()
+            .write_all(&bytes)
             .context(temp_file.path())?;
-        let path = dir.join(op_id.hex());
-        persist_temp_file(temp_file, &path).context(&path)?;
+        let path = dir.join(format!("{}.v2", op_id.hex()));
+        cache_io::publish(temp_file, &path).context(&path)?;
         Ok(())
     }
 }
@@ -528,36 +635,41 @@ impl IndexStore for DefaultIndexStore {
             change_id: store.change_id_length(),
         };
         let index = match self.load_index_at_operation(op.id(), field_lengths) {
-            Err(DefaultIndexStoreError::LoadAssociation(PathError { source: error, .. }))
-                if error.kind() == io::ErrorKind::NotFound =>
-            {
-                self.build_index_at_operation(op, store).await
-            }
-            Err(DefaultIndexStoreError::LoadIndex(err)) if err.is_corrupt_or_not_found() => {
-                // If the index was corrupt (maybe it was written in a different format),
-                // we just reindex.
-                match &err {
-                    ReadonlyIndexLoadError::UnexpectedVersion {
-                        kind,
-                        found_version,
-                        expected_version,
-                    } => {
-                        eprintln!(
-                            "Found {kind} index format version {found_version}, expected version \
-                             {expected_version}. Reindexing..."
-                        );
-                    }
-                    ReadonlyIndexLoadError::Other { error, .. } => {
-                        eprintln!("{err} (maybe the format has changed): {error}. Reindexing...");
-                    }
-                }
-                self.reinit()
+            Ok(index) => index,
+            Err(err) if err.is_cache_miss() => self
+                .build_index_at_operation(op, store)
+                .await
+                .map_err(|err| IndexStoreError::Read(err.into()))?,
+            Err(err) => return Err(IndexStoreError::Read(err.into())),
+        };
+        Ok(Box::new(index))
+    }
+
+    async fn get_index_at_op_readonly(
+        &self,
+        op: &Operation,
+        store: &Arc<Store>,
+    ) -> IndexStoreResult<Box<dyn ReadonlyIndex>> {
+        let field_lengths = FieldLengths {
+            commit_id: store.commit_id_length(),
+            change_id: store.change_id_length(),
+        };
+        let mut index = match self.load_index_at_operation(op.id(), field_lengths) {
+            Ok(index) => index,
+            Err(err) if err.is_cache_miss() => {
+                let mutable = self
+                    .build_mutable_index_at_operation(op, store)
+                    .await
                     .map_err(|err| IndexStoreError::Read(err.into()))?;
-                self.build_index_at_operation(op, store).await
+                let (commits, mut paths) = mutable.into_segment();
+                Arc::make_mut(&mut paths).freeze();
+                DefaultReadonlyIndex::from_segment(commits.freeze(), paths)
             }
-            result => result,
+            Err(err) => return Err(IndexStoreError::Read(err.into())),
+        };
+        if let Some(source) = index.as_composite().graph_cache().cloned() {
+            index.set_graph_cache(source.readonly());
         }
-        .map_err(|err| IndexStoreError::Read(err.into()))?;
         Ok(Box::new(index))
     }
 

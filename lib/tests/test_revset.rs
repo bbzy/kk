@@ -112,7 +112,7 @@ fn resolve_symbol(repo: &dyn Repo, symbol: &str) -> Result<Vec<CommitId>, Revset
         local_variables: HashMap::new(),
         user_email: "",
         current_time: ZonedDateTime::now(),
-        default_ignored_remote: Some(REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        default_ignored_remote: Some(RemoteName::new("aux")),
         fileset_aliases_map: &FilesetAliasesMap::new(),
         extensions: &RevsetExtensions::default(),
         workspace: None,
@@ -249,7 +249,7 @@ fn test_resolve_symbol_commit_id() -> TestResult {
         local_variables: HashMap::new(),
         user_email: settings.user_email(),
         current_time: jiff::Timestamp::now().to_zoned_datetime(tz::TimeZone::UTC),
-        default_ignored_remote: Some(REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        default_ignored_remote: Some(RemoteName::new("aux")),
         fileset_aliases_map: &FilesetAliasesMap::new(),
         extensions: &RevsetExtensions::default(),
         workspace: None,
@@ -262,6 +262,30 @@ fn test_resolve_symbol_commit_id() -> TestResult {
     assert_eq!(
         resolve_commit_ids(repo.as_ref(), "present(017)"),
         vec![commits[2].id().clone()]
+    );
+
+    // A prefix unique in our index can still select a different commit from
+    // another operation. That commit is absent here, so resolution must fail.
+    let mut isolated = test_repo.repo.start_transaction();
+    isolated.repo_mut().add_head(&commits[0]).block_on()?;
+    let current = isolated.repo();
+    assert_eq!(
+        default_symbol_resolver(current)
+            .resolve_symbol(current, "019f")
+            .block_on()?,
+        *commits[0].id()
+    );
+    let scope = format!("none() | at_operation({}, 019fd)", repo.op_id().hex());
+    let prefixes = IdPrefixContext::new(Arc::new(RevsetExtensions::default()))
+        .disambiguate_within_log(parse(&mut RevsetDiagnostics::new(), &scope, &context)?);
+    let scoped = default_symbol_resolver(current).with_id_prefix_context(&prefixes);
+    assert_matches!(
+        scoped.resolve_symbol(current, "019f").block_on(),
+        Err(RevsetResolutionError::NoSuchRevision { .. })
+    );
+    assert_eq!(
+        prefixes.cached_commit_ids(),
+        Some(vec![commits[1].id().clone()])
     );
 
     // Test commit_id() function, which is roughly equivalent to present(id)
@@ -554,11 +578,26 @@ fn test_resolve_symbol_in_different_disambiguation_context() -> TestResult {
 
     // Set up disambiguation index which only contains the commit2.id().
     let id_prefix_context = IdPrefixContext::new(Arc::new(RevsetExtensions::default()))
-        .disambiguate_within(RevsetExpression::commit(commit2.id().clone()));
+        .disambiguate_within_log(RevsetExpression::commit(commit2.id().clone()));
     let symbol_resolver =
         default_symbol_resolver(repo2.as_ref()).with_id_prefix_context(&id_prefix_context);
 
     // Sanity check
+    assert_eq!(
+        symbol_resolver
+            .resolve_symbol(repo2.as_ref(), &commit2.id().hex()[..13])
+            .block_on()?,
+        *commit2.id()
+    );
+    assert!(id_prefix_context.cached_commit_ids().is_none());
+    let missing = "f".repeat(commit2.id().hex().len());
+    assert_matches!(
+        symbol_resolver
+            .resolve_symbol(repo2.as_ref(), &missing)
+            .block_on(),
+        Err(RevsetResolutionError::NoSuchRevision { .. })
+    );
+    assert!(id_prefix_context.cached_commit_ids().is_none());
     let change_hex = commit2.change_id().reverse_hex();
     assert_eq!(
         symbol_resolver
@@ -664,9 +703,17 @@ fn test_resolve_symbols_concurrently_populates_id_prefix_index_once() -> TestRes
     let symbol_resolver =
         default_symbol_resolver(repo.as_ref()).with_id_prefix_context(&id_prefix_context);
 
-    // Both prefixes are resolved concurrently, and both need the index.
     let expression = RevsetExpression::symbol(commit1.id().hex())
         .union(&RevsetExpression::symbol(commit2.id().hex()));
+    expression
+        .resolve_user_expression(repo.as_ref(), &symbol_resolver)
+        .block_on()?;
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+
+    // Change IDs still need the disambiguation index. Concurrent lookups
+    // should evaluate its scope just once.
+    let expression = RevsetExpression::symbol(commit1.change_id().reverse_hex())
+        .union(&RevsetExpression::symbol(commit2.change_id().reverse_hex()));
     expression
         .resolve_user_expression(repo.as_ref(), &symbol_resolver)
         .block_on()?;
@@ -822,7 +869,7 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
         new_remote_ref(mut_repo.get_local_bookmark("local-remote".as_ref()).clone()),
     );
     mut_repo.set_remote_bookmark(
-        remote_symbol("local-remote", REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        remote_symbol("local-remote", RemoteName::new("aux")),
         tracked_remote_ref(mut_repo.get_local_bookmark("local-remote".as_ref()).clone()),
     );
 
@@ -853,7 +900,6 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
         candidates: [
             "\"local-remote@origin\"",
             "local",
-            "local-remote@git",
             "local-remote@mirror",
             "local-remote@origin",
             "remote@origin",
@@ -895,7 +941,7 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
         vec![commit3.id().clone()],
     );
     assert_eq!(
-        resolve_symbol(mut_repo, "local-remote@git")?,
+        resolve_symbol(mut_repo, "local-remote@aux")?,
         vec![commit3.id().clone()],
     );
 
@@ -922,7 +968,7 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
     );
 
     // Typo of local/remote bookmark name:
-    // For "local-emote" (without @remote part), "local-remote@mirror"/"@git" aren't
+    // For "local-emote" (without @remote part), "local-remote@mirror"/"@aux" aren't
     // suggested since they point to the same target as "local-remote". OTOH,
     // "local-remote@untracked" is suggested because non-tracking bookmark is
     // unrelated to the local bookmark of the same name.
@@ -948,7 +994,7 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
             "\"local-remote@origin\"",
             "local",
             "local-remote",
-            "local-remote@git",
+            "local-remote@aux",
             "local-remote@mirror",
             "local-remote@origin",
             "local-remote@untracked",
@@ -965,7 +1011,7 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
             "\"local-remote@origin\"",
             "local",
             "local-remote",
-            "local-remote@git",
+            "local-remote@aux",
             "local-remote@mirror",
             "local-remote@origin",
             "local-remote@untracked",
@@ -1176,7 +1222,7 @@ fn try_resolve_expression<'a>(
         local_variables: HashMap::new(),
         user_email: settings.user_email(),
         current_time: jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(tz::TimeZone::UTC),
-        default_ignored_remote: Some(REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        default_ignored_remote: Some(RemoteName::new("aux")),
         fileset_aliases_map: &FilesetAliasesMap::new(),
         extensions: &RevsetExtensions::default(),
         workspace: None,
@@ -1228,7 +1274,7 @@ fn resolve_commit_ids_in_workspace(
         local_variables: HashMap::new(),
         user_email: settings.user_email(),
         current_time: jiff::Timestamp::now().to_zoned_datetime(tz::TimeZone::UTC),
-        default_ignored_remote: Some(REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        default_ignored_remote: Some(RemoteName::new("aux")),
         fileset_aliases_map: &FilesetAliasesMap::new(),
         extensions: &RevsetExtensions::default(),
         workspace: Some(workspace_ctx),
@@ -1246,6 +1292,48 @@ fn resolve_commit_ids_in_workspace(
         .map(Result::unwrap)
         .collect()
         .block_on()
+}
+
+#[test]
+fn test_repeated_commit_lists_in_descendant_queries() -> TestResult {
+    use futures::TryStreamExt as _;
+    use jj_core::revset_backend::GENERATION_RANGE_FULL;
+    use jj_core::revset_backend::ResolvedExpression;
+
+    let test_repo = TestRepo::init();
+    let mut tx = test_repo.repo.start_transaction();
+    let repo = tx.repo_mut();
+    let root = write_random_commit(repo);
+    let child = write_random_commit_with_parents(repo, &[&root]);
+    let other = write_random_commit(repo);
+    let mut roots = vec![root.id().clone(); 128];
+    roots[0] = other.id().clone();
+    let query = |heads| {
+        let range = ResolvedExpression::DagRange {
+            roots: Box::new(ResolvedExpression::Commits(roots.clone())),
+            heads: Box::new(ResolvedExpression::Commits(heads)),
+            generation_from_roots: GENERATION_RANGE_FULL,
+        };
+        let exclude = ResolvedExpression::Commits(roots.clone());
+        let expr = ResolvedExpression::Difference(Box::new(range), Box::new(exclude));
+        repo.index().evaluate_revset(&expr, repo.store())
+    };
+    let mut heads = roots.clone();
+    heads.extend_from_slice(&roots);
+    heads.push(child.id().clone());
+    let expected = [child.id().clone()];
+    let evaluate = |ids| -> Result<Vec<CommitId>, RevsetEvaluationError> {
+        query(ids)?.stream().try_collect().block_on()
+    };
+    assert_eq!(evaluate(heads.clone())?, expected);
+    assert!(evaluate(roots.clone())?.is_empty());
+    let mut almost = roots.clone();
+    *almost.last_mut().unwrap() = child.id().clone();
+    assert_eq!(evaluate(almost)?, expected);
+    let missing = CommitId::from_bytes(&vec![0xff; root.id().as_bytes().len()]);
+    heads.push(missing);
+    assert!(query(heads).is_err());
+    Ok(())
 }
 
 #[test]
@@ -2735,7 +2823,7 @@ fn test_evaluate_expression_remote_bookmarks() {
     );
     // Git-tracking bookmarks aren't included by default
     mut_repo.set_remote_bookmark(
-        remote_symbol("bookmark", REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        remote_symbol("bookmark", RemoteName::new("aux")),
         normal_tracked_remote_ref(commit_git_remote.id()),
     );
     // Can get a few bookmarks
@@ -2784,7 +2872,7 @@ fn test_evaluate_expression_remote_bookmarks() {
     );
     // Can get Git-tracking bookmarks by specifying the remote
     assert_eq!(
-        resolve_commit_ids(mut_repo, "remote_bookmarks(remote=git)"),
+        resolve_commit_ids(mut_repo, "remote_bookmarks(remote=aux)"),
         vec![commit_git_remote.id().clone()]
     );
     assert_eq!(
@@ -3004,7 +3092,7 @@ fn test_evaluate_expression_remote_tags() {
     );
     // Git-tracking tags aren't included by default
     mut_repo.set_remote_tag(
-        remote_symbol("tag", REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        remote_symbol("tag", RemoteName::new("aux")),
         normal_tracked_remote_ref(commit_git_remote.id()),
     );
     // Can get a few tags
@@ -3053,7 +3141,7 @@ fn test_evaluate_expression_remote_tags() {
     );
     // Can get Git-tracking tags by specifying the remote
     assert_eq!(
-        resolve_commit_ids(mut_repo, "remote_tags(remote=git)"),
+        resolve_commit_ids(mut_repo, "remote_tags(remote=aux)"),
         vec![commit_git_remote.id().clone()]
     );
     assert_eq!(

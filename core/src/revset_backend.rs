@@ -42,6 +42,9 @@ use crate::time_util::DatePattern;
 /// Error occurred during revset evaluation.
 #[derive(Debug, Error)]
 pub enum RevsetEvaluationError {
+    /// An error replayed by multiple readers of the same query.
+    #[error(transparent)]
+    Shared(Arc<RevsetEvaluationError>),
     /// Error from the commit backend.
     #[error("Unexpected error from commit backend")]
     Backend(#[from] BackendError),
@@ -56,6 +59,7 @@ impl RevsetEvaluationError {
     /// Converts this error into a [`BackendError`].
     pub fn into_backend_error(self) -> BackendError {
         match self {
+            Self::Shared(err) => BackendError::Other(Box::new(err)),
             Self::Backend(err) => err,
             Self::Other(err) => BackendError::Other(err),
         }
@@ -118,6 +122,12 @@ pub enum RevsetFilterPredicate {
     CommitterDate(DatePattern),
     /// Commits modifying the paths specified by the fileset.
     File(FilesetExpression),
+    /// Changed paths plus commits whose changes cannot be determined.
+    FileOrUnknown(FilesetExpression),
+    /// As `FileOrUnknown`, for a path in a series of file annotations.
+    RepeatedFileOrUnknown(FilesetExpression),
+    /// Commits confirmed to have no changes.
+    Empty,
     /// Commits containing diffs matching the `text` pattern within the `files`.
     DiffLines {
         /// Pattern to match changed lines against.
@@ -276,6 +286,10 @@ pub enum ResolvedExpression {
 /// Result of evaluating a revset expression.
 #[async_trait(?Send)]
 pub trait Revset: fmt::Debug {
+    /// Shares lazily enumerated results between this query's readers, if supported.
+    /// The cache lives only as long as the query and its readers.
+    fn enable_result_cache(&mut self) {}
+
     /// Streams in topological order with children before parents.
     // TODO: Relax to BoxStream?
     fn stream<'a>(&self) -> LocalBoxStream<'a, Result<CommitId, RevsetEvaluationError>>

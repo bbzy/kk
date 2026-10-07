@@ -18,13 +18,16 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
 use std::fmt::Debug;
-use std::fs::File;
 use std::io;
+use std::io::Cursor;
 use std::io::Read;
+use std::io::Write as _;
 use std::iter;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering as AtomicOrdering;
 
 use async_trait::async_trait;
 use itertools::Itertools as _;
@@ -44,6 +47,11 @@ use jj_core::revset_backend::ResolvedExpression;
 use jj_core::revset_backend::Revset;
 use jj_core::revset_backend::RevsetEvaluationError;
 use jj_core::store::Store;
+use jj_local_util::file_util::CommitIndexData;
+use jj_local_util::file_util::IoResultExt as _;
+use jj_local_util::file_util::PathError;
+use jj_local_util::file_util::new_temp_file_with_default_permissions;
+use jj_local_util::file_util::read_commit_index_segment;
 use smallvec::smallvec;
 use thiserror::Error;
 
@@ -174,7 +182,7 @@ struct CommitGraphEntry<'a> {
 
 // TODO: Add pointers to ancestors further back, like a skip list. Clear the
 // lowest set bit to determine which generation number the pointers point to.
-impl CommitGraphEntry<'_> {
+impl<'a> CommitGraphEntry<'a> {
     fn size(commit_id_length: usize) -> usize {
         16 + commit_id_length
     }
@@ -200,7 +208,7 @@ impl CommitGraphEntry<'_> {
     }
 
     // might be better to add borrowed version of CommitId
-    fn commit_id_bytes(&self) -> &[u8] {
+    fn commit_id_bytes(&self) -> &'a [u8] {
         &self.data[16..]
     }
 }
@@ -250,6 +258,8 @@ impl CommitGraphEntry<'_> {
 //       ids
 // TODO: add a fanout table like git's commit graph has?
 pub(super) struct ReadonlyCommitIndexSegment {
+    // Publication is deferred when a readonly recovery builds this in memory.
+    published: AtomicBool,
     parent_file: Option<Arc<Self>>,
     num_parent_commits: u32,
     id: CommitIndexSegmentId,
@@ -259,12 +269,16 @@ pub(super) struct ReadonlyCommitIndexSegment {
     num_local_change_ids: u32,
     num_change_overflow_entries: u32,
     // Base data offsets in bytes:
+    graph_base: usize,
     commit_lookup_base: usize,
     change_id_table_base: usize,
     change_pos_table_base: usize,
     parent_overflow_base: usize,
     change_overflow_base: usize,
-    data: Vec<u8>,
+    data: CommitIndexData,
+    prefetched: std::sync::Once,
+    #[cfg(target_os = "linux")]
+    parent_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Debug for ReadonlyCommitIndexSegment {
@@ -277,57 +291,65 @@ impl Debug for ReadonlyCommitIndexSegment {
 }
 
 impl ReadonlyCommitIndexSegment {
+    // A few pages of graph entries, well beyond a handful of point lookups.
+    #[cfg(target_os = "linux")]
+    const PREFETCH_AFTER_PARENT_READS: usize = 256;
+
     /// Loads both parent segments and local entries from the given file `name`.
     pub(super) fn load(
         dir: &Path,
         id: CommitIndexSegmentId,
         lengths: FieldLengths,
     ) -> Result<Arc<Self>, ReadonlyIndexLoadError> {
-        let mut file = File::open(dir.join(id.hex()))
+        let bytes = read_commit_index_segment(&dir.join(id.hex()))
             .map_err(|err| ReadonlyIndexLoadError::from_io_err("commit", id.hex(), err))?;
-        Self::load_from(&mut file, dir, id, lengths)
-    }
-
-    /// Loads both parent segments and local entries from the given `file`.
-    pub(super) fn load_from(
-        file: &mut dyn Read,
-        dir: &Path,
-        id: CommitIndexSegmentId,
-        lengths: FieldLengths,
-    ) -> Result<Arc<Self>, ReadonlyIndexLoadError> {
-        let from_io_err = |err| ReadonlyIndexLoadError::from_io_err("commit", id.hex(), err);
-        let read_u32 = |file: &mut dyn Read| {
-            let mut buf = [0; 4];
-            file.read_exact(&mut buf).map_err(from_io_err)?;
-            Ok(u32::from_le_bytes(buf))
-        };
-        let format_version = read_u32(file)?;
-        if format_version != COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION {
+        let mut cursor = Cursor::new(&bytes[..]);
+        let mut word = [0; 4];
+        cursor
+            .read_exact(&mut word)
+            .map_err(|err| ReadonlyIndexLoadError::from_io_err("commit", id.hex(), err))?;
+        let version = u32::from_le_bytes(word);
+        if version != COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION {
             return Err(ReadonlyIndexLoadError::UnexpectedVersion {
                 kind: "commit",
-                found_version: format_version,
+                found_version: version,
                 expected_version: COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION,
             });
         }
-        let parent_filename_len = read_u32(file)?;
-        let maybe_parent_file = if parent_filename_len > 0 {
-            let mut parent_filename_bytes = vec![0; parent_filename_len as usize];
-            file.read_exact(&mut parent_filename_bytes)
-                .map_err(from_io_err)?;
-            let parent_file_id = CommitIndexSegmentId::try_from_hex(parent_filename_bytes)
-                .ok_or_else(|| {
-                    ReadonlyIndexLoadError::invalid_data(
-                        "commit",
-                        id.hex(),
-                        "parent file name is not valid hex",
-                    )
-                })?;
-            let parent_file = Self::load(dir, parent_file_id, lengths)?;
-            Some(parent_file)
-        } else {
+        cursor
+            .read_exact(&mut word)
+            .map_err(|err| ReadonlyIndexLoadError::from_io_err("commit", id.hex(), err))?;
+        let parent_len = u32::from_le_bytes(word) as usize;
+        if parent_len != 0 && parent_len != 128 {
+            return Err(ReadonlyIndexLoadError::invalid_data(
+                "commit",
+                id.hex(),
+                "invalid parent index ID length",
+            ));
+        }
+        let parent = if parent_len == 0 {
             None
+        } else {
+            let parent_bytes = bytes.get(8..8 + parent_len).ok_or_else(|| {
+                ReadonlyIndexLoadError::invalid_data(
+                    "commit",
+                    id.hex(),
+                    "truncated parent index ID",
+                )
+            })?;
+            let parent_id = CommitIndexSegmentId::try_from_hex(parent_bytes).ok_or_else(|| {
+                ReadonlyIndexLoadError::invalid_data("commit", id.hex(), "invalid parent index ID")
+            })?;
+            Some(Self::load(dir, parent_id, lengths)?)
         };
-        Self::load_with_parent_file(file, id, maybe_parent_file, lengths)
+        let offset = 8 + parent_len;
+        let header = bytes.get(offset..offset + 16).ok_or_else(|| {
+            ReadonlyIndexLoadError::invalid_data("commit", id.hex(), "truncated index header")
+        })?;
+        let counts = std::array::from_fn(|i| {
+            u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap())
+        });
+        Self::from_payload(bytes, offset + 16, id, parent, lengths, counts)
     }
 
     /// Loads local entries from the given `file`, returns new segment linked to
@@ -344,9 +366,6 @@ impl ReadonlyCommitIndexSegment {
             file.read_exact(&mut buf).map_err(from_io_err)?;
             Ok(u32::from_le_bytes(buf))
         };
-        let num_parent_commits = parent_file
-            .as_ref()
-            .map_or(0, |segment| segment.as_composite().num_commits());
         let num_local_commits = read_u32(file)?;
         let num_local_change_ids = read_u32(file)?;
         let num_parent_overflow_entries = read_u32(file)?;
@@ -354,6 +373,38 @@ impl ReadonlyCommitIndexSegment {
         let mut data = vec![];
         file.read_to_end(&mut data).map_err(from_io_err)?;
 
+        Self::from_payload(
+            CommitIndexData::Buffered(data),
+            0,
+            id,
+            parent_file,
+            lengths,
+            [
+                num_local_commits,
+                num_local_change_ids,
+                num_parent_overflow_entries,
+                num_change_overflow_entries,
+            ],
+        )
+    }
+
+    fn from_payload(
+        data: CommitIndexData,
+        graph_base: usize,
+        id: CommitIndexSegmentId,
+        parent_file: Option<Arc<Self>>,
+        lengths: FieldLengths,
+        counts: [u32; 4],
+    ) -> Result<Arc<Self>, ReadonlyIndexLoadError> {
+        let [
+            num_local_commits,
+            num_local_change_ids,
+            num_parent_overflow_entries,
+            num_change_overflow_entries,
+        ] = counts;
+        let num_parent_commits = parent_file
+            .as_ref()
+            .map_or(0, |segment| segment.as_composite().num_commits());
         let commit_graph_entry_size = CommitGraphEntry::size(lengths.commit_id);
         let graph_size = (num_local_commits as usize) * commit_graph_entry_size;
         let commit_lookup_size = (num_local_commits as usize) * 4;
@@ -362,7 +413,6 @@ impl ReadonlyCommitIndexSegment {
         let parent_overflow_size = (num_parent_overflow_entries as usize) * 4;
         let change_overflow_size = (num_change_overflow_entries as usize) * 4;
 
-        let graph_base = 0;
         let commit_lookup_base = graph_base + graph_size;
         let change_id_table_base = commit_lookup_base + commit_lookup_size;
         let change_pos_table_base = change_id_table_base + change_id_table_size;
@@ -379,6 +429,7 @@ impl ReadonlyCommitIndexSegment {
         }
 
         Ok(Arc::new(Self {
+            published: AtomicBool::new(true),
             parent_file,
             num_parent_commits,
             id,
@@ -386,13 +437,65 @@ impl ReadonlyCommitIndexSegment {
             num_local_commits,
             num_local_change_ids,
             num_change_overflow_entries,
+            graph_base,
             commit_lookup_base,
             change_id_table_base,
             change_pos_table_base,
             parent_overflow_base,
             change_overflow_base,
             data,
+            prefetched: std::sync::Once::new(),
+            #[cfg(target_os = "linux")]
+            parent_reads: std::sync::atomic::AtomicUsize::new(0),
         }))
+    }
+
+    pub(super) fn prefetch(&self) {
+        self.prefetched.call_once(|| {
+            self.data.prefetch();
+            if let Some(parent) = &self.parent_file {
+                parent.prefetch();
+            }
+        });
+    }
+
+    pub(super) fn mark_unpublished(&self) {
+        self.published.store(false, AtomicOrdering::Release);
+    }
+
+    pub(super) fn ensure_published(&self, dir: &Path) -> Result<(), PathError> {
+        if self.published.load(AtomicOrdering::Acquire) {
+            return Ok(());
+        }
+        let mut header = Vec::with_capacity(152);
+        header.extend(COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION.to_le_bytes());
+        if let Some(parent) = &self.parent_file {
+            parent.ensure_published(dir)?;
+            let name = parent.id().hex();
+            header.extend(u32::try_from(name.len()).unwrap().to_le_bytes());
+            header.extend(name.as_bytes());
+        } else {
+            header.extend(0_u32.to_le_bytes());
+        }
+        let parent_overflows =
+            u32::try_from((self.change_overflow_base - self.parent_overflow_base) / 4).unwrap();
+        for count in [
+            self.num_local_commits,
+            self.num_local_change_ids,
+            parent_overflows,
+            self.num_change_overflow_entries,
+        ] {
+            header.extend(count.to_le_bytes());
+        }
+        let path = dir.join(self.id.hex());
+        let mut file = new_temp_file_with_default_permissions(dir).context(dir)?;
+        file.as_file_mut().write_all(&header).context(file.path())?;
+        file.as_file_mut()
+            .write_all(&self.data[self.graph_base..])
+            .context(file.path())?;
+        super::cache_io::publish(file, &path).context(&path)?;
+        self.published.store(true, AtomicOrdering::Release);
+        Ok(())
     }
 
     pub(super) fn as_composite(&self) -> &CompositeCommitIndex {
@@ -407,8 +510,32 @@ impl ReadonlyCommitIndexSegment {
         self.field_lengths
     }
 
+    /// A snapshot-wide scan can encounter overflow rows outside the query's ancestry.
+    /// Check their ranges before allowing the compact parent table to read them.
+    pub(super) fn checked_local_parent_count(&self) -> Option<usize> {
+        self.prefetch();
+        let overflow_len = (self.change_overflow_base - self.parent_overflow_base) / 4;
+        let mut total = 0usize;
+        for i in 0..self.num_local_commits {
+            let row = self.graph_entry(LocalCommitPosition(i));
+            let first = row.parent1_pos_or_overflow_pos();
+            let second = row.parent2_pos_or_overflow_len();
+            let count = if let Some(start) = first.as_overflow() {
+                let count = second.as_overflow()? as usize;
+                if (start as usize).checked_add(count)? > overflow_len {
+                    return None;
+                }
+                count
+            } else {
+                1 + usize::from(second.as_inlined().is_some())
+            };
+            total = total.checked_add(count)?;
+        }
+        Some(total)
+    }
+
     fn graph_entry(&self, local_pos: LocalCommitPosition) -> CommitGraphEntry<'_> {
-        let table = &self.data[..self.commit_lookup_base];
+        let table = &self.data[self.graph_base..self.commit_lookup_base];
         let entry_size = CommitGraphEntry::size(self.field_lengths.commit_id);
         let offset = (local_pos.0 as usize) * entry_size;
         CommitGraphEntry {
@@ -420,6 +547,49 @@ impl ReadonlyCommitIndexSegment {
         let table = &self.data[self.commit_lookup_base..self.change_id_table_base];
         let offset = (lookup_pos as usize) * 4;
         LocalCommitPosition(u32::from_le_bytes(table[offset..][..4].try_into().unwrap()))
+    }
+
+    pub(super) fn commit_id_bytes(&self, pos: LocalCommitPosition) -> &[u8] {
+        self.graph_entry(pos).commit_id_bytes()
+    }
+
+    // The compactor checks the length and ordering of the merged stream.
+    // Stop on invalid positions instead of indexing outside the graph.
+    pub(super) fn sorted_commits(&self) -> impl Iterator<Item = (&[u8], u32)> {
+        (0..self.num_local_commits).map_while(|i| {
+            let pos = self.commit_lookup_pos(i);
+            (pos.0 < self.num_local_commits)
+                .then(|| (self.graph_entry(pos).commit_id_bytes(), pos.0))
+        })
+    }
+
+    pub(super) fn sorted_changes(&self) -> impl Iterator<Item = (&[u8], u32)> {
+        // Positions for a repeated change occupy a contiguous run. Read the
+        // overflow table once, checking each position against its graph row.
+        let mut overflow = self.overflow_changes_from(0).peekable();
+        let mut i = 0;
+        iter::from_fn(move || {
+            if i == self.num_local_change_ids {
+                return None;
+            }
+            let key = i;
+            let entry = self.change_lookup_pos(i);
+            let pos = if let Some(pos) = entry.as_inlined() {
+                i += 1;
+                pos
+            } else {
+                let pos = overflow.next()?;
+                if !overflow.peek().is_some_and(|&next| {
+                    next.0 < self.num_local_commits
+                        && self.graph_entry(next).change_id_lookup_pos() == key
+                }) {
+                    i += 1;
+                }
+                pos
+            };
+            (pos.0 < self.num_local_commits && self.graph_entry(pos).change_id_lookup_pos() == key)
+                .then(|| (self.change_lookup_id_bytes(key), pos.0))
+        })
     }
 
     fn change_lookup_id(&self, lookup_pos: u32) -> ChangeId {
@@ -472,7 +642,7 @@ impl ReadonlyCommitIndexSegment {
         binary_search_pos_by(self.num_local_commits, |pos| {
             let local_pos = self.commit_lookup_pos(pos);
             let entry = self.graph_entry(local_pos);
-            entry.commit_id_bytes().cmp(prefix)
+            compare_id_bytes(entry.commit_id_bytes(), prefix)
         })
     }
 
@@ -480,7 +650,7 @@ impl ReadonlyCommitIndexSegment {
     fn change_id_byte_prefix_to_lookup_pos(&self, prefix: &[u8]) -> PositionLookupResult {
         binary_search_pos_by(self.num_local_change_ids, |pos| {
             let change_id_bytes = self.change_lookup_id_bytes(pos);
-            change_id_bytes.cmp(prefix)
+            compare_id_bytes(change_id_bytes, prefix)
         })
     }
 }
@@ -592,6 +762,15 @@ impl CommitIndexSegment for ReadonlyCommitIndexSegment {
     }
 
     fn parent_positions(&self, local_pos: LocalCommitPosition) -> SmallGlobalCommitPositionsVec {
+        // A walk can have a single head but visit the entire graph. Wait for
+        // actual parent reads so a limited log still uses sparse lookups.
+        #[cfg(target_os = "linux")]
+        if !self.prefetched.is_completed()
+            && self.parent_reads.fetch_add(1, AtomicOrdering::Relaxed)
+                == Self::PREFETCH_AFTER_PARENT_READS - 1
+        {
+            self.prefetch();
+        }
         let graph_entry = self.graph_entry(local_pos);
         let pos1_or_overflow_pos = graph_entry.parent1_pos_or_overflow_pos();
         let pos2_or_overflow_len = graph_entry.parent2_pos_or_overflow_len();
@@ -614,6 +793,10 @@ impl CommitIndexSegment for ReadonlyCommitIndexSegment {
 pub struct DefaultReadonlyIndex(CompositeIndex);
 
 impl DefaultReadonlyIndex {
+    pub(super) fn set_graph_cache(&mut self, source: super::skeleton::GraphCacheSource) {
+        self.0.set_graph_cache(Some(source));
+    }
+
     pub(super) fn from_segment(
         commits: Arc<ReadonlyCommitIndexSegment>,
         changed_paths: Arc<CompositeChangedPathIndex>,
@@ -895,6 +1078,19 @@ impl PositionLookupResult {
     }
 }
 
+fn compare_id_bytes(key: &[u8], query: &[u8]) -> Ordering {
+    if let Some((key_head, key_tail)) = key.split_first_chunk::<4>()
+        && let Some((query_head, query_tail)) = query.split_first_chunk::<4>()
+    {
+        // A big-endian integer preserves the lexicographic order of the leading bytes.
+        u32::from_be_bytes(*key_head)
+            .cmp(&u32::from_be_bytes(*query_head))
+            .then_with(|| key_tail.cmp(query_tail))
+    } else {
+        key.cmp(query)
+    }
+}
+
 /// Binary searches u32 position with the given comparison function.
 fn binary_search_pos_by(size: u32, mut f: impl FnMut(u32) -> Ordering) -> PositionLookupResult {
     let mut low = 0;
@@ -913,4 +1109,70 @@ fn binary_search_pos_by(size: u32, mut f: impl FnMut(u32) -> Ordering) -> Positi
     }
     let result = Err(low);
     PositionLookupResult { result, size }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_segment_survives_replacement_and_unlink() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let id = CommitIndexSegmentId::from_bytes(&[7; 64]);
+        let path = dir.path().join(id.hex());
+        let lengths = FieldLengths {
+            commit_id: 20,
+            change_id: 16,
+        };
+        let count = 32_768_u32;
+        let publish = |size: usize, byte: u8| -> io::Result<()> {
+            let mut file = tempfile::NamedTempFile::new_in(dir.path())?;
+            for word in [COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION, 0, count, 0, 0, 0] {
+                file.write_all(&word.to_le_bytes())?;
+            }
+            file.write_all(&vec![byte; size])?;
+            crate::cache_io::publish(file, &path)?;
+            Ok(())
+        };
+        let size = count as usize * (CommitGraphEntry::size(lengths.commit_id) + 4);
+        let load = || ReadonlyCommitIndexSegment::load(dir.path(), id.clone(), lengths);
+        publish(size, 1)?;
+        let first = load().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            first.parent_positions(LocalCommitPosition(0));
+            assert!(!first.prefetched.is_completed());
+            for i in 1..ReadonlyCommitIndexSegment::PREFETCH_AFTER_PARENT_READS as u32 {
+                first.parent_positions(LocalCommitPosition(i));
+            }
+            assert!(first.prefetched.is_completed());
+        }
+        first.prefetch();
+        publish(size - 1, 2)?;
+        assert!(load().unwrap_err().is_corrupt_or_not_found());
+        publish(size, 3)?;
+        let last = load().unwrap();
+        std::fs::remove_file(&path)?;
+        assert!(load().is_err());
+        assert_eq!(first.data[first.graph_base..], vec![1; size]);
+        assert_eq!(last.data[last.graph_base..], vec![3; size]);
+        last.mark_unpublished();
+        last.ensure_published(dir.path()).unwrap();
+        let reloaded = load().unwrap();
+        assert_eq!(reloaded.data[..], last.data[..]);
+        Ok(())
+    }
+
+    #[test]
+    fn compare_id_bytes_matches_lexicographic_order() {
+        let keys: &[&[u8]] = &[
+            b"", b"ab", b"abc", b"abcd", b"abcd\0", b"abcdz", b"abce", b"bbcd", b"\x80bcd",
+            b"\xffbcd",
+        ];
+        for &key in keys {
+            for &query in keys {
+                assert_eq!(compare_id_bytes(key, query), key.cmp(query));
+            }
+        }
+    }
 }
