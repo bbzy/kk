@@ -8,6 +8,12 @@ Build from this directory:
 cargo build -p jj-cli --bin kk
 ```
 
+The executable is `kk`. Git data is stored internally in a bare repository at
+`.kk/repo/store/git`; colocation and external backing repositories are
+unsupported. An independent `.git` repository may coexist with `.kk`; use
+`kk sync-from-git` and `kk sync-to-git` for explicit offline exchange.
+`kk sync-to-git` also creates an ordinary `.git` for build tools when absent,
+with HEAD detached at `@-`; subsequent exports preserve existing HEAD.
 Only `.kk` metadata is opened; `.jj` is foreign VCS metadata and
 remains protected against tracking and overwriting. Use `kk clone` to copy Git
 history into a separate workspace. Environment variables use `KK_*`, including
@@ -39,6 +45,7 @@ repository and its registered workspaces in place.
 - [Configuration](docs/config.md)
 - [Command reference](docs/cli-reference.md)
 - [Git compatibility and migration](docs/git-compatibility.md)
+- [Offline Git synchronization](docs/git-sync.md)
 - [Shallow history](docs/shallow.md)
 
 ## Upstream and license

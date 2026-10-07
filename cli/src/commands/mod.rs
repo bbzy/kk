@@ -37,6 +37,8 @@ mod file;
 mod fix;
 #[cfg(feature = "git")]
 mod gerrit;
+#[cfg(feature = "git")]
+mod git_sync;
 mod help;
 #[cfg(feature = "git")]
 mod init;
@@ -190,6 +192,10 @@ enum Command {
     #[cfg(feature = "git")]
     #[command(subcommand)]
     Submodule(submodule::SubmoduleCommand),
+    #[cfg(feature = "git")]
+    SyncFromGit(git_sync::FromArgs),
+    #[cfg(feature = "git")]
+    SyncToGit(git_sync::ToArgs),
     #[command(subcommand)]
     Tag(tag::TagCommand),
     Undo(undo::UndoArgs),
@@ -273,6 +279,10 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Status(args) => status::cmd_status(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::Submodule(args) => submodule::cmd_submodule(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::SyncFromGit(args) => git_sync::from_git(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::SyncToGit(args) => git_sync::to_git(ui, command_helper, args).await,
         Command::Tag(args) => tag::cmd_tag(ui, command_helper, args).await,
         Command::Undo(args) => undo::cmd_undo(ui, command_helper, args).await,
         Command::Unsign(args) => unsign::cmd_unsign(ui, command_helper, args).await,

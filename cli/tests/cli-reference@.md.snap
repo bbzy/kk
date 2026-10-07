@@ -115,6 +115,8 @@ This document contains the help content for the `kk` command-line program.
 * [`kk submodule load`↴](#kk-submodule-load)
 * [`kk submodule list`↴](#kk-submodule-list)
 * [`kk submodule remove`↴](#kk-submodule-remove)
+* [`kk sync-from-git`↴](#kk-sync-from-git)
+* [`kk sync-to-git`↴](#kk-sync-to-git)
 * [`kk tag`↴](#kk-tag)
 * [`kk tag delete`↴](#kk-tag-delete)
 * [`kk tag list`↴](#kk-tag-list)
@@ -210,6 +212,8 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `squash` — Move changes from a revision into another revision
 * `status` — Show high-level repo status [default alias: st]
 * `submodule` — Manage Git-compatible submodules using kk child repositories
+* `sync-from-git` — Import local Git commits and explicitly selected references, without checkout
+* `sync-to-git` — Export local commits and explicitly selected references to Git, without checkout
 * `tag` — Manage tags
 * `undo` — Undo the last operation
 * `unsign` — Drop a cryptographic signature
@@ -3645,6 +3649,54 @@ Remove declarations and clean, published working copies, retaining shared reposi
 ###### **Arguments:**
 
 * `<PATH>` — Submodule paths to remove
+
+
+
+## `kk sync-from-git`
+
+Import local Git commits and explicitly selected references, without checkout
+
+**Usage:** `kk sync-from-git [OPTIONS] [REVISIONS]`
+
+###### **Arguments:**
+
+* `<REVISIONS>` — Git revision or revision range
+
+###### **Options:**
+
+* `--branches` — Synchronize local Git branches as bookmarks
+* `--force-branches` — Allow overwriting selected branches
+* `--delete-branches` — Delete kk bookmarks absent from Git
+* `--tags` — Synchronize local tags
+* `--force` — Allow overwriting selected references
+* `--force-tags` — Allow overwriting selected tags
+* `--delete` — Delete destination-only references of selected types
+* `--delete-tags` — Delete destination-only tags
+
+
+
+## `kk sync-to-git`
+
+Export local commits and explicitly selected references to Git, without checkout.
+
+If .git is absent, initialize an ordinary Git repository with kk's object hash algorithm and detach HEAD at @-. Without a commit or reference selection, export @-. Existing Git metadata, HEAD and index are not reinitialized.
+
+**Usage:** `kk sync-to-git [OPTIONS] [REVSET]`
+
+###### **Arguments:**
+
+* `<REVSET>` — Exact kk commit selection
+
+###### **Options:**
+
+* `--bookmarks` — Synchronize local bookmarks as Git branches
+* `--force-bookmarks` — Allow overwriting selected bookmarks
+* `--delete-bookmarks` — Delete Git branches absent from kk
+* `--tags` — Synchronize local tags
+* `--force` — Allow overwriting selected references
+* `--force-tags` — Allow overwriting selected tags
+* `--delete` — Delete destination-only references of selected types
+* `--delete-tags` — Delete destination-only tags
 
 
 
