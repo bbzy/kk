@@ -37,6 +37,8 @@ mod gerrit;
 mod git;
 mod help;
 mod interdiff;
+#[cfg(feature = "git")]
+mod lfs;
 mod log;
 mod metaedit;
 mod new;
@@ -134,6 +136,9 @@ enum Command {
     Git(git::GitCommand),
     Help(help::HelpArgs),
     Interdiff(interdiff::InterdiffArgs),
+    #[cfg(feature = "git")]
+    #[command(subcommand)]
+    Lfs(lfs::LfsCommand),
     Log(log::LogArgs),
     Metaedit(metaedit::MetaeditArgs),
     New(new::NewArgs),
@@ -205,6 +210,8 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Help(args) => help::cmd_help(ui, command_helper, args).await,
         Command::Arrange(args) => arrange::cmd_arrange(ui, command_helper, args).await,
         Command::Interdiff(args) => interdiff::cmd_interdiff(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::Lfs(args) => lfs::cmd_lfs(ui, command_helper, args).await,
         Command::Log(args) => log::cmd_log(ui, command_helper, args).await,
         Command::Metaedit(args) => metaedit::cmd_metaedit(ui, command_helper, args).await,
         Command::New(args) => new::cmd_new(ui, command_helper, args).await,

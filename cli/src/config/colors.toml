@@ -128,6 +128,12 @@
 
 "arrange context commit" = { dim = true }
 
+"lfs_list oid" = "blue"
+"lfs_list size" = "bright black"
+"lfs_list cache present" = "green"
+"lfs_list cache missing" = "yellow"
+"lfs_list path" = { bold = true }
+
 "submodule path" = { bold = true }
 "submodule status synced" = "green"
 "submodule status local-work" = "cyan"

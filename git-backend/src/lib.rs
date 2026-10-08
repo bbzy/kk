@@ -19,6 +19,7 @@
 #![deny(unused_must_use)]
 
 pub mod git_backend;
+pub mod lfs;
 mod protos;
 #[cfg(feature = "testing")]
 pub mod secret_backend;

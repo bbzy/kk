@@ -23,6 +23,7 @@ mod test_gpg;
 mod test_id_prefix;
 mod test_index;
 mod test_init;
+mod test_lfs;
 mod test_load_repo;
 mod test_local_working_copy;
 mod test_local_working_copy_concurrent;

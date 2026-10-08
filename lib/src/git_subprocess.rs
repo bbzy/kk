@@ -101,7 +101,7 @@ impl GitSubprocessContext {
     }
 
     /// Create the Git command
-    fn create_command(&self) -> Command {
+    pub(crate) fn create_command(&self) -> Command {
         let mut git_cmd = Command::new(&self.options.executable_path);
         suppress_console_window(&mut git_cmd);
 
@@ -140,7 +140,7 @@ impl GitSubprocessContext {
     }
 
     /// Spawn the git command
-    fn spawn_cmd(&self, mut git_cmd: Command) -> Result<Child, GitSubprocessError> {
+    pub(crate) fn spawn_cmd(&self, mut git_cmd: Command) -> Result<Child, GitSubprocessError> {
         tracing::debug!(cmd = ?git_cmd, "spawning a git subprocess");
 
         git_cmd.spawn().map_err(|error| {
@@ -805,7 +805,7 @@ fn wait_with_output(child: Child) -> Result<Output, GitSubprocessError> {
 /// ```
 ///
 /// The returned `stderr` content does not include sideband messages.
-fn wait_with_progress(
+pub(crate) fn wait_with_progress(
     mut child: Child,
     callback: &mut dyn GitSubprocessCallback,
 ) -> Result<Output, GitSubprocessError> {

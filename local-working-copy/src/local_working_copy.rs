@@ -1377,6 +1377,29 @@ impl TreeState {
             Some(fsmonitor_matcher) => fsmonitor_matcher.as_ref(),
         };
 
+        #[cfg(feature = "git")]
+        let fsmonitor_matcher = if self.fsmonitor_settings != FsmonitorSettings::None
+            && self.file_states.all().paths().any(|path| {
+                let mut directory = path.parent();
+                while let Some(parent) = directory {
+                    let attributes = parent.join(
+                        jj_core::repo_path::RepoPathComponent::new(".gitattributes")
+                            .expect("literal component is valid"),
+                    );
+                    if fsmonitor_matcher.matches(&attributes) {
+                        return true;
+                    }
+
+                    directory = parent.parent();
+                }
+
+                false
+            }) {
+            &EverythingMatcher as &dyn Matcher
+        } else {
+            fsmonitor_matcher
+        };
+
         let matcher = IntersectionMatcher::new(
             sparse_matcher.as_ref(),
             UnionMatcher::new(fsmonitor_matcher, force_tracking_matcher),
@@ -1396,6 +1419,19 @@ impl TreeState {
         let (invalid_utf8_paths_tx, invalid_utf8_paths_rx) = channel();
         let (deleted_files_tx, deleted_files_rx) = channel();
 
+        #[cfg(feature = "git")]
+        let lfs = jj_git_backend::lfs::WorkingCopyConversion::new(
+            &self.store,
+            &self.working_copy_path,
+            &self.tree,
+            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+        )
+        .await
+        .map_err(|err| SnapshotError::Other {
+            message: "Failed to read LFS attributes".to_owned(),
+            err: err.into(),
+        })?;
+
         trace_span!("traverse filesystem").in_scope(|| -> Result<(), SnapshotError> {
             let snapshotter = FileSnapshotter {
                 tree_state: self,
@@ -1413,6 +1449,8 @@ impl TreeState {
                 error: OnceLock::new(),
                 progress: *progress,
                 max_new_file_size: *max_new_file_size,
+                #[cfg(feature = "git")]
+                lfs: lfs.as_ref(),
             };
             let directory_to_visit = DirectoryToVisit {
                 dir: RepoPathBuf::root(),
@@ -1616,9 +1654,27 @@ struct FileSnapshotter<'a> {
     error: OnceLock<SnapshotError>,
     progress: Option<&'a SnapshotProgress<'a>>,
     max_new_file_size: u64,
+    #[cfg(feature = "git")]
+    lfs: Option<&'a jj_git_backend::lfs::WorkingCopyConversion>,
 }
 
 impl FileSnapshotter<'_> {
+    fn is_lfs(&self, path: &RepoPath) -> Result<bool, SnapshotError> {
+        #[cfg(feature = "git")]
+        if let Some(lfs) = self.lfs {
+            return lfs.matches(path).map_err(|err| SnapshotError::Other {
+                message: format!(
+                    "Failed to read LFS attributes for {}",
+                    path.as_internal_file_string()
+                ),
+                err: err.into(),
+            });
+        }
+
+        let _ = path;
+        Ok(false)
+    }
+
     fn spawn_ok<'scope, F>(&'scope self, scope: &rayon::Scope<'scope>, body: F)
     where
         F: FnOnce(&rayon::Scope<'scope>) -> Result<(), SnapshotError> + Send + 'scope,
@@ -1879,6 +1935,7 @@ impl FileSnapshotter<'_> {
                 if maybe_current_file_state.is_none()
                     && (metadata.len() > self.max_new_file_size
                         && !self.force_tracking_matcher.matches(&path))
+                    && !self.is_lfs(&path)?
                 {
                     // Leave the large file untracked
                     let reason = UntrackedReason::FileTooLarge {
@@ -2024,6 +2081,18 @@ impl FileSnapshotter<'_> {
                     && current_file_state.mtime < self.tree_state.own_mtime
             }
         };
+        #[cfg(feature = "git")]
+        let clean = clean
+            && match self.lfs {
+                Some(lfs) => {
+                    !lfs.attributes_changed(repo_path)
+                        .map_err(|err| SnapshotError::Other {
+                            message: "Failed to compare LFS attributes".to_owned(),
+                            err: err.into(),
+                        })?
+                }
+                None => true,
+            };
         if clean {
             Ok(None)
         } else {
@@ -2117,38 +2186,16 @@ impl FileSnapshotter<'_> {
                 .cloned()
                 .flatten()
                 .unwrap_or_else(CopyId::placeholder);
-            let mut contents = vec![];
-            let file = File::open(disk_path).map_err(|err| SnapshotError::Other {
-                message: format!("Failed to open file {}", disk_path.display()),
-                err: err.into(),
-            })?;
-            self.tree_state
-                .target_eol_strategy
-                .convert_eol_for_snapshot(AllowStdIo::new(file))
-                .await
-                .map_err(|err| SnapshotError::Other {
-                    message: "Failed to convert the EOL".to_string(),
-                    err: err.into(),
-                })?
-                .read_to_end(&mut contents)
-                .await
-                .map_err(|err| SnapshotError::Other {
-                    message: "Failed to read the EOL converted contents".to_string(),
-                    err: err.into(),
-                })?;
-            // If the file contained a conflict before and is a normal file on
-            // disk, we try to parse any conflict markers in the file into a
-            // conflict.
-            let new_file_ids = conflicts::update_from_content(
-                &old_file_ids,
-                self.store(),
-                repo_path,
-                &contents,
-                materialized_conflict_data.map_or(MIN_CONFLICT_MARKER_LEN, |data| {
-                    data.conflict_marker_len as usize
-                }),
-            )
-            .await?;
+            let new_file_ids = self
+                .snapshot_file_conflict(
+                    &old_file_ids,
+                    repo_path,
+                    disk_path,
+                    materialized_conflict_data.map_or(MIN_CONFLICT_MARKER_LEN, |data| {
+                        data.conflict_marker_len as usize
+                    }),
+                )
+                .await?;
             match new_file_ids.into_resolved() {
                 Ok(file_id) => {
                     // On Windows, we preserve the executable bit from the merged trees.
@@ -2177,6 +2224,74 @@ impl FileSnapshotter<'_> {
         }
     }
 
+    async fn snapshot_file_conflict(
+        &self,
+        old_file_ids: &Merge<Option<FileId>>,
+        path: &RepoPath,
+        disk_path: &Path,
+        marker_len: usize,
+    ) -> Result<Merge<Option<FileId>>, SnapshotError> {
+        let is_lfs = self.is_lfs(path)?;
+        let mut file = File::open(disk_path).map_err(|err| SnapshotError::Other {
+            message: format!("Failed to open file {}", disk_path.display()),
+            err: err.into(),
+        })?;
+        if is_lfs {
+            let mut prefix = Vec::new();
+            std::io::Read::by_ref(&mut file)
+                .take(marker_len as u64)
+                .read_to_end(&mut prefix)
+                .map_err(|err| SnapshotError::Other {
+                    message: "Failed to inspect LFS conflict markers".to_owned(),
+                    err: err.into(),
+                })?;
+            if prefix != vec![b'<'; marker_len] {
+                return Ok(Merge::normal(
+                    self.write_file_to_store(path, disk_path).await?,
+                ));
+            }
+
+            std::io::Seek::rewind(&mut file).map_err(|err| SnapshotError::Other {
+                message: "Failed to rewind LFS conflict contents".to_owned(),
+                err: err.into(),
+            })?;
+        }
+
+        let mut reader: Box<dyn AsyncRead + Send + Unpin> = if is_lfs {
+            Box::new(AllowStdIo::new(file))
+        } else {
+            self.tree_state
+                .target_eol_strategy
+                .convert_eol_for_snapshot(AllowStdIo::new(file))
+                .await
+                .map_err(|err| SnapshotError::Other {
+                    message: "Failed to convert the EOL".to_owned(),
+                    err: err.into(),
+                })?
+        };
+        let mut contents = Vec::new();
+        reader
+            .read_to_end(&mut contents)
+            .await
+            .map_err(|err| SnapshotError::Other {
+                message: "Failed to read conflicted file contents".to_owned(),
+                err: err.into(),
+            })?;
+        if is_lfs
+            && conflicts::parse_conflict(&contents, old_file_ids.simplify().num_sides(), marker_len)
+                .is_none()
+        {
+            return Ok(Merge::normal(
+                self.write_file_to_store(path, disk_path).await?,
+            ));
+        }
+
+        Ok(
+            conflicts::update_from_content(old_file_ids, self.store(), path, &contents, marker_len)
+                .await?,
+        )
+    }
+
     async fn write_file_to_store(
         &self,
         path: &RepoPath,
@@ -2186,6 +2301,24 @@ impl FileSnapshotter<'_> {
             message: format!("Failed to open file {}", disk_path.display()),
             err: err.into(),
         })?;
+        #[cfg(feature = "git")]
+        if let Some(lfs) = self.lfs
+            && self.is_lfs(path)?
+        {
+            let pointer = lfs
+                .cache
+                .clean(&mut AllowStdIo::new(file))
+                .await
+                .map_err(|err| SnapshotError::Other {
+                    message: format!("Failed to capture LFS content at {}", disk_path.display()),
+                    err: err.into(),
+                })?;
+            return Ok(self
+                .store()
+                .write_file(path, &mut pointer.as_slice())
+                .await?);
+        }
+
         let mut contents = self
             .tree_state
             .target_eol_strategy
@@ -2373,6 +2506,126 @@ impl TreeState {
     }
 
     /// Changes the sparse patterns and updates the files on disk accordingly.
+    #[cfg(feature = "git")]
+    async fn checkout_lfs(
+        &mut self,
+        matcher: &dyn Matcher,
+    ) -> Result<CheckoutStats, CheckoutError> {
+        let sparse_matcher = self.sparse_matcher();
+        let matcher = IntersectionMatcher::new(matcher, sparse_matcher.as_ref());
+        if matcher.visit(RepoPath::root()).is_nothing() {
+            return Ok(CheckoutStats::default());
+        }
+        let lfs = jj_git_backend::lfs::WorkingCopyConversion::new(
+            &self.store,
+            &self.working_copy_path,
+            &self.tree,
+            gix::worktree::stack::state::attributes::Source::IdMapping,
+        )
+        .await
+        .map_err(|err| CheckoutError::Other {
+            message: "Failed to read LFS checkout attributes".to_owned(),
+            err: err.into(),
+        })?;
+        let Some(lfs) = lfs else {
+            return Ok(CheckoutStats::default());
+        };
+        let mut stats = CheckoutStats::default();
+        let mut states = Vec::new();
+        let mut entries = self.tree.entries_matching(&matcher);
+        while let Some((path, value)) = entries.next().await {
+            let value = value?;
+            let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+                continue;
+            };
+            if !lfs.matches(&path).map_err(|err| CheckoutError::Other {
+                message: "Failed to match LFS attributes".to_owned(),
+                err: err.into(),
+            })? {
+                continue;
+            }
+
+            let reader = self.store.read_file(&path, id).await?;
+            let mut bytes = Vec::new();
+            reader
+                .take(1024)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|err| CheckoutError::Other {
+                    message: "Failed to read an LFS pointer".to_owned(),
+                    err: err.into(),
+                })?;
+            let Some(pointer) = jj_git_backend::lfs::Pointer::parse(&bytes) else {
+                continue;
+            };
+            let disk_path = path.to_fs_path(&self.working_copy_path)?;
+            reject_reserved_existing_path(&disk_path)?;
+            let materialize = || -> io::Result<Option<Metadata>> {
+                // Validate every component before opening anything. A workspace
+                // file lock does not prevent external edits or symlink changes.
+                for component in disk_path
+                    .ancestors()
+                    .take_while(|path| *path != self.working_copy_path)
+                {
+                    let metadata = match component.symlink_metadata() {
+                        Ok(metadata) => metadata,
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+                        Err(err) => return Err(err),
+                    };
+                    if metadata.is_symlink() {
+                        return Ok(None);
+                    }
+                }
+
+                let metadata = disk_path.symlink_metadata()?;
+                if !metadata.is_file()
+                    || metadata.len() != bytes.len() as u64
+                    || fs::read(&disk_path)? != bytes
+                {
+                    return Ok(None);
+                }
+
+                let Some(mut payload) = lfs.cache.open(&pointer)? else {
+                    return Ok(None);
+                };
+                let parent = disk_path.parent().expect("tracked file has a parent");
+                let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+                io::copy(&mut payload, &mut temporary)?;
+                temporary
+                    .as_file()
+                    .set_permissions(metadata.permissions())?;
+                // Recheck immediately before the atomic replacement.
+                if !disk_path.symlink_metadata()?.is_file() || fs::read(&disk_path)? != bytes {
+                    return Ok(None);
+                }
+
+                let file = temporary.persist(&disk_path).map_err(|err| err.error)?;
+                Ok(Some(file.metadata()?))
+            };
+            if let Some(metadata) = materialize().map_err(|err| CheckoutError::Other {
+                message: format!(
+                    "Failed to materialize LFS content at {}",
+                    disk_path.display()
+                ),
+                err: err.into(),
+            })? {
+                let state = FileState::for_file(
+                    ExecBit::new_from_disk(&metadata),
+                    metadata.len(),
+                    &metadata,
+                )
+                .map_err(|err| checkout_error_for_mtime_out_of_range(err, &disk_path))?;
+                states.push((path, state));
+                stats.updated_files += 1;
+            } else {
+                stats.skipped_files += 1;
+            }
+        }
+
+        self.file_states.merge_in(states, &HashSet::new());
+        Ok(stats)
+    }
+
     pub async fn set_sparse_patterns(
         &mut self,
         sparse_patterns: Vec<RepoPathBuf>,
@@ -2417,9 +2670,23 @@ impl TreeState {
         let mut deleted_files = HashSet::new();
         let mut prev_created_path: RepoPathBuf = RepoPathBuf::root();
 
+        #[cfg(feature = "git")]
+        let lfs = jj_git_backend::lfs::WorkingCopyConversion::new(
+            &self.store,
+            &self.working_copy_path,
+            new_tree,
+            gix::worktree::stack::state::attributes::Source::IdMapping,
+        )
+        .await
+        .map_err(|err| CheckoutError::Other {
+            message: "Failed to read LFS checkout attributes".to_owned(),
+            err: err.into(),
+        })?;
+
         let mut process_diff_entry = async |path: RepoPathBuf,
                                             before: MergedTreeValue,
-                                            after: MaterializedTreeValue|
+                                            after: MaterializedTreeValue,
+                                            apply_eol_conversion: bool|
                -> Result<(), CheckoutError> {
             if after.is_absent() {
                 stats.removed_files += 1;
@@ -2552,7 +2819,7 @@ impl TreeState {
                 MaterializedTreeValue::File(file) => {
                     let exec_bit =
                         ExecBit::new_from_repo(file.executable, self.exec_policy, get_prev_exec);
-                    self.write_file(&disk_path, file.reader, exec_bit, true)
+                    self.write_file(&disk_path, file.reader, exec_bit, apply_eol_conversion)
                         .await?
                 }
                 MaterializedTreeValue::Symlink { id: _, target } => {
@@ -2622,7 +2889,34 @@ impl TreeState {
                     let result =
                         materialize_tree_value(&self.store, &path, diff.after, new_tree.labels())
                             .await;
-                    (path, result.map(|value| (diff.before, value)))
+                    let result = async {
+                        #[cfg_attr(not(feature = "git"), expect(unused_mut))]
+                        let mut value = result?;
+                        #[cfg_attr(not(feature = "git"), expect(unused_mut))]
+                        let mut apply_eol_conversion = true;
+                        #[cfg(feature = "git")]
+                        if let Some(lfs) = &lfs
+                            && let MaterializedTreeValue::File(file) = &mut value
+                            && lfs
+                                .matches(&path)
+                                .map_err(|err| BackendError::Other(err.into()))?
+                        {
+                            let reader =
+                                std::mem::replace(&mut file.reader, Box::pin(futures::io::empty()));
+                            file.reader = lfs.cache.smudge(reader).await.map_err(|err| {
+                                BackendError::ReadFile {
+                                    path: path.clone(),
+                                    id: file.id.clone(),
+                                    source: err.into(),
+                                }
+                            })?;
+                            apply_eol_conversion = false;
+                        }
+
+                        Ok((diff.before, value, apply_eol_conversion))
+                    }
+                    .await;
+                    (path, result)
                 }
                 Err(err) => (path, Err(err)),
             })
@@ -2650,9 +2944,9 @@ impl TreeState {
             };
 
         while let Some((path, data)) = diff_stream.next().await {
-            let (before, after) = data?;
+            let (before, after, apply_eol_conversion) = data?;
             conflicts_to_rematerialize.remove(&path);
-            process_diff_entry(path, before, after).await?;
+            process_diff_entry(path, before, after, apply_eol_conversion).await?;
         }
 
         if !conflicts_to_rematerialize.is_empty() {
@@ -2660,7 +2954,7 @@ impl TreeState {
                 let materialized =
                     materialize_tree_value(&self.store, &path, conflict.clone(), new_tree.labels())
                         .await?;
-                process_diff_entry(path, conflict, materialized).await?;
+                process_diff_entry(path, conflict, materialized, true).await?;
             }
 
             // We need to re-sort the changed file states since we may have inserted a
@@ -3051,6 +3345,18 @@ pub struct LockedLocalWorkingCopy {
 }
 
 impl LockedLocalWorkingCopy {
+    /// Materializes cached payloads for unchanged LFS pointers.
+    #[cfg(feature = "git")]
+    pub async fn checkout_lfs(&mut self) -> Result<CheckoutStats, CheckoutError> {
+        let stats = self
+            .wc
+            .tree_state_mut()?
+            .checkout_lfs(&EverythingMatcher)
+            .await?;
+        self.tree_state_dirty |= stats.updated_files != 0;
+        Ok(stats)
+    }
+
     /// Replaces the filesystem monitor setting used by snapshots and returns
     /// the previous setting.
     pub fn replace_fsmonitor_settings(

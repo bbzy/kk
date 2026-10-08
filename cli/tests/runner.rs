@@ -59,6 +59,7 @@ mod test_help_command;
 mod test_identical_commits;
 mod test_immutable_commits;
 mod test_interdiff_command;
+mod test_lfs_command;
 mod test_log_command;
 mod test_metaedit_command;
 mod test_new_command;

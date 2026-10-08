@@ -22,6 +22,7 @@ use std::io::Write as _;
 use std::iter;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 use std::slice;
 use std::sync::Arc;
 use std::sync::Barrier;
@@ -61,8 +62,6 @@ use jj_lib::commit_builder::CommitBuilder;
 use jj_lib::default_backend_factories::default_store_initializers;
 use jj_lib::default_backend_factories::default_working_copy_factory;
 use jj_lib::default_backend_factories::git_backend_initializer;
-use jj_lib::config::ConfigLayer;
-use jj_lib::config::ConfigSource;
 use jj_lib::git;
 use jj_lib::git::FailedRefExportReason;
 use jj_lib::git::GitFetch;
@@ -90,8 +89,6 @@ use jj_lib::repo::Repo as _;
 use jj_lib::signing_factory::signer_from_settings;
 use jj_lib::store_factories::StoreInitializers;
 use jj_lib::workspace::Workspace;
-use jj_lib::str_util::StringExpression;
-use jj_lib::str_util::StringMatcher;
 use maplit::btreemap;
 use maplit::hashset;
 use pollster::FutureExt as _;
@@ -4799,7 +4796,7 @@ fn set_up_push_repos(settings: &UserSettings, temp_dir: &TempDir) -> PushTestSet
     );
     let jj_repo = tx.commit("test").block_on().unwrap();
     PushTestSetup {
-        source_repo_dir,
+        source_repo_dir: source_repo_dir.clone(),
         jj_repo,
         main_commit,
         child_of_main_commit,

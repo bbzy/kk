@@ -73,6 +73,12 @@ This document contains the help content for the `kk` command-line program.
 * [`kk git root`↴](#kk-git-root)
 * [`kk help`↴](#kk-help)
 * [`kk interdiff`↴](#kk-interdiff)
+* [`kk lfs`↴](#kk-lfs)
+* [`kk lfs list`↴](#kk-lfs-list)
+* [`kk lfs fetch`↴](#kk-lfs-fetch)
+* [`kk lfs checkout`↴](#kk-lfs-checkout)
+* [`kk lfs pull`↴](#kk-lfs-pull)
+* [`kk lfs push`↴](#kk-lfs-push)
 * [`kk log`↴](#kk-log)
 * [`kk metaedit`↴](#kk-metaedit)
 * [`kk new`↴](#kk-new)
@@ -108,8 +114,8 @@ This document contains the help content for the `kk` command-line program.
 * [`kk submodule`↴](#kk-submodule)
 * [`kk submodule add`↴](#kk-submodule-add)
 * [`kk submodule unload`↴](#kk-submodule-unload)
-* [`kk submodule update`↴](#kk-submodule-update)
-* [`kk submodule status`↴](#kk-submodule-status)
+* [`kk submodule load`↴](#kk-submodule-load)
+* [`kk submodule list`↴](#kk-submodule-list)
 * [`kk submodule remove`↴](#kk-submodule-remove)
 * [`kk tag`↴](#kk-tag)
 * [`kk tag delete`↴](#kk-tag-delete)
@@ -175,6 +181,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `git` — Commands for working with Git remotes and the underlying Git repo
 * `help` — Print this message or the help of the given subcommand(s)
 * `interdiff` — Show differences between the diffs of two revsets
+* `lfs` — Manage the contents referenced by LFS pointers
 * `log` — Show revision history
 * `metaedit` — Modify the metadata of a revision without changing its content
 * `new` — Create a new, empty change and (by default) edit it in the working copy
@@ -2118,6 +2125,66 @@ To see the changes throughout the whole evolution of a single change instead, us
 
 
 
+## `kk lfs`
+
+Manage the contents referenced by LFS pointers
+
+**Usage:** `kk lfs <COMMAND>`
+
+###### **Subcommands:**
+
+* `list` — List current-revision LFS files, object IDs, sizes, and cache presence
+* `fetch` — Download current-revision LFS objects without updating working files
+* `checkout` — Replace unchanged current-revision pointers with cached file contents
+* `pull` — Download current-revision LFS objects and materialize working files
+* `push` — Upload current-revision LFS objects and history without pushing Git refs
+
+
+
+## `kk lfs list`
+
+List current-revision LFS files, object IDs, sizes, and cache presence
+
+Each row contains the payload's SHA-256 object ID, its size in bytes, local cache presence (present or missing), and the file path. Cache presence does not verify the payload or indicate whether the working file is materialized. Conflicted paths have one row per distinct pointer alternative, marked (conflicted).
+
+Lists the recorded current revision, including sparse exclusions, without snapshotting working files or downloading objects.
+
+**Usage:** `kk lfs list`
+
+
+
+## `kk lfs fetch`
+
+Download current-revision LFS objects without updating working files
+
+**Usage:** `kk lfs fetch`
+
+
+
+## `kk lfs checkout`
+
+Replace unchanged current-revision pointers with cached file contents
+
+**Usage:** `kk lfs checkout`
+
+
+
+## `kk lfs pull`
+
+Download current-revision LFS objects and materialize working files
+
+**Usage:** `kk lfs pull`
+
+
+
+## `kk lfs push`
+
+Upload current-revision LFS objects and history without pushing Git refs
+
+**Usage:** `kk lfs push`
+
+
+
 ## `kk log`
 
 Show revision history
@@ -3472,8 +3539,8 @@ Manage Git-compatible submodules using kk child repositories
 
 * `add` — Add a kk repository as a submodule
 * `unload` — Unload submodule working copies and leave empty directories
-* `update` — Initialize and check out the recorded submodule commits
-* `status` — Show recorded and actual submodule revisions
+* `load` — Create or restore missing submodule working copies
+* `list` — List recorded and actual submodule revisions
 * `remove` — Remove declarations and clean, published child repositories
 
 
@@ -3495,7 +3562,7 @@ Add a kk repository as a submodule
 
 Unload submodule working copies and leave empty directories
 
-Keeps declarations and gitlinks. Child repositories and all local files are cached in this workspace's .jj directory; `kk submodule update` restores them.
+Keeps declarations and gitlinks. Child repositories and all local files are cached in this workspace's .jj directory; `kk submodule load` restores them.
 
 **Usage:** `kk submodule unload <PATH>...`
 
@@ -3505,11 +3572,11 @@ Keeps declarations and gitlinks. Child repositories and all local files are cach
 
 
 
-## `kk submodule update`
+## `kk submodule load`
 
-Initialize and check out the recorded submodule commits
+Create or restore missing submodule working copies
 
-**Usage:** `kk submodule update [OPTIONS] [PATH]...`
+**Usage:** `kk submodule load [OPTIONS] [PATH]...`
 
 ###### **Arguments:**
 
@@ -3521,11 +3588,11 @@ Initialize and check out the recorded submodule commits
 
 
 
-## `kk submodule status`
+## `kk submodule list`
 
-Show recorded and actual submodule revisions
+List recorded and actual submodule revisions
 
-**Usage:** `kk submodule status [OPTIONS] [PATH]...`
+**Usage:** `kk submodule list [OPTIONS] [PATH]...`
 
 ###### **Arguments:**
 

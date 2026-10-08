@@ -30,6 +30,7 @@ clru = { workspace = true }
 digest = { workspace = true }
 either = { workspace = true }
 futures = { workspace = true }
+gix-hash = { workspace = true }
 globset = { workspace = true }
 hashbrown = { workspace = true }
 indexmap = { workspace = true }

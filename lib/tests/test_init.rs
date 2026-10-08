@@ -153,17 +153,8 @@ fn test_init_load_non_utf8_path() -> TestResult {
     // Workspace can be created
     let workspace_root = test_env.root().join(OsStr::from_bytes(b"jj\xe0"));
     std::fs::create_dir(&workspace_root)?;
-    Workspace::init_internal_git(&settings, &workspace_root, gix::hash::Kind::default())
+    Workspace::init_internal_git(&settings, &workspace_root, WorkspaceName::DEFAULT, gix::hash::Kind::default())
         .block_on()?;
-
-    // Workspace can be loaded
-    let workspace = Workspace::load(
-        &settings,
-        &workspace_root,
-        WorkspaceName::DEFAULT,
-        &git_repo_path.join(".git"),
-    )
-    .block_on()?;
 
     // Workspace can be loaded
     let workspace = test_env.load_workspace(&settings, &workspace_root)?;

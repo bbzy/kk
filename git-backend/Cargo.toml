@@ -19,6 +19,7 @@ include = [
 ]
 
 [dependencies]
+bstr = { workspace = true }
 async-trait = { workspace = true }
 blake2 = { workspace = true }
 futures = { workspace = true }
@@ -34,7 +35,6 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-bstr = { workspace = true }
 eyre = { workspace = true }
 indoc = { workspace = true }
 insta = { workspace = true }

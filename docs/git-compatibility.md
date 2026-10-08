@@ -21,6 +21,8 @@ a comparison with Git, including how workflows are different, see the
     are respected when branches are not explicitly specified on the CLI.
     (`git` is used for remote operations)
   * `core.excludesFile`
+  * `core.attributesFile` and `lfs.storage` for native LFS conversion. LFS
+    transfer configuration and credential settings are delegated to git-lfs.
 * **Authentication: Yes.** `git` is used for remote operations under the hood.
 * **Branches: Yes.** You can read more about
   [how branches work in Jujutsu](bookmarks.md)
@@ -35,8 +37,9 @@ a comparison with Git, including how workflows are different, see the
   working-copy commit. It's recommended to set up the ignore patterns earlier.
   The `.gitignore` support uses a native implementation, so please report a bug
   if you notice any difference compared to `git`.
-* **.gitattributes: No.** There's [#53](https://github.com/jj-vcs/jj/issues/53)
-  about adding support for at least the `eol` attribute.
+* **.gitattributes: Partial.** kk recognizes `filter=lfs` with Git attribute
+  precedence, including nested files and attribute macros. Other Git filters
+  and per-path `eol` conversion are not implemented.
 * **Hooks: No.** There's [#405](https://github.com/jj-vcs/jj/issues/405)
   specifically for providing the checks from <https://pre-commit.com>.
 * **Merge commits: Yes.** Octopus merges (i.e. with more than 2 parents) are
@@ -69,7 +72,74 @@ a comparison with Git, including how workflows are different, see the
 * **Signed commits: Yes.**
   You can sign commits automatically [by configuration](config.md#commit-signing),
   or use the `jj sign` command.
-* **Git LFS: No.** ([#80](https://github.com/jj-vcs/jj/issues/80))
+* **Git LFS: Yes.** Native working-copy conversion and explicit payload
+  transfers are supported. See [Git LFS](#git-lfs).
+
+## Git LFS
+
+kk tracks standard Git LFS v1 pointers in its revision trees. Add patterns to
+`.gitattributes`, for example:
+
+```text
+*.bin filter=lfs diff=lfs merge=lfs -text
+```
+
+Ordinary snapshots store file contents in the LFS cache and record their SHA-256
+pointers in Git. LFS paths bypass the ordinary new-file size limit and preserve
+their exact bytes. Revision checkout uses available cached contents and leaves
+pointers when objects are missing; it never downloads payloads. `kk diff`,
+`kk file show`, and kkui continue displaying the recorded pointers. Pointer
+conflicts are merged as whole objects rather than independent text lines.
+
+Git operations transfer the tracked revisions separately from LFS contents:
+
+| Command | Effect |
+| --- | --- |
+| `kk git clone`, `fetch`, `push` | Transfer Git data, including pointer blobs. |
+| `kk lfs list` | List current-revision LFS files, object IDs, sizes, and cache presence. |
+| `kk lfs fetch` | Download current-revision payloads to the LFS cache. |
+| `kk lfs checkout` | Natively replace unchanged pointers with cached contents. |
+| `kk lfs pull` | Download payloads and immediately materialize available contents. |
+| `kk lfs push` | Upload current-revision payloads and history without pushing Git refs. |
+
+The five LFS commands have no command-specific arguments or options. They use
+the recorded current working-copy revision without snapshotting or rewriting it.
+Select revisions with ordinary kk commands. Transfer remotes follow git-lfs
+defaults: `remote.lfsdefault` for downloads, `remote.lfspushdefault` or
+`remote.pushdefault` for uploads, then the single remote or `origin`.
+
+`kk lfs list` prints one line per recorded LFS file, including paths excluded by
+sparse checkout: SHA-256 object ID, size in bytes, `present` or `missing` in the
+local cache, and file path. It uses recorded attributes and leaves local edits
+untouched. Conflicted files have one line per distinct pointer alternative,
+marked `(conflicted)`. Cache presence checks whether the object path exists;
+checkout verifies its size and SHA-256. Listing never downloads objects and
+does not require `git-lfs`.
+
+Listing uses the configured color theme: object IDs are blue, sizes gray,
+present cache entries green, missing entries yellow, paths bold, and conflict
+markers red. It respects the global color setting; use `kk --color=always lfs
+list` to force colors. Cache presence describes the local object cache, not
+whether the working file has been materialized or the remote has the object.
+
+After cloning or selecting a fetched revision, run `kk lfs pull`. Before
+publishing edits, record them through normal kk commands, run `kk lfs push`,
+then `kk git push`. LFS fetch leaves working files unchanged. Checkout and pull
+preserve edited files, user deletions, conflicts, and sparse exclusions. If a
+download fails, pull materializes successful downloads, leaves unavailable
+objects as pointers, and reports failure.
+
+Install the external `git-lfs` client for fetch, pull, and push. Local conversion
+and checkout do not require it, and no Git hooks or global filter installation
+are needed. The cache is shared with git-lfs under the actual backing bare
+repository's `lfs/objects/` directory, respecting `lfs.storage`. Transfer settings
+and authentication are delegated to git-lfs; the selected revision's
+`.lfsconfig` is used, with Git configuration taking precedence. `kk git root`
+prints the backing repository path for direct git-lfs operations.
+
+LFS stream-extension pointers remain intact and are not natively materialized.
+kk does not migrate existing history or automatically prune LFS objects. Each
+loaded submodule uses its own repository and LFS cache; commands do not recurse.
 
 ## Submodules
 

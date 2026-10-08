@@ -72,6 +72,7 @@ gix = { version = "0.90.0", default-features = false, features = [
     "sha1",
     "sha256",
 ] }
+gix-hash = { version = "0.28.1", features = ["sha256"] }
 gix-ignore = { version = "0.24.0" }
 globset = "0.4.18"
 hashbrown = { version = "0.17.1", default-features = false, features = ["inline-more"] }

@@ -19,6 +19,8 @@ include = [
 ]
 
 [dependencies]
+gix = { workspace = true, optional = true }
+jj-git-backend = { workspace = true, optional = true }
 async-trait = { workspace = true }
 bstr = { workspace = true }
 either = { workspace = true }
@@ -45,6 +47,7 @@ test-case = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 
 [features]
+git = ["dep:gix", "dep:jj-git-backend"]
 watchman = ["dep:watchman_client", "dep:tokio"]
 
 [lints]

@@ -1903,7 +1903,6 @@ mod tests {
         let empty_store_path = temp_dir.path().join("empty_store");
         fs::create_dir(&empty_store_path)?;
         let backend = GitBackend::init_internal(&settings, &store_path, object_hash)?;
-        let git_repo = backend.git_repo();
 
         let original_change_id = ChangeId::from_hex("1111eeee1111eeee1111eeee1111eeee");
         let commit = Commit {
@@ -1958,8 +1957,8 @@ mod tests {
         let settings = backend_settings();
         let temp_dir = new_temp_dir();
         let store_path = temp_dir.path();
-        let git_repo_path = temp_dir.path().join("git");
-        let git_repo = git_init(git_repo_path, gix::hash::Kind::default());
+        let backend = GitBackend::init_internal(&settings, store_path, gix::hash::Kind::default())?;
+        let git_repo = backend.git_repo();
 
         // Git doesn't create such a tree, but one can be written by hand.
         let blob_id = git_repo.write_blob(b"content")?.detach();
@@ -1984,8 +1983,8 @@ mod tests {
         let settings = backend_settings();
         let temp_dir = new_temp_dir();
         let store_path = temp_dir.path();
-        let git_repo_path = temp_dir.path().join("git");
-        let git_repo = git_init(git_repo_path, gix::hash::Kind::default());
+        let backend = GitBackend::init_internal(&settings, store_path, gix::hash::Kind::default())?;
+        let git_repo = backend.git_repo();
 
         // A file renamed to a name ending in "/", which git doesn't create but
         // can be written by hand. The new path, "file/", is not a valid repo
