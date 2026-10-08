@@ -703,11 +703,41 @@ impl CommandHelper {
                     }
                     WorkingCopyFreshness::WorkingCopyStale
                     | WorkingCopyFreshness::SiblingOperation => {
+                        #[cfg(feature = "git")]
+                        let submodule_checkout = {
+                            drop(locked_ws);
+                            crate::commands::submodule::prepare_checkout(
+                                ui,
+                                &workspace_command,
+                                Some(&stale_wc_commit),
+                                &desired_wc_commit,
+                                true,
+                            )
+                            .await?
+                        };
+                        #[cfg(feature = "git")]
+                        crate::commands::submodule::unload_before_checkout(
+                            &workspace_command,
+                            &submodule_checkout,
+                        )?;
+                        #[cfg(feature = "git")]
+                        let locked_ws = workspace_command
+                            .runner
+                            .workspace
+                            .start_working_copy_mutation()
+                            .await?;
                         let stats = update_stale_working_copy(
                             locked_ws,
                             workspace_command.runner.user_repo.repo().op_id().clone(),
                             &stale_wc_commit,
                             &desired_wc_commit,
+                        )
+                        .await?;
+                        #[cfg(feature = "git")]
+                        crate::commands::submodule::finish_checkout(
+                            ui,
+                            &mut workspace_command,
+                            submodule_checkout,
                         )
                         .await?;
                         workspace_command
@@ -1466,37 +1496,6 @@ impl WorkspaceOperationRunner {
             .start_transaction(self.user_repo.repo(), self.workspace.workspace_name())
     }
 
-    /// Finishes a transaction started by [`Self::start_transaction()`]:
-    /// rebases descendants of rewritten commits, exports to Git, commits the
-    /// operation, and updates the working copy. If the transaction has no
-    /// changes, nothing is committed.
-    async fn finish_transaction(
-        &mut self,
-        event_handler: &mut dyn RunnerEventHandler,
-        mut tx: Transaction,
-        description: impl Into<String>,
-    ) -> Result<(), RunnerError> {
-        if !tx.repo().has_changes() {
-            event_handler
-                .event(RunnerEvent::NothingChanged)
-                .await
-                .map_err(RunnerError::EventHandling)?;
-            return Ok(());
-        }
-        let num_rebased = self.rebase_mutable_descendants(&mut tx).await?;
-        if num_rebased > 0 {
-            event_handler
-                .event(RunnerEvent::DescendantsRebased {
-                    num_rebased,
-                    reason: RebaseReason::RewrittenCommits,
-                })
-                .await
-                .map_err(RunnerError::EventHandling)?;
-        }
-        self.finish_transaction_locked(event_handler, tx, description)
-            .await
-    }
-
     /// Rebases descendants of rewritten commits, except those that are
     /// immutable.
     async fn rebase_mutable_descendants(&self, tx: &mut Transaction) -> Result<usize, RunnerError> {
@@ -1699,127 +1698,6 @@ impl WorkspaceOperationRunner {
         Ok(stats)
     }
 
-    /// Like `finish_transaction()`, but for callers that already hold the Git
-    /// import/export lock. Descendants of rewritten commits are not rebased,
-    /// so the caller is responsible for doing that.
-    async fn finish_transaction_locked(
-        &mut self,
-        event_handler: &mut dyn RunnerEventHandler,
-        mut tx: Transaction,
-        description: impl Into<String>,
-    ) -> Result<(), RunnerError> {
-        let old_repo = tx.base_repo().clone();
-
-        let maybe_old_wc_commit = old_repo
-            .view()
-            .get_wc_commit_id(self.workspace_name())
-            .map(|commit_id| tx.base_repo().store().get_commit(commit_id))
-            .transpose()?;
-        let maybe_new_wc_commit = tx
-            .repo()
-            .view()
-            .get_wc_commit_id(self.workspace_name())
-            .map(|commit_id| tx.repo().store().get_commit(commit_id))
-            .transpose()?;
-        // Create a new mutable working-copy commit to reduce unintended states.
-        // This isn't strictly required for correctness, so symbol resolution
-        // failures can be ignored. snapshot_working_copy() ensures that the
-        // working-copy commit is mutable.
-        let maybe_new_wc_commit = if let Some(wc_commit) = &maybe_new_wc_commit
-            && let Ok(immutable_expr) = self
-                .env
-                .resolve_immutable_expression(tx.repo(), self.options.ignore_immutable)
-                .await
-            && !immutable_expr
-                .intersection(&RevsetExpression::commit(wc_commit.id().clone()))
-                .evaluate(tx.repo())?
-                .is_empty()
-                .await?
-        {
-            let new_wc_commit = tx
-                .repo_mut()
-                .new_commit(vec![wc_commit.id().clone()], wc_commit.tree())
-                .write()
-                .await?;
-            tx.repo_mut()
-                .set_wc_commit(self.workspace_name().to_owned(), new_wc_commit.id().clone())?;
-            event_handler
-                .event(RunnerEvent::WorkingCopyBecameImmutable {
-                    new_wc_commit: new_wc_commit.clone(),
-                })
-                .await
-                .map_err(RunnerError::EventHandling)?;
-            Some(new_wc_commit)
-        } else {
-            maybe_new_wc_commit
-        };
-
-
-        let repo = self
-            .options
-            .maybe_commit_transaction(tx, description)
-            .await?;
-        self.user_repo = ReadonlyUserRepo::new(repo, self.env.new_id_prefix_context());
-
-        // Update working copy before reporting repo changes, so that
-        // potential errors while reporting changes (broken pipe, etc)
-        // don't leave the working copy in a stale state.
-        if self.may_update_working_copy {
-            if let Some(new_commit) = &maybe_new_wc_commit {
-                let stats = update_working_copy(
-                    self.user_repo.repo(),
-                    &mut self.workspace,
-                    maybe_old_wc_commit.as_ref(),
-                    new_commit,
-                )
-                .await?;
-                event_handler
-                    .event(RunnerEvent::WorkingCopyUpdated {
-                        repo: self.user_repo.clone(),
-                        old_commit: maybe_old_wc_commit.clone(),
-                        new_commit: new_commit.clone(),
-                        stats,
-                    })
-                    .await
-                    .map_err(RunnerError::EventHandling)?;
-            } else {
-                // It seems the workspace was deleted, so we shouldn't try to
-                // update it.
-            }
-        }
-
-        event_handler
-            .event(RunnerEvent::TransactionFinished {
-                old_repo,
-                new_repo: self.user_repo.clone(),
-            })
-            .await
-            .map_err(RunnerError::EventHandling)?;
-
-        if !self.options.integrate_operation {
-            event_handler
-                .event(RunnerEvent::OperationLeftUnpublished {
-                    op_id: self.repo().op_id().clone(),
-                    is_snapshot: false,
-                })
-                .await
-                .map_err(RunnerError::EventHandling)?;
-        }
-
-        let settings = self.settings();
-        let missing_name = settings.user_name().is_empty();
-        let missing_email = settings.user_email().is_empty();
-        if missing_name || missing_email {
-            event_handler
-                .event(RunnerEvent::UserIdentityNotConfigured {
-                    missing_name,
-                    missing_email,
-                })
-                .await
-                .map_err(RunnerError::EventHandling)?;
-        }
-        Ok(())
-    }
 }
 
 /// Provides utilities for writing a command that works on a [`Workspace`]
@@ -1907,19 +1785,174 @@ impl WorkspaceCommandHelper {
             .await
     }
 
-    /// Finishes `tx`, printing events to `ui`. See
-    /// [`WorkspaceOperationRunner::finish_transaction()`].
     async fn finish_transaction(
         &mut self,
         ui: &Ui,
-        tx: Transaction,
+        mut tx: Transaction,
         description: impl Into<String>,
-    ) -> Result<(), RunnerError> {
-        let mut event_handler =
-            CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text);
-        self.runner
-            .finish_transaction(&mut event_handler, tx, description)
+        #[cfg_attr(not(feature = "git"), expect(unused_variables))] checkout_requested: bool,
+    ) -> Result<(), CommandError> {
+        if !tx.repo().has_changes() {
+            CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
+                .event(RunnerEvent::NothingChanged)
+                .await
+                .map_err(RunnerError::EventHandling)?;
+            return Ok(());
+        }
+        let num_rebased = self.runner.rebase_mutable_descendants(&mut tx).await?;
+        if num_rebased > 0 {
+            CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
+                .event(RunnerEvent::DescendantsRebased {
+                    num_rebased,
+                    reason: RebaseReason::RewrittenCommits,
+                })
+                .await
+                .map_err(RunnerError::EventHandling)?;
+        }
+        let old_repo = tx.base_repo().clone();
+
+        let maybe_old_wc_commit = old_repo
+            .view()
+            .get_wc_commit_id(self.workspace_name())
+            .map(|commit_id| tx.base_repo().store().get_commit(commit_id))
+            .transpose()?;
+        let maybe_new_wc_commit = tx
+            .repo()
+            .view()
+            .get_wc_commit_id(self.workspace_name())
+            .map(|commit_id| tx.repo().store().get_commit(commit_id))
+            .transpose()?;
+        // Create a new mutable working-copy commit to reduce unintended states.
+        // This isn't strictly required for correctness, so symbol resolution
+        // failures can be ignored. snapshot_working_copy() ensures that the
+        // working-copy commit is mutable.
+        let maybe_new_wc_commit = if let Some(wc_commit) = &maybe_new_wc_commit
+            && let Ok(immutable_expr) = self.runner
+                .env
+                .resolve_immutable_expression(tx.repo(), self.runner.options.ignore_immutable)
+                .await
+            && !immutable_expr
+                .intersection(&RevsetExpression::commit(wc_commit.id().clone()))
+                .evaluate(tx.repo())?
+                .is_empty()
+                .await?
+        {
+            let new_wc_commit = tx
+                .repo_mut()
+                .new_commit(vec![wc_commit.id().clone()], wc_commit.tree())
+                .write()
+                .await?;
+            tx.repo_mut()
+                .set_wc_commit(self.workspace_name().to_owned(), new_wc_commit.id().clone())?;
+            CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
+                .event(RunnerEvent::WorkingCopyBecameImmutable {
+                    new_wc_commit: new_wc_commit.clone(),
+                })
+                .await
+                .map_err(RunnerError::EventHandling)?;
+            Some(new_wc_commit)
+        } else {
+            maybe_new_wc_commit
+        };
+
+
+        #[cfg(feature = "git")]
+        let submodule_checkout = if self.runner.may_update_working_copy
+            && let Some(new) = &maybe_new_wc_commit
+        {
+            let force = (checkout_requested
+                && maybe_old_wc_commit
+                    .as_ref()
+                    .is_none_or(|old| old.id() != new.id()))
+                || maybe_old_wc_commit
+                    .as_ref()
+                    .is_none_or(|old| old.change_id() != new.change_id());
+            Some(
+                crate::commands::submodule::prepare_checkout(
+                    ui,
+                    self,
+                    maybe_old_wc_commit.as_ref(),
+                    new,
+                    force,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+
+        let repo = self.runner
+            .options
+            .maybe_commit_transaction(tx, description)
+            .await?;
+        self.runner.user_repo = ReadonlyUserRepo::new(repo, self.runner.env.new_id_prefix_context());
+
+        // Update working copy before reporting repo changes, so that
+        // potential errors while reporting changes (broken pipe, etc)
+        // don't leave the working copy in a stale state.
+        if self.runner.may_update_working_copy {
+            if let Some(new_commit) = &maybe_new_wc_commit {
+                #[cfg(feature = "git")]
+                if let Some(checkout) = &submodule_checkout {
+                    crate::commands::submodule::unload_before_checkout(self, checkout)?;
+                }
+                let stats = update_working_copy(
+                    self.runner.user_repo.repo(),
+                    &mut self.runner.workspace,
+                    maybe_old_wc_commit.as_ref(),
+                    new_commit,
+                )
+                .await?;
+                CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
+                    .event(RunnerEvent::WorkingCopyUpdated {
+                        repo: self.runner.user_repo.clone(),
+                        old_commit: maybe_old_wc_commit.clone(),
+                        new_commit: new_commit.clone(),
+                        stats,
+                    })
+                    .await
+                    .map_err(RunnerError::EventHandling)?;
+                #[cfg(feature = "git")]
+                if let Some(checkout) = submodule_checkout {
+                    crate::commands::submodule::finish_checkout(ui, self, checkout).await?;
+                }
+            } else {
+                // It seems the workspace was deleted, so we shouldn't try to
+                // update it.
+            }
+        }
+
+        CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
+            .event(RunnerEvent::TransactionFinished {
+                old_repo,
+                new_repo: self.runner.user_repo.clone(),
+            })
             .await
+            .map_err(RunnerError::EventHandling)?;
+
+        if !self.runner.options.integrate_operation {
+            CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
+                .event(RunnerEvent::OperationLeftUnpublished {
+                    op_id: self.repo().op_id().clone(),
+                    is_snapshot: false,
+                })
+                .await
+                .map_err(RunnerError::EventHandling)?;
+        }
+
+        let settings = self.settings();
+        let missing_name = settings.user_name().is_empty();
+        let missing_email = settings.user_email().is_empty();
+        if missing_name || missing_email {
+            CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
+                .event(RunnerEvent::UserIdentityNotConfigured {
+                    missing_name,
+                    missing_email,
+                })
+                .await
+                .map_err(RunnerError::EventHandling)?;
+        }
+        Ok(())
     }
 
     /// Snapshots the working copy if allowed, and synchronizes Git refs if the
@@ -2034,10 +2067,27 @@ impl WorkspaceCommandHelper {
         self.runner.user_repo = ReadonlyUserRepo::new(repo, self.runner.env.new_id_prefix_context());
         if stats.skipped_files != 0 {
             return Err(user_error(
-                "Submodule checkout was blocked by existing files. Resolve them and retry update.",
+                "Submodule checkout was blocked by existing files. Resolve them and retry the checkout.",
             ));
         }
         Ok(())
+    }
+
+    #[cfg(feature = "git")]
+    pub(crate) async fn recheck_out_submodules(
+        &mut self,
+        ui: &Ui,
+        commit: &Commit,
+    ) -> Result<(), CommandError> {
+        if !self.runner.may_update_working_copy {
+            return Ok(());
+        }
+
+        let checkout =
+            crate::commands::submodule::prepare_checkout(ui, self, Some(commit), commit, true)
+                .await?;
+        crate::commands::submodule::unload_before_checkout(self, &checkout)?;
+        crate::commands::submodule::finish_checkout(ui, self, checkout).await
     }
 
     pub fn env(&self) -> &WorkspaceCommandEnvironment {
@@ -2584,6 +2634,7 @@ to the current parents may contain changes from multiple commits.
             helper: self,
             tx,
             id_prefix_context,
+            checkout_requested: false,
         }
     }
 
@@ -2907,6 +2958,7 @@ pub struct WorkspaceCommandTransaction<'a> {
     tx: Transaction,
     /// Context for the current MutableRepo state. Its index is built lazily.
     id_prefix_context: Arc<IdPrefixContext>,
+    checkout_requested: bool,
 }
 
 impl WorkspaceCommandTransaction<'_> {
@@ -2939,13 +2991,19 @@ impl WorkspaceCommandTransaction<'_> {
         self.tx.set_workspace_name(workspace_name);
     }
 
+    pub fn request_submodule_checkout(&mut self) {
+        self.checkout_requested = true;
+    }
+
     pub fn check_out(&mut self, commit: &Commit) -> Result<Commit, CheckOutCommitError> {
+        self.checkout_requested = true;
         let name = self.helper.workspace_name().to_owned();
         self.invalidate_id_prefix_context();
         self.tx.repo_mut().check_out(name, commit).block_on()
     }
 
     pub fn edit(&mut self, commit: &Commit) -> Result<(), EditCommitError> {
+        self.checkout_requested = true;
         let name = self.helper.workspace_name().to_owned();
         self.invalidate_id_prefix_context();
         self.tx.repo_mut().edit(name, commit).block_on()
@@ -2996,8 +3054,8 @@ impl WorkspaceCommandTransaction<'_> {
     }
 
     pub async fn finish(self, ui: &Ui, description: impl Into<String>) -> Result<(), CommandError> {
-        let Self { helper, tx, .. } = self;
-        helper.finish_transaction(ui, tx, description).await?;
+        let Self { helper, tx, checkout_requested, .. } = self;
+        helper.finish_transaction(ui, tx, description, checkout_requested).await?;
         Ok(())
     }
 

@@ -94,7 +94,8 @@ extra empty working-copy commit. An unloaded child is restored with its existing
 revision, files, and operation history. Already loaded children are left alone:
 `load` never fetches, snapshots, or changes their revision, even when the owner's
 gitlink points elsewhere. Use kk commands inside the child to change revisions
-or fetch remote updates. `load` and `list` accept optional paths and `--recursive`;
+or fetch remote updates. Owner checkout also moves loaded children to its pins.
+`load` and `list` accept optional paths and `--recursive`;
 without recursion they operate on direct children. `init`, `update`, and `status`
 are not submodule commands.
 
@@ -124,12 +125,27 @@ Owner snapshots observe only the child working-copy revision metadata. They do
 not scan or snapshot child contents. When a child's change ID changes, the owner
 records its new exact commit ID as the gitlink. Rewriting a child commit while
 keeping the same change ID leaves the owner's gitlink unchanged. The change ID
-last observed is remembered per workspace, so switching the owner alone does not
-import an unchanged child's revision into the selected gitlink. `load` likewise
-leaves an existing child at its selected revision. Historical operations and
-`--ignore-working-copy` do not update these observations. Recorded child commits
-are retained locally across garbage collection. Child files are never tracked
-as ordinary owner files.
+last observed is remembered per workspace. Ordinary owner snapshots do not move
+child revisions, and `load` leaves existing children at their selected revision.
+Historical reads and `--ignore-working-copy` do not update these observations.
+Recorded child commits are retained locally across garbage collection. Child
+files are never tracked as ordinary owner files.
+
+Checking out an owner revision, including `new`, `edit`, `undo`, `redo`, operation
+restore, and stale workspace recovery, checks out its exact recorded commits in
+already loaded children and their loaded descendants. `kk edit @` re-applies the
+current pins without creating another owner change. Checkout updates all local
+checkout and observation baselines, so the next owner snapshot does not import
+an obsolete child revision. Unloaded children remain unloaded; use `load` to
+place missing working copies. Children removed by the selected revision are
+cached before their paths disappear or become ordinary files.
+
+Before switching a loaded child, checkout saves its current files as a revision
+and retains that revision locally. Unpublished work remains available through
+child history and operations. Checkout refuses conflicts or untracked/ignored
+files when switching a child. It never fetches: if a recorded child commit is
+missing, fetch it inside the child and retry. Missing-commit and local-file
+checks happen before committing the owner's checkout.
 
 Publish the exact recorded child commits through their bookmarks and `kk git
 push` before publishing an owner that references them. Owner push does not

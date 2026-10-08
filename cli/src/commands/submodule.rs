@@ -19,6 +19,7 @@ use std::path::Path;
 use jj_lib::backend::CommitId;
 use jj_lib::backend::CopyId;
 use jj_lib::backend::TreeValue;
+use jj_lib::commit::Commit;
 use jj_lib::git;
 use jj_lib::git::GitFetch;
 use jj_lib::git::GitFetchRefExpression;
@@ -788,6 +789,148 @@ pub(crate) struct SubmoduleObservation {
     pub actual: CommitId,
     pub change_id: String,
     pub switched_change: bool,
+}
+
+pub(crate) struct SubmoduleCheckout {
+    states: SubmoduleStates,
+    loaded: Vec<LoadedSubmoduleCheckout>,
+    unload: Vec<RepoPathBuf>,
+}
+
+struct LoadedSubmoduleCheckout {
+    path: RepoPathBuf,
+    child: WorkspaceCommandHelper,
+    target: Commit,
+    descendants: SubmoduleCheckout,
+}
+
+/// Prepares local child checkouts and preserves revisions before leaving them.
+pub(crate) fn prepare_checkout<'a>(
+    ui: &'a Ui,
+    parent: &'a WorkspaceCommandHelper,
+    old: Option<&'a Commit>,
+    new: &'a Commit,
+    force: bool,
+) -> futures::future::LocalBoxFuture<'a, Result<SubmoduleCheckout, CommandError>> {
+    Box::pin(async move {
+        let mut checkout = SubmoduleCheckout {
+            states: SubmoduleStates::load(parent.workspace_root())?,
+            loaded: Vec::new(),
+            unload: Vec::new(),
+        };
+        let sparse = PrefixMatcher::new(parent.working_copy().sparse_patterns()?);
+        for (path, state) in &mut checkout.states.modules {
+            let path = submodule::validate_path(path)?;
+            if !sparse.matches(&path) {
+                continue;
+            }
+
+            let disk = submodule::child_path(parent.workspace_root(), &path)?;
+            if !disk.join(".jj").is_dir() {
+                continue;
+            }
+
+            let value = new.tree().path_value(&path).await?;
+            if !force
+                && let Some(old) = old
+                && old.tree().path_value(&path).await? == value
+            {
+                continue;
+            }
+
+            let Some(target) = value.as_normal().and_then(|value| match value {
+                TreeValue::GitSubmodule(id) => Some(id),
+                _ => None,
+            }) else {
+                if value.as_resolved().is_some() {
+                    // Cache removed children before the owner's checkout can replace the path.
+                    if submodule::has_cached_working_copy(parent.workspace_root(), &path)? {
+                        return Err(user_error(format!(
+                            "Submodule already has a cached working copy: {}",
+                            parent.format_file_path(&path)
+                        )));
+                    }
+
+                    parent.child_workspace_helper_readonly(ui, &disk).await?;
+                    checkout.unload.push(path);
+                }
+
+                continue;
+            };
+            let mut child = parent.child_workspace_helper(ui, &disk).await?;
+            let target = child.repo().store().get_commit_async(target).await.map_err(|err| {
+                user_error(format!(
+                    "Cannot check out submodule {} at {}: {err}",
+                    parent.format_file_path(&path),
+                    target.hex()
+                ))
+                .hinted("Fetch the recorded commit inside the submodule, then retry the parent checkout.")
+            })?;
+            // Explicit owner checkout saves local files; ordinary owner snapshots only observe IDs.
+            Box::pin(child.maybe_snapshot(ui)).await?;
+            let current = child
+                .get_wc_commit_id()
+                .ok_or_else(|| user_error("Submodule has no working-copy revision"))?;
+            let old_child = child.repo().store().get_commit_async(current).await?;
+            if old_child.id() != target.id() {
+                submodule::check_files(&disk, &old_child).await?;
+                submodule::retain_commit(child.repo().as_ref(), old_child.id())?;
+            }
+
+            let descendants = prepare_checkout(ui, &child, Some(&old_child), &target, true).await?;
+            state.checkout = Some(target.id().hex());
+            state.recorded = Some(target.id().hex());
+            state.observed_change = Some(target.change_id().reverse_hex());
+            checkout.loaded.push(LoadedSubmoduleCheckout {
+                path,
+                child,
+                target,
+                descendants,
+            });
+        }
+        Ok(checkout)
+    })
+}
+
+/// Caches loaded children whose paths disappear or become ordinary files.
+pub(crate) fn unload_before_checkout(
+    parent: &WorkspaceCommandHelper,
+    checkout: &SubmoduleCheckout,
+) -> Result<(), CommandError> {
+    for path in &checkout.unload {
+        submodule::unload_working_copy(parent.workspace_root(), path)?;
+    }
+    Ok(())
+}
+
+/// Aligns already loaded children and records their new checkout baselines.
+pub(crate) fn finish_checkout<'a>(
+    ui: &'a Ui,
+    parent: &'a mut WorkspaceCommandHelper,
+    checkout: SubmoduleCheckout,
+) -> futures::future::LocalBoxFuture<'a, Result<(), CommandError>> {
+    Box::pin(async move {
+        let changed = !checkout.loaded.is_empty() || !checkout.unload.is_empty();
+        for mut loaded in checkout.loaded {
+            unload_before_checkout(&loaded.child, &loaded.descendants)?;
+            if loaded.child.get_wc_commit_id() != Some(loaded.target.id()) {
+                loaded.child.check_out_submodule(&loaded.target).await?;
+                submodule::retain_commit(loaded.child.repo().as_ref(), loaded.target.id())?;
+                writeln!(
+                    ui.status(),
+                    "Checked out submodule {} at {}",
+                    parent.format_file_path(&loaded.path),
+                    loaded.target.id().hex()
+                )?;
+            }
+
+            finish_checkout(ui, &mut loaded.child, loaded.descendants).await?;
+        }
+        if changed {
+            save_states(parent, &checkout.states).await?;
+        }
+        Ok(())
+    })
 }
 
 /// Observes child revision metadata without snapshotting child files.

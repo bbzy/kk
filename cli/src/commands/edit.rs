@@ -63,6 +63,10 @@ pub(crate) async fn cmd_edit(
         .check_rewritable([new_commit.id()])
         .await?;
     if workspace_command.get_wc_commit_id() == Some(new_commit.id()) {
+        #[cfg(feature = "git")]
+        workspace_command
+            .recheck_out_submodules(ui, &new_commit)
+            .await?;
         writeln!(ui.status(), "Already editing that commit.")?;
     } else {
         let mut tx = workspace_command.start_transaction();

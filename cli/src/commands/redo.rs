@@ -181,6 +181,7 @@ pub async fn cmd_redo(
         &DEFAULT_REVERT_WHAT,
     );
     tx.repo_mut().set_view(new_view);
+    tx.request_submodule_checkout();
     if let Some(mut formatter) = ui.status_formatter() {
         write!(formatter, "Restored to operation: ")?;
         let template = tx.base_workspace_helper().operation_summary_template();
