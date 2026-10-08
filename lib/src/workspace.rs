@@ -279,6 +279,35 @@ impl Workspace {
         .await
     }
 
+    /// Initializes a Git-backed working copy linked to permanent kk repository storage.
+    #[cfg(feature = "git")]
+    pub async fn init_internal_git_at_repository(
+        user_settings: &UserSettings,
+        workspace_root: &Path,
+        repository_path: &Path,
+        object_hash: gix::hash::Kind,
+    ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
+        if workspace_root.join(".git").symlink_metadata().is_ok() {
+            return Err(WorkspaceInitError::GitWorkingDirectory);
+        }
+        let backend = git_backend_initializer(|settings, store_path| {
+            GitBackend::init_internal(settings, store_path, object_hash)
+        });
+        Self::init_with_factories_at_repo(
+            user_settings,
+            workspace_root,
+            Some(repository_path),
+            WorkspaceName::DEFAULT,
+            &StoreInitializers {
+                backend: &backend,
+                ..default_store_initializers()
+            },
+            signer_from_settings(user_settings)?,
+            &*default_working_copy_factory(),
+        )
+        .await
+    }
+
     pub async fn init_with_factories(
         user_settings: &UserSettings,
         workspace_root: &Path,
@@ -287,10 +316,35 @@ impl Workspace {
         signer: Signer,
         working_copy_factory: &dyn WorkingCopyFactory,
     ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
+        Self::init_with_factories_at_repo(
+            user_settings,
+            workspace_root,
+            None,
+            workspace_name,
+            store_initializers,
+            signer,
+            working_copy_factory,
+        )
+        .await
+    }
+
+    async fn init_with_factories_at_repo(
+        user_settings: &UserSettings,
+        workspace_root: &Path,
+        repository_path: Option<&Path>,
+        workspace_name: &WorkspaceName,
+        store_initializers: &StoreInitializers<'_>,
+        signer: Signer,
+        working_copy_factory: &dyn WorkingCopyFactory,
+    ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
         let jj_dir = create_jj_dir(workspace_root)?;
+        let repo_dir = repository_path
+            .map(Path::to_owned)
+            .unwrap_or_else(|| jj_dir.join("repo"));
+        let mut repository_created = false;
         async {
-            let repo_dir = jj_dir.join("repo");
             std::fs::create_dir(&repo_dir).context(&repo_dir)?;
+            repository_created = true;
             let repo = store_initializers
                 .init_repo(user_settings, &repo_dir, signer)
                 .await
@@ -299,6 +353,16 @@ impl Workspace {
                     RepoInitError::OpHeadsStore(err) => WorkspaceInitError::OpHeadsStore(err),
                     RepoInitError::Path(err) => WorkspaceInitError::Path(err),
                 })?;
+            if repository_path.is_some() {
+                let pointer = file_util::relative_path(&jj_dir, &repo_dir);
+                let pointer = file_util::slash_path(&pointer);
+                fs::write(
+                    jj_dir.join("repo"),
+                    file_util::path_to_bytes(&pointer)
+                        .map_err(WorkspaceInitError::EncodeRepoPath)?,
+                )
+                .context(jj_dir.join("repo"))?;
+            }
             let (working_copy, repo) = init_working_copy(
                 &repo,
                 workspace_root,
@@ -319,6 +383,9 @@ impl Workspace {
         .await
         .inspect_err(|_err| {
             std::fs::remove_dir_all(jj_dir).ok();
+            if repository_path.is_some() && repository_created {
+                std::fs::remove_dir_all(&repo_dir).ok();
+            }
         })
     }
 
@@ -392,6 +459,51 @@ impl Workspace {
         )?;
         workspace_store.add(workspace.workspace_name(), workspace.workspace_root())?;
         Ok((workspace, repo))
+    }
+
+    /// Recreates local metadata for a registered workspace without creating a revision or operation.
+    ///
+    /// The caller materializes its recorded working-copy commit with `check_out`.
+    pub async fn init_recorded_workspace(
+        workspace_root: &Path,
+        repo_path: &Path,
+        repo: &Arc<ReadonlyRepo>,
+        working_copy_factory: &dyn WorkingCopyFactory,
+        workspace_name: WorkspaceNameBuf,
+    ) -> Result<Self, WorkspaceInitError> {
+        if workspace_root.join(".git").symlink_metadata().is_ok() {
+            return Err(WorkspaceInitError::GitWorkingDirectory);
+        }
+        let metadata_dir = create_jj_dir(workspace_root)?;
+        let repo_dir = file_util::canonicalize(repo_path).context(repo_path)?;
+        let pointer = file_util::relative_path(&metadata_dir, &repo_dir);
+        let pointer = file_util::slash_path(&pointer);
+        fs::write(
+            metadata_dir.join("repo"),
+            file_util::path_to_bytes(&pointer).map_err(WorkspaceInitError::EncodeRepoPath)?,
+        )
+        .context(metadata_dir.join("repo"))?;
+        let state_path = metadata_dir.join("working_copy");
+        fs::create_dir(&state_path).context(&state_path)?;
+        let working_copy = working_copy_factory.init_working_copy(
+            repo.store().clone(),
+            workspace_root.to_owned(),
+            state_path.clone(),
+            repo.op_id().clone(),
+            workspace_name,
+            repo.settings(),
+        )?;
+        fs::write(state_path.join("type"), working_copy.name()).context(state_path.join("type"))?;
+        let workspace = Self::new(
+            workspace_root,
+            repo_dir,
+            working_copy,
+            repo.loader().clone(),
+        )?;
+        repo.loader()
+            .workspace_store()
+            .add(workspace.workspace_name(), workspace.workspace_root())?;
+        Ok(workspace)
     }
 
     /// Returns the root of the workspace, where the working-copy files live.

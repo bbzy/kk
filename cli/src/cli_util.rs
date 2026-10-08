@@ -385,10 +385,26 @@ impl CommandHelper {
         ui: &Ui,
         workspace_root: &Path,
     ) -> Result<(UserSettings, ConfigEnv), CommandError> {
+        let repo_path = workspace_root.join(".jj/repo");
+        let repo_path = if repo_path.is_file() {
+            self.new_workspace_loader_at(workspace_root)?
+                .repo_path()
+                .to_owned()
+        } else {
+            repo_path
+        };
+        self.settings_for_workspace_repository(ui, workspace_root, &repo_path)
+    }
+
+    pub(crate) fn settings_for_workspace_repository(
+        &self,
+        ui: &Ui,
+        workspace_root: &Path,
+        repo_path: &Path,
+    ) -> Result<(UserSettings, ConfigEnv), CommandError> {
         let mut config_env = self.data.config_env.clone();
         let mut raw_config = self.data.raw_config.clone();
-        let repo_path = workspace_root.join(".jj").join("repo");
-        config_env.reset_repo_path(&repo_path);
+        config_env.reset_repo_path(repo_path);
         config_env.reload_repo_config(ui, &mut raw_config)?;
         config_env.reset_workspace_path(workspace_root);
         config_env.reload_workspace_config(ui, &mut raw_config)?;
@@ -605,6 +621,23 @@ impl CommandHelper {
             .map_err(|err| {
                 map_workspace_load_error(err, self.data.global_args.repository.as_deref())
             })
+    }
+
+    /// Loads permanent submodule repository metadata before recreating a working copy.
+    #[cfg(feature = "git")]
+    pub(crate) fn load_submodule_repository(
+        &self,
+        settings: &UserSettings,
+        path: &Path,
+    ) -> Result<RepoLoader, CommandError> {
+        self.data.store_factories.load_repo(settings, path).map_err(
+            |err| {
+                crate::command_error::user_error_with_message(
+                    "Failed to load stored submodule repository",
+                    err,
+                )
+            },
+        )
     }
 
     /// Loads workspace located at the specified path.
@@ -2000,9 +2033,14 @@ impl WorkspaceCommandHelper {
         let command = &self.env.command;
         let (settings, _) = command.settings_for_new_workspace(ui, root)?;
         let workspace = command.load_workspace_at(root, &settings)?;
-        if workspace.workspace_root() != root || workspace.repo_path() != root.join(".jj/repo") {
+        if workspace.workspace_root() != root
+            || (workspace.repo_path() != root.join(".jj/repo")
+                && !workspace
+                    .repo_path()
+                    .starts_with(jj_lib::submodule::storage_directory(self.workspace_root())?))
+        {
             return Err(user_error(
-                "Submodules require an independent internal kk repository.",
+                "Submodules require an internal kk repository owned by this workspace.",
             ));
         }
         let repo = if self.runner.may_snapshot_working_copy {
@@ -2027,9 +2065,14 @@ impl WorkspaceCommandHelper {
         let command = &self.env.command;
         let (settings, _) = command.settings_for_new_workspace(ui, root)?;
         let workspace = command.load_workspace_at(root, &settings)?;
-        if workspace.workspace_root() != root || workspace.repo_path() != root.join(".jj/repo") {
+        if workspace.workspace_root() != root
+            || (workspace.repo_path() != root.join(".jj/repo")
+                && !workspace
+                    .repo_path()
+                    .starts_with(jj_lib::submodule::storage_directory(self.workspace_root())?))
+        {
             return Err(user_error(
-                "Submodules require an independent internal kk repository.",
+                "Submodules require an internal kk repository owned by this workspace.",
             ));
         }
 

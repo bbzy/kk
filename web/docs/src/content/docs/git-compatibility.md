@@ -76,8 +76,19 @@ a comparison with Git, including how workflows are different, see the
 ## Submodules
 
 kk stores submodules as standard Git gitlinks and `.gitmodules` declarations.
-Each loaded child is an independent kk repository with internal bare Git
-storage. Ordinary Git submodule directories are rejected.
+Each child is an independent kk repository with internal bare Git storage kept
+permanently in its owner's repository metadata. Its working copy contains a
+`.jj/repo` pointer, not the repository itself. Ordinary Git submodule directories
+are rejected.
+
+For example, `deps/engine/.jj/repo` points to
+`.jj/repo/submodules/<workspace-id>/<module-id>/repo`; its bare Git backend is
+`repo/store/git`. Each owner workspace has its own stable namespace. Nested
+repositories live under their owner's permanent repository as well, so unloading
+or deleting an outer working copy does not remove any repository data. Pointers
+are relative and rebound when working copies move; repositories stay in place.
+Existing embedded repositories are adopted when loaded or unloaded, retaining
+commits, configuration, registered workspaces, and operation history.
 
 ```shell
 kk submodule add <URL> <PATH>
@@ -91,7 +102,9 @@ kk submodule remove <PATH>
 downloads their recorded commits as needed, and places them at their declared
 paths. A new child starts at the exact recorded commit as its `@`, without an
 extra empty working-copy commit. An unloaded child is restored with its existing
-revision, files, and operation history. Already loaded children are left alone:
+revision, files, and operation history. If its working-copy directory was deleted,
+`load` recreates it from the stored repository's saved working-copy revision;
+it does not reset an existing repository to a different owner pin. Already loaded children are left alone:
 `load` never fetches, snapshots, or changes their revision, even when the owner's
 gitlink points elsewhere. Use kk commands inside the child to change revisions
 or fetch remote updates. Owner checkout also moves loaded children to its pins.
@@ -99,13 +112,17 @@ or fetch remote updates. Owner checkout also moves loaded children to its pins.
 without recursion they operate on direct children. `init`, `update`, and `status`
 are not submodule commands.
 
-`unload <PATH>...` keeps declarations and gitlinks, caches the entire child under
-`.jj/working_copy/submodule_cache/`, and leaves an empty directory at its original
-path. Nested children, unpublished commits, ignored files, and operation history
-are retained. `load` can restore that cache offline, including when the owner's
+`unload <PATH>...` keeps declarations and gitlinks, caches local files and
+working-copy metadata under the module's permanent storage entry as
+`working_copy/`, and leaves an empty directory at the original path. The
+repository stays in the neighboring `repo/` directory. Loaded nested working
+copies, unpublished commits, ignored files, and operation history are retained. `load` can restore that cache offline, including when the owner's
 current gitlink differs from the cached child's revision. Non-empty destinations
 are refused. `remove` checks both loaded children and unloaded caches before
-deleting their declarations, gitlinks, and local repositories.
+deleting their declarations, gitlinks, cached files, and permanent repositories.
+Repository data remains protected even when its working-copy directory is
+missing. Removal also checks permanent descendant repositories and refuses
+repositories still attached to other workspaces.
 
 Each `list` row contains `STATE PATH TARGET_CHANGE TARGET_COMMIT ACTUAL_CHANGE
 ACTUAL_COMMIT`. TARGET identifies the revision recorded by the owner's gitlink;

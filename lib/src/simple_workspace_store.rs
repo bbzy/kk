@@ -40,6 +40,7 @@ use prost::Message as _;
 use thiserror::Error;
 
 use crate::protos::simple_workspace_store;
+use jj_core::ref_name::WorkspaceNameBuf;
 
 /// Errors specific to the `SimpleWorkspaceStore` implementation.
 #[derive(Error, Debug)]
@@ -85,6 +86,56 @@ impl SimpleWorkspaceStore {
             store_file,
             lock_file,
         }
+    }
+
+    fn submodule_namespace_path(&self, name: &WorkspaceName) -> PathBuf {
+        let key = crate::content_hash::blake2b_hash(name.as_str());
+        self.repo_path()
+            .join("workspace_store/submodule_namespaces")
+            .join(crate::hex_util::encode_hex(&key))
+    }
+
+    /// Gets or creates the stable submodule namespace for a registered workspace.
+    pub fn submodule_namespace(
+        &self,
+        name: &WorkspaceName,
+        preferred: Option<&str>,
+    ) -> Result<String, WorkspaceStoreError> {
+        let _lock = self.lock().map_err(SimpleWorkspaceStoreError::Lock)?;
+        let path = self.submodule_namespace_path(name);
+        match fs::read_to_string(&path) {
+            Ok(id) => return Ok(id),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(
+                    SimpleWorkspaceStoreError::Path(PathError { path, source: err }).into(),
+                );
+            }
+        }
+        let id = preferred
+            .map(str::to_owned)
+            .unwrap_or_else(|| crate::hex_util::encode_hex(&rand::random::<[u8; 16]>()));
+        let directory = path.parent().expect("namespace has parent");
+        fs::create_dir_all(directory)
+            .context(directory)
+            .map_err(SimpleWorkspaceStoreError::Path)?;
+        fs::write(&path, &id)
+            .context(&path)
+            .map_err(SimpleWorkspaceStoreError::Path)?;
+        Ok(id)
+    }
+
+    /// Lists registered workspace names and repository-relative paths.
+    pub fn entries(&self) -> Result<Vec<(WorkspaceNameBuf, PathBuf)>, WorkspaceStoreError> {
+        self.read_store()?
+            .workspaces
+            .into_iter()
+            .map(|workspace| {
+                let path = path_from_bytes(&workspace.path)
+                    .map_err(SimpleWorkspaceStoreError::BadPathEncoding)?;
+                Ok((workspace.name.into(), path.to_owned()))
+            })
+            .collect()
     }
 
     /// Loads the workspace store from the given store path and repo.
@@ -196,6 +247,18 @@ impl WorkspaceStore for SimpleWorkspaceStore {
         });
 
         self.write_store(workspaces_proto)?;
+        for name in workspace_names {
+            let path = self.submodule_namespace_path(name);
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(
+                        SimpleWorkspaceStoreError::Path(PathError { path, source: err }).into(),
+                    );
+                }
+            }
+        }
 
         Ok(())
     }
@@ -216,6 +279,13 @@ impl WorkspaceStore for SimpleWorkspaceStore {
         }
 
         self.write_store(workspaces_proto)?;
+
+        let old_namespace = self.submodule_namespace_path(old_name);
+        if old_namespace.exists() {
+            fs::rename(&old_namespace, self.submodule_namespace_path(new_name))
+                .context(&old_namespace)
+                .map_err(SimpleWorkspaceStoreError::Path)?;
+        }
 
         Ok(())
     }

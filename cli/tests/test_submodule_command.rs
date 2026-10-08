@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::common::TestEnvironment;
+use jj_lib::workspace_store::WorkspaceStore as _;
 
 fn fixture() -> (TestEnvironment, String, String) {
     let env = TestEnvironment::default();
@@ -30,6 +31,55 @@ fn fixture() -> (TestEnvironment, String, String) {
     let url = source.path().to_str().unwrap().to_owned();
     env.run_jj_in(".", ["git", "init", "parent"]).success();
     (env, url, id.to_string())
+}
+
+fn nested_fixture() -> (TestEnvironment, String, String) {
+    let (env, url, leaf) = fixture();
+    let source = gix::open(&url).unwrap();
+    let leaf_id = gix::ObjectId::from_hex(leaf.as_bytes()).unwrap();
+    let declared = testutils::git::add_commit(
+        &source,
+        "refs/heads/main",
+        ".gitmodules",
+        format!("[submodule \"nested\"]\npath = nested\nurl = {url}\n").as_bytes(),
+        "Declare nested child",
+        &[leaf_id],
+    )
+    .commit_id;
+    let mut tree = source
+        .find_commit(declared)
+        .unwrap()
+        .tree()
+        .unwrap()
+        .edit()
+        .unwrap();
+    tree.upsert("nested", gix::object::tree::EntryKind::Commit, leaf_id)
+        .unwrap();
+    let tree_id = tree.write().unwrap().detach();
+    testutils::git::write_commit(
+        &source,
+        "refs/heads/main",
+        tree_id,
+        "Add nested child",
+        &[declared],
+    );
+    (env, url, leaf)
+}
+
+fn stored_repository(env: &TestEnvironment, directory: &str) -> std::path::PathBuf {
+    let git = env
+        .run_jj_in(directory, ["--ignore-working-copy", "git", "root"])
+        .success()
+        .stdout
+        .raw()
+        .trim()
+        .to_owned();
+    std::path::PathBuf::from(git)
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned()
 }
 
 fn current(env: &TestEnvironment, directory: &str) -> String {
@@ -247,8 +297,10 @@ fn test_remove_protects_work_and_removes_clean_clone() {
             .contains("child")
     );
     std::fs::remove_file(parent.root().join("child/local")).unwrap();
+    let repository = stored_repository(&env, "parent/child");
     parent.run_jj(["submodule", "remove", "child"]).success();
     assert!(!parent.root().join("child").exists());
+    assert!(!repository.exists());
     assert!(
         parent
             .run_jj(["submodule", "list"])
@@ -377,7 +429,8 @@ fn test_unload_keeps_unpublished_and_untracked_work() {
     let cache = jj_lib::submodule::working_copy_cache_path(
         parent.root(),
         &jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap(),
-    );
+    )
+    .unwrap();
     assert_eq!(
         std::fs::read_to_string(cache.join("scratch")).unwrap(),
         "untracked\n"
@@ -411,7 +464,8 @@ fn test_unload_restore_refuses_new_contents_and_remove_handles_cache() {
     let cache = jj_lib::submodule::working_copy_cache_path(
         parent.root(),
         &jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap(),
-    );
+    )
+    .unwrap();
     parent.run_jj(["submodule", "remove", "child"]).success();
     assert!(!parent.root().join("child").exists());
     assert!(!cache.exists());
@@ -472,7 +526,8 @@ fn test_remove_protects_unpublished_nested_cache() {
     let cache = jj_lib::submodule::working_copy_cache_path(
         child.root(),
         &jj_lib::repo_path::RepoPathBuf::from_internal_string("nested").unwrap(),
-    );
+    )
+    .unwrap();
     let removal = parent.run_jj(["submodule", "remove", "child"]);
     assert!(removal.stderr.raw().contains("unpublished"));
     assert!(cache.join(".jj").is_dir());
@@ -645,7 +700,7 @@ fn test_parent_checkout_aligns_published_child_and_load_preserves_it() {
 }
 
 #[test]
-fn test_load_fetches_missing_pin_after_remote_history_is_rewritten() {
+fn test_load_preserves_repository_after_remote_history_is_rewritten() {
     let (env, url, _) = fixture();
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
@@ -709,7 +764,27 @@ fn test_load_fetches_missing_pin_after_remote_history_is_rewritten() {
     std::fs::rename(format!("{url}.offline"), &url).unwrap();
     std::fs::remove_dir_all(parent.root().join("child")).unwrap();
     parent.run_jj(["new", "updated"]).success();
+    let original = child_before.clone();
+    std::fs::rename(&url, format!("{url}.offline")).unwrap();
     parent.run_jj(["submodule", "load"]).success();
+    assert_eq!(current(&env, "parent/child"), original);
+    std::fs::rename(format!("{url}.offline"), &url).unwrap();
+    let child_backing = parent.root().join("child/.jj/repo");
+    assert!(child_backing.is_file());
+    let backing = env
+        .work_dir("parent/child")
+        .run_jj(["--ignore-working-copy", "git", "root"])
+        .success()
+        .stdout
+        .raw()
+        .trim()
+        .to_owned();
+    let transferred = std::process::Command::new("git")
+        .args(["--git-dir", &backing, "fetch", &url, &new_child.to_string()])
+        .output()
+        .unwrap();
+    assert!(transferred.status.success());
+    parent.run_jj(["edit", "@"]).success();
     assert_eq!(current(&env, "parent/child"), new_child.to_string());
     assert_eq!(
         std::fs::read_to_string(parent.root().join("child/file")).unwrap(),
@@ -918,7 +993,8 @@ fn test_parent_checkout_keeps_unloaded_children_unloaded() {
     let cache = jj_lib::submodule::working_copy_cache_path(
         parent.root(),
         &jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap(),
-    );
+    )
+    .unwrap();
     let metadata = std::fs::read(cache.join(".jj/working_copy/checkout")).unwrap();
     parent.run_jj(["new"]).success();
     assert!(!parent.root().join("child/.jj").exists());
@@ -1052,7 +1128,8 @@ fn test_parent_checkout_caches_children_removed_from_selected_revision() {
     let cache = jj_lib::submodule::working_copy_cache_path(
         parent.root(),
         &jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap(),
-    );
+    )
+    .unwrap();
     assert_eq!(
         std::fs::read_to_string(cache.join("file")).unwrap(),
         "local files survive\n"
@@ -1072,6 +1149,12 @@ fn test_failed_load_does_not_leave_a_partial_child_and_can_retry() {
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
     std::fs::remove_dir_all(parent.root().join("child")).unwrap();
+    let repository = jj_lib::submodule::repository_path(
+        parent.root(),
+        &jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(repository).unwrap();
     let offline = format!("{url}.offline");
     std::fs::rename(&url, &offline).unwrap();
     let failed = parent.run_jj(["submodule", "load"]);
@@ -1080,7 +1163,8 @@ fn test_failed_load_does_not_leave_a_partial_child_and_can_retry() {
     let cache = jj_lib::submodule::working_copy_cache_path(
         parent.root(),
         &jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap(),
-    );
+    )
+    .unwrap();
     assert!(!cache.exists());
     std::fs::rename(&offline, &url).unwrap();
     parent.run_jj(["submodule", "load"]).success();
@@ -1089,6 +1173,248 @@ fn test_failed_load_does_not_leave_a_partial_child_and_can_retry() {
         std::fs::read_to_string(parent.root().join("child/file")).unwrap(),
         "original\n"
     );
+}
+
+#[test]
+fn test_repository_stays_in_owner_storage_across_unload_load_and_parent_move() {
+    let (env, url, id) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let repository = stored_repository(&env, "parent/child");
+    assert!(repository.starts_with(parent.root().join(".jj/repo/submodules")));
+    assert!(parent.root().join("child/.jj/repo").is_file());
+    assert!(gix::open(repository.join("store/git")).unwrap().is_bare());
+    for _ in 0..2 {
+        parent.run_jj(["submodule", "unload", "child"]).success();
+        assert!(repository.is_dir());
+        parent.run_jj(["submodule", "load"]).success();
+        assert_eq!(stored_repository(&env, "parent/child"), repository);
+        assert_eq!(current(&env, "parent/child"), id);
+    }
+    let moved = env.work_dir("moved");
+    std::fs::rename(parent.root(), moved.root()).unwrap();
+    moved.run_jj(["submodule", "load"]).success();
+    assert_eq!(current(&env, "moved/child"), id);
+    assert!(
+        stored_repository(&env, "moved/child")
+            .starts_with(moved.root().join(".jj/repo/submodules"))
+    );
+}
+
+#[test]
+fn test_deleted_working_copy_reuses_parent_and_nested_repositories_offline() {
+    let (env, url, _) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    let outer = stored_repository(&env, "parent/child");
+    let nested = stored_repository(&env, "parent/child/nested");
+    let before = current(&env, "parent/child");
+    let nested_before = current(&env, "parent/child/nested");
+    let op_before = env
+        .work_dir("parent/child")
+        .run_jj([
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "-T",
+            "id ++ '\n'",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    std::fs::remove_dir_all(parent.root().join("child")).unwrap();
+    std::fs::rename(&url, format!("{url}.offline")).unwrap();
+    assert!(outer.exists());
+    assert!(nested.exists());
+    parent
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    assert_eq!(stored_repository(&env, "parent/child"), outer);
+    assert_eq!(stored_repository(&env, "parent/child/nested"), nested);
+    assert_eq!(current(&env, "parent/child"), before);
+    assert_eq!(current(&env, "parent/child/nested"), nested_before);
+    let op_after = env
+        .work_dir("parent/child")
+        .run_jj([
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "-T",
+            "id ++ '\n'",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    assert_eq!(op_before, op_after);
+}
+
+#[test]
+fn test_adopting_embedded_repository_preserves_aliases_config_and_history() {
+    let (env, url, _) = fixture();
+    env.run_jj_in(".", ["git", "init", "parent/child"])
+        .success();
+    let child = env.work_dir("parent/child");
+    child.run_jj(["describe", "-m", "Existing child"]).success();
+    child
+        .run_jj(["config", "set", "--repo", "test.module", "preserved-value"])
+        .success();
+    child
+        .run_jj(["workspace", "add", "--name", "alias", "../alias"])
+        .success();
+    let id = current(&env, "parent/child");
+    let operations = child
+        .run_jj([
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "-T",
+            "id ++ '\n'",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    assert!(child.root().join(".jj/repo").is_file());
+    assert_eq!(current(&env, "parent/child"), id);
+    assert_eq!(
+        stored_repository(&env, "parent/child"),
+        stored_repository(&env, "parent/alias")
+    );
+    assert_eq!(
+        child
+            .run_jj(["config", "get", "test.module"])
+            .success()
+            .stdout
+            .raw()
+            .trim(),
+        "preserved-value"
+    );
+    assert_eq!(
+        child
+            .run_jj([
+                "--ignore-working-copy",
+                "op",
+                "log",
+                "--no-graph",
+                "-T",
+                "id ++ '\n'"
+            ])
+            .success()
+            .stdout
+            .raw(),
+        operations
+    );
+    let removal = parent.run_jj(["submodule", "remove", "child"]);
+    assert!(!removal.status.success());
+    assert!(child.root().join(".jj/repo").exists());
+}
+
+#[test]
+fn test_legacy_cached_repository_is_adopted_without_losing_local_files() {
+    let (env, url, id) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    let repository = stored_repository(&env, "parent/child");
+    std::fs::remove_file(child.root().join(".jj/repo")).unwrap();
+    std::fs::rename(&repository, child.root().join(".jj/repo")).unwrap();
+    jj_lib::simple_workspace_store::SimpleWorkspaceStore::load(&child.root().join(".jj/repo/workspace_store"))
+        .unwrap()
+        .add(jj_lib::ref_name::WorkspaceName::DEFAULT, child.root())
+        .unwrap();
+    let mut states = jj_lib::submodule::SubmoduleStates::load(parent.root()).unwrap();
+    states.storage_id = None;
+    states.save(parent.root()).unwrap();
+    let path = jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap();
+    let cache = jj_lib::submodule::working_copy_cache_path(parent.root(), &path).unwrap();
+    std::fs::write(child.root().join("scratch"), "legacy local files\n").unwrap();
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::rename(child.root(), &cache).unwrap();
+    std::fs::rename(&url, format!("{url}.offline")).unwrap();
+    parent.run_jj(["submodule", "load"]).success();
+    assert!(child.root().join(".jj/repo").is_file());
+    assert_eq!(current(&env, "parent/child"), id);
+    assert_eq!(
+        std::fs::read_to_string(child.root().join("scratch")).unwrap(),
+        "legacy local files\n"
+    );
+    assert!(!cache.exists());
+}
+
+#[test]
+fn test_workspace_rename_preserves_namespace_and_repository_location() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let repository = stored_repository(&env, "parent/child");
+    parent.run_jj(["workspace", "rename", "renamed"]).success();
+    parent.run_jj(["submodule", "load"]).success();
+    assert_eq!(stored_repository(&env, "parent/child"), repository);
+    parent
+        .run_jj([
+            "workspace",
+            "add",
+            "--name",
+            "default",
+            "-r",
+            "@",
+            "../other",
+        ])
+        .success();
+    let other = env.work_dir("other");
+    other.run_jj(["submodule", "load"]).success();
+    assert_ne!(stored_repository(&env, "other/child"), repository);
+}
+
+#[test]
+fn test_remove_protects_repository_after_working_copy_is_deleted() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    child.run_jj(["new"]).success();
+    std::fs::write(child.root().join("file"), "unpublished repository data\n").unwrap();
+    child.run_jj(["status"]).success();
+    let repository = stored_repository(&env, "parent/child");
+    std::fs::remove_dir_all(child.root()).unwrap();
+    let removal = parent.run_jj(["submodule", "remove", "child"]);
+    assert!(removal.stderr.raw().contains("unpublished"));
+    assert!(repository.exists());
+    parent.run_jj(["submodule", "load"]).success();
+    assert_eq!(
+        std::fs::read_to_string(child.root().join("file")).unwrap(),
+        "unpublished repository data\n"
+    );
+}
+
+#[test]
+fn test_remove_protects_unpublished_nested_repository_without_working_copy() {
+    let (env, url, _) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    let nested = env.work_dir("parent/child/nested");
+    nested.run_jj(["new"]).success();
+    std::fs::write(nested.root().join("file"), "unpublished nested data\n").unwrap();
+    nested.run_jj(["status"]).success();
+    let repository = stored_repository(&env, "parent/child/nested");
+    std::fs::remove_dir_all(nested.root()).unwrap();
+    let removal = parent.run_jj(["submodule", "remove", "child"]);
+    assert!(removal.stderr.raw().contains("unpublished"));
+    assert!(repository.exists());
+    assert!(parent.root().join("child/.jj/repo").exists());
 }
 
 #[test]

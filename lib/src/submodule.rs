@@ -34,8 +34,13 @@ use crate::backend::TreeValue;
 use crate::git;
 use crate::matchers::EverythingMatcher;
 use crate::object_id::ObjectId as _;
+use crate::ref_name::WorkspaceNameBuf;
 use crate::repo::Repo;
 use crate::repo_path::RepoPathBuf;
+use crate::workspace::DefaultWorkspaceLoaderFactory;
+use crate::workspace::WorkspaceLoaderFactory as _;
+use crate::simple_workspace_store::SimpleWorkspaceStore;
+use crate::workspace_store::WorkspaceStore as _;
 
 /// An invalid declaration or failed local submodule operation.
 #[derive(Debug, Error)]
@@ -211,56 +216,150 @@ pub fn child_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleE
     Ok(disk)
 }
 
-/// Location of an unloaded child, specific to its containing workspace.
-pub fn working_copy_cache_path(root: &Path, path: &RepoPathBuf) -> PathBuf {
+/// Initializes a persistent workspace namespace without changing revision state.
+pub fn ensure_storage(root: &Path) -> Result<(), SubmoduleError> {
+    let _lock = crate::lock::FileLock::lock(root.join(".jj/working_copy/working_copy.lock"))
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    let mut states = SubmoduleStates::load(root)?;
+    let loader = DefaultWorkspaceLoaderFactory
+        .create(root)
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    let repository = fs::canonicalize(loader.repo_path())?;
+    let store =
+        SimpleWorkspaceStore::load(&repository.join("workspace_store")).map_err(|err| SubmoduleError(err.to_string()))?;
+    let name = store
+        .entries()
+        .map_err(|err| SubmoduleError(err.to_string()))?
+        .into_iter()
+        .find(|(_, path)| crate::file_util::normalize_path(&repository.join(path)) == root)
+        .map(|(name, _)| name)
+        .ok_or_else(|| SubmoduleError("Submodule owner workspace is not registered".into()))?;
+    let id = store
+        .submodule_namespace(&name, states.storage_id.as_deref())
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    if states.storage_id.as_ref() != Some(&id) {
+        states.storage_id = Some(id);
+        states.save(root)?;
+    }
+    Ok(())
+}
+
+fn validate_directory(path: &Path) -> Result<bool, SubmoduleError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(_) => Err(SubmoduleError(format!(
+            "Invalid submodule storage directory: {}",
+            path.display()
+        ))),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Permanent repository namespace belonging to one owner workspace.
+pub fn storage_directory(root: &Path) -> Result<PathBuf, SubmoduleError> {
+    let states = SubmoduleStates::load(root)?;
+    let id = states
+        .storage_id
+        .ok_or_else(|| SubmoduleError("Submodule storage is not initialized".into()))?;
+    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(SubmoduleError("Invalid submodule storage namespace".into()));
+    }
+    let owner = DefaultWorkspaceLoaderFactory
+        .create(root)
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    let owner_repo = fs::canonicalize(owner.repo_path())?;
+    let modules = owner_repo.join("submodules");
+    validate_directory(&modules)?;
+    let directory = modules.join(id);
+    validate_directory(&directory)?;
+    Ok(directory)
+}
+
+fn module_directory(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
+    validate_path(path.as_internal_file_string())?;
+    let key = crate::content_hash::blake2b_hash(path.as_internal_file_string());
+    let directory = storage_directory(root)?.join(crate::hex_util::encode_hex(&key));
+    validate_directory(&directory)?;
+    Ok(directory)
+}
+
+/// Stable kk repository metadata; its Git backend stays internal and bare.
+pub fn repository_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
+    let repository = module_directory(root, path)?.join("repo");
+    validate_directory(&repository)?;
+    Ok(repository)
+}
+
+fn legacy_cache_path(root: &Path, path: &RepoPathBuf) -> PathBuf {
     let key = crate::content_hash::blake2b_hash(path.as_internal_file_string());
     root.join(".jj/working_copy/submodule_cache")
         .join(crate::hex_util::encode_hex(&key))
 }
 
-/// Lists all cached children, including caches no longer named by a declaration.
-pub fn cached_working_copies(root: &Path) -> Result<Vec<PathBuf>, SubmoduleError> {
-    let directory = root.join(".jj/working_copy/submodule_cache");
-    match fs::symlink_metadata(&directory) {
-        Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => {
-            return Err(SubmoduleError(format!(
-                "Invalid submodule cache directory: {}",
-                directory.display()
-            )));
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err.into()),
+/// Working-copy cache, separate from the permanent repository.
+pub fn working_copy_cache_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
+    let legacy = legacy_cache_path(root, path);
+    if SubmoduleStates::load(root)?.storage_id.is_none() {
+        return Ok(legacy);
     }
+    let cache = module_directory(root, path)?.join("working_copy");
+    if !cache.exists() && legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(cache)
+}
+
+/// Lists cached workspaces, including caches whose declarations were removed.
+pub fn cached_working_copies(root: &Path) -> Result<Vec<PathBuf>, SubmoduleError> {
     let mut children = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() || !entry.path().join(".jj").is_dir() {
-            return Err(SubmoduleError(format!(
-                "Unrecognized submodule cache entry: {}",
-                entry.path().display()
-            )));
+    let legacy = root.join(".jj/working_copy/submodule_cache");
+    if validate_directory(&legacy)? {
+        for entry in fs::read_dir(&legacy)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() || !entry.path().join(".jj").is_dir() {
+                return Err(SubmoduleError(format!(
+                    "Unrecognized submodule cache entry: {}",
+                    entry.path().display()
+                )));
+            }
+            children.push(entry.path());
         }
-        children.push(entry.path());
+    }
+    if SubmoduleStates::load(root)?.storage_id.is_some() {
+        let directory = storage_directory(root)?;
+        if validate_directory(&directory)? {
+            for entry in fs::read_dir(directory)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    return Err(SubmoduleError(format!(
+                        "Invalid submodule storage entry: {}",
+                        entry.path().display()
+                    )));
+                }
+                let cache = entry.path().join("working_copy");
+                if validate_directory(&cache)? {
+                    if !cache.join(".jj").is_dir() {
+                        return Err(SubmoduleError(format!(
+                            "Cached submodule has no kk metadata: {}",
+                            cache.display()
+                        )));
+                    }
+                    children.push(cache);
+                }
+            }
+        }
     }
     Ok(children)
 }
 
-/// Checks for a cached child without following symlinked cache directories.
+/// Checks for a cached working copy without following symlinked directories.
 pub fn has_cached_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, SubmoduleError> {
-    let cache = working_copy_cache_path(root, path);
-    for directory in [cache.parent().expect("cache has parent"), cache.as_path()] {
-        match fs::symlink_metadata(directory) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => {
-                return Err(SubmoduleError(format!(
-                    "Invalid submodule cache directory: {}",
-                    directory.display()
-                )));
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(err) => return Err(err.into()),
-        }
+    let cache = working_copy_cache_path(root, path)?;
+    if !validate_directory(cache.parent().expect("cache has parent"))?
+        || !validate_directory(&cache)?
+    {
+        return Ok(false);
     }
     if !cache.join(".jj").is_dir() {
         return Err(SubmoduleError(format!(
@@ -271,10 +370,193 @@ pub fn has_cached_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, 
     Ok(true)
 }
 
-/// Moves the entire child into local storage and leaves an empty directory.
-///
-/// Keeping the working tree with its metadata preserves ignored files, operation
-/// history, and file state without reconstructing or resnapshotting a bare cache.
+struct WorkspaceLink {
+    repository: PathBuf,
+    name: WorkspaceNameBuf,
+    root: PathBuf,
+}
+
+/// Lists permanent descendant repositories, including those without a working copy.
+pub fn stored_repositories(repository: &Path) -> Result<Vec<PathBuf>, SubmoduleError> {
+    let mut repositories = Vec::new();
+    let children = repository.join("submodules");
+    if validate_directory(&children)? {
+        for namespace in fs::read_dir(children)? {
+            let namespace = namespace?;
+            if !namespace.file_type()?.is_dir() {
+                return Err(SubmoduleError("Invalid nested submodule namespace".into()));
+            }
+            for entry in fs::read_dir(namespace.path())? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    return Err(SubmoduleError("Invalid nested submodule storage".into()));
+                }
+                let child_repo = entry.path().join("repo");
+                if validate_directory(&child_repo)? {
+                    repositories.push(child_repo.clone());
+                    repositories.extend(stored_repositories(&child_repo)?);
+                }
+            }
+        }
+    }
+    Ok(repositories)
+}
+
+fn workspace_links(repository: &Path) -> Result<Vec<WorkspaceLink>, SubmoduleError> {
+    let store =
+        SimpleWorkspaceStore::load(&repository.join("workspace_store")).map_err(|err| SubmoduleError(err.to_string()))?;
+    let mut links = store
+        .entries()
+        .map_err(|err| SubmoduleError(err.to_string()))?
+        .into_iter()
+        .map(|(name, root)| WorkspaceLink {
+            repository: repository.to_owned(),
+            name,
+            root: crate::file_util::normalize_path(&repository.join(root)),
+        })
+        .collect::<Vec<_>>();
+    for link in &links {
+        if link.root.join(".jj").is_dir() {
+            let loader = DefaultWorkspaceLoaderFactory
+                .create(&link.root)
+                .map_err(|err| SubmoduleError(err.to_string()))?;
+            if fs::canonicalize(loader.repo_path())? != repository {
+                return Err(SubmoduleError(format!(
+                    "Registered submodule workspace points to another repository: {}",
+                    link.root.display()
+                )));
+            }
+        }
+    }
+    let children = repository.join("submodules");
+    if validate_directory(&children)? {
+        for namespace in fs::read_dir(children)? {
+            let namespace = namespace?;
+            if !namespace.file_type()?.is_dir() {
+                return Err(SubmoduleError("Invalid nested submodule namespace".into()));
+            }
+            for entry in fs::read_dir(namespace.path())? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    return Err(SubmoduleError("Invalid nested submodule storage".into()));
+                }
+                let child_repo = entry.path().join("repo");
+                if validate_directory(&child_repo)? {
+                    links.extend(workspace_links(&child_repo)?);
+                }
+            }
+        }
+    }
+    Ok(links)
+}
+
+fn rebase_path(path: &Path, from: &Path, to: &Path) -> PathBuf {
+    path.strip_prefix(from)
+        .map(|relative| to.join(relative))
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+fn write_repository_pointer(root: &Path, repository: &Path) -> Result<(), SubmoduleError> {
+    let pointer = crate::file_util::relative_path(&root.join(".jj"), repository);
+    let pointer = crate::file_util::slash_path(&pointer);
+    let bytes =
+        crate::file_util::path_to_bytes(&pointer).map_err(|err| SubmoduleError(err.to_string()))?;
+    write_atomic(&root.join(".jj/repo"), bytes)
+}
+
+fn update_workspace_links(
+    links: &[WorkspaceLink],
+    from: &Path,
+    to: &Path,
+    repository_moved: bool,
+) -> Result<(), SubmoduleError> {
+    for link in links {
+        let repository = if repository_moved {
+            rebase_path(&link.repository, from, to)
+        } else {
+            link.repository.clone()
+        };
+        let root = rebase_path(&link.root, from, to);
+        if root != link.root || repository != link.repository {
+            if root.join(".jj").is_dir() {
+                write_repository_pointer(&root, &repository)?;
+            }
+            SimpleWorkspaceStore::load(&repository.join("workspace_store"))
+                .map_err(|err| SubmoduleError(err.to_string()))?
+                .add(&link.name, &root)
+                .map_err(|err| SubmoduleError(err.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+fn restore_workspace_links(links: &[WorkspaceLink]) -> Result<(), SubmoduleError> {
+    for link in links {
+        if link.root.join(".jj").is_dir() && link.root.join(".jj/repo") != link.repository {
+            write_repository_pointer(&link.root, &link.repository)?;
+        }
+        SimpleWorkspaceStore::load(&link.repository.join("workspace_store"))
+            .map_err(|err| SubmoduleError(err.to_string()))?
+            .add(&link.name, &link.root)
+            .map_err(|err| SubmoduleError(err.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Adopts an embedded repository without changing commits or operation history.
+pub fn adopt_working_copy(
+    root: &Path,
+    path: &RepoPathBuf,
+    disk: &Path,
+) -> Result<(), SubmoduleError> {
+    let target = repository_path(root, path)?;
+    let loader = DefaultWorkspaceLoaderFactory
+        .create(disk)
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    let previous = fs::canonicalize(loader.repo_path())?;
+    if previous == target {
+        return Ok(());
+    }
+    if previous != disk.join(".jj/repo") || !fs::symlink_metadata(&previous)?.is_dir() {
+        return Err(SubmoduleError(
+            "Submodule repository is not owned by this workspace".into(),
+        ));
+    }
+    if target.exists() {
+        return Err(SubmoduleError(format!(
+            "Submodule already has permanent repository storage: {}",
+            target.display()
+        )));
+    }
+    let links = workspace_links(&previous)?;
+    fs::create_dir_all(target.parent().expect("repository has parent"))?;
+    fs::rename(&previous, &target)?;
+    if let Err(error) = update_workspace_links(&links, &previous, &target, true)
+        .and_then(|()| write_repository_pointer(disk, &target))
+    {
+        if disk.join(".jj/repo").is_file() {
+            fs::remove_file(disk.join(".jj/repo"))?;
+        }
+        fs::rename(&target, &previous)?;
+        restore_workspace_links(&links)?;
+        return Err(error);
+    }
+    write_atomic(&target.join("submodule_initialized"), b"")?;
+    Ok(())
+}
+
+fn move_working_copy(repository: &Path, from: &Path, to: &Path) -> Result<(), SubmoduleError> {
+    let links = workspace_links(repository)?;
+    fs::rename(from, to)?;
+    if let Err(error) = update_workspace_links(&links, from, to, false) {
+        fs::rename(to, from)?;
+        restore_workspace_links(&links)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Caches local files and working-copy metadata while leaving the repository in place.
 pub fn unload_working_copy(root: &Path, path: &RepoPathBuf) -> Result<(), SubmoduleError> {
     let disk = child_path(root, path)?;
     if !disk.join(".jj").is_dir() {
@@ -292,23 +574,18 @@ pub fn unload_working_copy(root: &Path, path: &RepoPathBuf) -> Result<(), Submod
             "Submodule already has a cached working copy: {path:?}"
         )));
     }
-    let cache = working_copy_cache_path(root, path);
-    fs::create_dir_all(cache.parent().expect("cache has parent"))?;
-    fs::rename(&disk, &cache)?;
-    if let Err(err) = fs::create_dir(&disk) {
-        fs::rename(&cache, &disk).map_err(|rollback| {
-            SubmoduleError(format!(
-                "Failed to leave an empty submodule directory: {err}; \
-                 cached data remains at {}: {rollback}",
-                cache.display()
-            ))
-        })?;
-        return Err(err.into());
+    adopt_working_copy(root, path, &disk)?;
+    let repository = repository_path(root, path)?;
+    let cache = module_directory(root, path)?.join("working_copy");
+    move_working_copy(&repository, &disk, &cache)?;
+    if let Err(error) = fs::create_dir(&disk) {
+        move_working_copy(&repository, &cache, &disk)?;
+        return Err(error.into());
     }
     Ok(())
 }
 
-/// Restores an unloaded child into an absent or empty destination.
+/// Restores cached files and metadata without moving permanent repository storage.
 pub fn restore_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, SubmoduleError> {
     if !has_cached_working_copy(root, path)? {
         return Ok(false);
@@ -324,11 +601,10 @@ pub fn restore_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, Sub
         fs::remove_dir(&disk)?;
     }
     fs::create_dir_all(disk.parent().expect("child has parent"))?;
-    let cache = working_copy_cache_path(root, path);
-    if let Err(err) = fs::rename(&cache, &disk) {
-        fs::create_dir(&disk).ok();
-        return Err(err.into());
-    }
+    let cache = working_copy_cache_path(root, path)?;
+    adopt_working_copy(root, path, &cache)?;
+    let repository = repository_path(root, path)?;
+    move_working_copy(&repository, &cache, &disk)?;
     Ok(true)
 }
 
@@ -349,6 +625,9 @@ pub struct SubmoduleState {
 /// Synchronization state specific to one workspace, never shared across siblings.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SubmoduleStates {
+    /// Stable namespace for this workspace's repositories, retained across moves and renames.
+    #[serde(default)]
+    pub storage_id: Option<String>,
     /// Entries keyed by normalized repository path.
     #[serde(default)]
     pub modules: BTreeMap<String, SubmoduleState>,
