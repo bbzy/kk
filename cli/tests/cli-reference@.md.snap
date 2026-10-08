@@ -107,7 +107,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk status`↴](#kk-status)
 * [`kk submodule`↴](#kk-submodule)
 * [`kk submodule add`↴](#kk-submodule-add)
-* [`kk submodule init`↴](#kk-submodule-init)
+* [`kk submodule unload`↴](#kk-submodule-unload)
 * [`kk submodule update`↴](#kk-submodule-update)
 * [`kk submodule status`↴](#kk-submodule-status)
 * [`kk submodule remove`↴](#kk-submodule-remove)
@@ -3471,7 +3471,7 @@ Manage Git-compatible submodules using kk child repositories
 ###### **Subcommands:**
 
 * `add` — Add a kk repository as a submodule
-* `init` — Register submodules without downloading them
+* `unload` — Unload submodule working copies and leave empty directories
 * `update` — Initialize and check out the recorded submodule commits
 * `status` — Show recorded and actual submodule revisions
 * `remove` — Remove declarations and clean, published child repositories
@@ -3491,19 +3491,17 @@ Add a kk repository as a submodule
 
 
 
-## `kk submodule init`
+## `kk submodule unload`
 
-Register submodules without downloading them
+Unload submodule working copies and leave empty directories
 
-**Usage:** `kk submodule init [OPTIONS] [PATH]...`
+Keeps declarations and gitlinks. Child repositories and all local files are cached in this workspace's .jj directory; `kk submodule update` restores them.
+
+**Usage:** `kk submodule unload <PATH>...`
 
 ###### **Arguments:**
 
-* `<PATH>` — Submodule paths; omitted means all direct submodules
-
-###### **Options:**
-
-* `--recursive` — Include nested submodules
+* `<PATH>` — Submodule paths to unload, including their nested contents
 
 
 

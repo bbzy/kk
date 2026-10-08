@@ -80,19 +80,28 @@ migrated separately.
 
 ```shell
 kk submodule add <URL> <PATH>
-kk submodule init
+kk submodule unload <PATH>
 kk submodule update --recursive
 kk submodule status --recursive
 kk submodule remove <PATH>
 ```
 
-`init` registers declarations without downloading content. `update` initializes
-missing repositories and checks out the exact recorded commit as the child's
-`@`, without creating an extra empty working-copy commit. Without `--recursive`,
-management commands operate on direct submodules. `init --recursive` can only
-inspect child repositories already present locally; use `update --recursive`
-to download missing descendants. `init`, `update`, and `status` accept optional
-submodule paths.
+`update` automatically initializes missing repositories and checks out the exact
+recorded commit as the child's `@`, without creating an extra empty working-copy
+commit. `update` and `status` accept optional submodule paths and `--recursive`;
+without recursion they operate on direct submodules. There is no separate `init`
+command.
+
+`unload <PATH>...` keeps `.gitmodules` and gitlinks, caches each selected child
+repository together with all its local files in the containing workspace's
+`.jj/working_copy/submodule_cache/`, and leaves an empty directory at the original
+path. Nested children, unpublished commits, ignored files, and operation history
+are retained. Normal command snapshotting happens before unloading. Parent
+snapshots skip unloaded children, and `status` reports them as `unloaded`.
+`update` restores a cached child before fetching; the same pinned revision can
+be restored offline. A non-empty destination is refused rather than overwritten.
+`remove` also checks unloaded caches and recursively checks nested caches before
+deleting them; its existing local-work protections still apply.
 
 Cloning or switching the parent repository does not download or check out child
 repositories. Run `kk submodule update` after switching to synchronize them.

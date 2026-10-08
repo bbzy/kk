@@ -211,7 +211,128 @@ pub fn child_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleE
     Ok(disk)
 }
 
-/// Offline registration and the last gitlink recorded from a child workspace.
+/// Location of an unloaded child, specific to its containing workspace.
+pub fn working_copy_cache_path(root: &Path, path: &RepoPathBuf) -> PathBuf {
+    let key = crate::content_hash::blake2b_hash(path.as_internal_file_string());
+    root.join(".jj/working_copy/submodule_cache")
+        .join(crate::hex_util::encode_hex(&key))
+}
+
+/// Lists all cached children, including caches no longer named by a declaration.
+pub fn cached_working_copies(root: &Path) -> Result<Vec<PathBuf>, SubmoduleError> {
+    let directory = root.join(".jj/working_copy/submodule_cache");
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(SubmoduleError(format!(
+                "Invalid submodule cache directory: {}",
+                directory.display()
+            )));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    }
+    let mut children = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || !entry.path().join(".jj").is_dir() {
+            return Err(SubmoduleError(format!(
+                "Unrecognized submodule cache entry: {}",
+                entry.path().display()
+            )));
+        }
+        children.push(entry.path());
+    }
+    Ok(children)
+}
+
+/// Checks for a cached child without following symlinked cache directories.
+pub fn has_cached_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, SubmoduleError> {
+    let cache = working_copy_cache_path(root, path);
+    for directory in [cache.parent().expect("cache has parent"), cache.as_path()] {
+        match fs::symlink_metadata(directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(SubmoduleError(format!(
+                    "Invalid submodule cache directory: {}",
+                    directory.display()
+                )));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err.into()),
+        }
+    }
+    if !cache.join(".jj").is_dir() {
+        return Err(SubmoduleError(format!(
+            "Cached submodule has no kk metadata: {}",
+            cache.display()
+        )));
+    }
+    Ok(true)
+}
+
+/// Moves the entire child into local storage and leaves an empty directory.
+///
+/// Keeping the working tree with its metadata preserves ignored files, operation
+/// history, and file state without reconstructing or resnapshotting a bare cache.
+pub fn unload_working_copy(root: &Path, path: &RepoPathBuf) -> Result<(), SubmoduleError> {
+    let disk = child_path(root, path)?;
+    if !disk.join(".jj").is_dir() {
+        if disk.exists() && fs::read_dir(&disk)?.next().is_some() {
+            return Err(SubmoduleError(format!(
+                "Submodule directory is not empty: {}",
+                disk.display()
+            )));
+        }
+        fs::create_dir_all(&disk)?;
+        return Ok(());
+    }
+    if has_cached_working_copy(root, path)? {
+        return Err(SubmoduleError(format!(
+            "Submodule already has a cached working copy: {path:?}"
+        )));
+    }
+    let cache = working_copy_cache_path(root, path);
+    fs::create_dir_all(cache.parent().expect("cache has parent"))?;
+    fs::rename(&disk, &cache)?;
+    if let Err(err) = fs::create_dir(&disk) {
+        fs::rename(&cache, &disk).map_err(|rollback| {
+            SubmoduleError(format!(
+                "Failed to leave an empty submodule directory: {err}; \
+                 cached data remains at {}: {rollback}",
+                cache.display()
+            ))
+        })?;
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+/// Restores an unloaded child into an absent or empty destination.
+pub fn restore_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, SubmoduleError> {
+    if !has_cached_working_copy(root, path)? {
+        return Ok(false);
+    }
+    let disk = child_path(root, path)?;
+    if disk.exists() {
+        if fs::read_dir(&disk)?.next().is_some() {
+            return Err(SubmoduleError(format!(
+                "Cannot restore cached submodule over a non-empty directory: {}",
+                disk.display()
+            )));
+        }
+        fs::remove_dir(&disk)?;
+    }
+    fs::create_dir_all(disk.parent().expect("child has parent"))?;
+    let cache = working_copy_cache_path(root, path);
+    if let Err(err) = fs::rename(&cache, &disk) {
+        fs::create_dir(&disk).ok();
+        return Err(err.into());
+    }
+    Ok(true)
+}
+
+/// Checkout state and the last gitlink recorded from a child workspace.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SubmoduleState {
     /// Resolved URL used to initialize this submodule.

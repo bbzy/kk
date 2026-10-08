@@ -51,8 +51,7 @@ use crate::ui::Ui;
 #[derive(clap::Subcommand, Clone, Debug)]
 pub(crate) enum SubmoduleCommand {
     Add(AddArgs),
-    /// Register submodules without downloading them
-    Init(PathsArgs),
+    Unload(UnloadArgs),
     /// Initialize and check out the recorded submodule commits
     Update(PathsArgs),
     /// Show recorded and actual submodule revisions
@@ -89,6 +88,17 @@ pub(crate) struct RemoveArgs {
     paths: Vec<String>,
 }
 
+/// Unload submodule working copies and leave empty directories
+///
+/// Keeps declarations and gitlinks. Child repositories and all local files are
+/// cached in this workspace's .jj directory; `kk submodule update` restores them.
+#[derive(clap::Args, Clone, Debug)]
+pub(crate) struct UnloadArgs {
+    /// Submodule paths to unload, including their nested contents
+    #[arg(required = true, value_name = "PATH", value_hint = clap::ValueHint::DirPath)]
+    paths: Vec<String>,
+}
+
 pub(crate) async fn cmd_submodule(
     ui: &mut Ui,
     command: &CommandHelper,
@@ -97,11 +107,7 @@ pub(crate) async fn cmd_submodule(
     let mut parent = command.workspace_helper(ui).await?;
     match args {
         SubmoduleCommand::Add(args) => add(ui, &mut parent, args).await,
-        SubmoduleCommand::Init(args) => {
-            parent.check_working_copy_writable()?;
-            let modules = select(&parent, &args.paths)?;
-            init(ui, &mut parent, modules, args.recursive).await
-        }
+        SubmoduleCommand::Unload(args) => unload(ui, &mut parent, &args.paths).await,
         SubmoduleCommand::Update(args) => {
             parent.check_working_copy_writable()?;
             let modules = select(&parent, &args.paths)?;
@@ -153,44 +159,52 @@ async fn save_states(
     Ok(())
 }
 
-async fn init(
+async fn unload(
     ui: &Ui,
     parent: &mut WorkspaceCommandHelper,
-    modules: Vec<Submodule>,
-    recursive: bool,
+    paths: &[String],
 ) -> Result<(), CommandError> {
+    parent.check_working_copy_writable()?;
+    let modules = select(parent, paths)?;
     let mut states = SubmoduleStates::load(parent.workspace_root())?;
     for module in &modules {
-        submodule::child_path(parent.workspace_root(), &module.path)?;
-        let url =
-            submodule::resolve_url(parent.workspace_root(), parent.repo().as_ref(), &module.url)?;
-        states
-            .modules
-            .entry(module.path.as_internal_file_string().to_owned())
-            .or_default()
-            .url = url;
+        submodule::gitlink(
+            parent.repo().as_ref(),
+            parent.workspace_name(),
+            &module.path,
+        )
+        .await?
+        .ok_or_else(|| {
+            user_error(format!(
+                "Missing gitlink for {}",
+                parent.format_file_path(&module.path)
+            ))
+        })?;
+        let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
+        if disk.join(".jj").is_dir() {
+            parent.child_workspace_helper(ui, &disk).await?;
+            if submodule::has_cached_working_copy(parent.workspace_root(), &module.path)? {
+                return Err(user_error(format!(
+                    "Submodule already has a cached working copy: {}",
+                    parent.format_file_path(&module.path)
+                )));
+            }
+        } else if disk.exists() && fs::read_dir(&disk)?.next().is_some() {
+            return Err(user_error(format!(
+                "Submodule directory is not empty: {}",
+                disk.display()
+            )));
+        }
     }
-    save_states(parent, &states).await?;
     for module in modules {
+        submodule::unload_working_copy(parent.workspace_root(), &module.path)?;
+        states.modules.remove(module.path.as_internal_file_string());
+        save_states(parent, &states).await?;
         writeln!(
             ui.status(),
-            "Registered submodule {}.",
+            "Unloaded submodule {}.",
             parent.format_file_path(&module.path)
         )?;
-        if recursive {
-            let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
-            if disk.join(".jj").is_dir() {
-                let mut child = parent.child_workspace_helper(ui, &disk).await?;
-                let children = select(&child, &[])?;
-                Box::pin(init(ui, &mut child, children, true)).await?;
-            } else {
-                writeln!(
-                    ui.status(),
-                    "Run `kk submodule update --recursive` to discover nested submodules at {}.",
-                    parent.format_file_path(&module.path)
-                )?;
-            }
-        }
     }
     Ok(())
 }
@@ -318,6 +332,9 @@ async fn update(
             .unwrap_or_default();
         let url =
             submodule::resolve_url(parent.workspace_root(), parent.repo().as_ref(), &module.url)?;
+        if !path.join(".jj").exists() {
+            submodule::restore_working_copy(parent.workspace_root(), &module.path)?;
+        }
         let newly_created = !path.join(".jj").exists();
         let mut child = if newly_created {
             create_child(ui, parent, &path, &url).await?
@@ -556,6 +573,7 @@ async fn status(
             .and_then(|child| child.get_wc_commit_id())
             .map(|id| id.hex())
             .unwrap_or_else(|| "-".into());
+        let cached = submodule::has_cached_working_copy(parent.workspace_root(), &module.path)?;
         let child_conflicted = if let Some(child) = &child
             && let Some(id) = child.get_wc_commit_id()
         {
@@ -570,6 +588,8 @@ async fn status(
         };
         let label = if target.is_err() || child_conflicted {
             "conflicted"
+        } else if child.is_none() && cached {
+            "unloaded"
         } else if state.is_none() {
             "uninitialized"
         } else if state.is_some_and(|state| state.checkout.is_none()) || child.is_none() {
@@ -621,6 +641,10 @@ async fn check_clean(
             )));
         }
     }
+    for cache in submodule::cached_working_copies(child.workspace_root())? {
+        let mut nested = child.child_workspace_helper(ui, &cache).await?;
+        Box::pin(check_clean(ui, &mut nested, retained)).await?;
+    }
     Ok(())
 }
 
@@ -635,10 +659,22 @@ async fn remove(
     let mut states = SubmoduleStates::load(parent.workspace_root())?;
     for module in &modules {
         let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
+        let cached = submodule::has_cached_working_copy(parent.workspace_root(), &module.path)?;
+        let mut repositories = Vec::new();
         if disk.join(".jj").is_dir() {
-            let mut child = parent.child_workspace_helper(ui, &disk).await?;
+            repositories.push(disk.clone());
+        }
+        if cached {
+            repositories.push(submodule::working_copy_cache_path(
+                parent.workspace_root(),
+                &module.path,
+            ));
+        }
+        for repository in repositories {
+            let mut child = parent.child_workspace_helper(ui, &repository).await?;
             check_clean(ui, &mut child, true).await?;
-        } else if disk.exists() && fs::read_dir(&disk)?.next().is_some() {
+        }
+        if !disk.join(".jj").is_dir() && disk.exists() && fs::read_dir(&disk)?.next().is_some() {
             return Err(user_error(format!(
                 "Submodule directory is not empty: {}",
                 disk.display()
@@ -662,6 +698,12 @@ async fn remove(
         let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
         if disk.exists() {
             fs::remove_dir_all(disk)?;
+        }
+        if submodule::has_cached_working_copy(parent.workspace_root(), &module.path)? {
+            fs::remove_dir_all(submodule::working_copy_cache_path(
+                parent.workspace_root(),
+                &module.path,
+            ))?;
         }
     }
     Ok(())
