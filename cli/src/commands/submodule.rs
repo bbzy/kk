@@ -43,6 +43,7 @@ use crate::cli_util::CommandHelper;
 use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
+use crate::formatter::FormatterExt as _;
 use crate::git_util::GitSubprocessUi;
 use crate::git_util::load_git_import_options;
 use crate::ui::Ui;
@@ -603,7 +604,20 @@ async fn status(
         } else {
             "synced"
         };
-        writeln!(ui.stdout(), "{label} {display} {expected} {actual}")?;
+        {
+            let mut output = ui.stdout_formatter().into_labeled("submodule");
+            write!(output.labeled("status").labeled(label), "{label}")?;
+            write!(output, " ")?;
+            write!(output.labeled("path"), "{display}")?;
+            write!(output, " ")?;
+            write!(output.labeled("commit_id"), "{expected}")?;
+            write!(output, " ")?;
+            write!(
+                output.labeled("working_copy").labeled("commit_id"),
+                "{actual}"
+            )?;
+            writeln!(output)?;
+        }
         if recursive && let Some(child) = child {
             let children = select(&child, &[])?;
             Box::pin(status(ui, &child, children, true, &format!("{display}/"))).await?;

@@ -105,6 +105,13 @@ be restored offline. A non-empty destination is refused rather than overwritten.
 `remove` also checks unloaded caches and recursively checks nested caches before
 deleting them; its existing local-work protections still apply.
 
+Each `status` row contains `STATE PATH TARGET ACTUAL`. `TARGET` is the child
+commit recorded by the parent gitlink; `ACTUAL` is the checked-out child's current
+`@`. Matching IDs indicate a synchronized checkout, and `-` indicates that an ID
+is unavailable. Output uses the normal jj theme: states have semantic colors,
+paths are bold, targets use `commit_id`, and actual IDs use the working-copy
+commit style. Existing `--color` choices and `[colors]` overrides apply.
+
 Cloning or switching the parent repository does not download or check out child
 repositories. Run `kk submodule update` after switching to synchronize them.
 Until that update, parent snapshots preserve the selected gitlink rather than

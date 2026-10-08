@@ -98,6 +98,51 @@ fn test_add_exact_checkout_and_automatic_snapshot() {
 }
 
 #[test]
+fn test_status_uses_theme_labels_and_respects_color_choice() {
+    let (env, url, id) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let plain = parent
+        .run_jj(["submodule", "status", "--color=never"])
+        .success();
+    assert_eq!(plain.stdout.raw(), format!("synced child {id} {id}\n"));
+    assert!(!plain.stdout.raw().contains('\x1b'));
+    let debug = parent
+        .run_jj(["submodule", "status", "--color=debug"])
+        .success();
+    assert!(debug.stdout.raw().contains("submodule status synced"));
+    assert!(debug.stdout.raw().contains("submodule path"));
+    assert!(debug.stdout.raw().contains("submodule commit_id"));
+    assert!(
+        debug
+            .stdout
+            .raw()
+            .contains("submodule working_copy commit_id")
+    );
+    let colored = parent
+        .run_jj(["submodule", "status", "--color=always"])
+        .success();
+    assert!(colored.stdout.raw().contains("\x1b[38;5;2msynced"));
+    assert!(colored.stdout.raw().contains("\x1b[1mchild"));
+    assert!(colored.stdout.raw().contains(&format!("\x1b[38;5;4m{id}")));
+    assert!(
+        colored
+            .stdout
+            .raw()
+            .contains(&format!("\x1b[1m\x1b[38;5;12m{id}"))
+    );
+    let custom = parent
+        .run_jj([
+            "--config=colors.'submodule status synced'='red'",
+            "submodule",
+            "status",
+            "--color=always",
+        ])
+        .success();
+    assert!(custom.stdout.raw().contains("\x1b[38;5;1msynced"));
+}
+
+#[test]
 fn test_remove_protects_work_and_removes_clean_clone() {
     let (env, url, _) = fixture();
     let parent = env.work_dir("parent");

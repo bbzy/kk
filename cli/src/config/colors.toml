@@ -127,3 +127,12 @@
 "workspace root" = "default"
 
 "arrange context commit" = { dim = true }
+
+"submodule path" = { bold = true }
+"submodule status synced" = "green"
+"submodule status local-work" = "cyan"
+"submodule status needs-update" = "yellow"
+"submodule status conflicted" = "red"
+"submodule status unloaded" = "bright black"
+"submodule status uninitialized" = "bright black"
+"submodule status not-checked-out" = "bright black"
