@@ -75,73 +75,73 @@ a comparison with Git, including how workflows are different, see the
 
 ## Submodules
 
-kk stores submodules as standard Git gitlinks and `.gitmodules` declarations,
-while each checked-out submodule is an independent kk repository with internal
-bare Git storage. Ordinary Git submodule directories are rejected and must be
-migrated separately.
+kk stores submodules as standard Git gitlinks and `.gitmodules` declarations.
+Each loaded child is an independent kk repository with internal bare Git
+storage. Ordinary Git submodule directories are rejected.
 
 ```shell
 kk submodule add <URL> <PATH>
+kk submodule load --recursive
+kk submodule list --recursive
 kk submodule unload <PATH>
-kk submodule update --recursive
-kk submodule status --recursive
 kk submodule remove <PATH>
 ```
 
-`update` automatically initializes missing repositories and checks out the exact
-recorded commit as the child's `@`, without creating an extra empty working-copy
-commit. `update` and `status` accept optional submodule paths and `--recursive`;
-without recursion they operate on direct submodules. There is no separate `init`
-command.
+`load` creates missing child repositories in the owner's local backing storage,
+downloads their recorded commits as needed, and places them at their declared
+paths. A new child starts at the exact recorded commit as its `@`, without an
+extra empty working-copy commit. An unloaded child is restored with its existing
+revision, files, and operation history. Already loaded children are left alone:
+`load` never fetches, snapshots, or changes their revision, even when the owner's
+gitlink points elsewhere. Use kk commands inside the child to change revisions
+or fetch remote updates. `load` and `list` accept optional paths and `--recursive`;
+without recursion they operate on direct children. `init`, `update`, and `status`
+are not submodule commands.
 
-`unload <PATH>...` keeps `.gitmodules` and gitlinks, caches each selected child
-repository together with all its local files in the containing workspace's
-`.jj/working_copy/submodule_cache/`, and leaves an empty directory at the original
+`unload <PATH>...` keeps declarations and gitlinks, caches the entire child under
+`.jj/working_copy/submodule_cache/`, and leaves an empty directory at its original
 path. Nested children, unpublished commits, ignored files, and operation history
-are retained. Normal command snapshotting happens before unloading. Parent
-snapshots skip unloaded children, and `status` reports them as `unloaded`.
-`update` restores a cached child before fetching; the same pinned revision can
-be restored offline. A non-empty destination is refused rather than overwritten.
-`remove` also checks unloaded caches and recursively checks nested caches before
-deleting them; its existing local-work protections still apply.
+are retained. `load` can restore that cache offline, including when the owner's
+current gitlink differs from the cached child's revision. Non-empty destinations
+are refused. `remove` checks both loaded children and unloaded caches before
+deleting their declarations, gitlinks, and local repositories.
 
-Each `status` row contains `STATE PATH TARGET ACTUAL`. `TARGET` is the child
-commit recorded by the parent gitlink; `ACTUAL` is the checked-out child's current
-`@`. Matching IDs indicate a synchronized checkout, and `-` indicates that an ID
-is unavailable. Output uses the normal jj theme: states have semantic colors,
-paths are bold, targets use `commit_id`, and actual IDs use the working-copy
-commit style. Existing `--color` choices and `[colors]` overrides apply.
+Each `list` row contains `STATE PATH TARGET_CHANGE TARGET_COMMIT ACTUAL_CHANGE
+ACTUAL_COMMIT`. TARGET identifies the revision recorded by the owner's gitlink;
+ACTUAL identifies the loaded child's current `@`. Locally available revisions
+use the same short change IDs, commit IDs, and colors as normal kk output. If a
+revision is unavailable locally, its change ID is `-` and the recorded full
+commit ID is shown. Missing actual revisions are shown as `- -`. Paths are bold;
+existing `--color` choices, ID-formatting template aliases, and `[colors]`
+overrides apply. `synced` means the IDs match the initial checkout, `local-work`
+means the child has moved or rewritten its revision since loading, `different`
+means the owner selected another pin, and `unloaded` means the child is cached.
+A child can have local work while the owner points elsewhere; `different` takes
+precedence in that case. File edits without a child command are not reflected
+in this revision listing.
 
-Cloning or switching the parent repository does not download or check out child
-repositories. Run `kk submodule update` after switching to synchronize them.
-Until that update, parent snapshots preserve the selected gitlink rather than
-recording the stale child checkout.
+Owner snapshots observe only the child working-copy revision metadata. They do
+not scan or snapshot child contents. When a child's change ID changes, the owner
+records its new exact commit ID as the gitlink. Rewriting a child commit while
+keeping the same change ID leaves the owner's gitlink unchanged. The change ID
+last observed is remembered per workspace, so switching the owner alone does not
+import an unchanged child's revision into the selected gitlink. `load` likewise
+leaves an existing child at its selected revision. Historical operations and
+`--ignore-working-copy` do not update these observations. Recorded child commits
+are retained locally across garbage collection. Child files are never tracked
+as ordinary owner files.
 
-Normal parent snapshots first snapshot initialized child workspaces, including
-already checked-out descendants, and record each child's current `@` as its
-submodule commit. Child files are never tracked as ordinary parent files.
-Historical operations and `--ignore-working-copy` do not snapshot children.
-Referenced child commits are retained locally across garbage collection.
+Publish the exact recorded child commits through their bookmarks and `kk git
+push` before publishing an owner that references them. Owner push does not
+publish children. Gitlinks include empty working-copy commits. `remove` refuses
+conflicts, untracked or ignored files, and unpublished active or retained commits,
+including nested cached work. Its publication checks use the most recently
+imported remote references; publish or fetch child references as needed.
 
-Publish child commits using their existing bookmarks and `kk git push` before
-publishing a parent commit that references them. Parent push does not publish
-submodules. The gitlink records the full `@` commit, including empty working-copy
-commits. Publishing through the child's trunk can create another empty `@` under
-kk's usual immutability rules; use a mutable bookmark to publish the exact
-revision intended for the parent, and `kk new` before modifying a published
-child revision. `update` refuses to leave unpublished work behind when switching a
-child's revision. `remove` deletes the declaration, gitlink, and child directory
-only after checking all selected repositories and descendants for conflicts,
-untracked or ignored files, and unpublished active or retained commits.
-Publication checks use the most recently imported remote references; publish
-or fetch child references as needed before retrying.
-
-Relative URLs are resolved against `origin`, otherwise the sole remote, or the
+Relative URLs resolve against `origin`, otherwise the sole remote, or the
 workspace when no remote exists. Multiple remotes without `origin` require an
-absolute URL. Parent and child Git object formats must match. kk updates pinned
-commits directly; it does not execute Git-specific merge, rebase, or custom
-submodule update strategies. Resolve declaration or gitlink conflicts with
-existing revision and restore commands before updating.
+absolute URL. Owner and child Git object formats must match. Resolve declaration
+or gitlink conflicts with existing kk revision and restore commands.
 
 ## Creating an empty repo
 

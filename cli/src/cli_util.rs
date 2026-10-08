@@ -1556,11 +1556,11 @@ impl WorkspaceOperationRunner {
         &mut self,
         event_handler: &mut dyn RunnerEventHandler,
         config: &SnapshotConfig,
-        #[cfg(feature = "git")] snapshot: crate::commands::submodule::SubmoduleSnapshot,
+        #[cfg(feature = "git")] snapshot: (Vec<crate::commands::submodule::SubmoduleObservation>, jj_lib::submodule::SubmoduleStates),
     ) -> Result<SnapshotStats, RunnerError> {
         assert!(self.may_snapshot_working_copy);
         #[cfg(feature = "git")]
-        let (pending_submodule_updates, mut submodule_states) = snapshot;
+        let (submodule_observations, mut submodule_states) = snapshot;
         #[cfg(feature = "git")]
         let submodule_root = self.workspace_root().to_owned();
         let workspace_name = self.workspace_name().to_owned();
@@ -1582,20 +1582,30 @@ impl WorkspaceOperationRunner {
         #[cfg(feature = "git")]
         let mut submodule_updates = Vec::new();
         #[cfg(feature = "git")]
-        for (path, expected, actual) in pending_submodule_updates {
+        let mut submodule_states_changed = false;
+        #[cfg(feature = "git")]
+        for observation in submodule_observations {
             let value = wc_commit
                 .tree()
-                .path_value(&path)
+                .path_value(&observation.path)
                 .await
                 ?;
-            if matches!(value.as_normal(), Some(TreeValue::GitSubmodule(id)) if *id == expected) {
+            if matches!(value.as_normal(), Some(TreeValue::GitSubmodule(id)) if *id == observation.expected)
+            {
                 if let Some(state) = submodule_states
                     .modules
-                    .get_mut(path.as_internal_file_string())
+                    .get_mut(observation.path.as_internal_file_string())
                 {
-                    state.recorded = Some(actual.hex());
+                    state.observed_change = Some(observation.change_id);
+                    submodule_states_changed = true;
+                    if observation.switched_change {
+                        state.recorded = Some(observation.actual.hex());
+                    }
                 }
-                submodule_updates.push((path, actual));
+
+                if observation.switched_change && observation.actual != observation.expected {
+                    submodule_updates.push((observation.path, observation.actual));
+                }
             }
         }
         let (new_tree, stats) = {
@@ -1677,7 +1687,7 @@ impl WorkspaceOperationRunner {
 
         if self.options.integrate_operation {
             #[cfg(feature = "git")]
-            if !submodule_updates.is_empty() {
+            if submodule_states_changed {
                 submodule_states
                     .save(&submodule_root)
                     .map_err(|err| RunnerError::EventHandling(Box::new(CliEventHandlerError(err.into()))))?;
@@ -1887,7 +1897,7 @@ impl WorkspaceCommandHelper {
         config: &SnapshotConfig,
     ) -> Result<SnapshotStats, RunnerError> {
         #[cfg(feature = "git")]
-        let snapshot = crate::commands::submodule::snapshot_submodules(ui, self)
+        let snapshot = crate::commands::submodule::observe_submodules(ui, self)
             .await
             .map_err(|err| RunnerError::EventHandling(Box::new(CliEventHandlerError(err))))?;
         let mut event_handler =
@@ -1973,6 +1983,31 @@ impl WorkspaceCommandHelper {
             workspace.repo_loader().load_at(&operation).await?
         };
         command.for_workable_repo(ui, workspace, repo)
+    }
+
+    #[cfg(feature = "git")]
+    pub(crate) async fn child_workspace_helper_readonly(
+        &self,
+        ui: &Ui,
+        root: &Path,
+    ) -> Result<Self, CommandError> {
+        let command = &self.env.command;
+        let (settings, _) = command.settings_for_new_workspace(ui, root)?;
+        let workspace = command.load_workspace_at(root, &settings)?;
+        if workspace.workspace_root() != root || workspace.repo_path() != root.join(".jj/repo") {
+            return Err(user_error(
+                "Submodules require an independent internal kk repository.",
+            ));
+        }
+
+        let operation = workspace
+            .repo_loader()
+            .load_operation(workspace.working_copy().operation_id())
+            .await?;
+        let repo = workspace.repo_loader().load_at(&operation).await?;
+        let mut child = command.for_workable_repo(ui, workspace, repo)?;
+        child.runner.may_snapshot_working_copy = false;
+        Ok(child)
     }
 
     #[cfg(feature = "git")]

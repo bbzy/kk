@@ -53,7 +53,7 @@ fn current(env: &TestEnvironment, directory: &str) -> String {
 }
 
 #[test]
-fn test_add_exact_checkout_and_automatic_snapshot() {
+fn test_parent_observes_change_ids_without_snapshotting_child_contents() {
     let (env, url, id) = fixture();
     let parent = env.work_dir("parent");
     parent
@@ -70,6 +70,18 @@ fn test_add_exact_checkout_and_automatic_snapshot() {
     assert!(diff.stdout.raw().contains("160000"));
     parent.run_jj(["new"]).success();
     std::fs::write(parent.root().join("deps/child/file"), "changed\n").unwrap();
+    let before = current(&env, "parent");
+    parent.run_jj(["status"]).success();
+    assert_eq!(current(&env, "parent/deps/child"), id);
+    assert_eq!(current(&env, "parent"), before);
+    let child = env.work_dir("parent/deps/child");
+    child
+        .run_jj(["describe", "--ignore-immutable", "-m", "Same change"])
+        .success();
+    assert_ne!(current(&env, "parent/deps/child"), id);
+    parent.run_jj(["submodule", "list"]).success();
+    assert_eq!(current(&env, "parent"), before);
+    child.run_jj(["new"]).success();
     parent.run_jj(["status"]).success();
     let changed = current(&env, "parent/deps/child");
     assert_ne!(changed, id);
@@ -82,15 +94,12 @@ fn test_add_exact_checkout_and_automatic_snapshot() {
     // A parent checkout must not import the stale child's revision back into its gitlink.
     parent.run_jj(["new", "@-"]).success();
     parent.run_jj(["status"]).success();
-    let status = parent.run_jj(["submodule", "status"]).success();
-    assert!(
-        status
-            .stdout
-            .raw()
-            .contains(&format!("needs-update deps/child {id} {changed}"))
-    );
-    let failed = parent.run_jj(["submodule", "update"]);
-    assert!(failed.stderr.raw().contains("unpublished"));
+    let status = parent.run_jj(["submodule", "list"]).success();
+    assert!(status.stdout.raw().starts_with("different deps/child "));
+    let before = current(&env, "parent");
+    parent.run_jj(["submodule", "load"]).success();
+    assert_eq!(current(&env, "parent/deps/child"), changed);
+    assert_eq!(current(&env, "parent"), before);
     assert_eq!(
         std::fs::read_to_string(parent.root().join("deps/child/file")).unwrap(),
         "changed\n"
@@ -98,21 +107,32 @@ fn test_add_exact_checkout_and_automatic_snapshot() {
 }
 
 #[test]
-fn test_status_uses_theme_labels_and_respects_color_choice() {
+fn test_list_uses_both_ids_theme_labels_and_color_choice() {
     let (env, url, id) = fixture();
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
     let plain = parent
-        .run_jj(["submodule", "status", "--color=never"])
+        .run_jj(["submodule", "list", "--color=never"])
         .success();
-    assert_eq!(plain.stdout.raw(), format!("synced child {id} {id}\n"));
+    let revision = env.run_jj_in("parent/child", ["--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "format_short_change_id_with_change_offset(self) ++ ' ' ++ format_short_commit_id(commit_id)"]).success().stdout.raw().to_owned();
+    assert_eq!(
+        plain.stdout.raw(),
+        format!("synced child {revision} {revision}\n")
+    );
     assert!(!plain.stdout.raw().contains('\x1b'));
     let debug = parent
-        .run_jj(["submodule", "status", "--color=debug"])
+        .run_jj(["submodule", "list", "--color=debug"])
         .success();
     assert!(debug.stdout.raw().contains("submodule status synced"));
     assert!(debug.stdout.raw().contains("submodule path"));
+    assert!(debug.stdout.raw().contains("submodule change_id"));
     assert!(debug.stdout.raw().contains("submodule commit_id"));
+    assert!(
+        debug
+            .stdout
+            .raw()
+            .contains("submodule working_copy change_id")
+    );
     assert!(
         debug
             .stdout
@@ -120,22 +140,18 @@ fn test_status_uses_theme_labels_and_respects_color_choice() {
             .contains("submodule working_copy commit_id")
     );
     let colored = parent
-        .run_jj(["submodule", "status", "--color=always"])
+        .run_jj(["submodule", "list", "--color=always"])
         .success();
     assert!(colored.stdout.raw().contains("\x1b[38;5;2msynced"));
     assert!(colored.stdout.raw().contains("\x1b[1mchild"));
-    assert!(colored.stdout.raw().contains(&format!("\x1b[38;5;4m{id}")));
-    assert!(
-        colored
-            .stdout
-            .raw()
-            .contains(&format!("\x1b[1m\x1b[38;5;12m{id}"))
-    );
+    assert!(colored.stdout.raw().contains("\x1b[38;5;4m"));
+    assert!(plain.stdout.raw().contains(&id[..8]));
+    assert!(colored.stdout.raw().contains("\x1b[38;5;12m"));
     let custom = parent
         .run_jj([
             "--config=colors.'submodule status synced'='red'",
             "submodule",
-            "status",
+            "list",
             "--color=always",
         ])
         .success();
@@ -166,7 +182,7 @@ fn test_remove_protects_work_and_removes_clean_clone() {
     assert!(!parent.root().join("child").exists());
     assert!(
         parent
-            .run_jj(["submodule", "status"])
+            .run_jj(["submodule", "list"])
             .success()
             .stdout
             .raw()
@@ -175,7 +191,7 @@ fn test_remove_protects_work_and_removes_clean_clone() {
 }
 
 #[test]
-fn test_clone_update_and_git_roundtrip() {
+fn test_clone_load_and_git_roundtrip() {
     let (env, url, id) = fixture();
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
@@ -197,7 +213,7 @@ fn test_clone_update_and_git_roundtrip() {
     assert!(!cloned.root().join("child/.jj").exists());
     assert!(
         cloned
-            .run_jj(["submodule", "status"])
+            .run_jj(["submodule", "list"])
             .success()
             .stdout
             .raw()
@@ -206,14 +222,14 @@ fn test_clone_update_and_git_roundtrip() {
     let init = cloned.run_jj(["submodule", "init"]);
     assert!(init.stderr.raw().contains("unrecognized subcommand"));
     assert!(!cloned.root().join("child/.jj").exists());
-    cloned.run_jj(["submodule", "update"]).success();
+    cloned.run_jj(["submodule", "load"]).success();
     assert_eq!(current(&env, "clone/child"), id);
     assert_eq!(
         std::fs::read_to_string(cloned.root().join("child/file")).unwrap(),
         "original\n"
     );
     let revision = current(&env, "clone");
-    cloned.run_jj(["submodule", "update"]).success();
+    cloned.run_jj(["submodule", "load"]).success();
     cloned.run_jj(["status"]).success();
     assert_eq!(current(&env, "clone"), revision);
 }
@@ -248,7 +264,7 @@ fn test_unload_preserves_parent_and_restores_without_remote() {
     assert_eq!(current(&env, "parent"), before);
     assert!(
         parent
-            .run_jj(["submodule", "status"])
+            .run_jj(["submodule", "list"])
             .success()
             .stdout
             .raw()
@@ -256,7 +272,7 @@ fn test_unload_preserves_parent_and_restores_without_remote() {
     );
     parent.run_jj(["submodule", "unload", "child"]).success();
     std::fs::rename(&url, format!("{url}.offline")).unwrap();
-    parent.run_jj(["submodule", "update"]).success();
+    parent.run_jj(["submodule", "load"]).success();
     assert_eq!(current(&env, "parent/child"), id);
     assert_eq!(
         std::fs::read_to_string(child.root().join("file")).unwrap(),
@@ -300,7 +316,7 @@ fn test_unload_keeps_unpublished_and_untracked_work() {
     assert!(cache.join(".jj").is_dir());
     assert_eq!(std::fs::read_dir(child.root()).unwrap().count(), 0);
     std::fs::remove_file(cache.join("scratch")).unwrap();
-    parent.run_jj(["submodule", "update"]).success();
+    parent.run_jj(["submodule", "load"]).success();
     assert_eq!(
         std::fs::read_to_string(child.root().join("file")).unwrap(),
         "local draft\n"
@@ -316,7 +332,7 @@ fn test_unload_restore_refuses_new_contents_and_remove_handles_cache() {
     parent.run_jj(["submodule", "add", &url, "child"]).success();
     parent.run_jj(["submodule", "unload", "child"]).success();
     std::fs::write(parent.root().join("child/local"), "new local file\n").unwrap();
-    let update = parent.run_jj(["submodule", "update"]);
+    let update = parent.run_jj(["submodule", "load"]);
     assert!(update.stderr.raw().contains("non-empty directory"));
     assert_eq!(
         std::fs::read_to_string(parent.root().join("child/local")).unwrap(),
@@ -367,11 +383,14 @@ fn test_remove_protects_unpublished_nested_cache() {
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
     parent
-        .run_jj(["submodule", "update", "--recursive"])
+        .run_jj(["submodule", "load", "--recursive"])
         .success();
     let child = env.work_dir("parent/child");
     let nested = env.work_dir("parent/child/nested");
+    child.run_jj(["new"]).success();
+    nested.run_jj(["new"]).success();
     std::fs::write(nested.root().join("file"), "unpublished nested work\n").unwrap();
+    nested.run_jj(["status"]).success();
     child
         .run_jj(["describe", "-m", "Child references nested work"])
         .success();
@@ -414,11 +433,16 @@ fn test_retains_mutable_gitlinks_across_child_gc() {
     let (env, url, _) = fixture();
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
-    std::fs::write(parent.root().join("child/file"), "one\n").unwrap();
+    let child = env.work_dir("parent/child");
+    child.run_jj(["new"]).success();
+    std::fs::write(child.root().join("file"), "one\n").unwrap();
+    child.run_jj(["status"]).success();
     parent.run_jj(["status"]).success();
     let old = current(&env, "parent/child");
     parent.run_jj(["new"]).success();
-    std::fs::write(parent.root().join("child/file"), "two\n").unwrap();
+    child.run_jj(["new"]).success();
+    std::fs::write(child.root().join("file"), "two\n").unwrap();
+    child.run_jj(["status"]).success();
     parent.run_jj(["status"]).success();
     let child = env.work_dir("parent/child");
     child.run_jj(["util", "gc", "--expire", "now"]).success();
@@ -451,13 +475,13 @@ fn test_workspace_isolation_sparse_and_readonly_snapshot() {
     let sibling = env.work_dir("sibling");
     assert!(
         sibling
-            .run_jj(["submodule", "status"])
+            .run_jj(["submodule", "list"])
             .success()
             .stdout
             .raw()
             .starts_with("uninitialized")
     );
-    sibling.run_jj(["submodule", "update"]).success();
+    sibling.run_jj(["submodule", "load"]).success();
     let sibling_child = current(&env, "sibling/child");
     std::fs::write(parent.root().join("child/file"), "changed\n").unwrap();
     let parent_child = current(&env, "parent/child");
@@ -466,12 +490,15 @@ fn test_workspace_isolation_sparse_and_readonly_snapshot() {
     sibling.run_jj(["status"]).success();
     assert_eq!(current(&env, "sibling/child"), sibling_child);
     parent.run_jj(["status"]).success();
+    assert_eq!(current(&env, "parent/child"), parent_child);
+    env.work_dir("parent/child").run_jj(["new"]).success();
+    parent.run_jj(["status"]).success();
     assert_ne!(current(&env, "parent/child"), parent_child);
     sibling.run_jj(["workspace", "update-stale"]).success();
     sibling
         .run_jj(["sparse", "set", "--clear", "--add", ".gitmodules"])
         .success();
-    let update = sibling.run_jj(["submodule", "update"]).success();
+    let update = sibling.run_jj(["submodule", "load"]).success();
     assert!(update.stderr.raw().contains("sparse-excluded"));
     parent.run_jj(["workspace", "forget", "default"]).success();
     parent.run_jj(["status"]).success();
@@ -506,7 +533,7 @@ fn test_child_conflicts_are_reported_and_protected() {
     child.run_jj(["new", &left, &right]).success();
     assert!(
         parent
-            .run_jj(["submodule", "status"])
+            .run_jj(["submodule", "list"])
             .success()
             .stdout
             .raw()
@@ -518,7 +545,7 @@ fn test_child_conflicts_are_reported_and_protected() {
 }
 
 #[test]
-fn test_update_can_switch_back_after_child_work_is_published() {
+fn test_load_preserves_published_child_when_parent_switches() {
     let (env, url, id) = fixture();
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
@@ -535,17 +562,18 @@ fn test_update_can_switch_back_after_child_work_is_published() {
         .success();
     parent.run_jj(["status"]).success();
     parent.run_jj(["new", "@-"]).success();
-    parent.run_jj(["submodule", "update"]).success();
-    assert_eq!(current(&env, "parent/child"), id);
+    let before = current(&env, "parent/child");
+    parent.run_jj(["submodule", "load"]).success();
+    assert_eq!(current(&env, "parent/child"), before);
     assert_eq!(
         std::fs::read_to_string(child.root().join("file")).unwrap(),
-        "original\n"
+        "published\n"
     );
     child.run_jj(["log", "-r", "topic"]).success();
 }
 
 #[test]
-fn test_update_fetches_pin_after_remote_history_is_rewritten() {
+fn test_load_fetches_missing_pin_after_remote_history_is_rewritten() {
     let (env, url, _) = fixture();
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
@@ -595,11 +623,141 @@ fn test_update_fetches_pin_after_remote_history_is_rewritten() {
     );
     parent.run_jj(["git", "import"]).success();
     parent.run_jj(["new", "updated"]).success();
-    parent.run_jj(["submodule", "update"]).success();
+    std::fs::remove_dir_all(parent.root().join("child")).unwrap();
+    parent.run_jj(["submodule", "load"]).success();
     assert_eq!(current(&env, "parent/child"), new_child.to_string());
     assert_eq!(
         std::fs::read_to_string(parent.root().join("child/file")).unwrap(),
         "rewritten\n"
+    );
+}
+
+#[test]
+fn test_load_and_list_leave_child_files_and_operation_history_untouched() {
+    let (env, url, id) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    let checkout = child.root().join(".jj/working_copy/checkout");
+    let before = std::fs::read(&checkout).unwrap();
+    std::fs::write(child.root().join("file"), "unsnapshotted work\n").unwrap();
+    std::fs::write(child.root().join("scratch"), "untracked work\n").unwrap();
+    std::fs::rename(&url, format!("{url}.offline")).unwrap();
+    for _ in 0..3 {
+        parent.run_jj(["submodule", "list"]).success();
+        parent
+            .run_jj(["submodule", "load", "--recursive"])
+            .success();
+        assert_eq!(std::fs::read(&checkout).unwrap(), before);
+        assert_eq!(current(&env, "parent/child"), id);
+        assert_eq!(
+            std::fs::read_to_string(child.root().join("file")).unwrap(),
+            "unsnapshotted work\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(child.root().join("scratch")).unwrap(),
+            "untracked work\n"
+        );
+    }
+    for old in ["init", "update", "status"] {
+        let output = parent.run_jj(["submodule", old]);
+        assert!(output.stderr.raw().contains("unrecognized subcommand"));
+    }
+}
+
+#[test]
+fn test_load_restores_cached_child_at_its_revision_despite_different_parent_pin() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent.run_jj(["new"]).success();
+    let child = env.work_dir("parent/child");
+    child.run_jj(["new"]).success();
+    let selected = current(&env, "parent/child");
+    parent.run_jj(["status"]).success();
+    parent.run_jj(["submodule", "unload", "child"]).success();
+    parent.run_jj(["new", "@-"]).success();
+    let before = current(&env, "parent");
+    std::fs::rename(&url, format!("{url}.offline")).unwrap();
+    parent.run_jj(["submodule", "load"]).success();
+    assert_eq!(current(&env, "parent/child"), selected);
+    assert_eq!(current(&env, "parent"), before);
+    let output = parent.run_jj(["submodule", "list"]).success();
+    assert!(output.stdout.raw().starts_with("different child "));
+}
+
+#[test]
+fn test_parent_detects_child_operation_restore() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    child.run_jj(["new"]).success();
+    let initial = current(&env, "parent/child");
+    parent.run_jj(["status"]).success();
+    parent.run_jj(["new"]).success();
+    let operation = child
+        .run_jj([
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "--limit",
+            "1",
+            "-T",
+            "id",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    child.run_jj(["new"]).success();
+    let changed = current(&env, "parent/child");
+    assert_ne!(changed, initial);
+    parent.run_jj(["status"]).success();
+    assert!(
+        parent
+            .run_jj(["diff", "--git"])
+            .success()
+            .stdout
+            .raw()
+            .contains(&changed)
+    );
+    child.run_jj(["op", "restore", &operation]).success();
+    assert_eq!(current(&env, "parent/child"), initial);
+    parent.run_jj(["status"]).success();
+    assert!(
+        parent
+            .run_jj(["diff", "--git"])
+            .success()
+            .stdout
+            .raw()
+            .is_empty()
+    );
+}
+
+#[test]
+fn test_failed_load_does_not_leave_a_partial_child_and_can_retry() {
+    let (env, url, id) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    std::fs::remove_dir_all(parent.root().join("child")).unwrap();
+    let offline = format!("{url}.offline");
+    std::fs::rename(&url, &offline).unwrap();
+    let failed = parent.run_jj(["submodule", "load"]);
+    assert!(failed.stderr.raw().contains("Error:"));
+    assert!(!parent.root().join("child/.jj").exists());
+    let cache = jj_lib::submodule::working_copy_cache_path(
+        parent.root(),
+        &jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap(),
+    );
+    assert!(!cache.exists());
+    std::fs::rename(&offline, &url).unwrap();
+    parent.run_jj(["submodule", "load"]).success();
+    assert_eq!(current(&env, "parent/child"), id);
+    assert_eq!(
+        std::fs::read_to_string(parent.root().join("child/file")).unwrap(),
+        "original\n"
     );
 }
 

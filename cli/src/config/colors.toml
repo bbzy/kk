@@ -131,7 +131,7 @@
 "submodule path" = { bold = true }
 "submodule status synced" = "green"
 "submodule status local-work" = "cyan"
-"submodule status needs-update" = "yellow"
+"submodule status different" = "yellow"
 "submodule status conflicted" = "red"
 "submodule status unloaded" = "bright black"
 "submodule status uninitialized" = "bright black"

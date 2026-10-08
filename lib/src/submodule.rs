@@ -332,15 +332,18 @@ pub fn restore_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, Sub
     Ok(true)
 }
 
-/// Checkout state and the last gitlink recorded from a child workspace.
+/// Placement state and the last child change observed by its owner.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SubmoduleState {
     /// Resolved URL used to initialize this submodule.
     pub url: String,
     /// Last successfully checked out commit.
     pub checkout: Option<String>,
-    /// Last gitlink accepted by a parent snapshot or explicit update.
+    /// Last gitlink accepted by a parent observation or initial load.
     pub recorded: Option<String>,
+    /// Change ID last observed in the child's working copy.
+    #[serde(default)]
+    pub observed_change: Option<String>,
 }
 
 /// Synchronization state specific to one workspace, never shared across siblings.
@@ -741,6 +744,7 @@ mod tests {
                 url: "remote".into(),
                 checkout: Some("old".into()),
                 recorded: Some("new".into()),
+                observed_change: Some("change".into()),
             },
         );
         state.save(&first).unwrap();
