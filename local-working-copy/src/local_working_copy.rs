@@ -316,6 +316,8 @@ pub struct FileState {
     pub size: u64,
     /// Materialized conflict markers in the file, if any.
     pub materialized_conflict_data: Option<MaterializedConflictData>,
+    /// Cached native conversion policy; zero means it must be re-evaluated.
+    pub conversion_policy: u32,
     // TODO: What else do we need here? Git stores a lot of fields.
     // TODO: Could possibly handle case-insensitive file systems keeping an
     //       Option<PathBuf> with the actual path here.
@@ -328,6 +330,7 @@ impl FileState {
         self.file_type == old_file_state.file_type
             && self.mtime == old_file_state.mtime
             && self.size == old_file_state.size
+            && self.conversion_policy == old_file_state.conversion_policy
     }
 
     /// Indicates that a file exists in the tree but that it needs to be
@@ -340,6 +343,7 @@ impl FileState {
             mtime: MillisSinceEpoch(0),
             size: 0,
             materialized_conflict_data: None,
+            conversion_policy: 0,
         }
     }
 
@@ -353,6 +357,7 @@ impl FileState {
             mtime: mtime_from_metadata(metadata)?,
             size,
             materialized_conflict_data: None,
+            conversion_policy: 0,
         })
     }
 
@@ -365,6 +370,7 @@ impl FileState {
             mtime: mtime_from_metadata(metadata)?,
             size: metadata.len(),
             materialized_conflict_data: None,
+            conversion_policy: 0,
         })
     }
 
@@ -374,6 +380,7 @@ impl FileState {
             mtime: MillisSinceEpoch(0),
             size: 0,
             materialized_conflict_data: None,
+            conversion_policy: 0,
         }
     }
 }
@@ -612,6 +619,7 @@ fn file_state_from_proto(proto: &crate::protos::local_working_copy::FileState) -
         file_type,
         mtime: MillisSinceEpoch(proto.mtime_millis_since_epoch),
         size: proto.size,
+        conversion_policy: proto.conversion_policy,
         materialized_conflict_data: proto.materialized_conflict_data.as_ref().map(|data| {
             MaterializedConflictData {
                 conflict_marker_len: data.conflict_marker_len,
@@ -636,6 +644,7 @@ fn file_state_to_proto(file_state: &FileState) -> crate::protos::local_working_c
     proto.file_type = file_type as i32;
     proto.mtime_millis_since_epoch = file_state.mtime.0;
     proto.size = file_state.size;
+    proto.conversion_policy = file_state.conversion_policy;
     proto.materialized_conflict_data = file_state.materialized_conflict_data.map(|data| {
         crate::protos::local_working_copy::MaterializedConflictData {
             conflict_marker_len: data.conflict_marker_len,
@@ -970,6 +979,7 @@ fn file_state(metadata: &Metadata) -> Result<Option<FileState>, MtimeOutOfRange>
             mtime: mtime_from_metadata(metadata)?,
             size: metadata.len(),
             materialized_conflict_data: None,
+            conversion_policy: 0,
         }))
     } else {
         Ok(None)
@@ -1031,13 +1041,14 @@ pub struct TreeState {
     exec_policy: ExecChangePolicy,
     fsmonitor_settings: FsmonitorSettings,
     target_eol_strategy: TargetEolStrategy,
+    conversion_fingerprint: Option<u64>,
 }
 
 /// Error when reading or writing the [`TreeState`].
 #[derive(Debug, Error)]
 pub enum TreeStateError {
     /// Failed to read the `tree_state` file.
-    #[error("Reading tree state from {path}")]
+    #[error("Reading tree state from {path:?}")]
     ReadTreeState {
         /// Path to the `tree_state` file.
         path: PathBuf,
@@ -1045,7 +1056,7 @@ pub enum TreeStateError {
         source: io::Error,
     },
     /// Failed to decode the `tree_state` file.
-    #[error("Decoding tree state from {path}")]
+    #[error("Decoding tree state from {path:?}")]
     DecodeTreeState {
         /// Path to the `tree_state` file.
         path: PathBuf,
@@ -1053,7 +1064,7 @@ pub enum TreeStateError {
         source: prost::DecodeError,
     },
     /// Failed to write the tree state to a temporary file.
-    #[error("Writing tree state to temporary file {path}")]
+    #[error("Writing tree state to temporary file {path:?}")]
     WriteTreeState {
         /// Path to the state directory.
         path: PathBuf,
@@ -1061,7 +1072,7 @@ pub enum TreeStateError {
         source: io::Error,
     },
     /// Failed to move the temporary file to the `tree_state` file.
-    #[error("Persisting tree state to file {path}")]
+    #[error("Persisting tree state to file {path:?}")]
     PersistTreeState {
         /// Path to the `tree_state` file.
         path: PathBuf,
@@ -1150,6 +1161,7 @@ impl TreeState {
             exec_policy,
             fsmonitor_settings: fsmonitor_settings.clone(),
             target_eol_strategy: TargetEolStrategy::new(*eol_conversion_mode),
+            conversion_fingerprint: None,
         }
     }
 
@@ -1226,6 +1238,7 @@ impl TreeState {
             FileStatesMap::from_proto(proto.file_states, proto.is_file_states_sorted);
         self.sparse_patterns = sparse_patterns_from_proto(proto.sparse_patterns.as_ref());
         self.watchman_clock = proto.watchman_clock;
+        self.conversion_fingerprint = proto.conversion_fingerprint;
         Ok(())
     }
 
@@ -1251,6 +1264,7 @@ impl TreeState {
         }
         proto.sparse_patterns = Some(sparse_patterns);
         proto.watchman_clock = self.watchman_clock.clone();
+        proto.conversion_fingerprint = self.conversion_fingerprint;
 
         let wrap_write_err = |source| TreeStateError::WriteTreeState {
             path: self.state_path.clone(),
@@ -1365,6 +1379,45 @@ impl TreeState {
         let sparse_matcher = self.sparse_matcher();
 
         let mut is_dirty = false;
+        #[cfg(feature = "git")]
+        let lfs = jj_git_backend::lfs::WorkingCopyConversion::new(
+            &self.store,
+            &self.working_copy_path,
+            &self.tree,
+            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+        )
+        .await
+        .map_err(|err| SnapshotError::Other {
+            message: "Failed to read Git attributes".to_owned(),
+            err: err.into(),
+        })?;
+
+        #[cfg(feature = "git")]
+        let git_eol_config = if self.target_eol_strategy.mode() == EolConversionMode::Git {
+            lfs.as_ref()
+                .map(|conversion| conversion.attributes.eol_config())
+                .transpose()
+                .map_err(|err| SnapshotError::Other {
+                    message: "Failed to read Git EOL configuration".to_owned(),
+                    err: err.into(),
+                })?
+        } else {
+            None
+        };
+        #[cfg(feature = "git")]
+        let fingerprint = lfs
+            .as_ref()
+            .map(|conversion| conversion.attributes.external_fingerprint)
+            .unwrap_or(0)
+            ^ u64::from(self.target_eol_strategy.legacy_policy());
+        #[cfg(not(feature = "git"))]
+        let fingerprint = u64::from(self.target_eol_strategy.legacy_policy());
+        let policies_changed = self.conversion_fingerprint != Some(fingerprint);
+        if policies_changed {
+            self.conversion_fingerprint = Some(fingerprint);
+            is_dirty = true;
+        }
+
         let FsmonitorMatcher {
             matcher: fsmonitor_matcher,
             watchman_clock,
@@ -1376,6 +1429,13 @@ impl TreeState {
             None => &EverythingMatcher,
             Some(fsmonitor_matcher) => fsmonitor_matcher.as_ref(),
         };
+
+        let fsmonitor_matcher =
+            if policies_changed && self.file_states.all().paths().next().is_some() {
+                &EverythingMatcher as &dyn Matcher
+            } else {
+                fsmonitor_matcher
+            };
 
         #[cfg(feature = "git")]
         let fsmonitor_matcher = if self.fsmonitor_settings != FsmonitorSettings::None
@@ -1419,19 +1479,6 @@ impl TreeState {
         let (invalid_utf8_paths_tx, invalid_utf8_paths_rx) = channel();
         let (deleted_files_tx, deleted_files_rx) = channel();
 
-        #[cfg(feature = "git")]
-        let lfs = jj_git_backend::lfs::WorkingCopyConversion::new(
-            &self.store,
-            &self.working_copy_path,
-            &self.tree,
-            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
-        )
-        .await
-        .map_err(|err| SnapshotError::Other {
-            message: "Failed to read LFS attributes".to_owned(),
-            err: err.into(),
-        })?;
-
         trace_span!("traverse filesystem").in_scope(|| -> Result<(), SnapshotError> {
             let snapshotter = FileSnapshotter {
                 tree_state: self,
@@ -1451,6 +1498,8 @@ impl TreeState {
                 max_new_file_size: *max_new_file_size,
                 #[cfg(feature = "git")]
                 lfs: lfs.as_ref(),
+                #[cfg(feature = "git")]
+                git_eol_config,
             };
             let directory_to_visit = DirectoryToVisit {
                 dir: RepoPathBuf::root(),
@@ -1656,6 +1705,8 @@ struct FileSnapshotter<'a> {
     max_new_file_size: u64,
     #[cfg(feature = "git")]
     lfs: Option<&'a jj_git_backend::lfs::WorkingCopyConversion>,
+    #[cfg(feature = "git")]
+    git_eol_config: Option<gix::filter::plumbing::eol::Configuration>,
 }
 
 impl FileSnapshotter<'_> {
@@ -1673,6 +1724,24 @@ impl FileSnapshotter<'_> {
 
         let _ = path;
         Ok(false)
+    }
+
+    async fn clean_file<'a>(
+        &self,
+        path: &RepoPath,
+        contents: impl AsyncRead + Send + Unpin + 'a,
+    ) -> io::Result<Box<dyn AsyncRead + Send + Unpin + 'a>> {
+        #[cfg(feature = "git")]
+        if let (Some(conversion), Some(config)) = (self.lfs, self.git_eol_config) {
+            let policy =
+                crate::eol::GitEolPolicy::new(conversion.attributes.at_path(path)?, config);
+            return policy.clean(contents, self.current_tree, path).await;
+        }
+        let _ = path;
+        self.tree_state
+            .target_eol_strategy
+            .convert_eol_for_snapshot(contents)
+            .await
     }
 
     fn spawn_ok<'scope, F>(&'scope self, scope: &rayon::Scope<'scope>, body: F)
@@ -2010,6 +2079,28 @@ impl FileSnapshotter<'_> {
         maybe_current_file_state: Option<&FileState>,
         mut new_file_state: FileState,
     ) -> Result<(), SnapshotError> {
+        if matches!(new_file_state.file_type, FileType::Normal { .. }) {
+            new_file_state.conversion_policy = self.tree_state.target_eol_strategy.legacy_policy();
+            #[cfg(feature = "git")]
+            if let Some(conversion) = self.lfs {
+                let attributes =
+                    conversion
+                        .attributes
+                        .at_path(&path)
+                        .map_err(|err| SnapshotError::Other {
+                            message: format!("Failed to read Git attributes for {path:?}"),
+                            err: err.into(),
+                        })?;
+                new_file_state.conversion_policy = if attributes.lfs {
+                    9
+                } else if let Some(config) = self.git_eol_config {
+                    crate::eol::GitEolPolicy::new(attributes, config).cache_key()
+                } else {
+                    self.tree_state.target_eol_strategy.legacy_policy()
+                };
+            }
+        }
+
         let update = self
             .get_updated_tree_value(&path, disk_path, maybe_current_file_state, &new_file_state)
             .await?;
@@ -2081,18 +2172,6 @@ impl FileSnapshotter<'_> {
                     && current_file_state.mtime < self.tree_state.own_mtime
             }
         };
-        #[cfg(feature = "git")]
-        let clean = clean
-            && match self.lfs {
-                Some(lfs) => {
-                    !lfs.attributes_changed(repo_path)
-                        .map_err(|err| SnapshotError::Other {
-                            message: "Failed to compare LFS attributes".to_owned(),
-                            err: err.into(),
-                        })?
-                }
-                None => true,
-            };
         if clean {
             Ok(None)
         } else {
@@ -2260,9 +2339,7 @@ impl FileSnapshotter<'_> {
         let mut reader: Box<dyn AsyncRead + Send + Unpin> = if is_lfs {
             Box::new(AllowStdIo::new(file))
         } else {
-            self.tree_state
-                .target_eol_strategy
-                .convert_eol_for_snapshot(AllowStdIo::new(file))
+            self.clean_file(path, AllowStdIo::new(file))
                 .await
                 .map_err(|err| SnapshotError::Other {
                     message: "Failed to convert the EOL".to_owned(),
@@ -2320,9 +2397,7 @@ impl FileSnapshotter<'_> {
         }
 
         let mut contents = self
-            .tree_state
-            .target_eol_strategy
-            .convert_eol_for_snapshot(AllowStdIo::new(file))
+            .clean_file(path, AllowStdIo::new(file))
             .await
             .map_err(|err| SnapshotError::Other {
                 message: "Failed to convert the EOL".to_string(),
@@ -2683,6 +2758,19 @@ impl TreeState {
             err: err.into(),
         })?;
 
+        #[cfg(feature = "git")]
+        let git_eol_config = if self.target_eol_strategy.mode() == EolConversionMode::Git {
+            lfs.as_ref()
+                .map(|conversion| conversion.attributes.eol_config())
+                .transpose()
+                .map_err(|err| CheckoutError::Other {
+                    message: "Failed to read Git EOL configuration".to_owned(),
+                    err: err.into(),
+                })?
+        } else {
+            None
+        };
+
         let mut process_diff_entry = async |path: RepoPathBuf,
                                             before: MergedTreeValue,
                                             after: MaterializedTreeValue,
@@ -2798,7 +2886,7 @@ impl TreeState {
             let get_prev_exec = || self.file_states().get_exec_bit(&path);
 
             // TODO: Check that the file has not changed before overwriting/removing it.
-            let file_state = match after {
+            let mut file_state = match after {
                 MaterializedTreeValue::Absent | MaterializedTreeValue::AccessDenied(_) => {
                     // Reset the previous path to avoid scenarios where this path is deleted,
                     // then on the next iteration recreation is skipped because of this
@@ -2817,6 +2905,29 @@ impl TreeState {
                     return Ok(());
                 }
                 MaterializedTreeValue::File(file) => {
+                    #[cfg_attr(not(feature = "git"), expect(unused_mut))]
+                    let mut file = file;
+                    #[cfg(feature = "git")]
+                    if apply_eol_conversion
+                        && let (Some(conversion), Some(config)) = (&lfs, git_eol_config)
+                    {
+                        let policy = crate::eol::GitEolPolicy::new(
+                            conversion.attributes.at_path(&path).map_err(|err| {
+                                CheckoutError::Other {
+                                    message: format!("Failed to read Git attributes for {path:?}"),
+                                    err: err.into(),
+                                }
+                            })?,
+                            config,
+                        );
+                        file.reader =
+                            Box::pin(policy.smudge(file.reader).await.map_err(|err| {
+                                CheckoutError::Other {
+                                    message: format!("Failed to convert EOL at {path:?}"),
+                                    err: err.into(),
+                                }
+                            })?);
+                    }
                     let exec_bit =
                         ExecBit::new_from_repo(file.executable, self.exec_policy, get_prev_exec);
                     self.write_file(&disk_path, file.reader, exec_bit, apply_eol_conversion)
@@ -2862,6 +2973,37 @@ impl TreeState {
                     );
                     let contents =
                         materialize_merge_result_to_bytes(&file.contents, &file.labels, &options);
+                    #[cfg(feature = "git")]
+                    let contents = if let (Some(conversion), Some(config)) = (&lfs, git_eol_config)
+                    {
+                        let attributes = conversion.attributes.at_path(&path).map_err(|err| {
+                            CheckoutError::Other {
+                                message: format!("Failed to read Git attributes for {path:?}"),
+                                err: err.into(),
+                            }
+                        })?;
+                        if !attributes.lfs {
+                            let mut reader = crate::eol::GitEolPolicy::new(attributes, config)
+                                .smudge(contents.as_slice())
+                                .await
+                                .map_err(|err| CheckoutError::Other {
+                                    message: format!("Failed to convert conflict EOL at {path:?}"),
+                                    err: err.into(),
+                                })?;
+                            let mut converted = Vec::new();
+                            reader.read_to_end(&mut converted).await.map_err(|err| {
+                                CheckoutError::Other {
+                                    message: "Failed to read converted conflict".to_owned(),
+                                    err: err.into(),
+                                }
+                            })?;
+                            bstr::BString::from(converted)
+                        } else {
+                            contents
+                        }
+                    } else {
+                        contents
+                    };
                     let mut file_state =
                         self.write_conflict(&disk_path, &contents, exec_bit).await?;
                     file_state.materialized_conflict_data = Some(MaterializedConflictData {
@@ -2878,6 +3020,25 @@ impl TreeState {
                         .await?
                 }
             };
+            file_state.conversion_policy = self.target_eol_strategy.legacy_policy();
+            #[cfg(feature = "git")]
+            if let Some(conversion) = &lfs {
+                let attributes =
+                    conversion
+                        .attributes
+                        .at_path(&path)
+                        .map_err(|err| CheckoutError::Other {
+                            message: format!("Failed to read Git attributes for {path:?}"),
+                            err: err.into(),
+                        })?;
+                file_state.conversion_policy = if attributes.lfs {
+                    9
+                } else if let Some(config) = git_eol_config {
+                    crate::eol::GitEolPolicy::new(attributes, config).cache_key()
+                } else {
+                    self.target_eol_strategy.legacy_policy()
+                };
+            }
             changed_file_states.push((path, file_state));
             Ok(())
         };
@@ -3015,6 +3176,7 @@ impl TreeState {
                     mtime: MillisSinceEpoch(0),
                     size: 0,
                     materialized_conflict_data: None,
+                    conversion_policy: 0,
                 };
                 changed_file_states.push((path, file_state));
             }
@@ -3509,6 +3671,7 @@ mod tests {
             mtime: MillisSinceEpoch(0),
             size,
             materialized_conflict_data: None,
+            conversion_policy: 0,
         }
     }
 

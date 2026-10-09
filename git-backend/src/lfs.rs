@@ -23,21 +23,15 @@ use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Mutex;
 
-use bstr::BStr;
-use bstr::BString;
 use futures::AsyncRead;
 use futures::AsyncReadExt as _;
 use futures::io::AllowStdIo;
 use tempfile::NamedTempFile;
 
-use jj_core::backend::TreeValue;
 use jj_local_util::file_util;
 use crate::git_backend::GitBackend;
-use jj_core::matchers::EverythingMatcher;
 
-use futures::StreamExt as _;
 const POINTER_LIMIT: u64 = 1024;
 #[cfg(test)]
 const VERSION: &str = "https://git-lfs.github.com/spec/v1";
@@ -195,14 +189,10 @@ impl Cache {
     }
 }
 
-/// Attribute and cache state for one snapshot or checkout operation.
+/// Shared attribute and LFS cache state for one working-copy operation.
 pub struct WorkingCopyConversion {
     pub cache: Cache,
-    repo: gix::ThreadSafeRepository,
-    attributes: Mutex<gix::worktree::Stack>,
-    previous_attributes: Option<Mutex<gix::worktree::Stack>>,
-    local_attributes: Option<(PathBuf, Vec<u8>)>,
-    case: gix::worktree::glob::pattern::Case,
+    pub attributes: crate::git_attributes::GitAttributes,
 }
 
 impl WorkingCopyConversion {
@@ -212,142 +202,17 @@ impl WorkingCopyConversion {
         tree: &MergedTree,
         source: Source,
     ) -> io::Result<Option<Self>> {
-        let Some(backend) = store.backend_impl::<GitBackend>() else {
+        let Some(attributes) =
+            crate::git_attributes::GitAttributes::new(store, root, tree, source).await?
+        else {
             return Ok(None);
         };
-        let mut repo = backend.git_repo();
-        repo.set_workdir(Some(root.to_owned())).map_err(io::Error::other)?;
-        let index = gix::index::State::new(repo.object_hash());
-        let globals = repo
-            .attributes_only(&index, source)
-            .map_err(io::Error::other)?
-            .detach();
-        let mut mappings = Vec::new();
-        let mut entries = tree.entries_matching(&EverythingMatcher);
-        while let Some((path, value)) = entries.next().await {
-            if path
-                .split()
-                .is_none_or(|(_, name)| name.as_internal_str() != ".gitattributes")
-            {
-                continue;
-            }
-
-            let value = value.map_err(io::Error::other)?;
-            // Like Git's attribute lookup on an unmerged index, fall back to
-            // the first side. Snapshot still prefers the working attributes.
-            let value = value.as_normal().or_else(|| value.adds().flatten().next());
-            if let Some(TreeValue::File { id, .. }) = value {
-                use jj_core::object_id::ObjectId as _;
-                mappings.push((
-                    BString::from(path.as_internal_file_string()),
-                    gix::ObjectId::from_hex(id.hex().as_bytes()).map_err(io::Error::other)?,
-                ));
-            }
-        }
-
-        mappings.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let case = if repo
-            .config_snapshot()
-            .boolean("core.ignorecase")
-            .unwrap_or(false)
-        {
-            gix::worktree::glob::pattern::Case::Fold
-        } else {
-            gix::worktree::glob::pattern::Case::Sensitive
-        };
-        let previous_attributes = if matches!(source, Source::WorktreeThenIdMapping) {
-            let previous = repo
-                .attributes_only(&index, Source::IdMapping)
-                .map_err(io::Error::other)?
-                .detach();
-            Some(Mutex::new(gix::worktree::Stack::new(
-                root,
-                previous.state().clone(),
-                case,
-                Vec::new(),
-                mappings.clone(),
-            )))
-        } else {
-            None
-        };
-        let attributes =
-            gix::worktree::Stack::new(root, globals.state().clone(), case, Vec::new(), mappings);
-        let local_path = repo.common_dir().join("info/attributes");
-        let local_attributes = match fs::read(&local_path) {
-            Ok(bytes) => Some((local_path, bytes)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-            Err(err) => return Err(err),
-        };
-        Ok(Some(Self {
-            cache: Cache::from_backend(backend)?,
-            repo: repo.into_sync(),
-            attributes: Mutex::new(attributes),
-            previous_attributes,
-            local_attributes,
-            case,
-        }))
+        let cache = Cache::from_backend(store.backend_impl::<GitBackend>().expect("Git attributes require a Git backend"))?;
+        Ok(Some(Self { cache, attributes }))
     }
 
     pub fn matches(&self, path: &RepoPath) -> io::Result<bool> {
-        self.matches_stack(&self.attributes, path)
-    }
-
-    pub fn attributes_changed(&self, path: &RepoPath) -> io::Result<bool> {
-        if let Some(previous) = &self.previous_attributes {
-            return Ok(self.matches(path)? != self.matches_stack(previous, path)?);
-        }
-
-        Ok(false)
-    }
-
-    fn matches_stack(
-        &self,
-        attributes: &Mutex<gix::worktree::Stack>,
-        path: &RepoPath,
-    ) -> io::Result<bool> {
-        let repo = self.repo.to_thread_local();
-        let mut stack = attributes
-            .lock()
-            .map_err(|_| io::Error::other("LFS attribute lock poisoned"))?;
-        let mut outcome = gix::attrs::search::Outcome::default();
-        stack
-            .at_path(path.as_internal_file_string(), None, &repo.objects)?
-            .matching_attributes(&mut outcome);
-        // gix keeps info/attributes in its root stack, so nested files can
-        // override it. Apply it last, using the root macro definitions already
-        // loaded by this stack, to retain Git's highest-priority local rules.
-        if let Some((source, bytes)) = &self.local_attributes {
-            let mut collection = stack.attributes_collection().clone();
-            let mut search = gix::attrs::Search::default();
-            search.add_patterns_buffer(bytes, source.clone(), None, &mut collection, true).map_err(io::Error::other)?;
-            let mut local = gix::attrs::search::Outcome::default();
-            local.initialize(&collection);
-            search.pattern_matching_relative_path(
-                BStr::new(path.as_internal_file_string()),
-                self.case,
-                Some(false),
-                &mut local,
-            );
-            if let Some(attribute) = local
-                .iter()
-                .find(|attribute| attribute.assignment.name.as_str() == "filter")
-            {
-                return Ok(attribute
-                    .assignment
-                    .state
-                    .as_bstr()
-                    .is_some_and(|value| value == "lfs"));
-            }
-        }
-
-        Ok(outcome.iter().any(|attribute| {
-            attribute.assignment.name.as_str() == "filter"
-                && attribute
-                    .assignment
-                    .state
-                    .as_bstr()
-                    .is_some_and(|value| value == "lfs")
-        }))
+        Ok(self.attributes.at_path(path)?.lfs)
     }
 }
 

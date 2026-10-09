@@ -21,7 +21,8 @@ a comparison with Git, including how workflows are different, see the
     are respected when branches are not explicitly specified on the CLI.
     (`git` is used for remote operations)
   * `core.excludesFile`
-  * `core.attributesFile` and `lfs.storage` for native LFS conversion. LFS
+  * `core.autocrlf`, `core.eol`, and `core.attributesFile` for native EOL rules.
+  * `lfs.storage` for native LFS conversion. LFS
     transfer configuration and credential settings are delegated to git-lfs.
 * **Authentication: Yes.** `git` is used for remote operations under the hood.
 * **Branches: Yes.** You can read more about
@@ -37,9 +38,10 @@ a comparison with Git, including how workflows are different, see the
   working-copy commit. It's recommended to set up the ignore patterns earlier.
   The `.gitignore` support uses a native implementation, so please report a bug
   if you notice any difference compared to `git`.
-* **.gitattributes: Partial.** kk recognizes `filter=lfs` with Git attribute
-  precedence, including nested files and attribute macros. Other Git filters
-  and per-path `eol` conversion are not implemented.
+* **.gitattributes: Partial.** kk recognizes `filter=lfs`, `text`, and `eol`
+  with Git attribute precedence, including nested files and attribute macros.
+  Explicit legacy EOL settings override Git EOL rules. Other Git filters,
+  encoding conversion, and `core.safecrlf` are not implemented.
 * **Hooks: No.** There's [#405](https://github.com/jj-vcs/jj/issues/405)
   specifically for providing the checks from <https://pre-commit.com>.
 * **Merge commits: Yes.** Octopus merges (i.e. with more than 2 parents) are

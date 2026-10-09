@@ -1786,36 +1786,57 @@ documentation](working-copy.md#stale-working-copy).
 
 ## Working copy settings
 
-### EOL conversion settings
+### EOL conversion setting
 
-This settings serves the same purpose as the [`core.autocrlf`][git-autocrlf] git
-config.
-
-The line endings conversion won't be applied to files detected as binary files
-via a heuristics[^1] regardless of the settings. This is similar to git.
+By default, kk follows Git's `core.autocrlf` and `core.eol` configuration,
+including `text`, `-text`, `text=auto`, and `eol=lf`/`eol=crlf` attributes.
+Rules follow Git precedence, including nested `.gitattributes`, attribute macros,
+global/system attributes, and the backing Git repository's `info/attributes`.
+`core.eol` only selects checkout endings for files treated as text; it does not
+make every file text. `core.autocrlf=true` or `input` overrides `core.eol`, while
+per-path attributes can select different endings.
 
 ```toml
 [working-copy]
-# No EOL conversion. Similar to core.autocrlf = false.
-eol-conversion = "none"
-# Apply CRLF to LF EOL conversion when we check files in the backend store from
-# the local file system but not apply EOL conversion when we check out the code
-# from the backend store to the local file system. Similar to core.autocrlf =
-# input.
-eol-conversion = "input"
-# Setting this to "input-output" if you want to have CRLF line endings in your
-# working directory and the repository has LF line endings. Similar to
-# core.autocrlf = true.
-eol-conversion = "input-output"
+eol-conversion = "git" # Default: use Git rules.
 ```
 
-[git-autocrlf]: https://git-scm.com/book/en/v2/Customizing-Git-Git-Configuration#_core_autocrlf
-[gitoxide-is-binary]: https://github.com/GitoxideLabs/gitoxide/blob/073487b38ed40bcd7eb45dc110ae1ce84f9275a9/gix-filter/src/eol/utils.rs#L98-L100
-[git-is-binary]: https://github.com/git/git/blob/f1ca98f609f9a730b9accf24e5558a10a0b41b6c/convert.c#L94-L103
-[^1]: To detect if a file is binary, Jujutsu currently checks if there is NULL
-      byte in the file which is different from the algorithm of
-      [`gitoxide`][gitoxide-is-binary] or [`git`][git-is-binary]. Jujutsu
-      doesn't plan to align the binary detection logic with git.
+Explicit legacy modes override Git EOL configuration and attributes:
+
+```toml
+[working-copy]
+eol-conversion = "none"         # Preserve bytes.
+# eol-conversion = "input"      # Normalize CRLF to LF on snapshot only.
+# eol-conversion = "input-output" # Normalize on snapshot; checkout CRLF.
+```
+
+Git mode uses Gitoxide's binary detection and preserves existing CRLF blobs
+under automatic conversion, like ordinary `git add`. Explicit `text` can force
+normalization. Changes to rules re-evaluate affected tracked files at the next
+snapshot, even if their contents and timestamps have not changed. Snapshots do
+not rewrite working files or existing history. Checkout uses attributes from
+the destination revision; sparse snapshots fall back to recorded attributes.
+Missing working attribute files use Git's recorded-tree fallback. When a tracked
+`.gitattributes` file is deleted, its fallback disappears after the deletion is
+snapshotted; the following snapshot re-evaluates affected files.
+Native LFS payloads retain their exact bytes under every EOL mode.
+
+`core.safecrlf`, `working-tree-encoding`, and additional Git filters are not
+implemented. The legacy modes retain their existing [binary heuristic](#binary-file-detection).
+
+[git-autocrlf]: https://git-scm.com/docs/git-config#Documentation/git-config.txt-coreautocrlf
+
+#### Binary file detection
+
+Git mode uses Gitoxide's full-content binary detection, including NUL bytes,
+lone carriage returns, and the proportion of non-printable bytes. A definitive
+binary prefix avoids buffering the rest of the file for EOL conversion.
+Explicit `text` forces conversion; `-text` preserves bytes.
+
+Legacy `input` and `input-output` modes retain the inherited probe of the first
+8 KiB for NUL bytes and lone carriage returns. Files with binary data beyond
+that prefix can be misclassified. These modes intentionally preserve their
+existing behavior; select `git` to use Git-compatible detection and attributes.
 
 ### Respect or ignore executable bit permission changes
 

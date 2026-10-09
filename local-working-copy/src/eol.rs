@@ -20,9 +20,8 @@ use jj_config::config::ConfigGetError;
 use jj_config::settings::UserSettings;
 
 fn is_binary(bytes: &[u8]) -> bool {
-    // TODO(06393993): align the algorithm with git so that the git config autocrlf
-    // users won't see different decisions on whether a file is binary and needs to
-    // perform EOL conversion.
+    // Preserve the inherited binary probe for explicit legacy modes. Git mode
+    // uses this only to find definitive binary prefixes, then checks full stats.
     let mut bytes = bytes.iter().peekable();
     while let Some(byte) = bytes.next() {
         match *byte {
@@ -45,6 +44,20 @@ impl TargetEolStrategy {
     pub(crate) fn new(eol_conversion_mode: EolConversionMode) -> Self {
         Self {
             eol_conversion_mode,
+        }
+    }
+
+    #[cfg(feature = "git")]
+    pub(crate) fn mode(&self) -> EolConversionMode {
+        self.eol_conversion_mode
+    }
+
+    pub(crate) fn legacy_policy(&self) -> u32 {
+        match self.eol_conversion_mode {
+            EolConversionMode::None => 1,
+            EolConversionMode::Input => 2,
+            EolConversionMode::InputOutput => 3,
+            EolConversionMode::Git => 4,
         }
     }
 
@@ -84,7 +97,7 @@ impl TargetEolStrategy {
         mut contents: impl AsyncRead + Send + Unpin + 'a,
     ) -> Result<Box<dyn AsyncRead + Send + Unpin + 'a>, std::io::Error> {
         match self.eol_conversion_mode {
-            EolConversionMode::None => Ok(Box::new(contents)),
+            EolConversionMode::None | EolConversionMode::Git => Ok(Box::new(contents)),
             EolConversionMode::Input | EolConversionMode::InputOutput => {
                 let mut peek = vec![];
                 let target_eol = if Self::probe_for_binary(&mut contents, &mut peek).await? {
@@ -104,7 +117,9 @@ impl TargetEolStrategy {
         mut contents: impl AsyncRead + Send + Unpin + 'a,
     ) -> Result<Box<dyn AsyncRead + Send + Unpin + 'a>, std::io::Error> {
         match self.eol_conversion_mode {
-            EolConversionMode::None | EolConversionMode::Input => Ok(Box::new(contents)),
+            EolConversionMode::None | EolConversionMode::Git | EolConversionMode::Input => {
+                Ok(Box::new(contents))
+            }
             EolConversionMode::InputOutput => {
                 let mut peek = vec![];
                 let target_eol = if Self::probe_for_binary(&mut contents, &mut peek).await? {
@@ -127,6 +142,8 @@ impl TargetEolStrategy {
 pub enum EolConversionMode {
     /// Do not perform EOL conversion.
     None,
+    /// Follow Git configuration and per-path text/eol attributes.
+    Git,
     /// Only perform the CRLF to LF EOL conversion when writing to the backend
     /// store from the file system.
     Input,
@@ -141,6 +158,146 @@ impl EolConversionMode {
     /// `working-copy.eol-conversion` setting in the [`UserSettings`].
     pub fn try_from_settings(user_settings: &UserSettings) -> Result<Self, ConfigGetError> {
         user_settings.get("working-copy.eol-conversion")
+    }
+}
+
+#[cfg(feature = "git")]
+#[derive(Clone, Copy)]
+pub(crate) struct GitEolPolicy {
+    digest: gix::filter::plumbing::eol::AttributesDigest,
+    config: gix::filter::plumbing::eol::Configuration,
+}
+
+#[cfg(feature = "git")]
+impl GitEolPolicy {
+    pub(crate) fn new(
+        attributes: jj_git_backend::git_attributes::PathAttributes,
+        config: gix::filter::plumbing::eol::Configuration,
+    ) -> Self {
+        Self {
+            digest: attributes.digest(config),
+            config,
+        }
+    }
+
+    pub(crate) fn cache_key(self) -> u32 {
+        use gix::filter::plumbing::eol::AttributesDigest as Digest;
+        use gix::filter::plumbing::eol::Mode;
+        let digest = match self.digest {
+            Digest::Binary => 0,
+            Digest::Text => 1,
+            Digest::TextInput => 2,
+            Digest::TextCrlf => 3,
+            Digest::TextAuto => 4,
+            Digest::TextAutoInput => 5,
+            Digest::TextAutoCrlf => 6,
+        };
+        let output = u32::from(self.digest.to_eol(self.config) == Some(Mode::CrLf));
+        0x100 | digest | (output << 4)
+    }
+
+    pub(crate) async fn clean<'a>(
+        self,
+        mut input: impl AsyncRead + Send + Unpin + 'a,
+        tree: &jj_core::merged_tree::MergedTree,
+        path: &jj_core::repo_path::RepoPath,
+    ) -> Result<Box<dyn AsyncRead + Send + Unpin + 'a>, std::io::Error> {
+        use gix::filter::plumbing::eol;
+        if self.digest == eol::AttributesDigest::Binary {
+            return Ok(Box::new(input));
+        }
+
+        let mut contents = Vec::new();
+        if self.digest.is_auto_text() {
+            // A NUL or lone CR is definitive for Git's binary detector. Keep
+            // large binary files streaming when the prefix already proves it.
+            let binary = TargetEolStrategy::probe_for_binary(&mut input, &mut contents).await?;
+            if binary {
+                return Ok(Box::new(Cursor::new(contents).chain(input)));
+            }
+        }
+        input.read_to_end(&mut contents).await?;
+        if contents.find(b"\r\n").is_none() {
+            return Ok(Box::new(Cursor::new(contents)));
+        }
+
+        let mut previous = None;
+        if self.digest.is_auto_text() {
+            let value = tree.path_value(path).await.map_err(std::io::Error::other)?;
+            let value = value.as_normal().or_else(|| value.adds().flatten().next());
+            if let Some(jj_core::backend::TreeValue::File { id, .. }) = value {
+                use jj_core::object_id::ObjectId as _;
+                previous = Some(
+                    gix::ObjectId::from_hex(id.hex().as_bytes()).map_err(std::io::Error::other)?,
+                );
+            }
+        }
+        let repo = tree.store().backend_impl::<jj_git_backend::git_backend::GitBackend>()
+            .ok_or_else(|| std::io::Error::other("Git line-ending conversion requires a Git backend"))?
+            .git_repo();
+        let mut output = Vec::new();
+        let mut index_object = |buf: &mut Vec<u8>| {
+            let Some(id) = previous else {
+                return Ok(None);
+            };
+            // Gitoxide invokes this only after classifying the input as text.
+            let mut blob = repo.find_blob(id)?;
+            if blob.data.find_byte(b'\r').is_none() {
+                // LF-only blobs never prevent normalization. Release the old
+                // buffer before allocating the normalized result, instead of
+                // returning it to Gitoxide's reuse pool on Blob::drop().
+                drop(blob.take_data());
+                return Ok(None);
+            }
+            *buf = blob.take_data();
+            // Avoid geometric growth when the new text is slightly larger
+            // than the old blob and Gitoxide reuses this buffer for output.
+            buf.try_reserve_exact(contents.len().saturating_sub(buf.len())).map_err(|err| gix::error::Exn::new(err).erased())?;
+            Ok(Some(()))
+        };
+        let changed = eol::convert_to_git(
+            &contents,
+            self.digest,
+            &mut output,
+            &mut index_object,
+            eol::convert_to_git::Options {
+                round_trip_check: None,
+                config: self.config,
+            },
+        )
+        .map_err(std::io::Error::other)?;
+        Ok(Box::new(Cursor::new(if changed {
+            output
+        } else {
+            contents
+        })))
+    }
+
+    pub(crate) async fn smudge<'a>(
+        self,
+        mut input: impl AsyncRead + Send + Unpin + 'a,
+    ) -> Result<Box<dyn AsyncRead + Send + Unpin + 'a>, std::io::Error> {
+        use gix::filter::plumbing::eol;
+        if self.digest.to_eol(self.config) != Some(eol::Mode::CrLf) {
+            return Ok(Box::new(input));
+        }
+
+        let mut contents = Vec::new();
+        if self.digest.is_auto_text() {
+            let binary = TargetEolStrategy::probe_for_binary(&mut input, &mut contents).await?;
+            if binary {
+                return Ok(Box::new(Cursor::new(contents).chain(input)));
+            }
+        }
+        input.read_to_end(&mut contents).await?;
+        let mut output = Vec::new();
+        let changed = eol::convert_to_worktree(&contents, self.digest, &mut output, self.config)
+            .map_err(std::io::Error::other)?;
+        Ok(Box::new(Cursor::new(if changed {
+            output
+        } else {
+            contents
+        })))
     }
 }
 

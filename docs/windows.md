@@ -5,41 +5,22 @@ users should be aware of.
 
 ## Line endings conversion
 
-Jujutsu has a setting,
-[`working-copy.eol-conversion`](config.md#eol-conversion-setting), similar to
-Git's [`core.autocrlf`][git-autocrlf][^1], but does not currently honor
-`.gitattributes` and the `core.autocrlf` Git config, so it is recommended to
-keep the `working-copy.eol-conversion` setting and the `core.autocrlf` Git
-config in sync[^1].
+kk follows Git's `core.autocrlf`, `core.eol`, and per-file `text`/`eol`
+attributes by default. On Windows, `core.autocrlf=true` checks out detected text
+with CRLF and snapshots it as LF; `core.autocrlf=input` normalizes only on
+snapshot. Per-file `eol=lf` and `eol=crlf` rules take precedence.
 
-Regardless of this setting, the line endings conversion is skipped on binary
-files based on a [heuristic](config.md#binary-file-detection). This behavior is
-subject to change when we support the `text` Git attribute.
+The [`working-copy.eol-conversion`](config.md#eol-conversion-setting) default is
+`git`. An explicitly configured `none`, `input`, or `input-output` overrides
+Git EOL rules. Remove such an override or set it to `git` to use Git rules.
+Use `-text` for files whose bytes must be preserved; Git mode also applies
+Gitoxide's binary detection. LFS payload bytes are always preserved.
 
-Jujutsu may incorrectly determine whether a file is a binary file and apply line
-endings conversion incorrectly, but currently, Jujutsu doesn't support per-file
-configuration of line endings conversion. If this occurs, you can disable line
-endings conversion by setting the `working-copy.eol-conversion` config to `none`
-or just removing the config altogether.
-
-```powershell
-PS> git config core.autocrlf input
-# Use `none` instead of `input` to avoid applying EOL conversion.
-PS> jj config set --repo working-copy.eol-conversion none
-# Abandoning the working copy will cause Jujutsu to overwrite all files with
-# CRLF line endings with the line endings they were committed with, probably LF.
-PS> jj abandon
-```
-
-This means that line endings will be checked out exactly as they are committed
-and committed exactly as authored, ensuring Git will check out files with LF
-line endings without converting them to CRLF. You'll want to make sure any
-tooling you use, especially IDEs, preserve LF line endings.
-
-[^1]: kk uses `working-copy.eol-conversion`; Git working-directory settings
-      do not configure kk's line-ending conversion.
-[git-autocrlf]: https://git-scm.com/book/en/v2/Customizing-Git-Git-Configuration#_core_autocrlf
-[read-git-config-issue]: https://github.com/jj-vcs/jj/issues/4048
+Changes to EOL rules take effect at the next snapshot without rewriting files
+on disk. New checkout writes use the destination revision's attributes. Existing
+CRLF blobs are preserved under automatic detection, as in ordinary Git adds;
+explicit `text` rules can normalize them. `core.safecrlf` and encoding conversion
+are not implemented.
 
 ## Pagination
 

@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 #![deny(unused_must_use)]
 
+pub mod git_attributes;
 pub mod git_backend;
 pub mod lfs;
 mod protos;

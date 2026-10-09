@@ -1178,13 +1178,14 @@
             "properties": {
                 "eol-conversion": {
                     "type": "string",
-                    "description": "Configuring auto-converting CRLF line endings into LF when you add a file to the backend, and vice versa when it checks out code onto your filesystem.",
+                    "description": "Follow Git configuration and text/eol attributes by default. Explicit legacy modes override Git EOL rules.",
                     "enum": [
+                        "git",
                         "input",
                         "input-output",
                         "none"
                     ],
-                    "default": "none"
+                    "default": "git"
                 },
                 "exec-bit-change": {
                     "type": "string",

@@ -34,6 +34,8 @@ message FileState {
   uint64 size = 2;
   FileType file_type = 3;
   MaterializedConflictData materialized_conflict_data = 5;
+  // Effective native conversion policy; zero means unknown.
+  uint32 conversion_policy = 6;
   reserved 4;
 }
 
@@ -57,6 +59,8 @@ message TreeState {
   bool is_file_states_sorted = 6;
   SparsePatterns sparse_patterns = 3;
   WatchmanClock watchman_clock = 4;
+  // External attribute/configuration inputs, for filesystem-monitor invalidation.
+  optional uint64 conversion_fingerprint = 8;
 }
 
 message WatchmanClock {
