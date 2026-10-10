@@ -20,7 +20,6 @@ use std::io::Write as _;
 use std::iter;
 use std::mem;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -29,9 +28,10 @@ use crossterm::terminal::Clear;
 use crossterm::terminal::ClearType;
 use indoc::writedoc;
 use itertools::Itertools as _;
+use jj_lib::config::ConfigFile;
+use jj_lib::config::ConfigLayer;
+use jj_lib::config::ConfigSource;
 use jj_lib::git;
-use jj_lib::git::FailedRefExportReason;
-use jj_lib::git::GitExportStats;
 use jj_lib::git::GitImportOptions;
 use jj_lib::git::GitImportRefUpdate;
 use jj_lib::git::GitImportStats;
@@ -41,10 +41,15 @@ use jj_lib::git::GitRefKind;
 use jj_lib::git::GitSettings;
 use jj_lib::git::GitSidebandLineTerminator;
 use jj_lib::git::GitSubprocessCallback;
-use jj_lib::git::GitSubprocessOptions;
+use jj_lib::git::UnexpectedGitBackendError;
 use jj_lib::op_store::RemoteRefState;
+use jj_lib::ref_name::RemoteName;
+use jj_lib::ref_name::RemoteNameBuf;
+use jj_lib::ref_name::RemoteRefSymbol;
+use jj_lib::ref_name::RemoteRefSymbolBuf;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo;
+use jj_lib::revset;
 use jj_lib::settings::RemoteSettingsMap;
 use jj_lib::store::Store;
 use unicode_width::UnicodeWidthStr as _;
@@ -54,8 +59,10 @@ use crate::cli_util::WorkspaceCommandTransaction;
 use crate::cli_util::print_updated_commits;
 use crate::command_error::CommandError;
 use crate::command_error::cli_error;
-use crate::command_error::print_error_sources;
 use crate::command_error::user_error;
+use crate::config::ConfigEnv;
+use crate::config::RawConfig;
+use crate::config::existing_repo_config_file;
 use crate::formatter::Formatter;
 use crate::formatter::FormatterExt as _;
 use crate::revset_util::parse_remote_auto_track_bookmarks_map;
@@ -270,10 +277,10 @@ fn print_failed_git_import(ui: &Ui, stats: &GitImportStats) -> io::Result<()> {
         writedoc!(
             ui.hint_default(),
             "
-            Git remote named '{name}' is reserved for local Git repository.
-            Use `jj git remote rename` to give a different name.
+            Git remote name '{name}' is reserved.
+            Use `kk remote rename` to give a different name.
             ",
-            name = git::REMOTE_NAME_FOR_LOCAL_GIT_REPO.as_symbol(),
+            name = git::LEGACY_LOCAL_GIT_REMOTE_NAME.as_symbol(),
         )?;
     }
     Ok(())
@@ -448,46 +455,6 @@ enum ImportStatus {
     New,
     Deleted,
     Updated,
-}
-
-pub fn print_git_export_stats(ui: &Ui, stats: &GitExportStats) -> Result<(), std::io::Error> {
-    if !stats.failed_bookmarks.is_empty() {
-        writeln!(ui.warning_default(), "Failed to export some bookmarks:")?;
-        let mut formatter = ui.stderr_formatter();
-        for (symbol, reason) in &stats.failed_bookmarks {
-            write!(formatter, "  ")?;
-            write!(formatter.labeled("bookmark"), "{symbol}")?;
-            for err in iter::successors(Some(reason as &dyn error::Error), |err| err.source()) {
-                write!(formatter, ": {err}")?;
-            }
-            writeln!(formatter)?;
-        }
-    }
-    if !stats.failed_tags.is_empty() {
-        writeln!(ui.warning_default(), "Failed to export some tags:")?;
-        let mut formatter = ui.stderr_formatter();
-        for (symbol, reason) in &stats.failed_tags {
-            write!(formatter, "  ")?;
-            write!(formatter.labeled("tag"), "{symbol}")?;
-            for err in iter::successors(Some(reason as &dyn error::Error), |err| err.source()) {
-                write!(formatter, ": {err}")?;
-            }
-            writeln!(formatter)?;
-        }
-    }
-    if itertools::chain(&stats.failed_bookmarks, &stats.failed_tags)
-        .any(|(_, reason)| matches!(reason, FailedRefExportReason::FailedToSet(_)))
-    {
-        writedoc!(
-            ui.hint_default(),
-            r#"
-            Git doesn't allow a branch/tag name that looks like a parent directory of
-            another (e.g. `foo` and `foo/bar`). Try to rename the bookmarks/tags that failed
-            to export or their "parent" bookmarks/tags.
-            "#,
-        )?;
-    }
-    Ok(())
 }
 
 pub fn print_push_stats(ui: &Ui, stats: &GitPushStats) -> io::Result<()> {
@@ -685,5 +652,182 @@ mod tests {
         // Even though we went over by quite a bit, the new threshold is relative to the
         // previous output, so we don't get an update here
         assert_snapshot!(update(Duration::from_millis(30), 40), @"");
+    }
+}
+
+pub(crate) fn get_single_remote(
+    store: &Store,
+) -> Result<Option<RemoteNameBuf>, UnexpectedGitBackendError> {
+    let mut names = git::get_all_remote_names(store)?;
+    Ok(match names.len() {
+        1 => names.pop(),
+        _ => None,
+    })
+}
+
+const TRUNK_CONFIG_NAME: [&str; 2] = ["revset-aliases", "trunk()"];
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RepoPresets<'a> {
+    pub(crate) remote: &'a RemoteName,
+    pub(crate) fetch_bookmarks: Option<&'a [String]>,
+    pub(crate) fetch_tags: Option<&'a [String]>,
+    pub(crate) trunk: Option<RemoteRefSymbol<'a>>,
+}
+
+impl RepoPresets<'_> {
+    fn is_default(self) -> bool {
+        let Self {
+            remote: _,
+            fetch_bookmarks,
+            fetch_tags,
+            trunk,
+        } = self;
+        fetch_bookmarks.is_none() && fetch_tags.is_none() && trunk.is_none()
+    }
+}
+
+/// Saves trunk and default fetch settings to repo-level config file.
+pub(crate) fn write_repo_presets(
+    ui: &Ui,
+    config_env: &ConfigEnv,
+    presets: RepoPresets<'_>,
+) -> Result<(), CommandError> {
+    if presets.is_default() {
+        return Ok(()); // Don't initialize config directory
+    }
+    let Some(config_path) = config_env.repo_config_path(ui)? else {
+        // We couldn't find the user's home directory, so we skip this step.
+        return Ok(());
+    };
+    let mut file = ConfigFile::load_or_empty(ConfigSource::Repo, config_path)?;
+    if let Some(exprs) = presets.fetch_bookmarks {
+        file.set_value(
+            ["remotes", presets.remote.as_str(), "fetch-bookmarks"],
+            join_string_expressions(exprs),
+        )
+        .expect("initial repo config shouldn't have invalid values");
+    }
+    if let Some(exprs) = presets.fetch_tags {
+        file.set_value(
+            ["remotes", presets.remote.as_str(), "fetch-tags"],
+            join_string_expressions(exprs),
+        )
+        .expect("initial repo config shouldn't have invalid values");
+    }
+    if let Some(symbol) = presets.trunk {
+        file.set_value(TRUNK_CONFIG_NAME, symbol.to_string())
+            .expect("initial repo config shouldn't have invalid values");
+        writeln!(
+            ui.status(),
+            "Setting the revset alias `trunk()` to `{symbol}`.",
+        )?;
+    }
+    file.save()?;
+    Ok(())
+}
+
+/// Renames preset trunk and remote settings in repo-level config file.
+pub(crate) fn rename_remote_in_repo_config(
+    ui: &Ui,
+    config: &RawConfig,
+    old_remote: &RemoteName,
+    new_remote: &RemoteName,
+) -> Result<(), CommandError> {
+    let Some(mut file) = existing_repo_config_file(config) else {
+        return Ok(());
+    };
+
+    // [remotes.<old_remote>] -> [remotes.<new_remote>]
+    if let Some(remotes_item) = file.data_mut().as_table_mut().get_mut("remotes")
+        && let Some(remotes_table) = remotes_item.as_table_like_mut()
+        && let Some(old_item) = remotes_table.remove(old_remote.as_str())
+    {
+        remotes_table.insert(new_remote.as_str(), old_item);
+    }
+
+    // trunk = <name>@<old_remote> -> <name>@<new_remote>
+    if let Some(old_symbol) = get_trunk_symbol(file.layer())
+        && old_symbol.remote == old_remote
+    {
+        let new_symbol = old_symbol.name.to_remote_symbol(new_remote);
+        file.set_value(TRUNK_CONFIG_NAME, new_symbol.to_string())
+            .expect("old value was string");
+        writeln!(
+            ui.status(),
+            "Updating the revset alias `trunk()` to `{new_symbol}`.",
+        )?;
+    }
+
+    file.save()?;
+    Ok(())
+}
+
+/// Removes preset trunk and remote settings from repo-level config file.
+pub(crate) fn remove_remote_from_repo_config(
+    ui: &Ui,
+    config: &RawConfig,
+    old_remote: &RemoteName,
+) -> Result<(), CommandError> {
+    let Some(mut file) = existing_repo_config_file(config) else {
+        return Ok(());
+    };
+
+    // [remotes.<old_remote>]
+    if let Some(remotes_item) = file.data_mut().as_table_mut().get_mut("remotes")
+        && let Some(remotes_table) = remotes_item.as_table_like_mut()
+    {
+        remotes_table.remove(old_remote.as_str());
+    }
+
+    // trunk = <name>@<old_remote>
+    if let Some(old_symbol) = get_trunk_symbol(file.layer())
+        && old_symbol.remote == old_remote
+    {
+        file.delete_value(TRUNK_CONFIG_NAME)
+            .expect("old value was string");
+        writeln!(
+            ui.status(),
+            "Resetting the revset alias `trunk()` to default value.",
+        )?;
+    }
+
+    file.save()?;
+    Ok(())
+}
+
+fn get_trunk_symbol(layer: &ConfigLayer) -> Option<RemoteRefSymbolBuf> {
+    if let Ok(Some(trunk_item)) = layer.look_up_item(TRUNK_CONFIG_NAME)
+        && let Some(trunk_str) = trunk_item.as_str()
+        && let Ok(revset::ExpressionKind::RemoteSymbol(symbol)) =
+            revset::parse_program(trunk_str).map(|node| node.kind)
+    {
+        Some(symbol)
+    } else {
+        None
+    }
+}
+
+fn join_string_expressions(exprs: &[String]) -> String {
+    match exprs {
+        [] => "~*".to_owned(),  // no matches
+        _ => exprs.join(" | "), // no parentheses since | is the weakest operator
+    }
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+#[value(rename_all = "lower")]
+pub(crate) enum ObjectHash {
+    Sha1,
+    Sha256,
+}
+
+impl From<ObjectHash> for gix::hash::Kind {
+    fn from(value: ObjectHash) -> Self {
+        match value {
+            ObjectHash::Sha1 => Self::Sha1,
+            ObjectHash::Sha256 => Self::Sha256,
+        }
     }
 }

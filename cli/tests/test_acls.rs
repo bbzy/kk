@@ -19,7 +19,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_diff() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.create_dir("dir");
@@ -106,7 +106,7 @@ fn test_diff() {
 #[test]
 fn test_file_list_show() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("a-first", "foo\n");

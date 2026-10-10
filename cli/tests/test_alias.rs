@@ -17,7 +17,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_alias_basic() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(r#"aliases.bk = ["log", "-r", "@", "-T", "bookmarks"]"#);
@@ -36,7 +36,7 @@ fn test_alias_basic() {
 #[test]
 fn test_alias_bad_name() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["foo."]);
@@ -55,7 +55,7 @@ fn test_alias_bad_name() {
 #[test]
 fn test_alias_calls_empty_command() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(
@@ -97,7 +97,7 @@ fn test_alias_calls_empty_command() {
 #[test]
 fn test_alias_calls_unknown_command() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(r#"aliases.foo = ["nonexistent"]"#);
@@ -119,7 +119,7 @@ fn test_alias_calls_unknown_command() {
 #[test]
 fn test_alias_calls_command_with_invalid_option() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(r#"aliases.foo = ["log", "--nonexistent"]"#);
@@ -141,7 +141,7 @@ fn test_alias_calls_command_with_invalid_option() {
 #[test]
 fn test_alias_calls_help() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(r#"aliases.h = ["--help"]"#);
     let output = work_dir.run_jj(&["h"]);
@@ -161,7 +161,7 @@ fn test_alias_calls_help() {
 #[test]
 fn test_alias_cannot_override_builtin() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(r#"aliases.log = ["rebase"]"#);
@@ -190,7 +190,7 @@ fn test_alias_cannot_override_builtin() {
 #[test]
 fn test_alias_recursive() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(
@@ -221,7 +221,7 @@ fn test_alias_recursive() {
 #[test]
 fn test_alias_global_args_before_and_after() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(r#"aliases.l = ["log", "-T", "commit_id", "-r", "all()"]"#);
     // Test the setup
@@ -261,7 +261,7 @@ fn test_alias_global_args_before_and_after() {
 #[test]
 fn test_alias_global_args_in_definition() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(
         r#"aliases.l = ["log", "-T", "commit_id", "--at-op", "@-", "-r", "all()", "--color=always"]"#,
@@ -300,7 +300,7 @@ fn test_alias_invalid_definition() {
 
     error: unrecognized subcommand 'non-list'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -321,7 +321,7 @@ fn test_alias_invalid_definition() {
 
     error: unrecognized subcommand 'non-string-list'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -360,7 +360,7 @@ fn test_alias_disabled() {
 
       tip: a similar subcommand exists: 'describe'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -376,7 +376,7 @@ fn test_alias_disabled() {
 
     error: unrecognized subcommand 'ci'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -392,7 +392,7 @@ fn test_alias_disabled() {
 
     error: unrecognized subcommand 'my_alias'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -408,7 +408,7 @@ fn test_alias_disabled() {
 
     error: unrecognized subcommand 'invalid'
 
-    Usage: jj [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [EOF]
@@ -437,10 +437,10 @@ fn test_alias_disabled() {
 #[test]
 fn test_alias_in_repo_config() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo1"]).success();
+    test_env.run_jj_in(".", ["init", "repo1"]).success();
     let work_dir1 = test_env.work_dir("repo1");
     work_dir1.create_dir("sub");
-    test_env.run_jj_in(".", ["git", "init", "repo2"]).success();
+    test_env.run_jj_in(".", ["init", "repo2"]).success();
     let work_dir2 = test_env.work_dir("repo2");
     work_dir2.create_dir("sub");
 
@@ -511,7 +511,7 @@ fn test_alias_in_repo_config() {
 #[test]
 fn test_alias_in_config_arg() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(r#"aliases.l = ['log', '-r@', '--no-graph', '-T"user alias\n"']"#);
 
@@ -549,57 +549,28 @@ fn test_alias_in_config_arg() {
 #[test]
 fn test_aliases_overriding_friendly_errors() {
     let test_env = TestEnvironment::default();
-    // Test with color
-    let output = test_env.run_jj_in(".", ["--color=always", "init", "repo"]);
+    let output = test_env.run_jj_in(".", ["--color=always", "amend"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    [1m[31merror:[0m unrecognized subcommand '[33minit[0m'
+    [1m[31merror:[0m unrecognized subcommand '[33mamend[0m'
 
     For more information, try '[1m[32m--help[0m'.
-    [1m[38;5;6mHint: [0m[39mYou probably want `jj git init`. See also `jj help git`.[39m
-    [1m[38;5;6mHint: [0m[39mYou can configure `aliases.init = ["git", "init"]` if you want `jj init` to work and always use the Git backend.[39m
+    [1m[38;5;6mHint: [0m[39mYou probably want `jj squash`. You can configure `aliases.amend = ["squash"]` if you want `jj amend` to work.[39m
     [EOF]
     [exit status: 2]
     "#);
-
-    let output = test_env.run_jj_in(".", ["init", "repo"]);
+    let output = test_env.run_jj_in(".", ["amend"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    error: unrecognized subcommand 'init'
+    error: unrecognized subcommand 'amend'
 
     For more information, try '--help'.
-    Hint: You probably want `jj git init`. See also `jj help git`.
-    Hint: You can configure `aliases.init = ["git", "init"]` if you want `jj init` to work and always use the Git backend.
+    Hint: You probably want `jj squash`. You can configure `aliases.amend = ["squash"]` if you want `jj amend` to work.
     [EOF]
     [exit status: 2]
     "#);
-    let output = test_env.run_jj_in(".", ["clone", "https://example.org/repo"]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    error: unrecognized subcommand 'clone'
-
-    For more information, try '--help'.
-    Hint: You probably want `jj git clone`. See also `jj help git`.
-    Hint: You can configure `aliases.clone = ["git", "clone"]` if you want `jj clone` to work and always use the Git backend.
-    [EOF]
-    [exit status: 2]
-    "#);
-    let output = test_env.run_jj_in(".", ["init", "--help"]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    error: unrecognized subcommand 'init'
-
-    For more information, try '--help'.
-    Hint: You probably want `jj git init`. See also `jj help git`.
-    Hint: You can configure `aliases.init = ["git", "init"]` if you want `jj init` to work and always use the Git backend.
-    [EOF]
-    [exit status: 2]
-    "#);
-
-    // Test that `init` can be overridden as an alias. (We use `jj config get`
-    // as a command with a predictable output)
-    test_env.add_config(r#"aliases.init=["config", "get", "user.name"]"#);
-    let output = test_env.run_jj_in(".", ["init"]);
+    test_env.add_config(r#"aliases.amend=["config", "get", "user.name"]"#);
+    let output = test_env.run_jj_in(".", ["amend"]);
     insta::assert_snapshot!(output, @"
     Test User
     [EOF]
@@ -648,7 +619,7 @@ fn test_alias_recursion_check() {
 #[test]
 fn test_alias_falls_back_to_default_command() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(
         r#"

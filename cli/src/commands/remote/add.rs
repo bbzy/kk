@@ -26,7 +26,7 @@ use crate::ui::Ui;
 
 /// Add a Git remote
 #[derive(clap::Args, Clone, Debug)]
-pub struct GitRemoteAddArgs {
+pub struct RemoteAddArgs {
     /// The remote's name
     remote: RemoteNameBuf,
 
@@ -43,10 +43,10 @@ pub struct GitRemoteAddArgs {
     push_url: Option<String>,
 }
 
-pub async fn cmd_git_remote_add(
+pub async fn cmd_remote_add(
     ui: &mut Ui,
     command: &CommandHelper,
-    args: &GitRemoteAddArgs,
+    args: &RemoteAddArgs,
 ) -> Result<(), CommandError> {
     let mut workspace_command = command.workspace_helper(ui).await?;
     let url = absolute_git_url(command.cwd(), &args.url)?;
@@ -111,7 +111,7 @@ fn warn_if_remote_url_matches(
     if warned {
         writeln!(
             ui.hint_default(),
-            "If this was a mistake, run `jj git remote remove {new_remote}`.",
+            "If this was a mistake, run `kk remote remove {new_remote}`.",
             new_remote = new_remote.as_symbol()
         )?;
     }

@@ -19,7 +19,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_metaedit() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -443,7 +443,7 @@ fn test_metaedit() {
 #[test]
 fn test_metaedit_no_matching_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj(["metaedit", "--update-change-id", "none()"]);
     insta::assert_snapshot!(output, @"
@@ -456,7 +456,7 @@ fn test_metaedit_no_matching_revisions() {
 #[test]
 fn test_metaedit_multiple_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -576,7 +576,7 @@ fn test_metaedit_multiple_revisions() {
 #[test]
 fn test_new_change_id() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -667,7 +667,7 @@ fn test_new_change_id() {
 #[test]
 fn test_metaedit_option_mutual_exclusion() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m=a"]).success();
     work_dir.run_jj(["describe", "-m=b"]).success();
@@ -695,7 +695,7 @@ fn test_update_empty_author_or_email() {
     test_env.add_env_var("JJ_USER", "");
     test_env.add_env_var("JJ_EMAIL", "");
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
 
     // show that commit has no author set
     insta::assert_snapshot!(test_env.work_dir("repo").run_jj(["show"]), @"
@@ -784,7 +784,7 @@ fn test_update_empty_author_or_email() {
 /// Test that setting the same timestamp twice does nothing (issue #7602)
 fn test_metaedit_set_same_timestamp_twice() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set the author-timestamp to the same value twice

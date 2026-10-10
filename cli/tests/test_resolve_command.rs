@@ -32,7 +32,7 @@ fn get_log_output(work_dir: &TestWorkDir) -> CommandOutput {
 fn test_resolution() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let editor_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -522,7 +522,7 @@ fn test_resolution() -> TestResult {
 fn test_files_still_have_conflicts() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let editor_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // set up the commit graph
@@ -643,7 +643,7 @@ fn check_resolve_produces_input_file(
 #[test]
 fn test_normal_conflict_input_files() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -685,7 +685,7 @@ fn test_normal_conflict_input_files() -> TestResult {
 #[test]
 fn test_baseless_conflict_input_files() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[]);
@@ -726,7 +726,7 @@ fn test_baseless_conflict_input_files() -> TestResult {
 #[test]
 fn test_too_many_parents() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -760,7 +760,7 @@ fn test_too_many_parents() -> TestResult {
 #[test]
 fn test_simplify_conflict_sides() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Creates a 4-sided conflict, with fileA and fileB having different conflicts:
@@ -884,7 +884,7 @@ fn test_simplify_conflict_sides() -> TestResult {
 #[test]
 fn test_edit_delete_conflict_input_files() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -926,7 +926,7 @@ fn test_edit_delete_conflict_input_files() -> TestResult {
 #[test]
 fn test_file_vs_dir() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -971,7 +971,7 @@ fn test_file_vs_dir() -> TestResult {
 #[test]
 fn test_description_with_dir_and_deletion() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -1027,7 +1027,7 @@ fn test_description_with_dir_and_deletion() -> TestResult {
 fn test_resolve_conflicts_with_executable() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let editor_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create a conflict in "file1" where all 3 terms are executables, and create a
@@ -1261,7 +1261,7 @@ fn test_resolve_conflicts_with_executable() -> TestResult {
 fn test_resolve_change_delete_executable() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let editor_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let file_template =
@@ -1489,7 +1489,7 @@ fn test_resolve_change_delete_executable() -> TestResult {
 fn test_pass_path_argument() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let editor_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Makes it easier to read the diffs between conflicts
@@ -1578,7 +1578,7 @@ fn test_pass_path_argument() -> TestResult {
 fn test_resolve_long_conflict_markers() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let editor_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Makes it easier to read the diffs between conflicts
@@ -1818,7 +1818,7 @@ fn test_resolve_long_conflict_markers() -> TestResult {
 fn test_multiple_conflicts() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let editor_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(
@@ -2019,7 +2019,7 @@ fn test_multiple_conflicts() -> TestResult {
 fn test_multiple_conflicts_with_error() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let editor_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create two conflicted files, and one non-conflicted file
@@ -2202,7 +2202,7 @@ fn test_multiple_conflicts_with_error() -> TestResult {
 #[test]
 fn test_resolve_with_contents_of_side() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(

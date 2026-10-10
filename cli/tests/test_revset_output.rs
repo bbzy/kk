@@ -17,7 +17,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_syntax_error() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["log", "-r", ":x"]);
@@ -84,7 +84,7 @@ fn test_syntax_error() {
 #[test]
 fn test_bad_function_call() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["log", "-r", "all(or::nothing)"]);
@@ -380,7 +380,7 @@ fn test_bad_function_call() {
 #[test]
 fn test_function_name_hint() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let evaluate = |expr| work_dir.run_jj(["log", "-r", expr]);
 
@@ -514,7 +514,7 @@ fn test_symbol_name_hint() {
 #[test]
 fn test_bad_symbol_or_argument_should_not_be_optimized_out() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["log", "-r", "unknown & none()"]);
@@ -579,7 +579,7 @@ fn test_bad_symbol_or_argument_should_not_be_optimized_out() {
 #[test]
 fn test_default_string_pattern() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // glob match by default
@@ -596,7 +596,7 @@ fn test_default_string_pattern() {
 #[test]
 fn test_deprecated_diff_contains() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["log", "-rdiff_contains('') | diff_lines('')"]);
@@ -616,7 +616,7 @@ fn test_deprecated_diff_contains() {
 #[test]
 fn test_alias() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(
@@ -828,7 +828,7 @@ fn test_alias() {
 #[test]
 fn test_alias_override() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(
@@ -852,7 +852,7 @@ fn test_alias_override() {
 #[test]
 fn test_bad_alias_decl() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(
@@ -899,7 +899,7 @@ fn test_revset_committer_date_with_time_zone() {
     const AUSTRALIA: &str = "AEST-10";
     let mut test_env = TestEnvironment::default();
     test_env.add_env_var("TZ", NEW_YORK);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1064,7 +1064,7 @@ fn test_user_trunk_absent_or_conflicted() {
     // conflicted or divergent symbols. This wouldn't happen with the default or
     // auto-configured trunk(), which refers to remote bookmarks.
     test_env.add_config("revset-aliases.'trunk()' = 'main'");
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir

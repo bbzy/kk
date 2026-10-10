@@ -71,7 +71,7 @@ fn test_gitignores() -> TestResult {
 fn test_gitignores_relative_excludes_file_path() -> TestResult {
     let test_env = TestEnvironment::default();
     let work_dir = test_env.work_dir("repo");
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
 
     let mut file = std::fs::OpenOptions::new()
         .append(true)
@@ -107,10 +107,9 @@ fn test_gitignores_symlinked_ignore_files() -> TestResult {
     }
 
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "repo"])
-        .success();
     let work_dir = test_env.work_dir("repo");
+    git::init(work_dir.root());
+    work_dir.init_git_fixture().success();
 
     // Point core.excludesFile at a symlink to a file that ignores file1. Git
     // follows symlinks here, so file1 should be ignored.

@@ -21,7 +21,7 @@ use crate::common::create_commit_with_files;
 #[test]
 fn test_gerrit_upload_dryrun() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -53,13 +53,7 @@ fn test_gerrit_upload_dryrun() {
     [exit status: 1]
     ");
 
-    let output = work_dir.run_jj([
-        "git",
-        "remote",
-        "add",
-        "origin",
-        "http://example.com/repo/foo",
-    ]);
+    let output = work_dir.run_jj(["remote", "add", "origin", "http://example.com/repo/foo"]);
     insta::assert_snapshot!(output, @"");
     let output = work_dir.run_jj(["gerrit", "upload", "-r", "b", "--remote=origin"]);
     insta::assert_snapshot!(output, @"
@@ -90,17 +84,11 @@ fn test_gerrit_upload_dryrun() {
 #[test]
 fn test_gerrit_upload_default_revision() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
-        .run_jj([
-            "git",
-            "remote",
-            "add",
-            "origin",
-            "http://example.com/repo/foo",
-        ])
+        .run_jj(["remote", "add", "origin", "http://example.com/repo/foo"])
         .success();
     test_env.add_config(r#"gerrit.default-remote="origin""#);
     test_env.add_config(r#"gerrit.default-remote-branch="main""#);
@@ -152,13 +140,13 @@ fn test_gerrit_upload_default_revision() {
 #[test]
 fn test_gerrit_upload_default_revision_already_in_trunk() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "main", &[]);
     remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     test_env.add_config(r#"gerrit.default-remote="origin""#);
@@ -181,7 +169,7 @@ fn test_gerrit_upload_default_revision_already_in_trunk() {
 #[test]
 fn test_gerrit_upload_option_failure() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // upload options are validated before anything else
@@ -235,13 +223,13 @@ fn test_gerrit_upload_option_failure() {
 #[test]
 fn test_gerrit_upload_failure() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
     remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
 
@@ -280,7 +268,7 @@ fn test_gerrit_upload_failure() {
 
     // upload failure
     local_dir
-        .run_jj(["git", "remote", "set-url", "origin", "nonexistent"])
+        .run_jj(["remote", "set-url", "origin", "nonexistent"])
         .success();
     let output = local_dir.run_jj(["gerrit", "upload", "-r", "d", "--remote-branch=main"]);
     insta::assert_snapshot!(output, @"
@@ -327,13 +315,13 @@ fn test_gerrit_upload_object_format_mismatch() {
 #[test]
 fn test_gerrit_upload_local_implicit_change_ids() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
     remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -457,13 +445,13 @@ fn test_gerrit_upload_local_implicit_change_id_link() {
 review-url = "https://gerrit.example.com/"
         "#,
     );
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
     remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -548,13 +536,13 @@ review-url = "https://gerrit.example.com/"
 #[test]
 fn test_gerrit_upload_local_explicit_change_ids() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
     remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -657,13 +645,13 @@ fn test_gerrit_upload_local_explicit_change_ids() {
 #[test]
 fn test_gerrit_upload_local_mixed_change_ids() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
     remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -751,13 +739,13 @@ fn test_gerrit_upload_local_mixed_change_ids() {
 #[test]
 fn test_gerrit_upload_bad_change_ids() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
     remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -864,7 +852,7 @@ fn test_gerrit_upload_bad_change_ids() {
 #[test]
 fn test_gerrit_upload_rejected_by_remote() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
     remote_dir.export_git_refs();
@@ -886,7 +874,7 @@ fn test_gerrit_upload_rejected_by_remote() -> TestResult {
     }
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);

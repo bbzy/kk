@@ -21,10 +21,10 @@ use crate::cli_util::short_operation_hash;
 use crate::command_error::CommandError;
 use crate::command_error::internal_error;
 use crate::command_error::user_error;
-#[cfg(feature = "git")]
-use crate::commands::git::is_push_operation;
 use crate::commands::operation::DEFAULT_REVERT_WHAT;
 use crate::commands::operation::view_with_desired_portions_restored;
+#[cfg(feature = "git")]
+use crate::commands::push::is_push_operation;
 use crate::ui::Ui;
 
 /// Undo the last operation

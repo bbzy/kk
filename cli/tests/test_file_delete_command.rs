@@ -18,7 +18,7 @@ use crate::common::create_commit_with_files;
 #[test]
 fn test_file_delete() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(
@@ -148,7 +148,7 @@ fn test_file_delete() {
 #[test]
 fn test_file_delete_conflict() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);

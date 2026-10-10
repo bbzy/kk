@@ -134,14 +134,12 @@ impl TestWorkDir<'_> {
 #[test]
 fn test_bookmark_names() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
-    test_env
-        .run_jj_in(".", ["git", "init", "upstream"])
-        .success();
+    test_env.run_jj_in(".", ["init", "upstream"]).success();
     let _upstream_dir = test_env.work_dir("upstream");
 
     work_dir
@@ -153,17 +151,10 @@ fn test_bookmark_names() {
 
     // add various remote branches
     work_dir
-        .run_jj([
-            "git",
-            "remote",
-            "add",
-            "origin",
-            "../origin/.jj/repo/store/git",
-        ])
+        .run_jj(["remote", "add", "origin", "../origin/.jj/repo/store/git"])
         .success();
     work_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             "upstream",
@@ -190,10 +181,10 @@ fn test_bookmark_names() {
         .run_jj(["bookmark", "track", "--remote=upstream", "aaa-tracked"])
         .success();
     work_dir
-        .run_jj(["git", "push", "--remote=origin", "--tracked"])
+        .run_jj(["push", "--remote=origin", "--tracked"])
         .success();
     work_dir
-        .run_jj(["git", "push", "--remote=upstream", "--tracked"])
+        .run_jj(["push", "--remote=upstream", "--tracked"])
         .success();
 
     origin_dir
@@ -212,7 +203,7 @@ fn test_bookmark_names() {
         .run_jj(["desc", "-r", "bbb-untracked", "-m", "x"])
         .success();
     origin_dir.export_git_refs();
-    work_dir.run_jj(["git", "fetch", "--all-remotes"]).success();
+    work_dir.run_jj(["fetch", "--all-remotes"]).success();
 
     insta::assert_snapshot!(work_dir.run_jj(["bookmark", "list", "--all"]), @"
     aaa-local: qpvuntsm fe38a82d (empty) x
@@ -327,14 +318,14 @@ fn test_bookmark_names() {
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["git", "push", "-b", "a"]);
+    let output = work_dir.complete_fish(["push", "-b", "a"]);
     insta::assert_snapshot!(output, @"
     aaa-local	x
     aaa-tracked	x
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["git", "fetch", "-b", "a"]);
+    let output = work_dir.complete_fish(["fetch", "-b", "a"]);
     insta::assert_snapshot!(output, @"
     aaa-local	x
     aaa-tracked	x
@@ -346,7 +337,7 @@ fn test_bookmark_names() {
 #[test]
 fn test_tag_names() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-mcommit1"]).success();
@@ -460,7 +451,7 @@ fn test_tag_names() {
 #[test]
 fn test_global_arg_repository_is_respected() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -479,7 +470,7 @@ fn test_global_arg_repository_is_respected() {
 #[test_case(Shell::Fish; "fish")]
 fn test_aliases_are_resolved(shell: Shell) {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -860,40 +851,37 @@ fn test_command_completion_short_name() {
 #[test]
 fn test_remote_names() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init"]).success();
+    test_env.run_jj_in(".", ["init"]).success();
 
     test_env
-        .run_jj_in(
-            ".",
-            ["git", "remote", "add", "origin", "git@git.local:user/repo"],
-        )
+        .run_jj_in(".", ["remote", "add", "origin", "git@git.local:user/repo"])
         .success();
 
-    let output = test_env.complete_fish(["git", "remote", "remove", "o"]);
+    let output = test_env.complete_fish(["remote", "remove", "o"]);
     insta::assert_snapshot!(output, @"
     origin
     [EOF]
     ");
 
-    let output = test_env.complete_fish(["git", "remote", "rename", "o"]);
+    let output = test_env.complete_fish(["remote", "rename", "o"]);
     insta::assert_snapshot!(output, @"
     origin
     [EOF]
     ");
 
-    let output = test_env.complete_fish(["git", "remote", "set-url", "o"]);
+    let output = test_env.complete_fish(["remote", "set-url", "o"]);
     insta::assert_snapshot!(output, @"
     origin
     [EOF]
     ");
 
-    let output = test_env.complete_fish(["git", "push", "--remote", "o"]);
+    let output = test_env.complete_fish(["push", "--remote", "o"]);
     insta::assert_snapshot!(output, @"
     origin
     [EOF]
     ");
 
-    let output = test_env.complete_fish(["git", "fetch", "--remote", "o"]);
+    let output = test_env.complete_fish(["fetch", "--remote", "o"]);
     insta::assert_snapshot!(output, @"
     origin
     [EOF]
@@ -911,7 +899,7 @@ fn test_remote_names() {
 #[test_case(Shell::Fish; "fish")]
 fn test_aliases_are_completed(shell: Shell) {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let repo_path = work_dir.root().to_str().unwrap();
 
@@ -1065,7 +1053,7 @@ fn test_aliases_are_completed(shell: Shell) {
 #[test]
 fn test_alias_descriptions_in_completions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // alias with a description
@@ -1147,11 +1135,11 @@ fn test_alias_descriptions_in_completions() {
 #[test]
 fn test_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // create remote to test remote branches
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     let origin_git_repo_path = origin_dir
         .root()
@@ -1161,7 +1149,6 @@ fn test_revisions() {
         .join("git");
     work_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             "origin",
@@ -1180,8 +1167,8 @@ fn test_revisions() {
     origin_dir
         .run_jj(["commit", "-m", "deleted_remote_commit"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    origin_dir.publish_git_refs();
+    work_dir.run_jj(["fetch"]).success();
 
     work_dir
         .run_jj(["bookmark", "track", "deleted_bookmark"])
@@ -1357,16 +1344,16 @@ fn test_revisions() {
     [EOF]
     ");
 
-    // Begin testing `jj git push --named`
+    // Begin testing `kk push --named`
 
     // The name of a bookmark does not get completed, since we want to create a new
     // bookmark
-    let output = work_dir.complete_fish(["git", "push", "--named", ""]);
+    let output = work_dir.complete_fish(["push", "--named", ""]);
     insta::assert_snapshot!(output, @"");
-    let output = work_dir.complete_fish(["git", "push", "--named", "a"]);
+    let output = work_dir.complete_fish(["push", "--named", "a"]);
     insta::assert_snapshot!(output, @"");
 
-    let output = work_dir.complete_fish(["git", "push", "--named", "a="]);
+    let output = work_dir.complete_fish(["push", "--named", "a="]);
     insta::assert_snapshot!(output, @"
     a=conflicted_bookmark	conflicted
     a=deleted_bookmark	(deleted bookmark)
@@ -1388,7 +1375,7 @@ fn test_revisions() {
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["git", "push", "--named", "a=a"]);
+    let output = work_dir.complete_fish(["push", "--named", "a=a"]);
     insta::assert_snapshot!(output, @"
     a=alias_with_newline	    roots(
     [EOF]
@@ -1398,7 +1385,7 @@ fn test_revisions() {
 #[test]
 fn test_revisions_workspace_symbols() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1437,7 +1424,7 @@ fn test_operations() {
     // suppress warnings on stderr of completions for invalid args
     test_env.add_config("ui.default-command = 'log'");
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let num_ops = 9;
     for i in 0..num_ops {
@@ -1522,7 +1509,7 @@ fn test_operations() {
 #[test]
 fn test_workspaces() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1600,7 +1587,7 @@ fn test_config_unset() {
     // Create a repo with repo and workspace config
     let repo_dir = test_env.work_dir("repo");
     test_env
-        .run_jj_in(test_env.env_root(), ["git", "init", "repo"])
+        .run_jj_in(test_env.env_root(), ["init", "repo"])
         .success();
     repo_dir
         .run_jj(["config", "set", "--workspace", "ui.pager", "delta"])
@@ -1857,7 +1844,7 @@ fn create_commit(
 #[test]
 fn test_files() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(
@@ -2334,7 +2321,7 @@ fn test_files() {
 #[test]
 fn test_command_alias_with_exec() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(r#"aliases.my-script = ["util", "exec", "--", "my-jj-script"]"#);

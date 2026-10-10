@@ -17,7 +17,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_undo_root_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["undo"]);
@@ -42,7 +42,7 @@ fn test_undo_root_operation() {
 #[test]
 fn test_undo_merge_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new"]).success();
@@ -62,15 +62,15 @@ fn test_undo_merge_operation() {
 fn test_undo_push_operation() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     test_env
-        .run_jj_in(".", ["git", "clone", "origin", "repo"])
+        .run_jj_in(".", ["clone", "origin", "repo"])
         .success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("foo", "foo");
     work_dir.run_jj(["commit", "-mfoo"]).success();
-    work_dir.run_jj(["git", "push", "-c@-"]).success();
+    work_dir.run_jj(["push", "-c@-"]).success();
     let output = work_dir.run_jj(["undo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -85,7 +85,7 @@ fn test_undo_push_operation() {
 #[test]
 fn test_jump_over_old_undo_stack() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // create a few normal operations
@@ -121,7 +121,7 @@ fn test_jump_over_old_undo_stack() {
 #[test]
 fn test_undo_ignores_op_revert() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // create a few normal operations
@@ -174,7 +174,7 @@ fn test_undo_workspace_add() {
 #[test]
 fn test_undo_redo_cross_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let second_dir = test_env.work_dir("second");
     main_dir.run_jj(["workspace", "add", "../second"]).success();
@@ -224,7 +224,7 @@ fn test_undo_redo_cross_workspace() {
 #[test]
 fn test_redo_non_undo_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "-m", "a"]).success();
@@ -240,7 +240,7 @@ fn test_redo_non_undo_operation() {
 #[test]
 fn test_jump_over_old_redo_stack() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // create a few normal operations

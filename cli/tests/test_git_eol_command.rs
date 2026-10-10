@@ -12,23 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::common::TestEnvironment;
 use std::fs;
+
 use testutils::TestResult;
+
+use crate::common::TestEnvironment;
 
 #[test]
 fn test_git_eol_configuration_attributes_and_override() -> TestResult {
     let env = TestEnvironment::default();
-    env.run_jj_in(".", ["git", "init", "repo"]).success();
+    env.run_jj_in(".", ["init", "repo"]).success();
     let work = env.work_dir("repo");
-    let backing = work
-        .run_jj(["git", "root"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
-    let config = std::path::Path::new(&backing).join("config");
+    let backing = work.git_dir();
+    let config = backing.join("config");
     let mut contents = fs::read_to_string(&config)?;
     contents.push_str("\n[core]\nautocrlf=true\neol=lf\n");
     fs::write(config, contents)?;
@@ -76,16 +72,10 @@ fn test_git_eol_configuration_attributes_and_override() -> TestResult {
 #[test]
 fn test_git_eol_relative_attributes_from_outside_workspace() -> TestResult {
     let env = TestEnvironment::default();
-    env.run_jj_in(".", ["git", "init", "repo"]).success();
+    env.run_jj_in(".", ["init", "repo"]).success();
     let work = env.work_dir("repo");
-    let backing = work
-        .run_jj(["git", "root"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
-    let config = std::path::Path::new(&backing).join("config");
+    let backing = work.git_dir();
+    let config = backing.join("config");
     let mut contents = fs::read_to_string(&config)?;
     contents.push_str("\n[core]\nattributesFile=attributes.rules\n");
     fs::write(config, contents)?;

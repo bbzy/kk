@@ -29,7 +29,7 @@ backend = "test"
 "#,
     );
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m", "one"]).success();
     work_dir.run_jj(["commit", "-m", "two"]).success();
@@ -115,7 +115,7 @@ backend = "test"
 "#,
     );
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m", "one"]).success();
 
@@ -150,7 +150,7 @@ key = "some-key"
 "#,
     );
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m", "one"]).success();
     work_dir.run_jj(["commit", "-m", "two"]).success();
@@ -197,7 +197,7 @@ backend = "test"
 "#,
     );
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m", "one"]).success();
     work_dir.run_jj(["commit", "-m", "two"]).success();
@@ -254,7 +254,7 @@ backend = "test"
 "#,
     );
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m", "A"]).success();
     work_dir.run_jj(["commit", "-m", "B"]).success();
@@ -296,7 +296,7 @@ backend = "none"
 "#,
     );
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["sign", "-r", "@-"]);
@@ -325,7 +325,7 @@ backend = "test"
 "#,
     );
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m", "one"]).success();
     work_dir.run_jj(["commit", "-m", "two"]).success();
@@ -424,7 +424,7 @@ backend = "test"
 "#,
     );
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m", "one"]).success();
     work_dir.run_jj(["commit", "-m", "two"]).success();

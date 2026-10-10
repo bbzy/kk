@@ -19,7 +19,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_edit() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file1", "0");
     work_dir.run_jj(["commit", "-m", "first"]).success();
@@ -101,7 +101,7 @@ fn test_edit() {
 #[test]
 fn test_edit_current() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Editing the current revision is a no-op
@@ -131,7 +131,7 @@ fn test_edit_current_wc_commit_missing() {
     // commit is missing
 
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m", "first"]).success();
     work_dir.run_jj(["describe", "-m", "second"]).success();

@@ -19,7 +19,6 @@ use jj_lib::op_store::LocalRemoteRefTarget;
 use jj_lib::op_store::RefTarget;
 use jj_lib::op_store::RemoteRef;
 use jj_lib::ref_name::RefName;
-use jj_lib::repo::Repo as _;
 use jj_lib::view::View;
 
 use super::warn_unmatched_local_or_remote_bookmarks;
@@ -65,7 +64,6 @@ pub async fn cmd_bookmark_forget(
 ) -> Result<(), CommandError> {
     let mut workspace_command = command.workspace_helper(ui).await?;
     let repo = workspace_command.repo().clone();
-    let ignored_remote = default_ignored_remote_name(repo.store());
     let matched_bookmarks = find_forgettable_bookmarks(ui, repo.view(), &args.names)?;
     if matched_bookmarks.is_empty() {
         writeln!(ui.status(), "No bookmarks to forget.")?;
@@ -89,10 +87,6 @@ pub async fn cmd_bookmark_forget(
                 tx.repo_mut()
                     .set_remote_bookmark(symbol, RemoteRef::absent());
                 forgotten_remote += 1;
-                continue;
-            }
-            // Git-tracking remote bookmarks cannot be untracked currently, so skip them
-            if ignored_remote.is_some_and(|ignored| symbol.remote == ignored) {
                 continue;
             }
             tx.repo_mut().untrack_remote_bookmark(symbol);

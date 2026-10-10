@@ -200,7 +200,7 @@ pub(crate) async fn cmd_abandon(
         {
             writeln!(
                 ui.hint_default(),
-                "Deleted bookmarks can be pushed by name or all at once with `jj git push \
+                "Deleted bookmarks can be pushed by name or all at once with `kk push \
                  --deleted`."
             )?;
         }

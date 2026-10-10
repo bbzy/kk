@@ -17,7 +17,6 @@ use jj_frontend::revset_util::default_ignored_remote_name;
 use jj_lib::op_store::RefTarget;
 use jj_lib::ref_name::RefNameBuf;
 use jj_lib::repo::Repo as _;
-use jj_lib::str_util::StringExpression;
 use jj_lib::str_util::StringMatcher;
 
 use crate::cli_util::CommandHelper;
@@ -77,10 +76,7 @@ pub async fn cmd_bookmark_rename(
 
     let mut tx = workspace_command.start_transaction();
 
-    let remote_matcher = match default_ignored_remote_name(tx.repo().store()) {
-        Some(remote) => StringExpression::exact(remote).negated().to_matcher(),
-        None => StringMatcher::all(),
-    };
+    let remote_matcher = StringMatcher::all();
 
     if args.overwrite_existing {
         // Untrack all tracked remotes of the overwritten bookmark so that
@@ -176,9 +172,9 @@ pub async fn cmd_bookmark_rename(
         )?;
         writeln!(
             ui.hint_default(),
-            "To rename the bookmark on the remote, you can `jj git push --bookmark \
-             {old_bookmark}` first (to delete it on the remote), and then `jj git push --bookmark \
-             {new_bookmark}`. `jj git push --all --deleted` would also be sufficient.",
+            "To rename the bookmark on the remote, you can `kk push --bookmark \
+             {old_bookmark}` first (to delete it on the remote), and then `kk push --bookmark \
+             {new_bookmark}`. `kk push --all --deleted` would also be sufficient.",
             old_bookmark = old_bookmark.as_symbol(),
             new_bookmark = new_bookmark.as_symbol()
         )?;

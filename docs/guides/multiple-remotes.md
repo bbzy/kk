@@ -35,7 +35,7 @@ To support this scenario, you should:
 
 - Track `main@upstream` so your local `main` branch is updated whenever you
   fetch from `upstream`.
-- Track `main@origin` so when you `jj git push`, your fork's `main` branch is
+- Track `main@origin` so when you `kk push`, your fork's `main` branch is
   updated.
 - Set `main@upstream` as the `trunk()` revset alias so it is immutable.
 

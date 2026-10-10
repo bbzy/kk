@@ -179,7 +179,7 @@ Consider the following examples
 ###### Disabling config messes with the repo
 
 1. User approves a config.
-2. User runs `jj git fetch`. There has been an update to the managed config.
+2. User runs `kk fetch`. There has been an update to the managed config.
 3. User runs `jj rebase -b @ -o trunk()`. The managed config is now not
    approved, and thus the next jj command will have the config disabled.
 

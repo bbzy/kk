@@ -52,7 +52,6 @@ use jj_core::commit::Commit;
 use jj_core::index::IndexError;
 use jj_core::merge::Diff;
 use jj_core::object_id::ObjectId as _;
-use jj_core::op_store::ABSENT_REF_TARGET;
 use jj_core::op_store::ABSENT_REMOTE_REF;
 use jj_core::op_store::RefTarget;
 use jj_core::op_store::RefTargetOptionExt as _;
@@ -75,6 +74,9 @@ use jj_core::str_util::StringMatcher;
 use jj_core::str_util::StringPattern;
 use jj_core::view::View;
 use jj_git_backend::git_backend::GitBackend;
+use jj_local_util::file_util::IoResultExt as _;
+use jj_local_util::file_util::PathError;
+use jj_local_util::file_util::is_empty_dir;
 use thiserror::Error;
 
 use crate::git_subprocess::GitFetchStatus;
@@ -88,6 +90,8 @@ use crate::repo::Repo;
 use crate::revset::ResolvedRevsetExpression;
 use crate::revset::RevsetExpression;
 
+/// Reserved name used by older operation views for local Git mirrors.
+pub const LEGACY_LOCAL_GIT_REMOTE_NAME: &RemoteName = RemoteName::new("git");
 /// Git ref prefix that would conflict with the reserved "git" remote.
 pub const RESERVED_REMOTE_REF_NAMESPACE: &str = "refs/remotes/git/";
 /// Git ref prefix where remote bookmarks are stored.
@@ -96,16 +100,6 @@ const REMOTE_BOOKMARK_REF_NAMESPACE: &str = "refs/remotes/";
 const FETCH_BOOKMARK_REF_NAMESPACE: &str = "refs/jj/remote-bookmarks/";
 /// Git ref prefix where remote tags will be temporarily fetched.
 const REMOTE_TAG_REF_NAMESPACE: &str = "refs/jj/remote-tags/";
-/// Ref name used as a placeholder to unset HEAD without a commit.
-///
-/// This is not a normal branch ref, and is deliberately left unborn: HEAD is
-/// pointed at it symbolically while the ref itself is kept nonexistent. That
-/// is how jj represents "HEAD has no commit yet".
-const UNBORN_ROOT_REF_NAME: &str = "refs/jj/root";
-/// Dummy file to be added to the index to indicate that the user is editing a
-/// commit with a conflict that isn't represented in the Git index.
-
-/// Git-related settings.
 #[derive(Clone, Debug)]
 pub struct GitSettings {
     /// Whether to abandon commits that became unreachable in Git.
@@ -166,11 +160,10 @@ impl GitSubprocessOptions {
 pub enum GitRemoteNameError {
     /// The name is reserved for the backing Git repo.
     #[error(
-        "Git remote named '{name}' is reserved for local Git repository",
-        name = REMOTE_NAME_FOR_LOCAL_GIT_REPO.as_symbol()
+        "Git remote name '{name}' is reserved",
+        name = LEGACY_LOCAL_GIT_REMOTE_NAME.as_symbol()
     )]
-    ReservedForLocalGitRepo,
-    /// The name contains a slash.
+    ReservedName,
     #[error("Git remotes with slashes are incompatible with jj: {}", .0.as_symbol())]
     WithSlash(RemoteNameBuf),
     /// The name is not a valid Git remote name.
@@ -180,8 +173,8 @@ pub enum GitRemoteNameError {
 
 fn validate_remote_name(name: &RemoteName) -> Result<(), GitRemoteNameError> {
     gix::remote::name::validated(name.as_str())?;
-    if name == REMOTE_NAME_FOR_LOCAL_GIT_REPO {
-        Err(GitRemoteNameError::ReservedForLocalGitRepo)
+    if name == LEGACY_LOCAL_GIT_REMOTE_NAME {
+        Err(GitRemoteNameError::ReservedName)
     } else if name.as_str().contains('/') {
         Err(GitRemoteNameError::WithSlash(name.to_owned()))
     } else {
@@ -351,33 +344,17 @@ impl<'a> RefToPush<'a> {
 /// Translates Git ref name to jj's `name@remote` symbol. Returns `None` if the
 /// ref cannot be represented in jj.
 pub fn parse_git_ref(full_name: &GitRefName) -> Option<(GitRefKind, RemoteRefSymbol<'_>)> {
-    if let Some(name) = full_name.as_str().strip_prefix("refs/heads/") {
-        // Git CLI says 'HEAD' is not a valid branch name
-        if name == "HEAD" {
-            return None;
-        }
-        let name = RefName::new(name);
-        let remote = REMOTE_NAME_FOR_LOCAL_GIT_REPO;
-        Some((GitRefKind::Bookmark, RemoteRefSymbol { name, remote }))
-    } else if let Some(remote_and_name) = full_name
+    let remote_and_name = full_name
         .as_str()
-        .strip_prefix(REMOTE_BOOKMARK_REF_NAMESPACE)
-    {
-        let (remote, name) = remote_and_name.split_once('/')?;
-        // "refs/remotes/origin/HEAD" isn't a real remote-tracking branch
-        if remote == REMOTE_NAME_FOR_LOCAL_GIT_REPO || name == "HEAD" {
-            return None;
-        }
-        let name = RefName::new(name);
-        let remote = RemoteName::new(remote);
-        Some((GitRefKind::Bookmark, RemoteRefSymbol { name, remote }))
-    } else if let Some(name) = full_name.as_str().strip_prefix("refs/tags/") {
-        let name = RefName::new(name);
-        let remote = REMOTE_NAME_FOR_LOCAL_GIT_REPO;
-        Some((GitRefKind::Tag, RemoteRefSymbol { name, remote }))
-    } else {
-        None
+        .strip_prefix(REMOTE_BOOKMARK_REF_NAMESPACE)?;
+    let (remote, name) = remote_and_name.split_once('/')?;
+    if remote == LEGACY_LOCAL_GIT_REMOTE_NAME || name == "HEAD" {
+        return None;
     }
+
+    let name = RefName::new(name);
+    let remote = RemoteName::new(remote);
+    Some((GitRefKind::Bookmark, RemoteRefSymbol { name, remote }))
 }
 
 fn parse_fetched_ref(full_name: &GitRefName) -> Option<(GitRefKind, RemoteRefSymbol<'_>)> {
@@ -388,7 +365,7 @@ fn parse_fetched_ref(full_name: &GitRefName) -> Option<(GitRefKind, RemoteRefSym
     .into_iter()
     .find_map(|(kind, prefix)| Some((kind, full_name.as_str().strip_prefix(prefix)?)))?;
     let (remote, name) = remote_and_name.split_once('/')?;
-    if remote == REMOTE_NAME_FOR_LOCAL_GIT_REPO {
+    if remote == LEGACY_LOCAL_GIT_REMOTE_NAME {
         return None;
     }
     let name = RefName::new(name);
@@ -398,38 +375,25 @@ fn parse_fetched_ref(full_name: &GitRefName) -> Option<(GitRefKind, RemoteRefSym
 
 fn to_git_ref_name(kind: GitRefKind, symbol: RemoteRefSymbol<'_>) -> Option<GitRefNameBuf> {
     let RemoteRefSymbol { name, remote } = symbol;
-    let name = name.as_str();
-    let remote = remote.as_str();
-    if name.is_empty() || remote.is_empty() {
+    if name.as_str().is_empty() || remote.as_str().is_empty() || name == "HEAD" {
         return None;
     }
+
+    let name = name.as_str();
+    let remote = remote.as_str();
     match kind {
         GitRefKind::Bookmark => {
-            if name == "HEAD" {
-                return None;
-            }
-            if remote == REMOTE_NAME_FOR_LOCAL_GIT_REPO {
-                Some(format!("refs/heads/{name}").into())
-            } else {
-                Some(format!("{REMOTE_BOOKMARK_REF_NAMESPACE}{remote}/{name}").into())
-            }
+            Some(format!("{REMOTE_BOOKMARK_REF_NAMESPACE}{remote}/{name}").into())
         }
-        GitRefKind::Tag => {
-            // Only local tags are mapped. Remote tags don't exist in Git world.
-            (remote == REMOTE_NAME_FOR_LOCAL_GIT_REPO).then(|| format!("refs/tags/{name}").into())
-        }
+        GitRefKind::Tag => None,
     }
 }
 
-fn to_git_or_remote_tag_ref_name(symbol: RemoteRefSymbol<'_>) -> GitRefNameBuf {
+fn to_remote_tag_ref_name(symbol: RemoteRefSymbol<'_>) -> GitRefNameBuf {
     let RemoteRefSymbol { name, remote } = symbol;
     let name = name.as_str();
     let remote = remote.as_str();
-    if remote == REMOTE_NAME_FOR_LOCAL_GIT_REPO {
-        format!("refs/tags/{name}").into()
-    } else {
-        format!("{REMOTE_TAG_REF_NAMESPACE}{remote}/{name}").into()
-    }
+    format!("{REMOTE_TAG_REF_NAMESPACE}{remote}/{name}").into()
 }
 
 /// Error indicating that the repo is not backed by a [`GitBackend`].
@@ -603,18 +567,17 @@ struct RefsToImport {
     failed_ref_names: Vec<BString>,
 }
 
-/// Reflect changes made in the underlying Git repo in the Jujutsu repo.
+/// Imports remote-tracking bookmarks from the backing Git repository.
 ///
-/// This function detects conflicts (if both Git and jj modified a bookmark) and
-/// records them in jj's view.
+/// Remote updates are merged with local bookmarks in the repository view.
 pub async fn import_refs(
     mut_repo: &mut MutableRepo,
     options: &GitImportOptions,
 ) -> Result<GitImportStats, GitImportError> {
-    import_some_refs(mut_repo, options, |_, _| true).await
+    import_some_refs(mut_repo, options, |kind, _| kind == GitRefKind::Bookmark).await
 }
 
-/// Reflect changes made in the underlying Git repo in the Jujutsu repo.
+/// Imports remote-tracking refs from the backing Git repository.
 ///
 /// Only bookmarks and tags whose remote symbol pass the filter will be
 /// considered for addition, update, or deletion.
@@ -921,12 +884,25 @@ fn diff_refs_to_import(
         .iter()
         .filter_map(|(full_name, target)| {
             // TODO: or clean up invalid ref in case it was stored due to historical bug?
-            let (kind, symbol) =
-                parse_git_ref(full_name).expect("stored git ref should be parsable");
+            let (kind, symbol) = parse_git_ref(full_name)?;
             git_ref_filter(kind, symbol).then_some((full_name.as_ref(), target))
         })
         .collect();
+    let mut known_remote_bookmarks = view
+        .all_remote_bookmarks()
+        .filter(|&(symbol, _)| git_ref_filter(GitRefKind::Bookmark, symbol))
+        .map(|(symbol, remote_ref)| (RemoteRefKey(symbol), remote_ref))
+        .collect();
+    let mut known_remote_tags = view
+        .all_remote_tags()
+        .filter(|&(symbol, _)| git_ref_filter(GitRefKind::Tag, symbol))
+        .map(|(symbol, remote_ref)| (RemoteRefKey(symbol), remote_ref))
+        .collect();
 
+    // TODO: Refactor git_ref_filter in a way that
+    // uninteresting refs don't have to be scanned. For example, if the caller
+    // imports bookmark changes from a specific remote, we only need to walk
+    // refs/remotes/{remote}/.
     let mut changed_git_refs = Vec::new();
     let mut failed_ref_names = Vec::new();
     let actual = git_repo.references()?;
@@ -1155,11 +1131,10 @@ fn default_remote_ref_state_for(
 ) -> RemoteRefState {
     match kind {
         GitRefKind::Bookmark => {
-            if symbol.remote == REMOTE_NAME_FOR_LOCAL_GIT_REPO
-                || options
-                    .remote_auto_track_bookmarks
-                    .get(symbol.remote)
-                    .is_some_and(|matcher| matcher.is_match(symbol.name.as_str()))
+            if options
+                .remote_auto_track_bookmarks
+                .get(symbol.remote)
+                .is_some_and(|matcher| matcher.is_match(symbol.name.as_str()))
             {
                 RemoteRefState::Tracked
             } else {
@@ -1171,7 +1146,7 @@ fn default_remote_ref_state_for(
     }
 }
 
-/// Commits referenced by local branches or tags.
+/// Commits referenced by local bookmarks or tags.
 ///
 /// On `import_refs()`, this is similar to collecting commits referenced by
 /// `view.git_refs()`. Main difference is that local branches can be moved by
@@ -1196,16 +1171,6 @@ fn remotely_pinned_commit_ids(view: &View) -> Vec<CommitId> {
         .flat_map(|target| target.present_adds())
         .cloned()
         .collect()
-}
-
-#[derive(Error, Debug)]
-pub enum GitExportError {
-    /// Error from the Git repo.
-    #[error(transparent)]
-    Git(#[from] gix::Error),
-    /// The repo is not backed by a [`GitBackend`].
-    #[error(transparent)]
-    UnexpectedBackend(#[from] UnexpectedGitBackendError),
 }
 
 /// The reason we failed to export a ref to Git.
@@ -1238,23 +1203,6 @@ pub enum FailedRefExportReason {
     FailedToSet(#[source] gix::Error),
 }
 
-/// Describes changes made by [`export_refs()`].
-#[derive(Debug)]
-pub struct GitExportStats {
-    /// Remote bookmarks that couldn't be exported, sorted by `symbol`.
-    pub failed_bookmarks: Vec<(RemoteRefSymbolBuf, FailedRefExportReason)>,
-    /// Remote tags that couldn't be exported, sorted by `symbol`.
-    ///
-    /// Since Git doesn't have remote tags, this list only contains `@git` tags.
-    pub failed_tags: Vec<(RemoteRefSymbolBuf, FailedRefExportReason)>,
-}
-
-#[derive(Debug)]
-struct AllRefsToExport {
-    bookmarks: RefsToExport,
-    tags: RefsToExport,
-}
-
 #[derive(Debug)]
 struct RefsToExport {
     /// Remote `(symbol, (old_oid, new_oid))`s to update, sorted by `symbol`.
@@ -1266,104 +1214,6 @@ struct RefsToExport {
     to_delete: Vec<(RemoteRefSymbolBuf, gix::ObjectId)>,
     /// Remote refs that couldn't be exported, sorted by `symbol`.
     failed: Vec<(RemoteRefSymbolBuf, FailedRefExportReason)>,
-}
-
-/// Export changes to bookmarks and tags made in the Jujutsu repo compared to
-/// our last seen view of the Git repo in `mut_repo.view().git_refs()`.
-///
-/// We ignore changed refs that are conflicted (were also changed in the Git
-/// repo compared to our last remembered view of the Git repo). These will be
-/// marked conflicted by the next `jj git import`.
-///
-/// New/updated tags are exported as Git lightweight tags.
-pub fn export_refs(mut_repo: &mut MutableRepo) -> Result<GitExportStats, GitExportError> {
-    export_some_refs(mut_repo, |_, _| true)
-}
-
-/// Like [`export_refs()`], but only exports refs matching `git_ref_filter`.
-pub fn export_some_refs(
-    mut_repo: &mut MutableRepo,
-    git_ref_filter: impl Fn(GitRefKind, RemoteRefSymbol<'_>) -> bool,
-) -> Result<GitExportStats, GitExportError> {
-    fn get<'a, V>(map: &'a [(RemoteRefSymbolBuf, V)], key: RemoteRefSymbol<'_>) -> Option<&'a V> {
-        debug_assert!(map.is_sorted_by_key(|(k, _)| k));
-        let index = map.binary_search_by_key(&key, |(k, _)| k.as_ref()).ok()?;
-        let (_, value) = &map[index];
-        Some(value)
-    }
-
-    let AllRefsToExport { bookmarks, tags } = diff_refs_to_export(
-        mut_repo.view(),
-        mut_repo.store().root_commit_id(),
-        &git_ref_filter,
-    );
-
-    let check_and_detach_head = |git_repo: &gix::Repository| -> Result<(), GitExportError> {
-        let Some(head_ref) = git_repo.try_find_reference("HEAD")? else {
-            return Ok(());
-        };
-        let old_target = head_ref.inner.target;
-        if let Some(target_name) = old_target.try_name()
-            && let Ok(target_name_str) = str::from_utf8(target_name.as_bstr())
-            && let Some((kind, symbol)) = parse_git_ref(target_name_str.as_ref())
-        {
-            // Unborn ref is mapped to None (= absent)
-            let maybe_target_ref = git_repo.try_find_reference(target_name)?;
-            let current_oid = maybe_target_ref
-                .map(|target_ref| target_ref.into_fully_peeled_id())
-                .transpose()?
-                .map(|id| id.detach());
-            let refs = match kind {
-                GitRefKind::Bookmark => &bookmarks,
-                GitRefKind::Tag => &tags,
-            };
-            let new_oid = if let Some((_old_oid, new_oid)) = get(&refs.to_update, symbol) {
-                Some(new_oid)
-            } else if get(&refs.to_delete, symbol).is_some() {
-                None
-            } else {
-                current_oid.as_ref()
-            };
-            if new_oid != current_oid.as_ref() {
-                update_git_head(
-                    git_repo,
-                    gix::refs::transaction::PreviousValue::MustExistAndMatch(old_target),
-                    current_oid,
-                )?;
-            }
-        }
-        Ok(())
-    };
-
-    let git_repo = get_git_repo(mut_repo.store())?;
-
-    check_and_detach_head(&git_repo)?;
-    for worktree in git_repo.worktrees()? {
-        if let Ok(worktree_repo) = worktree.into_repo_with_possibly_inaccessible_worktree() {
-            check_and_detach_head(&worktree_repo)?;
-        }
-    }
-
-    let failed_bookmarks = export_refs_to_git(mut_repo, &git_repo, GitRefKind::Bookmark, bookmarks);
-    let failed_tags = export_refs_to_git(mut_repo, &git_repo, GitRefKind::Tag, tags);
-
-    copy_exportable_local_bookmarks_to_remote_view(
-        mut_repo,
-        REMOTE_NAME_FOR_LOCAL_GIT_REPO,
-        |name| {
-            let symbol = name.to_remote_symbol(REMOTE_NAME_FOR_LOCAL_GIT_REPO);
-            git_ref_filter(GitRefKind::Bookmark, symbol) && get(&failed_bookmarks, symbol).is_none()
-        },
-    );
-    copy_exportable_local_tags_to_remote_view(mut_repo, REMOTE_NAME_FOR_LOCAL_GIT_REPO, |name| {
-        let symbol = name.to_remote_symbol(REMOTE_NAME_FOR_LOCAL_GIT_REPO);
-        git_ref_filter(GitRefKind::Tag, symbol) && get(&failed_tags, symbol).is_none()
-    });
-
-    Ok(GitExportStats {
-        failed_bookmarks,
-        failed_tags,
-    })
 }
 
 fn export_refs_to_git(
@@ -1457,169 +1307,6 @@ fn export_refs_to_git(
     failed
 }
 
-fn copy_exportable_local_bookmarks_to_remote_view(
-    mut_repo: &mut MutableRepo,
-    remote: &RemoteName,
-    name_filter: impl Fn(&RefName) -> bool,
-) {
-    let new_local_bookmarks = mut_repo
-        .view()
-        .local_remote_bookmarks(remote)
-        .filter_map(|(name, targets)| {
-            // TODO: filter out untracked bookmarks (if we add support for untracked @git
-            // bookmarks)
-            let old_target = &targets.remote_ref.target;
-            let new_target = targets.local_target;
-            (new_target.is_resolved() && old_target != new_target).then_some((name, new_target))
-        })
-        .filter(|&(name, _)| name_filter(name))
-        .map(|(name, new_target)| (name.to_owned(), new_target.clone()))
-        .collect_vec();
-    for (name, new_target) in new_local_bookmarks {
-        let new_remote_ref = RemoteRef {
-            target: new_target,
-            state: RemoteRefState::Tracked,
-        };
-        mut_repo.set_remote_bookmark(name.to_remote_symbol(remote), new_remote_ref);
-    }
-}
-
-fn copy_exportable_local_tags_to_remote_view(
-    mut_repo: &mut MutableRepo,
-    remote: &RemoteName,
-    name_filter: impl Fn(&RefName) -> bool,
-) {
-    let new_local_tags = mut_repo
-        .view()
-        .local_remote_tags(remote)
-        .filter_map(|(name, targets)| {
-            // TODO: filter out untracked tags (if we add support for untracked @git tags)
-            let old_target = &targets.remote_ref.target;
-            let new_target = targets.local_target;
-            (new_target.is_resolved() && old_target != new_target).then_some((name, new_target))
-        })
-        .filter(|&(name, _)| name_filter(name))
-        .map(|(name, new_target)| (name.to_owned(), new_target.clone()))
-        .collect_vec();
-    for (name, new_target) in new_local_tags {
-        let new_remote_ref = RemoteRef {
-            target: new_target,
-            state: RemoteRefState::Tracked,
-        };
-        mut_repo.set_remote_tag(name.to_remote_symbol(remote), new_remote_ref);
-    }
-}
-
-/// Calculates diff of bookmarks and tags to be exported.
-fn diff_refs_to_export(
-    view: &View,
-    root_commit_id: &CommitId,
-    git_ref_filter: impl Fn(GitRefKind, RemoteRefSymbol<'_>) -> bool,
-) -> AllRefsToExport {
-    // Local targets will be copied to the "git" remote if successfully exported. So
-    // the local refs are considered to be the new "git" remote refs.
-    let mut all_bookmark_targets: HashMap<RemoteRefSymbol, (&RefTarget, &RefTarget)> =
-        itertools::chain(
-            view.local_bookmarks().map(|(name, target)| {
-                let symbol = name.to_remote_symbol(REMOTE_NAME_FOR_LOCAL_GIT_REPO);
-                (symbol, target)
-            }),
-            view.all_remote_bookmarks()
-                .filter(|&(symbol, _)| symbol.remote != REMOTE_NAME_FOR_LOCAL_GIT_REPO)
-                .map(|(symbol, remote_ref)| (symbol, &remote_ref.target)),
-        )
-        .filter(|&(symbol, _)| git_ref_filter(GitRefKind::Bookmark, symbol))
-        .map(|(symbol, new_target)| (symbol, (&ABSENT_REF_TARGET, new_target)))
-        .collect();
-    // Remote tags aren't included because Git has no such concept.
-    let mut all_tag_targets: HashMap<RemoteRefSymbol, (&RefTarget, &RefTarget)> = view
-        .local_tags()
-        .map(|(name, target)| {
-            let symbol = name.to_remote_symbol(REMOTE_NAME_FOR_LOCAL_GIT_REPO);
-            (symbol, target)
-        })
-        .filter(|&(symbol, _)| git_ref_filter(GitRefKind::Tag, symbol))
-        .map(|(symbol, new_target)| (symbol, (&ABSENT_REF_TARGET, new_target)))
-        .collect();
-    let known_git_refs = view
-        .git_refs()
-        .iter()
-        .map(|(full_name, target)| {
-            let (kind, symbol) =
-                parse_git_ref(full_name).expect("stored git ref should be parsable");
-            ((kind, symbol), target)
-        })
-        // There are two situations where remote refs get out of sync:
-        // 1. `jj bookmark forget --include-remotes`
-        // 2. `kk op revert`/`restore` followed by explicit Git export
-        .filter(|&((kind, symbol), _)| git_ref_filter(kind, symbol));
-    for ((kind, symbol), target) in known_git_refs {
-        let ref_targets = match kind {
-            GitRefKind::Bookmark => &mut all_bookmark_targets,
-            GitRefKind::Tag => &mut all_tag_targets,
-        };
-        ref_targets
-            .entry(symbol)
-            .and_modify(|(old_target, _)| *old_target = target)
-            .or_insert((target, &ABSENT_REF_TARGET));
-    }
-
-    let root_commit_target = RefTarget::normal(root_commit_id.clone());
-    let bookmarks = collect_changed_refs_to_export(&all_bookmark_targets, &root_commit_target);
-    let tags = collect_changed_refs_to_export(&all_tag_targets, &root_commit_target);
-    AllRefsToExport { bookmarks, tags }
-}
-
-fn collect_changed_refs_to_export(
-    old_new_ref_targets: &HashMap<RemoteRefSymbol, (&RefTarget, &RefTarget)>,
-    root_commit_target: &RefTarget,
-) -> RefsToExport {
-    let mut to_update = Vec::new();
-    let mut to_delete = Vec::new();
-    let mut failed = Vec::new();
-    for (&symbol, &(old_target, new_target)) in old_new_ref_targets {
-        if new_target == old_target {
-            continue;
-        }
-        if new_target == root_commit_target {
-            // Git doesn't have a root commit
-            failed.push((symbol.to_owned(), FailedRefExportReason::OnRootCommit));
-            continue;
-        }
-        let old_oid = if let Some(id) = old_target.as_normal() {
-            Some(owned_oid_from_commit_id(id))
-        } else if !old_target.is_resolved() {
-            // The old git ref should only be a conflict if there were concurrent import
-            // operations while the value changed. Don't overwrite these values.
-            failed.push((symbol.to_owned(), FailedRefExportReason::ConflictedOldState));
-            continue;
-        } else {
-            assert!(old_target.is_absent());
-            None
-        };
-        if let Some(id) = new_target.as_normal() {
-            let new_oid = owned_oid_from_commit_id(id);
-            to_update.push((symbol.to_owned(), (old_oid, new_oid)));
-        } else if !new_target.is_resolved() {
-            // Skip conflicts and leave the old value in git_refs
-            continue;
-        } else {
-            assert!(new_target.is_absent());
-            to_delete.push((symbol.to_owned(), old_oid.unwrap()));
-        }
-    }
-
-    // Stabilize export order and output, allow binary search.
-    to_update.sort_unstable_by(|(sym1, _), (sym2, _)| sym1.cmp(sym2));
-    to_delete.sort_unstable_by(|(sym1, _), (sym2, _)| sym1.cmp(sym2));
-    failed.sort_unstable_by(|(sym1, _), (sym2, _)| sym1.cmp(sym2));
-    RefsToExport {
-        to_update,
-        to_delete,
-        failed,
-    }
-}
-
 /// Looks up tracked remote tag refs and returns the ref target object ID if
 /// peeled to the given commit ID.
 fn find_git_tag_oid_to_copy(
@@ -1637,7 +1324,7 @@ fn find_git_tag_oid_to_copy(
         })
         // Query existing Git ref and tag object
         .filter_map(|(symbol, _)| {
-            let git_ref_name = to_git_or_remote_tag_ref_name(symbol);
+            let git_ref_name = to_remote_tag_ref_name(symbol);
             git_repo.find_reference(git_ref_name.as_str()).ok()
         })
         // This usually holds because remote tags are managed by jj, but jj's
@@ -1646,6 +1333,14 @@ fn find_git_tag_oid_to_copy(
             resolve_git_ref_to_commit_id(git_ref, Some(commit_oid)).as_deref() == Some(commit_oid)
         })
         .find_map(|git_ref| git_ref.inner.target.try_into_id().ok())
+        .or_else(|| {
+            let git_ref_name = format!("refs/tags/{}", name.as_str());
+            let git_ref = git_repo.find_reference(git_ref_name.as_str()).ok()?;
+            (resolve_git_ref_to_commit_id(&git_ref, Some(commit_oid)).as_deref()
+                == Some(commit_oid))
+            .then(|| git_ref.inner.target.try_into_id().ok())
+            .flatten()
+        })
 }
 
 /// Returns an edit for deleting the ref.
@@ -1777,48 +1472,6 @@ fn update_git_ref(
     }
 }
 
-/// Ensures Git HEAD is detached and pointing to the `new_oid`. If `new_oid`
-/// is `None` (meaning absent), dummy placeholder ref will be set.
-fn update_git_head(
-    git_repo: &gix::Repository,
-    expected_ref: gix::refs::transaction::PreviousValue,
-    new_oid: Option<gix::ObjectId>,
-) -> gix::Result<()> {
-    let mut ref_edits = Vec::new();
-    let new_target = if let Some(oid) = new_oid {
-        gix::refs::Target::Object(oid)
-    } else {
-        // Can't detach HEAD without a commit. Use placeholder ref to nullify
-        // the HEAD. The placeholder ref isn't a normal branch ref. Git CLI
-        // appears to deal with that, and can move the placeholder ref. So we
-        // need to ensure that the ref doesn't exist.
-        ref_edits.push(gix::refs::transaction::RefEdit {
-            change: gix::refs::transaction::Change::Delete {
-                expected: gix::refs::transaction::PreviousValue::Any,
-                log: gix::refs::transaction::RefLog::AndReference,
-            },
-            name: UNBORN_ROOT_REF_NAME.try_into().unwrap(),
-            deref: false,
-        });
-        gix::refs::Target::Symbolic(UNBORN_ROOT_REF_NAME.try_into().unwrap())
-    };
-    ref_edits.push(gix::refs::transaction::RefEdit {
-        change: gix::refs::transaction::Change::Update {
-            log: gix::refs::transaction::LogChange {
-                message: "export from jj".into(),
-                ..Default::default()
-            },
-            expected: expected_ref,
-            new: new_target,
-        },
-        name: "HEAD".try_into().unwrap(),
-        deref: false,
-    });
-    git_repo.edit_references(ref_edits)?;
-    Ok(())
-}
-
-/// Error from managing a Git remote.
 #[derive(Debug, Error)]
 pub enum GitRemoteManagementError {
     /// No remote with the given name exists.
@@ -2120,7 +1773,7 @@ pub fn remove_remote(
 
     remove_remote_git_refs(&mut git_repo, remote_name)?;
 
-    if remote_name != REMOTE_NAME_FOR_LOCAL_GIT_REPO {
+    if remote_name != LEGACY_LOCAL_GIT_REMOTE_NAME {
         remove_remote_refs(mut_repo, remote_name);
     }
 
@@ -2218,7 +1871,7 @@ pub fn rename_remote(
 
     rename_remote_git_refs(&mut git_repo, old_remote_name, new_remote_name)?;
 
-    if old_remote_name != REMOTE_NAME_FOR_LOCAL_GIT_REPO {
+    if old_remote_name != LEGACY_LOCAL_GIT_REMOTE_NAME {
         rename_remote_refs(mut_repo, old_remote_name, new_remote_name);
     }
 
@@ -2961,10 +2614,17 @@ pub fn push_refs(
                     .before
                     .as_ref()
                     .map(|id| to_tag_target(name, remote, id)),
-                after: update
-                    .after
-                    .as_ref()
-                    .map(|id| to_tag_target(name, REMOTE_NAME_FOR_LOCAL_GIT_REPO, id)),
+                after: update.after.as_ref().map(|id| {
+                    let oid = owned_oid_from_commit_id(id);
+                    find_git_tag_oid_to_copy(
+                        mut_repo.view(),
+                        &git_repo,
+                        name,
+                        &StringMatcher::all(),
+                        &oid,
+                    )
+                    .unwrap_or(oid)
+                }),
             },
         }),
     )

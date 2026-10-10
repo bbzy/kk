@@ -22,7 +22,7 @@ use crate::common::create_commit_with_files;
 #[test]
 fn test_restore() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -173,7 +173,7 @@ fn test_restore() {
 #[test]
 fn test_restore_conflicted_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -286,7 +286,7 @@ fn test_restore_conflicted_merge() {
 #[test]
 fn test_restore_restore_descendants() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -358,7 +358,7 @@ fn test_restore_restore_descendants() {
 fn test_restore_interactive() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("file1", "a1\n"), ("file2", "a2\n")]);
@@ -455,7 +455,7 @@ fn test_restore_interactive() -> TestResult {
 fn test_restore_interactive_merge() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("file1", "a1\n")]);
@@ -534,7 +534,7 @@ fn test_restore_interactive_merge() -> TestResult {
 fn test_restore_interactive_with_paths() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let diff_editor = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("file1", "a1\n"), ("file2", "a2\n")]);

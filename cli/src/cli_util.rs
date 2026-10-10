@@ -128,7 +128,6 @@ use jj_lib::store::Store;
 use jj_lib::store_factories::StoreFactories;
 use jj_lib::store_factories::StoreLoadError;
 use jj_lib::store_factories::merge_factories_map;
-use jj_lib::str_util::StringExpression;
 use jj_lib::str_util::StringMatcher;
 use jj_lib::template_parser;
 use jj_lib::template_parser::TemplateAliasesMap;
@@ -170,6 +169,7 @@ use crate::command_error::CommandError;
 use crate::command_error::handle_command_result;
 use crate::command_error::internal_error;
 use crate::command_error::internal_error_with_message;
+use crate::command_error::print_error_sources;
 use crate::command_error::print_parse_diagnostics;
 use crate::command_error::user_error;
 use crate::commit_templater::CommitTemplateLanguage;
@@ -373,7 +373,7 @@ impl CommandHelper {
     /// Settings for the current command and workspace.
     ///
     /// This may be different from the settings for new workspace created by
-    /// e.g. `jj git init`. There may be conditional variables and repo config
+    /// e.g. `kk init`. There may be conditional variables and repo config
     /// loaded for the cwd workspace.
     pub fn settings(&self) -> &UserSettings {
         &self.data.settings
@@ -1416,10 +1416,6 @@ impl<'a> CliRunnerEventHandler<'a> {
                 ui.status(),
                 "Done importing changes from the underlying Git repo."
             )?,
-            #[cfg(feature = "git")]
-            RunnerEvent::GitRefsExported(stats) => {
-                crate::git_util::print_git_export_stats(ui, &stats)?;
-            }
         }
         Ok(())
     }
@@ -3154,7 +3150,7 @@ fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>)
             if git_dir.is_dir() {
                 user_error(message).hinted(
                     "It looks like this is a Git repository. Clone it into a separate kk workspace \
-                     with `kk git clone`.",
+                     with `kk clone`.",
                 )
             } else {
                 user_error(message)
@@ -3242,7 +3238,7 @@ async fn rebase_mutable_descendants(
     options: &RunnerOptions,
     tx: &mut Transaction,
 ) -> Result<usize, RunnerError> {
-    // Commands like "jj git fetch" can update immutable commits to reflect the
+    // Commands like "kk fetch" can update immutable commits to reflect the
     // remote changes. Their immutable descendants shouldn't be rebased. We use
     // tx.base_repo() here because we're interested in existing immutable
     // commits that are still reachable.
@@ -3691,10 +3687,7 @@ pub async fn update_working_copy(
 /// Whether or not the `bookmark` has any tracked remotes (i.e. is a tracking
 /// local bookmark.)
 pub fn has_tracked_remote_bookmarks(repo: &dyn Repo, bookmark: &RefName) -> bool {
-    let remote_matcher = match default_ignored_remote_name(repo.store()) {
-        Some(remote) => StringExpression::exact(remote).negated().to_matcher(),
-        None => StringMatcher::all(),
-    };
+    let remote_matcher = StringMatcher::all();
     repo.view()
         .remote_bookmarks_matching(&StringMatcher::exact(bookmark), &remote_matcher)
         .any(|(_, remote_ref)| remote_ref.is_tracked())
@@ -3703,10 +3696,7 @@ pub fn has_tracked_remote_bookmarks(repo: &dyn Repo, bookmark: &RefName) -> bool
 /// Whether or not the `tag` has any tracked remotes (i.e. is a tracking local
 /// tag.)
 pub fn has_tracked_remote_tags(repo: &dyn Repo, tag: &RefName) -> bool {
-    let remote_matcher = match default_ignored_remote_name(repo.store()) {
-        Some(remote) => StringExpression::exact(remote).negated().to_matcher(),
-        None => StringMatcher::all(),
-    };
+    let remote_matcher = StringMatcher::all();
     repo.view()
         .remote_tags_matching(&StringMatcher::exact(tag), &remote_matcher)
         .any(|(_, remote_ref)| remote_ref.is_tracked())
@@ -4596,25 +4586,10 @@ fn map_clap_cli_error(err: clap::Error, ui: &Ui, config: &StackedConfig) -> Comm
             err.remove(ContextKind::Usage); // Also unhelpful for these errors.
             err
         };
-        match cmd.as_str() {
-            // git commands that a brand-new user might type during their first
-            // experiments with `jj`
-            "clone" | "init" => {
-                let cmd = cmd.clone();
-                return CommandError::from(remove_useless_error_context(err))
-                    .hinted(format!(
-                        "You probably want `jj git {cmd}`. See also `jj help git`."
-                    ))
-                    .hinted(format!(
-                        r#"You can configure `aliases.{cmd} = ["git", "{cmd}"]` if you want `jj {cmd}` to work and always use the Git backend."#
-                    ));
-            }
-            "amend" => {
-                return CommandError::from(remove_useless_error_context(err))
-                    .hinted(
-                        r#"You probably want `jj squash`. You can configure `aliases.amend = ["squash"]` if you want `jj amend` to work."#);
-            }
-            _ => {}
+        if cmd == "amend" {
+            return CommandError::from(remove_useless_error_context(err))
+                .hinted(
+                    r#"You probably want `jj squash`. You can configure `aliases.amend = ["squash"]` if you want `jj amend` to work."#);
         }
     }
     if let (Some(ContextValue::String(arg)), Some(ContextValue::String(value))) = (

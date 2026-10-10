@@ -27,7 +27,7 @@ fn create_test_environment() -> TestEnvironment {
 #[test]
 fn test_identical_commits() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test"]).success();
@@ -52,7 +52,7 @@ fn test_identical_commits() {
 #[test]
 fn test_identical_commits_concurrently() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test1"]).success();
@@ -76,7 +76,7 @@ fn test_identical_commits_concurrently() {
 #[test]
 fn test_identical_commits_by_cycling_rewrite() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test1"]).success();
@@ -106,7 +106,7 @@ fn test_identical_commits_by_cycling_rewrite() {
 #[test]
 fn test_identical_commits_by_convergent_rewrite() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test1"]).success();
@@ -137,7 +137,7 @@ fn test_identical_commits_by_convergent_rewrite() {
 #[test]
 fn test_identical_commits_by_convergent_rewrite_one_operation() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test1"]).success();
@@ -173,7 +173,7 @@ fn test_identical_commits_by_convergent_rewrite_one_operation() {
 #[test]
 fn test_identical_commits_swap_by_reordering() {
     let test_env = create_test_environment();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=test"]).success();

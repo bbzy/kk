@@ -20,16 +20,16 @@ mod set_url;
 
 use clap::Subcommand;
 
-use self::add::GitRemoteAddArgs;
-use self::add::cmd_git_remote_add;
-use self::list::GitRemoteListArgs;
-use self::list::cmd_git_remote_list;
-use self::remove::GitRemoteRemoveArgs;
-use self::remove::cmd_git_remote_remove;
-use self::rename::GitRemoteRenameArgs;
-use self::rename::cmd_git_remote_rename;
-use self::set_url::GitRemoteSetUrlArgs;
-use self::set_url::cmd_git_remote_set_url;
+use self::add::RemoteAddArgs;
+use self::add::cmd_remote_add;
+use self::list::RemoteListArgs;
+use self::list::cmd_remote_list;
+use self::remove::RemoteRemoveArgs;
+use self::remove::cmd_remote_remove;
+use self::rename::RemoteRenameArgs;
+use self::rename::cmd_remote_rename;
+use self::set_url::RemoteSetUrlArgs;
+use self::set_url::cmd_remote_set_url;
 use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
 use crate::ui::Ui;
@@ -39,23 +39,23 @@ use crate::ui::Ui;
 /// The Git repo will be a bare git repo stored inside the `.jj/` directory.
 #[derive(Subcommand, Clone, Debug)]
 pub enum RemoteCommand {
-    Add(GitRemoteAddArgs),
-    List(GitRemoteListArgs),
-    Remove(GitRemoteRemoveArgs),
-    Rename(GitRemoteRenameArgs),
-    SetUrl(GitRemoteSetUrlArgs),
+    Add(RemoteAddArgs),
+    List(RemoteListArgs),
+    Remove(RemoteRemoveArgs),
+    Rename(RemoteRenameArgs),
+    SetUrl(RemoteSetUrlArgs),
 }
 
-pub async fn cmd_git_remote(
+pub async fn cmd_remote(
     ui: &mut Ui,
     command: &CommandHelper,
     subcommand: &RemoteCommand,
 ) -> Result<(), CommandError> {
     match subcommand {
-        RemoteCommand::Add(args) => cmd_git_remote_add(ui, command, args).await,
-        RemoteCommand::List(args) => cmd_git_remote_list(ui, command, args).await,
-        RemoteCommand::Remove(args) => cmd_git_remote_remove(ui, command, args).await,
-        RemoteCommand::Rename(args) => cmd_git_remote_rename(ui, command, args).await,
-        RemoteCommand::SetUrl(args) => cmd_git_remote_set_url(ui, command, args).await,
+        RemoteCommand::Add(args) => cmd_remote_add(ui, command, args).await,
+        RemoteCommand::List(args) => cmd_remote_list(ui, command, args).await,
+        RemoteCommand::Remove(args) => cmd_remote_remove(ui, command, args).await,
+        RemoteCommand::Rename(args) => cmd_remote_rename(ui, command, args).await,
+        RemoteCommand::SetUrl(args) => cmd_remote_set_url(ui, command, args).await,
     }
 }

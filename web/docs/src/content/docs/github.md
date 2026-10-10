@@ -25,7 +25,7 @@ $ jj commit -m 'feat(bar): add support for bar'
 # Let Jujutsu generate a bookmark name and push that to GitHub. Note that we
 # push the working-copy commit's *parent* because the working-copy commit
 # itself is empty.
-$ jj git push -c @-
+$ kk push -c @-
 ```
 
 ### Using a named bookmark
@@ -45,7 +45,7 @@ $ jj bookmark create bar -r @- # `bar` now contains the previous two commits.
 # Set the bookmark to be tracked on the remote.
 $ jj bookmark track bar
 # Push the bookmark to GitHub (pushes only `bar`)
-$ jj git push
+$ kk push
 ```
 
 While it's possible to create a bookmark in advance and commit on top of it in a
@@ -56,16 +56,16 @@ a new commits. Unlike Git, Jujutsu will not do it automatically.
 
 As of October 2023, Jujutsu has no equivalent to a `git pull` command (see
 [issue #1039][sync-issue]). Until such a command is added, you need to use
-`jj git fetch` followed by a `jj rebase -o $main_bookmark` to update your
+`kk fetch` followed by a `jj rebase -o $main_bookmark` to update your
 changes.
 
 [sync-issue]: https://github.com/jj-vcs/jj/issues/1039
 
 ## Working with Git tools
 
-kk does not share a working directory with Git. Use `kk git fetch` and
-`kk git push` for GitHub synchronization. Git-aware tooling may need the
-explicit repository path printed by `kk git root`.
+kk does not share a working directory with Git. Use `kk fetch` and
+`kk push` for GitHub synchronization. Git-aware tooling may need the
+explicit path to its internal bare Git repository.
 
 ## Working in a Jujutsu repository
 
@@ -78,7 +78,7 @@ $ # Do your work
 $ jj commit
 $ # Push change "mw", letting Jujutsu automatically create a bookmark called
 $ # "push-mwmpwkwknuz"
-$ jj git push --change mw
+$ kk push --change mw
 ```
 
 ## Addressing review comments
@@ -104,7 +104,7 @@ $ jj commit -m 'address pr comments'
 $ # Update the bookmark to point to the new commit.
 $ jj bookmark move your-feature --to @-
 $ # Push it to your remote
-$ jj git push
+$ kk push
 ```
 
 Notably, the above workflow creates a new commit for you. The same can be
@@ -125,7 +125,7 @@ $ jj describe -m 'address pr comments'
 $ # Update the bookmark to point to the current commit.
 $ jj bookmark move your-feature --to @
 $ # Push it to your remote
-$ jj git push
+$ kk push
 ```
 
 ### Rewriting commits
@@ -143,15 +143,15 @@ $ # Squash the changes into the parent commit
 $ jj squash
 $ # Push the updated bookmark to the remote. Jujutsu automatically makes it a
 $ # force push
-$ jj git push --bookmark your-feature
+$ kk push --bookmark your-feature
 ```
 
 The hyphen after `your-feature` comes from the [revset](revsets.md) syntax.
 
 ## Working with other people's bookmarks
 
-By default, `jj git clone` imports the default remote bookmark (which is usually
-`main` or `master`), but `jj git fetch` doesn't import new remote bookmarks to
+By default, `kk clone` imports the default remote bookmark (which is usually
+`main` or `master`), but `kk fetch` doesn't import new remote bookmarks to
 local bookmarks. This means that if you want to iterate or test another
 contributor's bookmark, you'll need to do `jj new <bookmark>@<remote>` onto it.
 
@@ -164,10 +164,8 @@ You can find more information on that setting [here][auto-bookmark].
 
 ## Using GitHub CLI
 
-GitHub CLI will have trouble finding the proper Git repository path in jj repos
-that aren't [colocated](./git-compatibility.md#colocated-jujutsugit-repos)
-(see [issue #1008]). You can configure the `$GIT_DIR` environment variable to
-point it to the right path:
+For a repository created by `kk init` or `kk clone`, configure `$GIT_DIR`
+to point GitHub CLI at its internal bare Git repository:
 
 ```shell
 $ GIT_DIR=.jj/repo/store/git gh issue list
@@ -242,16 +240,16 @@ merged through a pull-request while "origin" is your private fork of the
 project.
 
 ```shell
-$ jj git clone --remote upstream https://github.com/upstream-org/repo
+$ kk clone --remote upstream https://github.com/upstream-org/repo
 $ cd repo
-$ jj git remote add origin git@github.com:your-org/your-repo-fork
+$ kk remote add origin git@github.com:your-org/your-repo-fork
 ```
 
 This will automatically setup your repository to track the main
 bookmark from the upstream repository, typically `main@upstream`
 or `master@upstream`.
 
-You might want to `jj git fetch` from "upstream" and to `jj git push`
+You might want to `kk fetch` from "upstream" and to `kk push`
 to "origin". You can configure the default remotes to fetch from and
 push to in your configuration file (for example,
 `.jj/repo/config.toml`):

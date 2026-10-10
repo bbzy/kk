@@ -7,12 +7,12 @@ when you commit. However, Jujutsu does not have a concept of a "current bookmark
 
 To move bookmarks, use `jj bookmark move`.
 
-### I made a commit and `jj git push --all` says "Nothing changed" instead of pushing it. What do I do?
+### I made a commit and `kk push --all` says "Nothing changed" instead of pushing it. What do I do?
 
-`jj git push --all` pushes all _bookmarks_, not all revisions. You have two
+`kk push --all` pushes all _bookmarks_, not all revisions. You have two
 options:
 
-* Using `jj git push --change` will automatically create a bookmark and push it.
+* Using `kk push --change` will automatically create a bookmark and push it.
 * Using `jj bookmark` commands to create or move a bookmark to either the commit
   you want to push or a descendant of it. Unlike Git, Jujutsu doesn't do this
   automatically (see previous question).
@@ -103,7 +103,7 @@ The wiki lists additional TUIs and GUIs beyond the terminal: [GUI-and-TUI](https
 ### <a name="should-i-co-locate-my-repository"></a>Can kk share a Git working directory?
 
 No. kk uses internal bare Git storage and rejects colocated and external-backed
-repositories. Use `kk git clone <source> <destination>` for a separate workspace.
+repositories. Use `kk clone <source> <destination>` for a separate workspace.
 
 ### `jj` is said to record the working copy after `jj log` and every other command. Where can I see these automatic "saves"?
 

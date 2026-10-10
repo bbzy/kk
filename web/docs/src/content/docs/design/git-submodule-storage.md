@@ -80,7 +80,7 @@ The notable workflows could be addressed like so:
 
 ### Fetching submodule commits
 
-The submodule would fetch using the equivalent of `jj git fetch`. It remains to
+The submodule would fetch using the equivalent of `kk fetch`. It remains to
 be decided how a "recursive" fetch should work, especially if a newly fetched
 superproject commit references an unfetched submodule commit. A reasonable
 approximation would be to fetch all branches in the submodule, and then, if the

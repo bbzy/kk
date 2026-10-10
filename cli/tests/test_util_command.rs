@@ -59,7 +59,7 @@ fn test_util_config_schema() {
 #[test]
 fn test_gc_args() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["util", "gc"]);
@@ -85,7 +85,7 @@ fn test_gc_args() {
 #[test]
 fn test_gc_operation_log() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create an operation.
@@ -273,7 +273,7 @@ fn test_util_exec_crash() {
 #[test]
 fn test_util_exec_sets_env() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let output = test_env.run_jj_in(
         ".",
         [
@@ -316,7 +316,7 @@ fn test_install_man_pages() -> TestResult {
 #[test]
 fn test_util_snapshot() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("foo", "foo");
@@ -332,7 +332,7 @@ fn test_util_snapshot() {
 #[test]
 fn test_util_snapshot_nothing_changed() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["util", "snapshot"]);

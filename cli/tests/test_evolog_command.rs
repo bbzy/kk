@@ -18,7 +18,7 @@ use crate::common::to_toml_value;
 #[test]
 fn test_evolog_with_or_without_diff() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -230,7 +230,7 @@ fn test_evolog_isolated_node_color() {
 fn test_evolog_template() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     origin_dir
         .run_jj(["bookmark", "set", "-r@", "main"])
@@ -238,7 +238,7 @@ fn test_evolog_template() {
     origin_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "origin/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "origin/.jj/repo/store/git", "local"])
         .success();
     let work_dir = test_env.work_dir("local");
 
@@ -296,7 +296,7 @@ fn test_evolog_template() {
 #[test]
 fn test_evolog_with_custom_symbols() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -331,7 +331,7 @@ fn test_evolog_with_custom_symbols() {
 #[test]
 fn test_evolog_word_wrap() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |args: &[&str], columns: u32, word_wrap: bool| {
         let word_wrap = to_toml_value(word_wrap);
@@ -396,7 +396,7 @@ fn test_evolog_word_wrap() {
 #[test]
 fn test_evolog_squash() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -548,7 +548,7 @@ fn test_evolog_squash() {
 #[test]
 fn test_evolog_abandoned_op() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "");
@@ -597,7 +597,7 @@ fn test_evolog_abandoned_op() {
 #[test]
 fn test_evolog_with_no_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["evolog", "-T"]);
@@ -642,7 +642,7 @@ fn test_evolog_with_no_template() {
 #[test]
 fn test_evolog_reversed_no_graph() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "a"]).success();
@@ -680,7 +680,7 @@ fn test_evolog_reversed_no_graph() {
 #[test]
 fn test_evolog_reverse_with_graph() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "a"]).success();
@@ -745,7 +745,7 @@ fn test_evolog_reverse_with_graph() {
 #[test]
 fn test_evolog_template_predecessors_and_inter_diff() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Base change "c".

@@ -35,9 +35,6 @@ use jj_lib::repo::Repo as _;
 use jj_lib::str_util::StringExpression;
 use jj_lib::workspace::Workspace;
 
-use super::ObjectHash;
-use super::RepoPresets;
-use super::write_repo_presets;
 use crate::cli_util::CommandHelper;
 use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
@@ -46,9 +43,12 @@ use crate::command_error::user_error;
 use crate::command_error::user_error_with_message;
 use crate::config::ConfigEnv;
 use crate::git_util::GitSubprocessUi;
+use crate::git_util::ObjectHash;
+use crate::git_util::RepoPresets;
 use crate::git_util::absolute_git_url;
 use crate::git_util::load_git_import_options;
 use crate::git_util::print_git_import_stats;
+use crate::git_util::write_repo_presets;
 use crate::revset_util::parse_remote_fetch_bookmarks;
 use crate::revset_util::parse_remote_fetch_tags;
 use crate::revset_util::parse_union_name_patterns;
@@ -56,7 +56,7 @@ use crate::ui::Ui;
 
 /// Create a new repo backed by a clone of a Git repo
 #[derive(clap::Args, Clone, Debug)]
-pub struct GitCloneArgs {
+pub struct CloneArgs {
     /// URL or path of the Git repo to clone
     ///
     /// Local path will be resolved to absolute form.
@@ -140,10 +140,10 @@ fn clone_destination_for_source(source: &str) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-pub async fn cmd_git_clone(
+pub async fn cmd_clone(
     ui: &mut Ui,
     command: &CommandHelper,
-    args: &GitCloneArgs,
+    args: &CloneArgs,
 ) -> Result<(), CommandError> {
     let remote_name = &args.remote_name;
     if command.global_args().at_operation.is_some() {

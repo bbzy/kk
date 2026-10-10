@@ -310,8 +310,6 @@ revsets (expressions) as arguments.
   `main@origin` or `main@upstream`. If a bookmark is in a conflicted state, all
   its possible targets are included.
 
-  Git-tracking bookmarks are excluded by default. Use `remote="git"` or
-  `remote="*"` to select bookmarks including `@git` ones.
 
 * `tracked_remote_bookmarks([name_pattern], [[remote=]remote_pattern])`: All
   targets of tracked remote bookmarks. Supports the same optional arguments as

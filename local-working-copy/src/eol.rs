@@ -241,7 +241,9 @@ impl GitEolPolicy {
                 return Ok(None);
             };
             // Gitoxide invokes this only after classifying the input as text.
-            let mut blob = repo.find_blob(id)?;
+            let mut blob = repo
+                .find_blob(id)
+                .map_err(|err| gix::error::Exn::new(err).erased())?;
             if blob.data.find_byte(b'\r').is_none() {
                 // LF-only blobs never prevent normalization. Release the old
                 // buffer before allocating the normalized result, instead of
@@ -252,7 +254,8 @@ impl GitEolPolicy {
             *buf = blob.take_data();
             // Avoid geometric growth when the new text is slightly larger
             // than the old blob and Gitoxide reuses this buffer for output.
-            buf.try_reserve_exact(contents.len().saturating_sub(buf.len())).map_err(|err| gix::error::Exn::new(err).erased())?;
+            buf.try_reserve_exact(contents.len().saturating_sub(buf.len()))
+                .map_err(|err| gix::error::Exn::new(err).erased())?;
             Ok(Some(()))
         };
         let changed = eol::convert_to_git(

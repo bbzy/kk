@@ -24,7 +24,7 @@ use crate::common::fake_editor_path;
 #[test]
 fn test_squash() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -165,7 +165,7 @@ fn test_squash() {
 fn test_squash_partial() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -402,7 +402,7 @@ fn test_squash_revision_flag_exactly_one_errors() {
     // revision.
 
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -448,7 +448,7 @@ fn test_squash_revision_flag_exactly_one_errors() {
 #[test]
 fn test_squash_keep_emptied() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -501,7 +501,7 @@ fn test_squash_keep_emptied() {
 #[test]
 fn test_squash_from_to() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create history like this:
@@ -692,7 +692,7 @@ fn test_squash_from_to() {
 fn test_squash_from_to_partial() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create history like this:
@@ -897,7 +897,7 @@ fn test_squash_from_to_partial() -> TestResult {
 #[test]
 fn test_squash_from_multiple() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create history like this:
@@ -1037,7 +1037,7 @@ fn test_squash_from_multiple() {
 #[test]
 fn test_squash_from_multiple_partial() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create history like this:
@@ -1221,7 +1221,7 @@ fn test_squash_from_multiple_partial() {
 #[test]
 fn test_squash_from_multiple_partial_no_op() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create history like this:
@@ -1322,7 +1322,7 @@ fn test_squash_description() -> TestResult {
         "ui.editor = {}\n",
         toml_edit::Value::from_iter([&fake_editor_path(), "$path", "$line"])
     ));
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     std::fs::write(&edit_script, r#"fail"#)?;
@@ -1654,7 +1654,7 @@ fn test_squash_description() -> TestResult {
 fn test_squash_description_editor_avoids_unc() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -1682,7 +1682,7 @@ fn test_squash_description_editor_avoids_unc() -> TestResult {
 fn test_squash_empty() {
     let mut test_env = TestEnvironment::default();
     test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-m", "parent"]).success();
@@ -1712,7 +1712,7 @@ fn test_squash_empty() {
 #[test]
 fn test_squash_use_destination_message() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-m=a"]).success();
@@ -1759,7 +1759,7 @@ fn test_squash_use_destination_message() {
 #[test]
 fn test_squash_option_exclusion() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m=a"]).success();
     work_dir.run_jj(["describe", "-m=b"]).success();
@@ -1889,7 +1889,7 @@ fn test_squash_option_exclusion() {
 fn test_squash_to_new_commit() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "file1\n");
@@ -2456,7 +2456,7 @@ fn test_squash_to_new_commit() -> TestResult {
 fn test_squash_with_editor_combine_messages() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "destination"]).success();
@@ -2501,7 +2501,7 @@ fn test_squash_with_editor_combine_messages() -> TestResult {
 fn test_squash_with_editor_and_message_args() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "destination"]).success();
@@ -2537,7 +2537,7 @@ fn test_squash_with_editor_and_message_args() -> TestResult {
 fn test_squash_with_editor_and_empty_message() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "destination"]).success();

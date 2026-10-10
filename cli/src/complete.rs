@@ -141,7 +141,6 @@ fn untracked_refs(kind: &str, help_template: &str) -> Vec<CompletionCandidate> {
     with_jj(|jj, _settings| {
         let remotes = jj
             .build()
-            .arg("git")
             .arg("remote")
             .arg("list")
             .output()
@@ -279,7 +278,6 @@ pub fn git_remotes() -> Vec<CompletionCandidate> {
     with_jj(|jj, _| {
         let output = jj
             .build()
-            .arg("git")
             .arg("remote")
             .arg("list")
             .output()

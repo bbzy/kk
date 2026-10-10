@@ -17,7 +17,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_track_untrack() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "initial");
@@ -112,7 +112,7 @@ fn test_track_untrack() {
 #[test]
 fn test_track_untrack_sparse() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "contents");
@@ -152,7 +152,7 @@ fn test_track_untrack_sparse() {
 fn test_auto_track() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"snapshot.auto-track = 'glob:*.rs'"#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1.rs", "initial");
@@ -209,7 +209,7 @@ fn test_auto_track() {
 fn test_track_ignored() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"snapshot.auto-track = 'none()'"#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Trackable files exist but auto-tracking is not enabled
@@ -270,7 +270,7 @@ fn test_track_ignored() {
 #[test]
 fn test_track_ignored_with_flag() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file(".gitignore", "*.ignored\n");
@@ -301,7 +301,7 @@ fn test_track_ignored_with_flag() {
 fn test_track_large_file_with_flag() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"snapshot.max-new-file-size = "10""#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("small.txt", "small");
@@ -363,7 +363,7 @@ fn test_track_large_file_with_flag() {
 #[test]
 fn test_track_ignored_directory() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file(".gitignore", "ignored_dir/\n");

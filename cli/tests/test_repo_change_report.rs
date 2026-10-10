@@ -17,7 +17,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_report_conflicts() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "A\n");
@@ -108,7 +108,7 @@ fn test_report_conflicts() {
 #[test]
 fn test_report_conflicts_with_divergent_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m=A"]).success();
@@ -215,7 +215,7 @@ fn test_report_conflicts_with_divergent_commits() {
 #[test]
 fn test_report_conflicts_with_resolving_conflicts_hint_disabled() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "A\n");

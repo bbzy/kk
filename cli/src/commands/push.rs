@@ -73,10 +73,10 @@ use crate::command_error::cli_error_with_message;
 use crate::command_error::print_parse_diagnostics;
 use crate::command_error::user_error;
 use crate::command_error::user_error_with_message;
-use crate::commands::git::get_single_remote;
 use crate::complete;
 use crate::formatter::Formatter;
 use crate::git_util::GitSubprocessUi;
+use crate::git_util::get_single_remote;
 use crate::git_util::print_push_stats;
 use crate::progress::ProgressWriter;
 use crate::revset_util::parse_bookmark_name;
@@ -105,7 +105,7 @@ use crate::ui::Ui;
 ///
 /// Before the command actually moves, creates, or deletes a remote bookmark, it
 /// makes several [safety checks]. If there is a problem, you may need to run
-/// `jj git fetch --remote <remote name>` and/or resolve some [bookmark
+/// `kk fetch --remote <remote name>` and/or resolve some [bookmark
 /// conflicts].
 ///
 /// [safety checks]:
@@ -117,7 +117,7 @@ use crate::ui::Ui;
 #[derive(clap::Args, Clone, Debug)]
 #[command(group(ArgGroup::new("specific").multiple(true)))]
 #[command(group(ArgGroup::new("what").conflicts_with("specific")))]
-pub struct GitPushArgs {
+pub struct PushArgs {
     /// The remote(s) to push to (can be repeated)
     ///
     /// This defaults to the `git.push` setting. If that is not configured, and
@@ -276,10 +276,10 @@ enum BookmarkMoveDirection {
     Sideways,
 }
 
-pub async fn cmd_git_push(
+pub async fn cmd_push(
     ui: &mut Ui,
     command: &CommandHelper,
-    args: &GitPushArgs,
+    args: &PushArgs,
 ) -> Result<(), CommandError> {
     if command.global_args().no_integrate_operation {
         // Pushed refs shouldn't be left unintegrated.
@@ -801,7 +801,7 @@ impl<'repo> CommitsValidator<'repo> {
         ui: &Ui,
         workspace_helper: &'repo WorkspaceCommandHelper,
         remote: &RemoteName,
-        args: &GitPushArgs,
+        args: &PushArgs,
     ) -> Result<Self, CommandError> {
         let repo = workspace_helper.repo().as_ref();
         let known_heads = itertools::chain(
@@ -1183,7 +1183,7 @@ fn classify_bookmark_update(
         }),
         RefPushAction::RemoteConflicted => Err(RejectedRefUpdateReason {
             message: format!("Bookmark {remote_symbol} is conflicted"),
-            hint: Some("Run `jj git fetch` to update the conflicted remote bookmark.".to_owned()),
+            hint: Some("Run `kk fetch` to update the conflicted remote bookmark.".to_owned()),
         }),
         RefPushAction::RemoteUntracked => Err(RejectedRefUpdateReason {
             message: format!("Non-tracking remote bookmark {remote_symbol} exists"),
@@ -1235,7 +1235,7 @@ fn classify_tag_update(
         }),
         RefPushAction::RemoteConflicted => Err(RejectedRefUpdateReason {
             message: format!("Tag {remote_symbol} is conflicted"),
-            hint: Some("Run `jj git fetch` to update the conflicted remote tag.".to_owned()),
+            hint: Some("Run `kk fetch` to update the conflicted remote tag.".to_owned()),
         }),
         RefPushAction::RemoteUntracked => Err(RejectedRefUpdateReason {
             message: format!("Non-tracking remote tag {remote_symbol} exists"),
@@ -1267,7 +1267,7 @@ fn ensure_new_bookmark_name(repo: &dyn Repo, name: &RefName) -> Result<(), Comma
     if repo.view().get_local_bookmark(name).is_present() {
         return Err(
             user_error(format!("Bookmark already exists: {symbol}")).hinted(format!(
-                "Use 'jj bookmark move' to move it, and 'jj git push -b {symbol}' to push it"
+                "Use 'jj bookmark move' to move it, and 'kk push -b {symbol}' to push it"
             )),
         );
     }

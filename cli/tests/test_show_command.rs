@@ -20,7 +20,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_show() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Show @ by default
@@ -77,7 +77,7 @@ fn test_show() {
 #[test]
 fn test_show_basic() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -284,7 +284,7 @@ fn test_show_basic() {
 #[test]
 fn test_show_with_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new", "-m", "a new commit"]).success();
 
@@ -299,7 +299,7 @@ fn test_show_with_template() {
 #[test]
 fn test_show_with_template_no_patch() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new", "-m", "a new commit"]).success();
     work_dir.write_file("file1", "foo\n");
@@ -315,7 +315,7 @@ fn test_show_with_template_no_patch() {
 #[test]
 fn test_show_with_no_patch() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new", "-m", "a new commit"]).success();
     work_dir.write_file("file1", "foo\n");
@@ -337,7 +337,7 @@ fn test_show_with_no_patch() {
 #[test]
 fn test_show_with_no_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["show", "-T"]);
@@ -382,7 +382,7 @@ fn test_show_with_no_template() {
 #[test]
 fn test_show_relative_timestamps() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(
@@ -415,7 +415,7 @@ fn test_show_relative_timestamps() -> TestResult {
 #[test]
 fn test_show_multiple_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a");

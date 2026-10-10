@@ -66,13 +66,13 @@ background material. Here are some examples:
 
 *   Divergence can happen when mutating two workspaces. For example, assume you
     have workspaces w1 and w2 with working copy commits *A* and *B*
-    respectively, where *B* is a child of *A*. In w2 you run `jj git fetch` and
+    respectively, where *B* is a child of *A*. In w2 you run `kk fetch` and
     then rebase the whole branch onto main. Go back to w1 (which is now stale),
     modify some file on disk and take a snapshot (e.g. run `jj log`). This
     introduces divergence.
 
 *   When using the Git backend jj propagates change-id. The change-id is stored
-    in the commit header, so after jj git fetch you can end up with a second
+    in the commit header, so after kk fetch you can end up with a second
     commit with the same change-id.
 
 *   There is a Google-specific jj upload command to upload a commit to Google's

@@ -1914,10 +1914,9 @@ all code forges support SHA-256 repositories yet.
 [objects]: https://git-scm.com/book/en/v2/Git-Internals-Git-Objects
 [transition]: https://git-scm.com/docs/hash-function-transition
 
-### Default remotes for `jj git fetch` and `jj git push`
+### Default remotes for `kk fetch` and `kk push`
 
-By default, if a single remote exists it is used for `jj git fetch` and `jj git
-push`; however if multiple remotes exist, the default remote is assumed to be
+By default, if a single remote exists it is used for `kk fetch` and `kk push`; however if multiple remotes exist, the default remote is assumed to be
 named `"origin"`, just like in Git. Sometimes this is undesirable, e.g. when you
 want to fetch from a different remote than you push to, such as a GitHub fork.
 
@@ -1938,7 +1937,7 @@ jj config set --repo git.fetch "regex:'^(remote|upstream)'"
 jj config set --repo git.fetch '["remote*", "upstream*"]'
 ```
 
-Similarly, you can also set the variable `git.push` to cause `jj git push` to
+Similarly, you can also set the variable `git.push` to cause `kk push` to
 push to a different remote:
 
 ```sh
@@ -2047,7 +2046,7 @@ The `remote` symbol expands to the name of the remote (e.g. `"origin"`).
 git-push = 'remote_bookmarks(remote=exact:remote)..@'
 ```
 
-### Automatic local bookmark creation on `jj git clone`
+### Automatic local bookmark creation on `kk clone`
 
 When cloning a new Git repository, `jj` by default creates a local bookmark
 tracking the default remote bookmark (such as `main` for `main@origin`.) If you
@@ -2089,7 +2088,7 @@ record-synthetic-predecessors = false
 
 ### Generated bookmark names on push
 
-`jj git push --change` generates bookmark names with a prefix of "push-" by
+`kk push --change` generates bookmark names with a prefix of "push-" by
 default. You can pick a different prefix and formatting by setting the
 `templates.git_push_bookmark` template. For example:
 

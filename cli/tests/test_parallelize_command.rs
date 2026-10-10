@@ -19,7 +19,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_parallelize_no_descendants() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     for n in 1..6 {
@@ -59,7 +59,7 @@ fn test_parallelize_no_descendants() {
 #[test]
 fn test_parallelize_with_descendants_simple() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     for n in 1..6 {
@@ -102,7 +102,7 @@ fn test_parallelize_with_descendants_simple() {
 #[test]
 fn test_parallelize_where_interior_has_non_target_children() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     for n in 1..6 {
@@ -147,7 +147,7 @@ fn test_parallelize_where_interior_has_non_target_children() {
 #[test]
 fn test_parallelize_where_root_has_non_target_children() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     for n in 1..4 {
@@ -187,7 +187,7 @@ fn test_parallelize_where_root_has_non_target_children() {
 #[test]
 fn test_parallelize_with_merge_commit_child() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-m", "1"]).success();
@@ -236,7 +236,7 @@ fn test_parallelize_with_merge_commit_child() {
 #[test]
 fn test_parallelize_disconnected_target_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     for n in 1..3 {
@@ -269,7 +269,7 @@ fn test_parallelize_disconnected_target_commits() {
 #[test]
 fn test_parallelize_head_is_a_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m=0"]).success();
     work_dir.run_jj(["commit", "-m=1"]).success();
@@ -313,7 +313,7 @@ fn test_parallelize_head_is_a_merge() {
 #[test]
 fn test_parallelize_interior_target_is_a_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m=0"]).success();
     work_dir.run_jj(["describe", "-m=1"]).success();
@@ -353,7 +353,7 @@ fn test_parallelize_interior_target_is_a_merge() {
 #[test]
 fn test_parallelize_root_is_a_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["describe", "-m=y"]).success();
     work_dir.run_jj(["new", "root()", "-m=x"]).success();
@@ -395,7 +395,7 @@ fn test_parallelize_root_is_a_merge() {
 #[test]
 fn test_parallelize_multiple_heads() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m=0"]).success();
     work_dir.run_jj(["describe", "-m=1"]).success();
@@ -427,7 +427,7 @@ fn test_parallelize_multiple_heads() {
 #[test]
 fn test_parallelize_multiple_heads_with_and_without_children() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m=0"]).success();
     work_dir.run_jj(["describe", "-m=1"]).success();
@@ -457,7 +457,7 @@ fn test_parallelize_multiple_heads_with_and_without_children() {
 #[test]
 fn test_parallelize_multiple_roots() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["describe", "-m=1"]).success();
     work_dir.run_jj(["new", "root()", "-m=a"]).success();
@@ -494,7 +494,7 @@ fn test_parallelize_multiple_roots() {
 #[test]
 fn test_parallelize_multiple_heads_with_different_children() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m=1"]).success();
     work_dir.run_jj(["commit", "-m=2"]).success();
@@ -544,7 +544,7 @@ fn test_parallelize_multiple_heads_with_different_children() {
 #[test]
 fn test_parallelize_multiple_roots_with_different_parents() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m=1"]).success();
     work_dir.run_jj(["commit", "-m=2"]).success();
@@ -587,7 +587,7 @@ fn test_parallelize_multiple_roots_with_different_parents() {
 #[test]
 fn test_parallelize_complex_nonlinear_target() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new", "-m=0", "root()"]).success();
     work_dir.run_jj(["new", "-m=1", "subject(0)"]).success();
@@ -647,7 +647,7 @@ fn test_parallelize_complex_nonlinear_target() {
 #[test]
 fn test_parallelize_immutable_base_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=x"]).success();
@@ -709,7 +709,7 @@ fn test_parallelize_immutable_base_commits() {
 #[test]
 fn test_parallelize_no_immutable_non_base_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "root()", "-m=x"]).success();

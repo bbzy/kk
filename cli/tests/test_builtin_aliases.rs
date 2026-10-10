@@ -16,7 +16,7 @@ use crate::common::TestEnvironment;
 
 fn set_up(trunk_name: &str) -> TestEnvironment {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     let origin_git_repo_path = origin_dir
         .root()
@@ -37,13 +37,12 @@ fn set_up(trunk_name: &str) -> TestEnvironment {
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "unrelated_bookmark"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.publish_git_refs();
 
     test_env
         .run_jj_in(
             ".",
             [
-                "git",
                 "clone",
                 "--config=remotes.origin.auto-track-bookmarks='*'",
                 origin_git_repo_path.to_str().unwrap(),

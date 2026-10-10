@@ -9,9 +9,10 @@ Jujutsu.
 
 ## Git interoperability
 
-kk keeps a bare Git repository inside its metadata directory. Use `kk git root`
-to locate it, and explicit `kk git import` or `kk git export` for local ref
-exchange. kk does not support a shared Git working directory or Git index.
+kk keeps a bare Git repository inside its metadata directory. Use `kk clone`,
+`kk fetch`, and `kk push` to exchange history with Git repositories, and
+`kk remote` to manage remotes. kk does not support a shared Git working
+directory or Git index.
 
 ## The Git index/staging area
 

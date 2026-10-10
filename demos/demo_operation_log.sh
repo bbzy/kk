@@ -4,7 +4,7 @@ set -euo pipefail
 
 new_tmp_dir
 {
-    jj git clone https://github.com/octocat/Hello-World
+    kk clone https://github.com/octocat/Hello-World
     cd Hello-World
     jj abandon --ignore-immutable octocat-patch-1@origin
     jj bookmark forget octocat-patch-1

@@ -2,14 +2,14 @@
   Git command: >
     `git init`
   Jujutsu command: >
-    `kk git init`
+    `kk init`
   Notes:
 
 - Use case: Clone an existing repo
   Git command: >
     `git clone <source> <destination> [--origin <remote name>]`
   Jujutsu command: >
-    `jj git clone <source> <destination> [--remote <remote name>]`
+    `kk clone <source> <destination> [--remote <remote name>]`
   Notes: There is no support for cloning non-Git repos yet.
 
 # TODO: Mention that you might need to do a `jj bookmark track branch` to see
@@ -18,7 +18,7 @@
   Git command: >
     `git fetch [<remote>]`
   Jujutsu command: >
-    `jj git fetch [--remote <remote>]`
+    `kk fetch [--remote <remote>]`
   Notes: There is no support for fetching into non-Git repos yet.
 
 # TODO: This only affects tracked branches now.
@@ -26,21 +26,21 @@
   Git command: >
     `git push --all [<remote>]`
   Jujutsu command: >
-    `jj git push --all [--remote <remote>]`
+    `kk push --all [--remote <remote>]`
   Notes: There is no support for pushing from non-Git repos yet.
 
 - Use case: Update a remote repo with a single bookmark from the local repo
   Git command: >
     `git push <remote> <bookmark name>`
   Jujutsu command: >
-    `jj git push --bookmark <bookmark name> [--remote <remote>]`
+    `kk push --bookmark <bookmark name> [--remote <remote>]`
   Notes: There is no support for pushing from non-Git repos yet.
 
 - Use case: Add a remote target to the repo
   Git command: >
     `git remote add <remote> <url>`
   Jujutsu command: >
-    `jj git remote add <remote> <url>`
+    `kk remote add <remote> <url>`
   Notes:
 
 - Use case: Show summary of current work and repo status

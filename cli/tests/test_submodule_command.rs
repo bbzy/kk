@@ -29,7 +29,7 @@ fn fixture() -> (TestEnvironment, String, String) {
     .commit_id;
     testutils::git::set_symbolic_reference(&source, "HEAD", "refs/heads/main");
     let url = source.path().to_str().unwrap().to_owned();
-    env.run_jj_in(".", ["git", "init", "parent"]).success();
+    env.run_jj_in(".", ["init", "parent"]).success();
     (env, url, id.to_string())
 }
 
@@ -67,13 +67,7 @@ fn nested_fixture() -> (TestEnvironment, String, String) {
 }
 
 fn stored_repository(env: &TestEnvironment, directory: &str) -> std::path::PathBuf {
-    let git = env
-        .run_jj_in(directory, ["--ignore-working-copy", "git", "root"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
+    let git = env.work_dir(directory).git_dir().display().to_string();
     std::path::PathBuf::from(git)
         .parent()
         .unwrap()
@@ -142,14 +136,7 @@ fn assert_checkout_state(env: &TestEnvironment, directory: &str, path: &str, id:
 }
 
 fn fetch_child_objects(env: &TestEnvironment, source: &str, destination: &str, id: &str) {
-    let backing = |directory: &str| {
-        env.run_jj_in(directory, ["--ignore-working-copy", "git", "root"])
-            .success()
-            .stdout
-            .raw()
-            .trim()
-            .to_owned()
-    };
+    let backing = |directory: &str| env.work_dir(directory).git_dir().display().to_string();
     // Transfer fixture objects without changing the destination child's operation or checkout.
     let output = std::process::Command::new("git")
         .args([
@@ -318,18 +305,11 @@ fn test_clone_load_and_git_roundtrip() {
     parent.run_jj(["submodule", "add", &url, "child"]).success();
     parent.run_jj(["describe", "-m", "Add child"]).success();
     parent.run_jj(["bookmark", "create", "main"]).success();
-    parent.run_jj(["git", "export"]).success();
-    let backing = parent
-        .run_jj(["git", "root"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
+    parent.publish_git_refs();
+    let backing = parent.git_dir().display().to_string();
     let source = gix::open(&backing).unwrap();
     testutils::git::set_symbolic_reference(&source, "HEAD", "refs/heads/main");
-    env.run_jj_in(".", ["git", "clone", &backing, "clone"])
-        .success();
+    env.run_jj_in(".", ["clone", &backing, "clone"]).success();
     let cloned = env.work_dir("clone");
     assert!(!cloned.root().join("child/.jj").exists());
     assert!(
@@ -518,9 +498,7 @@ fn test_remove_protects_unpublished_nested_cache() {
         .run_jj(["describe", "-m", "Child references nested work"])
         .success();
     child.run_jj(["bookmark", "create", "topic"]).success();
-    child
-        .run_jj(["git", "push", "--bookmark", "topic"])
-        .success();
+    child.run_jj(["push", "--bookmark", "topic"]).success();
     parent.run_jj(["status"]).success();
     child.run_jj(["submodule", "unload", "nested"]).success();
     let cache = jj_lib::submodule::working_copy_cache_path(
@@ -570,13 +548,7 @@ fn test_retains_mutable_gitlinks_across_child_gc() {
     parent.run_jj(["status"]).success();
     let child = env.work_dir("parent/child");
     child.run_jj(["util", "gc", "--expire", "now"]).success();
-    let backing = child
-        .run_jj(["git", "root"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
+    let backing = child.git_dir().display().to_string();
     let repo = gix::open(backing).unwrap();
     assert!(
         repo.find_object(gix::ObjectId::from_hex(old.as_bytes()).unwrap())
@@ -684,9 +656,7 @@ fn test_parent_checkout_aligns_published_child_and_load_preserves_it() {
         .run_jj(["describe", "-m", "Published child work"])
         .success();
     child.run_jj(["bookmark", "create", "topic"]).success();
-    child
-        .run_jj(["git", "push", "--bookmark", "topic"])
-        .success();
+    child.run_jj(["push", "--bookmark", "topic"]).success();
     parent.run_jj(["status"]).success();
     parent.run_jj(["new", "@-"]).success();
     let before = current(&env, "parent/child");
@@ -722,13 +692,7 @@ fn test_load_preserves_repository_after_remote_history_is_rewritten() {
             "rewrite branch",
         )
         .unwrap();
-    let backing = parent
-        .run_jj(["git", "root"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
+    let backing = parent.git_dir().display().to_string();
     let repo = gix::open(backing).unwrap();
     let old_parent = gix::ObjectId::from_hex(current(&env, "parent").as_bytes()).unwrap();
     let mut tree = repo
@@ -748,7 +712,8 @@ fn test_load_preserves_repository_after_remote_history_is_rewritten() {
         "Update pinned child",
         &[old_parent],
     );
-    parent.run_jj(["git", "import"]).success();
+    parent.seed_git_fixture_refs();
+    parent.import_git_refs();
     let owner_before = current(&env, "parent");
     let child_before = current(&env, "parent/child");
     std::fs::rename(&url, format!("{url}.offline")).unwrap();
@@ -771,14 +736,7 @@ fn test_load_preserves_repository_after_remote_history_is_rewritten() {
     std::fs::rename(format!("{url}.offline"), &url).unwrap();
     let child_backing = parent.root().join("child/.jj/repo");
     assert!(child_backing.is_file());
-    let backing = env
-        .work_dir("parent/child")
-        .run_jj(["--ignore-working-copy", "git", "root"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
+    let backing = env.work_dir("parent/child").git_dir().display().to_string();
     let transferred = std::process::Command::new("git")
         .args(["--git-dir", &backing, "fetch", &url, &new_child.to_string()])
         .output()
@@ -1258,8 +1216,7 @@ fn test_deleted_working_copy_reuses_parent_and_nested_repositories_offline() {
 #[test]
 fn test_adopting_embedded_repository_preserves_aliases_config_and_history() {
     let (env, url, _) = fixture();
-    env.run_jj_in(".", ["git", "init", "parent/child"])
-        .success();
+    env.run_jj_in(".", ["init", "parent/child"]).success();
     let child = env.work_dir("parent/child");
     child.run_jj(["describe", "-m", "Existing child"]).success();
     child
@@ -1328,10 +1285,12 @@ fn test_legacy_cached_repository_is_adopted_without_losing_local_files() {
     let repository = stored_repository(&env, "parent/child");
     std::fs::remove_file(child.root().join(".jj/repo")).unwrap();
     std::fs::rename(&repository, child.root().join(".jj/repo")).unwrap();
-    jj_lib::simple_workspace_store::SimpleWorkspaceStore::load(&child.root().join(".jj/repo/workspace_store"))
-        .unwrap()
-        .add(jj_lib::ref_name::WorkspaceName::DEFAULT, child.root())
-        .unwrap();
+    jj_lib::simple_workspace_store::SimpleWorkspaceStore::load(
+        &child.root().join(".jj/repo/workspace_store"),
+    )
+    .unwrap()
+    .add(jj_lib::ref_name::WorkspaceName::DEFAULT, child.root())
+    .unwrap();
     let mut states = jj_lib::submodule::SubmoduleStates::load(parent.root()).unwrap();
     states.storage_id = None;
     states.save(parent.root()).unwrap();

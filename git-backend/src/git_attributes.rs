@@ -107,8 +107,7 @@ impl GitAttributes {
         let Some(backend) = store.backend_impl::<GitBackend>() else {
             return Ok(None);
         };
-        let mut repo = backend.git_repo();
-        repo.set_workdir(Some(root.to_owned())).map_err(io::Error::other)?;
+        let repo = backend.git_repo();
         let case = if repo
             .config_snapshot()
             .boolean("core.ignorecase")

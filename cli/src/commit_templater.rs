@@ -1081,7 +1081,7 @@ pub struct CommitRef {
     // complex to generalize the name type as T: RefName|GitRefName.
     /// Local name.
     name: RefSymbolBuf,
-    /// Remote name if this is a remote or Git-tracking ref.
+    /// Remote name if this is a remote ref.
     #[serde(skip_serializing_if = "Option::is_none")] // local ref shouldn't have this field
     remote: Option<RefSymbolBuf>,
     /// Target commit ids.
@@ -1185,7 +1185,7 @@ impl CommitRef {
         self.name.as_ref()
     }
 
-    /// Remote name if this is a remote or Git-tracking ref.
+    /// Remote name if this is a remote ref.
     pub fn remote_name(&self) -> Option<&str> {
         self.remote.as_ref().map(AsRef::as_ref)
     }

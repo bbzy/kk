@@ -29,7 +29,7 @@ use crate::ui::Ui;
 // https://github.com/clap-rs/clap/issues/5625#issuecomment-2688535047
 #[command(group(clap::ArgGroup::new("target_remote").required(true)))]
 #[command(group(clap::ArgGroup::new("new_url").multiple(true).required(true)))]
-pub struct GitRemoteSetUrlArgs {
+pub struct RemoteSetUrlArgs {
     /// The remote's name
     #[arg(group = "target_remote", add = ArgValueCandidates::new(complete::git_remotes))]
     remote: RemoteNameBuf,
@@ -55,10 +55,10 @@ pub struct GitRemoteSetUrlArgs {
     fetch: Option<String>,
 }
 
-pub async fn cmd_git_remote_set_url(
+pub async fn cmd_remote_set_url(
     ui: &mut Ui,
     command: &CommandHelper,
-    args: &GitRemoteSetUrlArgs,
+    args: &RemoteSetUrlArgs,
 ) -> Result<(), CommandError> {
     let workspace_command = command.workspace_helper(ui).await?;
 

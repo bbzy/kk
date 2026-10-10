@@ -22,7 +22,7 @@ use crate::common::TestEnvironment;
 fn test_diffedit() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -244,7 +244,7 @@ fn test_diffedit_file_by_file() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
     test_env.add_config(r#"merge-tools.fake-diff-editor.edit-invocation-mode = "file-by-file""#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -297,7 +297,7 @@ fn test_diffedit_file_by_file() -> TestResult {
 fn test_diffedit_new_file() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -369,7 +369,7 @@ fn test_diffedit_new_file() -> TestResult {
 fn test_diffedit_existing_instructions() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // A diff containing an existing JJ-INSTRUCTIONS file themselves.
@@ -394,7 +394,7 @@ fn test_diffedit_existing_instructions() -> TestResult {
 fn test_diffedit_external_tool_conflict_marker_style() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let file_path = "file";
 
@@ -575,7 +575,7 @@ fn test_diffedit_external_tool_conflict_marker_style() -> TestResult {
 fn test_diffedit_3pane() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -686,7 +686,7 @@ fn test_diffedit_3pane() -> TestResult {
 fn test_diffedit_merge() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -756,7 +756,7 @@ fn test_diffedit_merge() -> TestResult {
 fn test_diffedit_old_restore_interactive_tests() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\n");
@@ -860,7 +860,7 @@ fn test_diffedit_old_restore_interactive_tests() -> TestResult {
 fn test_diffedit_restore_descendants() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "println!(\"foo\")\n");
@@ -902,7 +902,7 @@ fn test_diffedit_external_tool_eol_conversion() -> TestResult {
 
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let file_path = "file";
 

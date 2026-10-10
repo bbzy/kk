@@ -12,33 +12,48 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use clap_complete::ArgValueCandidates;
 use jj_lib::git;
+use jj_lib::ref_name::RemoteNameBuf;
 
 use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
-use crate::command_error::cli_error;
-use crate::git_util::print_git_export_stats;
+use crate::complete;
+use crate::git_util::rename_remote_in_repo_config;
 use crate::ui::Ui;
 
-/// Update the underlying Git repo with changes made in the repo
-///
+/// Rename a Git remote
 #[derive(clap::Args, Clone, Debug)]
-pub struct GitExportArgs {}
+pub struct RemoteRenameArgs {
+    /// The name of an existing remote
+    #[arg(add = ArgValueCandidates::new(complete::git_remotes))]
+    old: RemoteNameBuf,
 
-pub async fn cmd_git_export(
+    /// The desired name for `old`
+    new: RemoteNameBuf,
+}
+
+pub async fn cmd_remote_rename(
     ui: &mut Ui,
     command: &CommandHelper,
-    _args: &GitExportArgs,
+    args: &RemoteRenameArgs,
 ) -> Result<(), CommandError> {
-    if command.global_args().no_integrate_operation {
-        // Exported refs shouldn't be left unintegrated.
-        return Err(cli_error("--no-integrate-operation is not respected"));
-    }
     let mut workspace_command = command.workspace_helper(ui).await?;
-
     let mut tx = workspace_command.start_transaction();
-    let stats = git::export_refs(tx.repo_mut())?;
-    tx.finish(ui, "export git refs").await?;
-    print_git_export_stats(ui, &stats)?;
+    git::rename_remote(tx.repo_mut(), &args.old, &args.new)?;
+    rename_remote_in_repo_config(ui, command.raw_config(), &args.old, &args.new)?;
+    if tx.repo().has_changes() {
+        tx.finish(
+            ui,
+            format!(
+                "rename git remote {old} to {new}",
+                old = args.old.as_symbol(),
+                new = args.new.as_symbol()
+            ),
+        )
+        .await?;
+    } else {
+        // Do not print "Nothing changed."
+    }
     Ok(())
 }

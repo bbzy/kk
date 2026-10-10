@@ -18,7 +18,7 @@ use jj_lib::file_util;
 use jj_lib::ref_name::WorkspaceName;
 use jj_lib::workspace::Workspace;
 
-use super::ObjectHash;
+use crate::git_util::ObjectHash;
 use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
 use crate::command_error::cli_error;
@@ -28,7 +28,7 @@ use crate::ui::Ui;
 
 /// Create a new repository with internal bare Git storage
 #[derive(clap::Args, Clone, Debug)]
-pub struct GitInitArgs {
+pub struct InitArgs {
     /// The destination directory where the kk repository will be created.
     /// If the directory does not exist, it will be created.
     /// If no directory is given, the current directory is used.
@@ -46,10 +46,10 @@ pub struct GitInitArgs {
     object_hash: Option<ObjectHash>,
 }
 
-pub async fn cmd_git_init(
+pub async fn cmd_init(
     ui: &mut Ui,
     command: &CommandHelper,
-    args: &GitInitArgs,
+    args: &InitArgs,
 ) -> Result<(), CommandError> {
     if command.global_args().no_integrate_operation {
         return Err(cli_error("--no-integrate-operation is not respected"));
@@ -68,7 +68,7 @@ pub async fn cmd_git_init(
     if wc_path.join(".git").symlink_metadata().is_ok() {
         return Err(
             user_error("Cannot initialize kk in a directory containing .git.").hinted(
-                "Clone the existing Git repository into a separate directory with `kk git clone`.",
+                "Clone the existing Git repository into a separate directory with `kk clone`.",
             ),
         );
     }

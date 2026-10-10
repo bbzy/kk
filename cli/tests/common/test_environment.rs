@@ -22,6 +22,18 @@ use std::path::PathBuf;
 use bstr::BString;
 use indoc::formatdoc;
 use itertools::Itertools as _;
+use jj_lib::config::ConfigLayer;
+use jj_lib::config::ConfigSource;
+use jj_lib::config::StackedConfig;
+use jj_lib::default_backend_factories::default_backend_factories;
+use jj_lib::default_backend_factories::default_working_copy_factories;
+use jj_lib::git;
+use jj_lib::git::GitImportStats;
+use jj_lib::git::GitSettings;
+use jj_lib::repo::Repo as _;
+use jj_lib::settings::UserSettings;
+use jj_lib::workspace::Workspace;
+use pollster::FutureExt as _;
 use regex::Captures;
 use regex::Regex;
 use tempfile::TempDir;
@@ -345,12 +357,126 @@ impl TestWorkDir<'_> {
 
     /// Returns the internal backing directory, or a standalone Git fixture's directory.
     pub fn git_dir(&self) -> PathBuf {
-        let internal = self.root.join(".jj/repo/store/git");
-        if internal.exists() {
-            internal
+        let pointer = self.root.join(".jj/repo");
+        if pointer.is_file() {
+            let target = std::fs::read_to_string(&pointer).unwrap();
+            dunce::canonicalize(self.root.join(".jj").join(target.trim()))
+                .unwrap()
+                .join("store/git")
+        } else if pointer.is_dir() {
+            pointer.join("store/git")
         } else {
             self.root.join(".git")
         }
+    }
+
+    /// Loads a fixture using the same resolved configuration and deterministic
+    /// clock/RNG as its next CLI operation, without changing process environment.
+    fn fixture_workspace(&self) -> Workspace {
+        let count = *self.env.command_number.borrow();
+        self.run_jj(["util", "snapshot"]).success();
+        *self.env.command_number.borrow_mut() = count;
+
+        let config = self
+            .run_jj([
+                "config",
+                "list",
+                "--include-defaults",
+                "--template",
+                r#"name ++ " = " ++ value ++ "\n""#,
+            ])
+            .success()
+            .stdout
+            .into_raw();
+        let mut config_stack = StackedConfig::empty();
+        config_stack.add_layer(ConfigLayer::parse(ConfigSource::User, &config).unwrap());
+        let settings =
+            UserSettings::from_config_and_home_dir(config_stack, Some(self.env.home_dir.clone()))
+                .unwrap();
+        jj_lib::default_backend_factories::default_workspace_loader_factory()
+            .create(&self.root)
+            .unwrap()
+            .load(
+            &settings,
+            &default_backend_factories(),
+            &default_working_copy_factories(),
+        )
+        .unwrap()
+    }
+
+    /// Imports refs changed by fixture Git operations through the library.
+    pub fn import_git_refs(&self) -> GitImportStats {
+        let workspace = self.fixture_workspace();
+        let repo = workspace.repo_loader().load_at_head(Some(workspace.workspace_name())).block_on().unwrap();
+        let settings = repo.settings();
+        let options = jj_cli::git_util::load_git_import_options(
+            &jj_cli::ui::Ui::null(),
+            &GitSettings::from_settings(settings).unwrap(),
+            &settings.remote_settings().unwrap(),
+        )
+        .unwrap();
+        let mut tx = repo.start_transaction();
+        tx.set_workspace_name(workspace.workspace_name());
+        let stats = git::import_refs(tx.repo_mut(), &options)
+            .block_on()
+            .unwrap();
+        tx.repo_mut().rebase_descendants().block_on().unwrap();
+        if tx.repo().has_changes() {
+            tx.commit("import fixture Git refs").block_on().unwrap();
+        }
+
+        stats
+    }
+
+    /// Publishes fixture refs for tests that use this repository as a Git remote.
+    pub fn publish_git_refs(&self) -> testutils::git::FixtureRefStats {
+        let workspace = self.fixture_workspace();
+        let repo = workspace.repo_loader().load_at_head(Some(workspace.workspace_name())).block_on().unwrap();
+        testutils::git::publish_refs(repo.as_ref())
+    }
+
+    /// Seeds a converted fixture without adding a synthetic Git remote.
+    pub fn seed_git_fixture_refs(&self) {
+        let workspace = self.fixture_workspace();
+        let repo = workspace.repo_loader().load_at_head(Some(workspace.workspace_name())).block_on().unwrap();
+        let git_backend = git::get_git_backend(repo.store()).unwrap();
+        let git_repo = git_backend.git_repo();
+        let mut tx = repo.start_transaction();
+        tx.set_workspace_name(workspace.workspace_name());
+        let mut commits = Vec::new();
+        for (prefix, references) in [
+            (
+                "refs/heads/",
+                git_repo.references().unwrap().local_branches().unwrap(),
+            ),
+            ("refs/tags/", git_repo.references().unwrap().tags().unwrap()),
+        ] {
+            for reference in references {
+                let reference = reference.unwrap();
+                let full_name = reference.name().as_bstr().to_string();
+                let name = jj_lib::ref_name::RefName::new(&full_name[prefix.len()..]);
+                let Ok(id) = reference.into_fully_peeled_id() else {
+                    continue;
+                };
+                let id = jj_lib::backend::CommitId::from_bytes(id.as_bytes());
+                if git_backend.import_head_commits([&id]).is_err() {
+                    continue;
+                }
+
+                let commit = repo.store().get_commit(&id).unwrap();
+                let target = jj_lib::op_store::RefTarget::normal(id);
+                if prefix == "refs/heads/" {
+                    tx.repo_mut().set_local_bookmark_target(name, target);
+                } else {
+                    tx.repo_mut().set_local_tag_target(name, target);
+                }
+
+                commits.push(commit);
+            }
+        }
+
+        tx.repo_mut().add_heads(&commits).block_on().unwrap();
+        tx.commit("seed fixture Git refs").block_on().unwrap();
     }
 
     /// Imports an existing disposable Git fixture into internal bare storage.
@@ -366,7 +492,7 @@ impl TestWorkDir<'_> {
         let backup = tempfile::tempdir_in(&self.env.tmp_dir).unwrap();
         std::fs::rename(self.root.join(".git"), backup.path().join("git")).unwrap();
         let output = self
-            .run_jj(["git", "init", "--object-hash", object_hash])
+            .run_jj(["init", "--object-hash", object_hash])
             .success();
         let count = *self.env.command_number.borrow();
         let git_path = self.git_dir();
@@ -407,7 +533,8 @@ impl TestWorkDir<'_> {
             .args(["config", "--unset", "core.worktree"])
             .output()
             .unwrap();
-        self.run_jj(["git", "import"]).success();
+        self.seed_git_fixture_refs();
+        self.import_git_refs();
         if let Some(head) = head {
             self.run_jj(["new", &head]).success();
         }
@@ -446,7 +573,7 @@ impl TestWorkDir<'_> {
     /// Publishes fixture refs without consuming a random seed for a data change.
     pub fn export_git_refs(&self) {
         let count = *self.env.command_number.borrow();
-        self.run_jj(["git", "export"]).success();
+        self.publish_git_refs();
         *self.env.command_number.borrow_mut() = count;
     }
 

@@ -675,7 +675,7 @@ id for commits.
 What do we use for trees where we *don't* have any copy graph recorded? If we
 simply create a new copy graph based on the current path, then the caller will
 never find any copies. Do we need an indexing pass to detect all renames in a
-repo when running `jj git init`? That can be very expensive for large repos.
+repo when running `kk init`? That can be very expensive for large repos.
 For reference, `git log --summary --find-copies-harder` takes about 165 seconds
 in the git.git repo on my computer, and about 13 hours in the Nixpkgs repo.
 

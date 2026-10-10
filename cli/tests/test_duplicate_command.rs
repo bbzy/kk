@@ -20,7 +20,7 @@ use crate::common::create_commit;
 #[test]
 fn test_duplicate() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -99,7 +99,7 @@ fn test_duplicate() {
 #[test]
 fn test_duplicate_many() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -269,7 +269,7 @@ fn test_duplicate_many() {
 #[test]
 fn test_duplicate_destination() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a1", &[]);
@@ -477,7 +477,7 @@ fn test_duplicate_destination() {
 #[test]
 fn test_duplicate_insert_after() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a1", &[]);
@@ -1107,7 +1107,7 @@ fn test_duplicate_insert_after() {
 #[test]
 fn test_duplicate_insert_before() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a1", &[]);
@@ -1743,7 +1743,7 @@ fn test_duplicate_insert_before() {
 #[test]
 fn test_duplicate_insert_after_before() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a1", &[]);
@@ -2324,7 +2324,7 @@ fn test_duplicate_insert_after_before() {
 #[test]
 fn test_undo_after_duplicate() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -2363,7 +2363,7 @@ fn test_undo_after_duplicate() {
 #[test]
 fn test_rebase_duplicates() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -2430,7 +2430,7 @@ fn test_rebase_duplicates() {
 #[test]
 fn test_duplicate_description_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);

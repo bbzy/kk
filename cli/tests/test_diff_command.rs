@@ -31,7 +31,7 @@ fn strip_ansi_escape_codes(output: String) -> String {
 #[test]
 fn test_diff_source_symbol_in_header() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file(
@@ -133,7 +133,7 @@ fn test_diff_source_symbol_in_header() {
 #[test]
 fn test_diff_git_hunk_header_added_section_uses_first_and_is_truncated() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("example.rs", "preamble\n");
@@ -164,7 +164,7 @@ fn test_diff_git_hunk_header_added_section_uses_first_and_is_truncated() {
 #[test]
 fn test_diff_git_hunk_header_truncates_multibyte_symbol_by_bytes() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let header = format!("fn example() {{ // {}", "€ ".repeat(100));
@@ -190,7 +190,7 @@ fn test_diff_git_hunk_header_truncates_multibyte_symbol_by_bytes() {
 #[test]
 fn test_diff_git_hunk_header_deletion_uses_deleted_section() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file(
@@ -239,7 +239,7 @@ fn test_diff_git_hunk_header_deletion_uses_deleted_section() {
 #[test]
 fn test_diff_basic() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -618,7 +618,7 @@ fn test_diff_basic() {
 #[test]
 fn test_diff_empty() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "");
@@ -649,7 +649,7 @@ fn test_diff_empty() {
 #[test]
 fn test_diff_file_mode() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Test content+mode/mode-only changes of empty/non-empty files:
@@ -802,7 +802,7 @@ fn test_diff_file_mode() {
 #[test]
 fn test_diff_types() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let file_path = "foo";
@@ -881,7 +881,7 @@ fn test_diff_types() -> TestResult {
 #[test]
 fn test_diff_name_only() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new"]).success();
@@ -910,7 +910,7 @@ fn test_diff_name_only() {
 #[test]
 fn test_diff_renamed_file_and_dir() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("x", "content1");
@@ -946,7 +946,7 @@ fn test_diff_renamed_file_and_dir() {
 #[test]
 fn test_diff_bad_args() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["diff", "-s", "--types"]);
@@ -977,7 +977,7 @@ fn test_diff_bad_args() {
 #[test]
 fn test_diff_relative_paths() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.create_dir_all("dir1/subdir1");
@@ -1120,7 +1120,7 @@ fn test_diff_relative_paths() {
 #[test]
 fn test_diff_hunks() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Test added, removed, inserted, and modified lines. The modified line
@@ -1216,7 +1216,7 @@ fn test_diff_hunks() {
 #[test]
 fn test_diff_color_words_inlining_threshold() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let render_diff = |max_alternation: i32, args: &[&str]| {
@@ -1769,7 +1769,7 @@ fn test_diff_color_words_inlining_threshold() {
 #[test]
 fn test_diff_color_words_omit_blank_right_line() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // The middle hunk of file1 and file3 is
@@ -1852,7 +1852,7 @@ fn test_diff_color_words_omit_blank_right_line() {
 #[test]
 fn test_diff_missing_newline() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo");
@@ -1911,7 +1911,7 @@ fn test_diff_missing_newline() {
 #[test]
 fn test_color_words_diff_missing_newline() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "");
@@ -2109,7 +2109,7 @@ fn test_color_words_diff_missing_newline() {
 #[test]
 fn test_diff_ignore_whitespace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file(
@@ -2247,7 +2247,7 @@ fn test_diff_ignore_whitespace() {
 #[test]
 fn test_diff_skipped_context() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj");
@@ -2380,7 +2380,7 @@ fn test_diff_skipped_context() {
 #[test]
 fn test_diff_skipped_context_from_settings_color_words() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(
@@ -2430,7 +2430,7 @@ context = 0
 #[test]
 fn test_diff_skipped_context_from_settings_git() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(
@@ -2487,7 +2487,7 @@ context = 0
 #[test]
 fn test_diff_skipped_context_nondefault() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\nb\nc\nd");
@@ -2573,7 +2573,7 @@ fn test_diff_skipped_context_nondefault() {
 #[test]
 fn test_diff_leading_trailing_context() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // N=5 context lines at start/end of the file
@@ -2703,7 +2703,7 @@ fn test_diff_leading_trailing_context() {
 #[test]
 fn test_diff_conflict_sides_differ() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Based on test_materialize_conflict_basic() in test_conflicts.rs
@@ -3007,7 +3007,7 @@ fn test_diff_conflict_sides_differ() {
 #[test]
 fn test_diff_conflict_bases_differ() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Based on test_materialize_conflict_basic() in test_conflicts.rs
@@ -3188,7 +3188,7 @@ fn test_diff_conflict_bases_differ() {
 #[test]
 fn test_diff_conflict_three_sides() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Based on test_materialize_conflict_three_sides() in test_conflicts.rs
@@ -3356,7 +3356,7 @@ fn test_diff_conflict_three_sides() {
 fn test_diff_external_tool() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -3538,7 +3538,7 @@ fn test_diff_do_chdir() -> TestResult {
     let mut test_env = TestEnvironment::default();
     test_env.set_up_fake_echo_merge_tool();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file1", "file1\n");
 
@@ -3583,7 +3583,7 @@ fn test_diff_external_available_width() {
     let test_env = TestEnvironment::default();
     test_env.set_up_fake_echo_merge_tool();
     test_env.add_config("merge-tools.fake-echo.diff-args = ['$width']");
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file1", "file1\n");
     work_dir.run_jj(["new", "root()"]).success();
@@ -3626,7 +3626,7 @@ fn test_diff_external_available_width() {
 fn test_diff_external_file_by_file_tool() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "file1\n");
@@ -3734,7 +3734,7 @@ fn test_diff_external_file_by_file_tool() -> TestResult {
 fn test_diff_external_tool_symlink() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let external_file_path = test_env.env_root().join("external-file");
@@ -3776,7 +3776,7 @@ fn test_diff_external_tool_symlink() -> TestResult {
 fn test_diff_external_tool_conflict_marker_style() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let file_path = "file";
 
@@ -3878,7 +3878,7 @@ fn test_diff_external_tool_conflict_marker_style() -> TestResult {
 #[test]
 fn test_diff_stat() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file("file1", "foo\n");
 
@@ -3913,7 +3913,7 @@ fn test_diff_stat() {
 fn test_diff_stat_long_name_or_stat() {
     let mut test_env = TestEnvironment::default();
     test_env.add_env_var("COLUMNS", "30");
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let get_stat = |work_dir: &TestWorkDir, path_length: usize, stat_size: usize| {
@@ -4052,7 +4052,7 @@ fn test_diff_stat_long_name_or_stat() {
 fn test_diff_stat_rounding() {
     let mut test_env = TestEnvironment::default();
     test_env.add_env_var("COLUMNS", "40");
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("mostly_adds.txt", b"x\n");
@@ -4088,7 +4088,7 @@ fn test_diff_stat_rounding() {
 fn test_diff_binary() {
     let mut test_env = TestEnvironment::default();
     test_env.add_env_var("COLUMNS", "40");
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("binary_removed.png", b"\x89PNG\r\n\x1a\nabcdefg\0");
@@ -4161,7 +4161,7 @@ fn test_diff_binary() {
 fn test_diff_stat_binary_and_text() {
     let mut test_env = TestEnvironment::default();
     test_env.add_env_var("COLUMNS", "40");
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("binary_with_elided_long_file_name.png", b"\x001");
@@ -4204,7 +4204,7 @@ fn test_diff_stat_binary_and_text() {
 #[test]
 fn test_diff_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     //
@@ -4301,7 +4301,7 @@ fn test_diff_revisions() {
 #[test]
 fn test_diff_rename_in_merge_commit() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // A rename in a merge commit is detected once per parent. When the renamed
@@ -4336,7 +4336,7 @@ fn test_diff_stat_max_bar_width() {
     max-bar-width = 10
     "#,
     );
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // A file adding 50 lines should occupy

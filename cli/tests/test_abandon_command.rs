@@ -20,7 +20,7 @@ use crate::common::create_commit;
 #[test]
 fn test_basics() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -177,7 +177,7 @@ fn test_basics() {
 #[test]
 fn test_abandon_many() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     for i in 0..10 {
@@ -211,7 +211,7 @@ fn test_abandon_many() {
 #[test]
 fn test_bug_2600() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // We will not touch "nottherootcommit". See the
@@ -358,7 +358,7 @@ fn test_bug_2600() {
 #[test]
 fn test_bug_2600_rootcommit_special_case() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up like `test_bug_2600`, but without the `nottherootcommit` commit.
@@ -407,7 +407,7 @@ fn test_bug_2600_rootcommit_special_case() {
 #[test]
 fn test_double_abandon() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -447,7 +447,7 @@ fn test_double_abandon() {
 #[test]
 fn test_abandon_restore_descendants() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "foo\n");
@@ -484,19 +484,18 @@ fn test_abandon_restore_descendants() {
 fn test_abandon_tracking_bookmarks() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     remote_dir
         .run_jj(["bookmark", "set", "-r@", "foo"])
         .success();
-    remote_dir.run_jj(["git", "export"]).success();
+    remote_dir.publish_git_refs();
 
     // Create colocated Git repo which may have @git tracking bookmarks
     test_env
         .run_jj_in(
             ".",
             [
-                "git",
                 "clone",
                 "--config=remotes.origin.auto-track-bookmarks='*'",
                 "remote/.jj/repo/store/git",
@@ -522,7 +521,7 @@ fn test_abandon_tracking_bookmarks() {
     Abandoned 1 commits:
       qpvuntsm e8849ae1 foo | (empty) (no description set)
     Deleted bookmarks: foo
-    Hint: Deleted bookmarks can be pushed by name or all at once with `jj git push --deleted`.
+    Hint: Deleted bookmarks can be pushed by name or all at once with `kk push --deleted`.
     [EOF]
     ");
     let output = local_dir.run_jj(["abandon", "bar"]);

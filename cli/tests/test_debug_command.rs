@@ -21,7 +21,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_debug_fileset() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["debug", "fileset", "all()"]);
@@ -55,7 +55,7 @@ fn test_debug_fileset() {
 #[test]
 fn test_debug_revset() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let mut insta_settings = insta::Settings::clone_current();
@@ -150,7 +150,7 @@ fn test_debug_revset() {
 #[test]
 fn test_debug_index() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj(["debug", "index"]);
     assert_snapshot!(filter_index_stats(output), @"
@@ -204,7 +204,7 @@ fn test_debug_index() {
 #[test]
 fn test_debug_reindex() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new"]).success();
     work_dir.run_jj(["new"]).success();
@@ -256,7 +256,7 @@ fn test_debug_reindex() {
 #[test]
 fn test_debug_stacked_table() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new"]).success();
@@ -285,7 +285,7 @@ fn test_debug_stacked_table() {
 #[test]
 fn test_debug_tree() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let sub_dir = work_dir.create_dir_all("dir/subdir");
     sub_dir.write_file("file1", "contents 1");

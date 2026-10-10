@@ -18,7 +18,7 @@ use crate::common::create_commit_with_files;
 #[test]
 fn test_status_copies() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("copy-source", "copy1\ncopy2\ncopy3\n");
@@ -44,7 +44,7 @@ fn test_status_copies() {
 #[test]
 fn test_status_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "base");
@@ -72,7 +72,7 @@ fn test_status_merge() {
 #[test]
 fn test_status_ignored_gitignore() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let untracked_dir = work_dir.create_dir("untracked");
@@ -93,7 +93,7 @@ fn test_status_ignored_gitignore() {
 #[test]
 fn test_status_filtered() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file_1", "file_1");
@@ -174,7 +174,7 @@ fn test_status_filtered() {
 fn test_status_conflicted_bookmarks() {
     // create conflicted local bookmark
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
         .run_jj(["bookmark", "create", "local_bookmark"])
@@ -199,35 +199,34 @@ fn test_status_conflicted_bookmarks() {
     ");
 
     // create remote
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     let origin_git_repo_path = origin_dir.git_dir();
     origin_dir
         .run_jj(["bookmark", "create", "remote_bookmark"])
         .success();
     origin_dir.export_git_refs();
-    origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.publish_git_refs();
     origin_dir.export_git_refs();
 
     // fetch remote bookmark with empty changes
     work_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             "origin",
             origin_git_repo_path.to_str().unwrap(),
         ])
         .success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    work_dir.run_jj(["fetch"]).success();
 
     // update remote
     origin_dir.write_file("file.txt", "");
-    origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.publish_git_refs();
     origin_dir.export_git_refs();
 
     // create conflicted remote bookmark
-    work_dir.run_jj(["git", "fetch", "--at-op", "@-"]).success();
+    work_dir.run_jj(["fetch", "--at-op", "@-"]).success();
     let output = work_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
@@ -251,7 +250,7 @@ fn test_status_conflicted_bookmarks() {
 #[test]
 fn test_status_display_relevant_working_commit_conflict_hints() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
 
     let work_dir = test_env.work_dir("repo");
     // PARENT: Write the initial file
@@ -497,7 +496,7 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
 #[test]
 fn test_status_simplify_conflict_sides() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Creates a 4-sided conflict, with fileA and fileB having different conflicts:
@@ -542,7 +541,7 @@ fn test_status_untracked_files() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"snapshot.auto-track = "none()""#);
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("always-untracked-file", "...");
@@ -647,7 +646,7 @@ fn test_status_untracked_files() {
 fn test_status_filtered_untracked() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"snapshot.auto-track = "none()""#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file_a", "...");
@@ -697,7 +696,7 @@ fn test_status_filtered_untracked() {
 #[test]
 fn test_status_no_working_copy() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["workspace", "forget"]).success();
 

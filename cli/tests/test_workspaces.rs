@@ -15,16 +15,37 @@
 use indoc::indoc;
 use test_case::test_case;
 use testutils::TestResult;
-use testutils::git;
 
 use crate::common::CommandOutput;
 use crate::common::TestEnvironment;
 use crate::common::TestWorkDir;
 
 #[test]
+fn test_workspaces_add_uses_internal_git_storage() {
+    let test_env = TestEnvironment::default();
+    test_env.add_config("git.colocate = true");
+    test_env.run_jj_in(".", ["init", "main"]).success();
+    let main_dir = test_env.work_dir("main");
+    main_dir
+        .run_jj(["workspace", "add", "../secondary"])
+        .success();
+
+    assert!(!main_dir.root().join(".git").exists());
+    assert!(!test_env.work_dir("secondary").root().join(".git").exists());
+    assert!(gix::open(main_dir.git_dir()).unwrap().is_bare());
+
+    for flag in ["--colocate", "--no-colocate"] {
+        let output = main_dir.run_jj(["workspace", "add", flag, "../rejected"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stderr.raw().contains("unexpected argument"));
+        assert!(!test_env.work_dir("rejected").root().exists());
+    }
+}
+
+#[test]
 fn test_workspaces_invalid_name() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let main_dir = test_env.work_dir("repo");
 
     // refuse to create, directory not created
@@ -69,7 +90,7 @@ fn test_workspaces_invalid_revision() {
 #[test]
 fn test_workspaces_add_second_and_third_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -147,7 +168,7 @@ fn test_workspaces_add_second_and_third_workspace() {
 #[test]
 fn test_workspaces_add_with_message() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -221,7 +242,7 @@ fn test_workspaces_add_with_message() {
 #[test]
 fn test_workspaces_sparse_patterns() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "ws1"]).success();
+    test_env.run_jj_in(".", ["init", "ws1"]).success();
     let ws1_dir = test_env.work_dir("ws1");
     let ws2_dir = test_env.work_dir("ws2");
     let ws3_dir = test_env.work_dir("ws3");
@@ -276,7 +297,7 @@ fn test_workspaces_sparse_patterns() {
 #[test]
 fn test_workspaces_add_second_workspace_on_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.run_jj(["describe", "-m=left"]).success();
@@ -395,7 +416,7 @@ fn test_workspaces_add_second_workspace_parent_immutable() {
 #[test]
 fn test_workspaces_add_ignore_working_copy() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     let output = main_dir.run_jj(["workspace", "add", "--ignore-working-copy", "../secondary"]);
@@ -413,7 +434,7 @@ fn test_workspaces_add_ignore_working_copy() {
 #[test]
 fn test_workspaces_add_no_integrate_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     let output = main_dir.run_jj([
@@ -436,7 +457,7 @@ fn test_workspaces_add_no_integrate_operation() {
 #[test]
 fn test_workspaces_add_at_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file1", "");
@@ -508,7 +529,7 @@ fn test_workspaces_add_at_operation() {
 #[test]
 fn test_workspaces_add_workspace_at_revision() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -592,7 +613,7 @@ fn test_workspaces_add_workspace_at_invalid_revision() {
 #[test]
 fn test_workspaces_add_workspace_multiple_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file-1", "contents");
@@ -657,7 +678,7 @@ fn test_workspaces_add_workspace_multiple_revisions() {
 #[test]
 fn test_workspaces_add_workspace_from_subdir() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -695,7 +716,7 @@ fn test_workspaces_add_workspace_from_subdir() {
 #[test]
 fn test_workspaces_add_workspace_in_current_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -753,7 +774,7 @@ fn test_workspaces_add_workspace_in_current_workspace() {
 #[test]
 fn test_workspace_add_override_path_in_store() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -826,7 +847,7 @@ fn test_workspace_add_override_path_in_store() {
 #[test]
 fn test_workspaces_conflicting_edits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -930,7 +951,7 @@ fn test_workspaces_conflicting_edits() {
 #[test]
 fn test_workspaces_updated_by_other() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -1007,7 +1028,7 @@ fn test_workspaces_updated_by_other_automatic() {
     let test_env = TestEnvironment::default();
     test_env.add_config("snapshot.auto-update-stale = true\n");
 
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -1080,7 +1101,7 @@ fn test_workspaces_updated_by_other_with_changes_in_working_copy_automatic() {
     let test_env = TestEnvironment::default();
     test_env.add_config("snapshot.auto-update-stale = true\n");
 
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -1182,7 +1203,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         test_env.add_config("snapshot.auto-update-stale = true\n");
     }
 
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -1356,7 +1377,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
 #[test]
 fn test_workspaces_update_stale_noop() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     let output = main_dir.run_jj(["workspace", "update-stale"]);
@@ -1388,7 +1409,7 @@ fn test_workspaces_update_stale_noop() {
 #[test]
 fn test_workspaces_unpublished_operation_same_tree() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.run_jj(["desc", "-m=A"]).success();
@@ -1426,7 +1447,7 @@ fn test_workspaces_unpublished_operation_same_tree() {
 #[test]
 fn test_workspaces_update_stale_snapshot() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -1465,7 +1486,7 @@ fn test_workspaces_update_stale_snapshot() {
 #[test]
 fn test_workspaces_forget() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1558,7 +1579,7 @@ fn test_workspaces_forget() {
 #[test]
 fn test_workspaces_forget_from_before_workspace_store() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.remove_dir_all(".jj/repo/workspace_store");
@@ -1579,7 +1600,7 @@ fn test_workspaces_forget_from_before_workspace_store() {
 #[test]
 fn test_workspaces_forget_nothing_changed() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let output = main_dir.run_jj(["workspace", "forget", "second", "third"]);
     insta::assert_snapshot!(output, @"
@@ -1594,7 +1615,7 @@ fn test_workspaces_forget_nothing_changed() {
 #[test]
 fn test_workspaces_forget_multi_transaction() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1648,7 +1669,7 @@ fn test_workspaces_forget_multi_transaction() {
 #[test]
 fn test_workspaces_forget_abandon_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1716,7 +1737,7 @@ fn test_workspaces_forget_abandon_commits() {
 #[test]
 fn test_workspaces_remove_removes_directory() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1767,7 +1788,7 @@ fn test_workspaces_remove_removes_directory() {
 #[test]
 fn test_workspaces_remove_snapshots_before_removal() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1880,38 +1901,9 @@ fn test_workspaces_remove_snapshots_stale_before_removal() {
 }
 
 #[test]
-fn test_workspaces_remove_colocated() {
-    let test_env = TestEnvironment::default();
-    test_env.add_config("git.colocate = true");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "main"])
-        .success();
-    let main_dir = test_env.work_dir("main");
-
-    main_dir.write_file("file", "contents");
-    main_dir.run_jj(["commit", "-m", "initial"]).success();
-    main_dir
-        .run_jj(["workspace", "add", "../secondary"])
-        .success();
-    assert!(test_env.env_root().join("secondary/.git").is_file());
-
-    let output = main_dir.run_jj(["workspace", "remove", "secondary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Removed Git worktree for "$TEST_ENV/secondary".
-    Removed workspace directory "$TEST_ENV/secondary".
-    [EOF]
-    "#);
-    assert!(!test_env.env_root().join("secondary").exists());
-
-    let main_repo = git::open(test_env.env_root().join("main"));
-    assert_eq!(git_worktree_ids(&main_repo), [] as [String; 0]);
-}
-
-#[test]
 fn test_workspaces_remove_requires_writable_working_copy() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -1977,7 +1969,7 @@ fn test_workspaces_remove_requires_writable_working_copy() {
 #[test]
 fn test_workspaces_remove_refuses_main_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     let output = main_dir.run_jj(["workspace", "remove", "default"]);
@@ -1993,7 +1985,7 @@ fn test_workspaces_remove_refuses_main_workspace() {
 #[test]
 fn test_workspaces_remove_refuses_foreign_repository() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -2004,9 +1996,7 @@ fn test_workspaces_remove_refuses_foreign_repository() {
 
     // Replace the recorded workspace directory with an unrelated repository.
     std::fs::remove_dir_all(test_env.env_root().join("secondary")).unwrap();
-    test_env
-        .run_jj_in(".", ["git", "init", "secondary"])
-        .success();
+    test_env.run_jj_in(".", ["init", "secondary"]).success();
 
     let output = main_dir.run_jj(["workspace", "remove", "secondary"]);
     insta::assert_snapshot!(output, @"
@@ -2022,7 +2012,7 @@ fn test_workspaces_remove_refuses_foreign_repository() {
 #[test]
 fn test_workspaces_remove_current_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -2042,7 +2032,7 @@ fn test_workspaces_remove_current_workspace() {
 #[test]
 fn test_list_workspaces_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -2104,7 +2094,7 @@ fn test_list_workspaces_template() {
 #[test]
 fn test_list_workspaces_template_root() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -2139,7 +2129,7 @@ fn test_list_workspaces_template_root() {
 #[test]
 fn test_list_workspaces_template_root_unavailable() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -2175,7 +2165,7 @@ fn test_list_workspaces_template_root_unavailable() {
 #[test]
 fn test_workspaces_root() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
 
@@ -2216,7 +2206,7 @@ fn test_workspaces_root() {
 #[test]
 fn test_workspaces_relative_path() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -2268,7 +2258,7 @@ fn test_workspaces_relative_path() -> TestResult {
 #[test]
 fn test_workspaces_root_unavailable() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir
@@ -2291,7 +2281,7 @@ fn test_workspaces_root_unavailable() -> TestResult {
 #[test]
 fn test_debug_snapshot() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "contents");
@@ -2325,7 +2315,7 @@ fn test_debug_snapshot() {
 #[test]
 fn test_workspaces_rename_nothing_changed() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let output = main_dir.run_jj(["workspace", "rename", "default"]);
     insta::assert_snapshot!(output, @"
@@ -2338,7 +2328,7 @@ fn test_workspaces_rename_nothing_changed() {
 #[test]
 fn test_workspaces_rename_new_workspace_name_already_used() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     main_dir
         .run_jj(["workspace", "add", "--name", "second", "../secondary"])
@@ -2356,7 +2346,7 @@ fn test_workspaces_rename_new_workspace_name_already_used() {
 #[test]
 fn test_workspaces_remove_undo_readd() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     main_dir.write_file("file", "contents");
     main_dir.run_jj(["commit", "-m", "initial"]).success();
@@ -2408,7 +2398,7 @@ fn test_workspaces_remove_undo_readd() {
 #[test]
 fn test_workspaces_rename_forgotten_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     main_dir
         .run_jj(["workspace", "add", "--name", "second", "../secondary"])
@@ -2427,7 +2417,7 @@ fn test_workspaces_rename_forgotten_workspace() {
 #[test]
 fn test_workspaces_rename_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     main_dir
         .run_jj(["workspace", "add", "--name", "second", "../secondary"])
@@ -2486,7 +2476,7 @@ fn test_workspaces_rename_workspace() {
 #[test]
 fn test_workspaces_rename_workspace_from_before_workspace_store() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.remove_dir_all(".jj/repo/workspace_store");
@@ -2514,309 +2504,6 @@ fn test_workspaces_rename_workspace_from_before_workspace_store() {
     third: 
     [EOF]
     ");
-}
-
-#[test]
-fn test_workspaces_add_forget_colocated() {
-    let test_env = TestEnvironment::default();
-    test_env.add_config("git.colocate = true");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "main"])
-        .success();
-    let main_dir = test_env.work_dir("main");
-
-    main_dir.write_file("file", "contents");
-    main_dir.run_jj(["commit", "-m", "initial"]).success();
-
-    // `--no-colocate` overrides the colocated default.
-    let output = main_dir.run_jj(["workspace", "add", "--no-colocate", "../flag-off"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created workspace in "../flag-off"
-    Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
-    Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
-    Working copy  (@) now at: pmmvwywv 337ba39f (empty) (no description set)
-    Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    "#);
-    assert!(!test_env.env_root().join("flag-off/.git").exists());
-
-    // So does `git.colocate = false`, even though the main workspace is
-    // colocated.
-    let output = main_dir.run_jj([
-        "workspace",
-        "add",
-        "--config=git.colocate=false",
-        "../config-off",
-    ]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created workspace in "../config-off"
-    Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
-    Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
-    Working copy  (@) now at: rzvqmyuk 42960ba4 (empty) (no description set)
-    Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    "#);
-    assert!(!test_env.env_root().join("config-off/.git").exists());
-
-    // ...but `--colocate` overrides that in turn.
-    let output = main_dir.run_jj([
-        "workspace",
-        "add",
-        "--config=git.colocate=false",
-        "--colocate",
-        "../flag-on",
-    ]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created Git worktree for the new workspace.
-    Created workspace in "../flag-on"
-    Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
-    Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
-    Working copy  (@) now at: zxsnswpr b9671a25 (empty) (no description set)
-    Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    "#);
-    assert!(test_env.env_root().join("flag-on/.git").is_file());
-
-    // With neither flag, a colocated main workspace and `git.colocate = true`
-    // create a worktree.
-    let output = main_dir.run_jj(["workspace", "add", "-r", "@-", "../secondary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created Git worktree for the new workspace.
-    Created workspace in "../secondary"
-    Working copy  (@) now at: nppvrztz 0bfa7004 (empty) (no description set)
-    Parent commit (@-)      : qpvuntsm 7b22a8cb initial
-    Added 1 files, modified 0 files, removed 0 files
-    [EOF]
-    "#);
-    assert!(test_env.env_root().join("secondary/.git").is_file());
-
-    // The new workspace's .jj directory must be excluded, or Git would report
-    // it as untracked in the worktree.
-    assert!(
-        test_env
-            .env_root()
-            .join("secondary/.jj/.gitignore")
-            .is_file()
-    );
-    let secondary_repo = git::open(test_env.env_root().join("secondary"));
-    insta::assert_debug_snapshot!(git::status(&secondary_repo), @r#"
-    [
-        GitStatus {
-            path: ".jj/.gitignore",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: ".jj/repo",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: ".jj/working_copy",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-    ]
-    "#);
-
-    // The child workspace reports itself as colocated.
-    let secondary_dir = test_env.work_dir("secondary");
-    let output = secondary_dir.run_jj(["git", "colocation", "status", "--quiet"]);
-    insta::assert_snapshot!(output, @"
-    Workspace 'secondary' is currently colocated with Git.
-    Last imported/exported Git HEAD: 7b22a8cbe888adcb4d5ff6dd46a38049e870c6ab
-    [EOF]
-    ");
-
-    // Forgetting the workspace disconnects the worktree, but leaves the
-    // directory contents in place.
-    let output = main_dir.run_jj(["workspace", "forget", "secondary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Removed Git worktree for "$TEST_ENV/secondary".
-    [EOF]
-    "#);
-    assert!(!test_env.env_root().join("secondary/.git").exists());
-    assert!(test_env.env_root().join("secondary/file").is_file());
-
-    // Git no longer knows about the worktree, but the others are untouched,
-    // and no worktree left behind the branch `git worktree add --orphan`
-    // insisted on naming.
-    let main_repo = git::open(test_env.env_root().join("main"));
-    assert_eq!(git_worktree_ids(&main_repo), ["flag-on"]);
-    assert_eq!(local_branches(&main_repo), [] as [String; 0]);
-}
-
-#[test]
-fn test_workspaces_add_colocated_at_revision() {
-    let test_env = TestEnvironment::default();
-    test_env.add_config("git.colocate = true");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "main"])
-        .success();
-    let main_dir = test_env.work_dir("main");
-
-    // Build a chain of commits so the target is neither the tip nor the root.
-    main_dir.write_file("file1", "one\n");
-    main_dir.run_jj(["commit", "-m", "one"]).success();
-    main_dir.write_file("file2", "two\n");
-    main_dir.run_jj(["commit", "-m", "two"]).success();
-    main_dir.write_file("file3", "three\n");
-    main_dir.run_jj(["commit", "-m", "three"]).success();
-
-    // `@---` is the commit that added file1.
-    let target = main_dir
-        .run_jj(["log", "--no-graph", "-r", "@---", "-T", "commit_id"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
-
-    let output = main_dir.run_jj(["workspace", "add", "-r", "@---", "../secondary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created Git worktree for the new workspace.
-    Created workspace in "../secondary"
-    Working copy  (@) now at: nppvrztz 514d6d42 (empty) (no description set)
-    Parent commit (@-)      : qpvuntsm 44945a23 one
-    Added 1 files, modified 0 files, removed 0 files
-    [EOF]
-    "#);
-
-    // Git HEAD must be the revision that was asked for, not the main
-    // workspace's HEAD.
-    let secondary_repo = git::open(test_env.env_root().join("secondary"));
-    assert_eq!(git_head(&secondary_repo), target);
-
-    // jj, not git, is what populates the working copy, so only the files that
-    // exist at the target revision should be present.
-    assert!(test_env.env_root().join("secondary/file1").is_file());
-    assert!(!test_env.env_root().join("secondary/file2").exists());
-    assert!(!test_env.env_root().join("secondary/file3").exists());
-
-    // Git and jj must agree about the state of that working copy: Git has to
-    // read the worktree's own HEAD and index, not the main workspace's.
-    let secondary_dir = test_env.work_dir("secondary");
-    secondary_dir.write_file("file1", "modified in secondary\n");
-    insta::assert_snapshot!(secondary_dir.run_jj(["diff"]), @"
-    Modified regular file file1:
-       1     : one
-            1: modified in secondary
-    [EOF]
-    ");
-    insta::assert_debug_snapshot!(git::status(&secondary_repo), @r#"
-    [
-        GitStatus {
-            path: ".jj/.gitignore",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: ".jj/repo",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: ".jj/working_copy",
-            status: Worktree(
-                Ignored,
-            ),
-        },
-        GitStatus {
-            path: "file1",
-            status: Worktree(
-                Modified,
-            ),
-        },
-    ]
-    "#);
-}
-
-#[test]
-fn test_workspaces_add_colocated_unborn_head() {
-    let test_env = TestEnvironment::default();
-    test_env.add_config("git.colocate = true");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "main"])
-        .success();
-    let main_dir = test_env.work_dir("main");
-
-    // A repo with no commits is fine: the worktree is created with an unborn
-    // HEAD rather than being refused.
-    let output = main_dir.run_jj(["workspace", "add", "../secondary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created Git worktree for the new workspace.
-    Created workspace in "../secondary"
-    Working copy  (@) now at: uuqppmxq 94f41578 (empty) (no description set)
-    Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    "#);
-    let secondary_repo = git::open(test_env.env_root().join("secondary"));
-    assert_eq!(git_head(&secondary_repo), "refs/jj/root");
-
-    main_dir.write_file("file", "contents");
-    main_dir.run_jj(["commit", "-m", "initial"]).success();
-
-    // Same for a workspace whose working-copy commit has the root commit as
-    // its parent: there is no Git commit to point HEAD at, so it must land on
-    // jj's unborn placeholder.
-    let output = main_dir.run_jj(["workspace", "add", "-r", "root()", "../tertiary"]);
-    insta::assert_snapshot!(output.normalize_backslash(), @r#"
-    ------- stderr -------
-    Created Git worktree for the new workspace.
-    Created workspace in "../tertiary"
-    Working copy  (@) now at: rzvqmyuk 42960ba4 (empty) (no description set)
-    Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    "#);
-    let tertiary_repo = git::open(test_env.env_root().join("tertiary"));
-    assert_eq!(git_head(&tertiary_repo), "refs/jj/root");
-    assert!(!test_env.env_root().join("tertiary/file").exists());
-}
-
-/// Returns the repo's Git HEAD: the ref name if HEAD points at a ref, or the
-/// commit id if HEAD is detached.
-fn git_head(repo: &gix::Repository) -> String {
-    match repo.head().unwrap().kind {
-        gix::head::Kind::Unborn(name) => name.as_bstr().to_string(),
-        gix::head::Kind::Symbolic(reference) => reference.name.as_bstr().to_string(),
-        gix::head::Kind::Detached { target, .. } => target.to_string(),
-    }
-}
-
-fn local_branches(repo: &gix::Repository) -> Vec<String> {
-    let mut names = repo
-        .references()
-        .unwrap()
-        .local_branches()
-        .unwrap()
-        .map(|reference| reference.unwrap().name().as_bstr().to_string())
-        .collect::<Vec<_>>();
-    names.sort();
-    names
-}
-
-/// Returns the ids of the linked Git worktrees registered in the repo.
-fn git_worktree_ids(repo: &gix::Repository) -> Vec<String> {
-    let mut ids = repo
-        .worktrees()
-        .unwrap()
-        .iter()
-        .map(|proxy| proxy.id().unwrap().to_string())
-        .collect::<Vec<_>>();
-    ids.sort();
-    ids
 }
 
 #[must_use]

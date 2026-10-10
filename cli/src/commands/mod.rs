@@ -19,6 +19,8 @@ mod arrange;
 mod bench;
 mod bisect;
 mod bookmark;
+#[cfg(feature = "git")]
+mod clone;
 mod commit;
 mod config;
 mod converge;
@@ -29,13 +31,15 @@ mod diffedit;
 mod duplicate;
 mod edit;
 mod evolog;
+#[cfg(feature = "git")]
+mod fetch;
 mod file;
 mod fix;
 #[cfg(feature = "git")]
 mod gerrit;
-#[cfg(feature = "git")]
-mod git;
 mod help;
+#[cfg(feature = "git")]
+mod init;
 mod interdiff;
 #[cfg(feature = "git")]
 mod lfs;
@@ -46,8 +50,12 @@ mod next;
 mod operation;
 mod parallelize;
 mod prev;
+#[cfg(feature = "git")]
+mod push;
 mod rebase;
 mod redo;
+#[cfg(feature = "git")]
+mod remote;
 mod resolve;
 mod restore;
 mod revert;
@@ -112,6 +120,8 @@ enum Command {
     Bisect(bisect::BisectCommand),
     #[command(subcommand)]
     Bookmark(bookmark::BookmarkCommand),
+    #[cfg(feature = "git")]
+    Clone(clone::CloneArgs),
     Commit(commit::CommitArgs),
     #[command(subcommand)]
     Config(config::ConfigCommand),
@@ -125,16 +135,17 @@ enum Command {
     Edit(edit::EditArgs),
     #[command(alias = "obslog", visible_alias = "evolution-log")]
     Evolog(evolog::EvologArgs),
+    #[cfg(feature = "git")]
+    Fetch(fetch::FetchArgs),
     #[command(subcommand)]
     File(file::FileCommand),
     Fix(fix::FixArgs),
     #[cfg(feature = "git")]
     #[command(subcommand)]
     Gerrit(gerrit::GerritCommand),
-    #[cfg(feature = "git")]
-    #[command(subcommand)]
-    Git(git::GitCommand),
     Help(help::HelpArgs),
+    #[cfg(feature = "git")]
+    Init(init::InitArgs),
     Interdiff(interdiff::InterdiffArgs),
     #[cfg(feature = "git")]
     #[command(subcommand)]
@@ -148,8 +159,13 @@ enum Command {
     Operation(operation::OperationCommand),
     Parallelize(parallelize::ParallelizeArgs),
     Prev(prev::PrevArgs),
+    #[cfg(feature = "git")]
+    Push(push::PushArgs),
     Rebase(rebase::RebaseArgs),
     Redo(redo::RedoArgs),
+    #[cfg(feature = "git")]
+    #[command(subcommand)]
+    Remote(remote::RemoteCommand),
     Resolve(resolve::ResolveArgs),
     Restore(restore::RestoreArgs),
     Revert(revert::RevertArgs),
@@ -191,6 +207,8 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Bench(args) => bench::cmd_bench(ui, command_helper, args).await,
         Command::Bisect(args) => bisect::cmd_bisect(ui, command_helper, args).await,
         Command::Bookmark(args) => bookmark::cmd_bookmark(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::Clone(args) => clone::cmd_clone(ui, command_helper, args).await,
         Command::Commit(args) => commit::cmd_commit(ui, command_helper, args).await,
         Command::Config(args) => config::cmd_config(ui, command_helper, args).await,
         Command::Converge(args) => converge::cmd_converge(ui, command_helper, args).await,
@@ -201,14 +219,16 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Duplicate(args) => duplicate::cmd_duplicate(ui, command_helper, args).await,
         Command::Edit(args) => edit::cmd_edit(ui, command_helper, args).await,
         Command::Evolog(args) => evolog::cmd_evolog(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::Fetch(args) => fetch::cmd_fetch(ui, command_helper, args).await,
         Command::File(args) => file::cmd_file(ui, command_helper, args).await,
         Command::Fix(args) => fix::cmd_fix(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::Gerrit(sub_args) => gerrit::cmd_gerrit(ui, command_helper, sub_args).await,
-        #[cfg(feature = "git")]
-        Command::Git(args) => git::cmd_git(ui, command_helper, args).await,
         Command::Help(args) => help::cmd_help(ui, command_helper, args).await,
         Command::Arrange(args) => arrange::cmd_arrange(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::Init(args) => init::cmd_init(ui, command_helper, args).await,
         Command::Interdiff(args) => interdiff::cmd_interdiff(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::Lfs(args) => lfs::cmd_lfs(ui, command_helper, args).await,
@@ -219,8 +239,12 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Operation(args) => operation::cmd_operation(ui, command_helper, args).await,
         Command::Parallelize(args) => parallelize::cmd_parallelize(ui, command_helper, args).await,
         Command::Prev(args) => prev::cmd_prev(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::Push(args) => push::cmd_push(ui, command_helper, args).await,
         Command::Rebase(args) => rebase::cmd_rebase(ui, command_helper, args).await,
         Command::Redo(args) => redo::cmd_redo(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::Remote(args) => remote::cmd_remote(ui, command_helper, args).await,
         Command::Resolve(args) => resolve::cmd_resolve(ui, command_helper, args).await,
         Command::Restore(args) => restore::cmd_restore(ui, command_helper, args).await,
         Command::Revert(args) => revert::cmd_revert(ui, command_helper, args).await,
@@ -249,6 +273,46 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "git")]
+    #[test]
+    fn git_commands_are_top_level() {
+        let app = default_app();
+        for args in [
+            vec!["kk", "clone", "source", "destination"],
+            vec!["kk", "fetch", "--all-remotes"],
+            vec!["kk", "init", "destination", "--object-hash", "sha256"],
+            vec!["kk", "push", "--remote", "origin", "--bookmark", "main"],
+            vec!["kk", "remote", "add", "origin", "source"],
+        ] {
+            assert!(app.clone().try_get_matches_from(&args).is_ok(), "{args:?}");
+        }
+
+        let remote = app.find_subcommand("remote").unwrap();
+        assert_eq!(
+            remote
+                .get_subcommands()
+                .map(|cmd| cmd.get_name())
+                .collect::<Vec<_>>(),
+            ["add", "list", "remove", "rename", "set-url"]
+        );
+        assert!(app.find_subcommand("root").is_some());
+    }
+
+    #[test]
+    fn git_command_group_is_removed() {
+        let app = default_app();
+        assert!(app.find_subcommand("git").is_none());
+        for command in [
+            "clone", "fetch", "init", "push", "remote", "import", "export", "root",
+        ] {
+            let error = app
+                .clone()
+                .try_get_matches_from(["kk", "git", command])
+                .unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+        }
+    }
 
     #[test]
     fn verify_app() {

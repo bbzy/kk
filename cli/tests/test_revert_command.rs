@@ -20,7 +20,7 @@ use crate::common::create_commit_with_files;
 #[test]
 fn test_revert() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("a", "a\n")]);
@@ -216,7 +216,7 @@ fn test_revert() {
 #[test]
 fn test_revert_multiple() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("a", "a\n")]);
@@ -318,7 +318,7 @@ fn test_revert_multiple() {
 #[test]
 fn test_revert_description_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(
         r#"
         [templates]
@@ -365,7 +365,7 @@ fn test_revert_description_template() {
 #[test]
 fn test_revert_with_conflict() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("a", "a\n")]);

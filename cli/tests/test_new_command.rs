@@ -21,7 +21,7 @@ use crate::common::create_commit_with_files;
 #[test]
 fn test_new() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "add a file"]).success();
@@ -78,7 +78,7 @@ fn test_new() {
 #[test]
 fn test_new_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -170,7 +170,7 @@ fn test_new_merge() {
 #[test]
 fn test_new_merge_parents_order() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "1", &[]);
@@ -210,7 +210,7 @@ fn test_new_merge_parents_order() {
 #[test]
 fn test_new_merge_conflicts() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "1", &[], &[("file", "1a\n1b\n")]);
@@ -265,7 +265,7 @@ fn test_new_merge_conflicts() {
 #[test]
 fn test_new_merge_same_change() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "1", &[], &[("file", "a\n")]);
@@ -316,7 +316,7 @@ fn test_new_merge_same_change() {
 #[test]
 fn test_new_description_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(r#"templates.new_description = '"custom default\n"'"#);
@@ -360,7 +360,7 @@ fn test_new_description_template() {
 #[test]
 fn test_new_insert_after() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     setup_before_insertion(&work_dir);
     insta::assert_snapshot!(get_short_log_output(&work_dir), @"
@@ -449,7 +449,7 @@ fn test_new_insert_after() {
 #[test]
 fn test_new_insert_after_children() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     setup_before_insertion(&work_dir);
     insta::assert_snapshot!(get_short_log_output(&work_dir), @"
@@ -488,7 +488,7 @@ fn test_new_insert_after_children() {
 #[test]
 fn test_new_insert_before() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     setup_before_insertion(&work_dir);
     insta::assert_snapshot!(get_short_log_output(&work_dir), @"
@@ -558,7 +558,7 @@ fn test_new_insert_before() {
 #[test]
 fn test_new_insert_before_root_successors() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     setup_before_insertion(&work_dir);
     insta::assert_snapshot!(get_short_log_output(&work_dir), @"
@@ -610,7 +610,7 @@ fn test_new_insert_before_root_successors() {
 #[test]
 fn test_new_insert_before_no_loop() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     setup_before_insertion(&work_dir);
     let template = r#"commit_id.short() ++ " " ++ if(description, description, "root")"#;
@@ -649,7 +649,7 @@ fn test_new_insert_before_no_loop() {
 #[test]
 fn test_new_insert_before_no_root_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     setup_before_insertion(&work_dir);
     insta::assert_snapshot!(get_short_log_output(&work_dir), @"
@@ -703,7 +703,7 @@ fn test_new_insert_before_no_root_merge() {
 #[test]
 fn test_new_insert_before_root() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     setup_before_insertion(&work_dir);
     insta::assert_snapshot!(get_short_log_output(&work_dir), @"
@@ -732,7 +732,7 @@ fn test_new_insert_before_root() {
 #[test]
 fn test_new_insert_after_before() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     setup_before_insertion(&work_dir);
     insta::assert_snapshot!(get_short_log_output(&work_dir), @"
@@ -802,7 +802,7 @@ fn test_new_insert_after_before() {
 #[test]
 fn test_new_insert_after_before_no_loop() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     setup_before_insertion(&work_dir);
     let template = r#"commit_id.short() ++ " " ++ if(description, description, "root")"#;
@@ -841,7 +841,7 @@ fn test_new_insert_after_before_no_loop() {
 #[test]
 fn test_new_insert_after_empty_before() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     setup_before_insertion(&work_dir);
     let template = r#"commit_id.short() ++ " " ++ if(description, description, "root")"#;
@@ -895,7 +895,7 @@ fn test_new_insert_after_empty_before() {
 #[test]
 fn test_new_conflicting_bookmarks() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "one"]).success();
@@ -925,7 +925,7 @@ fn test_new_conflicting_bookmarks() {
 #[test]
 fn test_new_conflicting_change_ids() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "one"]).success();
@@ -951,7 +951,7 @@ fn test_new_conflicting_change_ids() {
 #[test]
 fn test_new_error_revision_does_not_exist() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "one"]).success();
@@ -969,7 +969,7 @@ fn test_new_error_revision_does_not_exist() {
 #[test]
 fn test_new_with_trailers() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "one"]).success();

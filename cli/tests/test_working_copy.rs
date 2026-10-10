@@ -21,7 +21,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_snapshot_large_file() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // test a small file using raw-integer-literal syntax, which is interpreted
@@ -121,7 +121,7 @@ fn test_snapshot_large_file() {
 #[test]
 fn test_snapshot_large_file_restore() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config("snapshot.max-new-file-size = 10");
 
@@ -168,7 +168,7 @@ fn test_snapshot_large_file_restore() {
 #[test]
 fn test_materialize_and_snapshot_different_conflict_markers() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Configure to use Git-style conflict markers
@@ -266,7 +266,7 @@ fn test_materialize_and_snapshot_different_conflict_markers() -> TestResult {
 #[test]
 fn test_snapshot_invalid_ignore_pattern() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Test invalid pattern in .gitignore
@@ -297,7 +297,7 @@ fn test_snapshot_non_utf8_path() {
     use std::os::unix::ffi::OsStrExt as _;
 
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     if testutils::check_strict_utf8_fs(work_dir.root()) {
@@ -349,7 +349,7 @@ fn test_snapshot_non_utf8_path() {
 #[test]
 fn test_conflict_marker_length_stored_in_working_copy() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create a conflict in the working copy with long markers on one side
@@ -547,7 +547,7 @@ fn test_submodule_ignored() {
     testutils::git::set_symbolic_reference(&source, "HEAD", "refs/heads/main");
 
     test_env
-        .run_jj_in(".", ["git", "clone", "source", "repo"])
+        .run_jj_in(".", ["clone", "source", "repo"])
         .success();
     let work_dir = test_env.work_dir("repo");
     assert!(!work_dir.root().join(".git").exists());

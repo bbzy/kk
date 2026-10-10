@@ -15,7 +15,6 @@
 use clap_complete::ArgValueCandidates;
 use itertools::Itertools as _;
 use jj_frontend::revset_util::default_ignored_remote_name;
-use jj_lib::repo::Repo as _;
 use jj_lib::str_util::StringExpression;
 
 use super::resolve_trackable_remote_bookmarks;
@@ -76,9 +75,6 @@ pub async fn cmd_bookmark_untrack(
     let mut workspace_command = command.workspace_helper(ui).await?;
     let repo = workspace_command.repo().clone();
     let view = repo.view();
-    let ignored_remote = default_ignored_remote_name(repo.store())
-        // suppress unmatched remotes warning for default-ignored remote
-        .filter(|name| view.get_remote_view(name).is_some());
 
     let (bookmark_exprs, remote_symbols) = parse_name_patterns_or_remote_symbols(ui, &args.names)?;
     // Reject mixed syntax. It is confusing if the default @<remote> or
@@ -96,10 +92,9 @@ pub async fn cmd_bookmark_untrack(
         resolve_trackable_remote_bookmarks(ui, view, &remote_symbols)?
     } else {
         let bookmark_expr = StringExpression::union_all(bookmark_exprs);
-        let remote_expr = match (&args.remotes, ignored_remote) {
-            (Some(text), _) => parse_union_name_patterns(ui, text)?,
-            (None, Some(ignored)) => StringExpression::exact(ignored).negated(),
-            (None, None) => StringExpression::all(),
+        let remote_expr = match &args.remotes {
+            Some(text) => parse_union_name_patterns(ui, text)?,
+            None => StringExpression::all(),
         };
         let bookmark_matcher = bookmark_expr.to_matcher();
         let remote_matcher = remote_expr.to_matcher();
@@ -112,14 +107,7 @@ pub async fn cmd_bookmark_untrack(
 
     let mut symbols = Vec::new();
     for (symbol, remote_ref) in matched_refs {
-        if ignored_remote.is_some_and(|ignored| symbol.remote == ignored) {
-            // This restriction can be lifted if we want to support untracked @git
-            // bookmarks.
-            writeln!(
-                ui.warning_default(),
-                "Git-tracking bookmark cannot be untracked: {symbol}"
-            )?;
-        } else if !remote_ref.is_tracked() {
+        if !remote_ref.is_tracked() {
             writeln!(
                 ui.warning_default(),
                 "Remote bookmark not tracked yet: {symbol}"

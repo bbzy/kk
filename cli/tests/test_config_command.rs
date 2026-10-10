@@ -219,7 +219,7 @@ bar
 #[test]
 fn test_config_list_layer() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -300,7 +300,7 @@ fn test_config_list_layer() {
 #[test]
 fn test_config_list_origin() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -394,7 +394,7 @@ fn test_config_list_origin() {
 #[test]
 fn test_config_layer_override_default() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let config_key = "merge-tools.vimdiff.program";
 
@@ -472,7 +472,7 @@ fn test_config_layer_override_default() {
 #[test]
 fn test_config_layer_override_env() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let config_key = "ui.editor";
 
     // Environment base
@@ -549,7 +549,7 @@ fn test_config_layer_override_env() {
 #[test]
 fn test_config_layer_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
     let config_key = "ui.editor";
@@ -628,7 +628,7 @@ fn test_config_set_bad_opts() {
 #[test]
 fn test_config_set_for_user() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -706,7 +706,7 @@ fn test_config_set_for_user_directory() -> TestResult {
 #[test]
 fn test_config_set_for_repo() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
         .run_jj(["config", "set", "--repo", "test-key", "test-val"])
@@ -748,7 +748,7 @@ fn test_config_set_for_repo() -> TestResult {
 #[test]
 fn test_config_set_for_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new"]).success();
     work_dir
@@ -857,7 +857,7 @@ fn test_config_set_file_with_existing_scopes() -> TestResult {
 #[test]
 fn test_config_set_toml_types() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -891,7 +891,7 @@ fn test_config_set_toml_types() -> TestResult {
 #[test]
 fn test_config_set_type_mismatch() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -924,7 +924,7 @@ fn test_config_set_type_mismatch() {
 #[test]
 fn test_config_set_nontable_parent() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -943,7 +943,7 @@ fn test_config_set_nontable_parent() {
 #[test]
 fn test_config_unset_non_existent_key() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["config", "unset", "--user", "nonexistent"]);
@@ -961,7 +961,7 @@ fn test_config_unset_inline_table_key() -> TestResult {
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1020,7 +1020,7 @@ fn test_config_unset_table_like() -> TestResult {
 #[test]
 fn test_config_unset_for_user() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.config_path().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -1055,7 +1055,7 @@ fn test_config_unset_for_user() -> TestResult {
 #[test]
 fn test_config_unset_for_repo() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1074,7 +1074,7 @@ fn test_config_unset_for_repo() {
 #[test]
 fn test_config_unset_for_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new"]).success();
     work_dir
@@ -1155,7 +1155,7 @@ fn test_config_edit_missing_opt() {
 #[test]
 fn test_config_edit_user() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Remove one of the config file to disambiguate
     std::fs::remove_file(test_env.last_config_file_path())?;
     let edit_script = test_env.set_up_fake_editor();
@@ -1214,7 +1214,7 @@ fn test_config_edit_file() -> TestResult {
 fn test_config_edit_repo() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let repo_config_dir = test_env.home_dir().join(".config/jj/repos");
     assert!(!repo_config_dir.is_dir());
 
@@ -1244,7 +1244,7 @@ fn test_config_edit_invalid_config() -> TestResult {
         &edit_script,
         "write\ninvalid config here\0next invocation\n\0write\ntest=\"success\"",
     )?;
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj_with(|cmd| {
         force_interactive(cmd)
@@ -1308,7 +1308,7 @@ fn test_config_edit_invalid_config() -> TestResult {
 #[test]
 fn test_config_path() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let user_config_path = test_env.env_root().join("config.toml");
@@ -1366,7 +1366,7 @@ fn test_config_path() {
 #[test]
 fn test_config_path_multiple() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let config_path = test_env.config_path().join("config.toml");
     let work_config_path = test_env.config_path().join("conf.d");
     let user_config_path = join_paths([config_path, work_config_path])?;
@@ -1683,8 +1683,8 @@ fn test_config_path_syntax() {
 fn test_config_conditional() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let home_dir = test_env.work_dir(test_env.home_dir());
-    home_dir.run_jj(["git", "init", "repo1"]).success();
-    home_dir.run_jj(["git", "init", "repo2"]).success();
+    home_dir.run_jj(["init", "repo1"]).success();
+    home_dir.run_jj(["init", "repo2"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.env_root().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -1863,7 +1863,7 @@ fn test_config_conditional() -> TestResult {
 #[test]
 fn test_config_conditional_without_home_dir() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     // Test with fresh new config file
     let user_config_path = test_env.env_root().join("config.toml");
     test_env.set_config_path(&user_config_path);
@@ -1898,7 +1898,7 @@ fn test_config_conditional_without_home_dir() -> TestResult {
 #[test]
 fn test_config_show_paths() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1920,7 +1920,7 @@ fn test_config_show_paths() {
 #[test]
 fn test_config_author_change_warning() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj(["config", "set", "--repo", "user.email", "'Foo'"]);
     insta::assert_snapshot!(output, @r#"
@@ -2004,9 +2004,7 @@ fn find_stdout_lines(keyname_pattern: &str, stdout: &str) -> String {
 /// the path to the per-repo config directory
 /// (e.g. `~/.config/jj/repos/<config_id>/`).
 fn create_repo_with_config(test_env: &mut TestEnvironment, repo_name: &str) -> TestResult<PathBuf> {
-    test_env
-        .run_jj_in(".", ["git", "init", repo_name])
-        .success();
+    test_env.run_jj_in(".", ["init", repo_name]).success();
     let work_dir = test_env.work_dir(repo_name);
     work_dir
         .run_jj(["config", "set", "--repo", "user.name", "test"])
@@ -2223,7 +2221,7 @@ fn test_config_gc_missing_with_extra_file() -> TestResult {
 #[test]
 fn test_config_file_validation() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Rejects random non-jj paths

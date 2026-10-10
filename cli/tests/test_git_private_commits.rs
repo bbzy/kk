@@ -16,7 +16,7 @@ use crate::common::TestEnvironment;
 use crate::common::TestWorkDir;
 
 fn set_up(test_env: &TestEnvironment) {
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     let origin_git_repo_path = origin_dir
         .root()
@@ -30,13 +30,12 @@ fn set_up(test_env: &TestEnvironment) {
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "main"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.publish_git_refs();
 
     test_env
         .run_jj_in(
             ".",
             [
-                "git",
                 "clone",
                 "--config=remotes.origin.auto-track-bookmarks='*'",
                 origin_git_repo_path.to_str().unwrap(),
@@ -47,9 +46,7 @@ fn set_up(test_env: &TestEnvironment) {
 }
 
 fn set_up_remote_at_main(test_env: &TestEnvironment, work_dir: &TestWorkDir, remote_name: &str) {
-    test_env
-        .run_jj_in(".", ["git", "init", remote_name])
-        .success();
+    test_env.run_jj_in(".", ["init", remote_name]).success();
     let other_path = test_env.env_root().join(remote_name);
     let other_git_repo_path = other_path
         .join(".jj")
@@ -58,7 +55,6 @@ fn set_up_remote_at_main(test_env: &TestEnvironment, work_dir: &TestWorkDir, rem
         .join("git");
     work_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             remote_name,
@@ -69,7 +65,7 @@ fn set_up_remote_at_main(test_env: &TestEnvironment, work_dir: &TestWorkDir, rem
         .run_jj(["bookmark", "track", "--remote", remote_name, "main"])
         .success();
     work_dir
-        .run_jj(["git", "push", "--remote", remote_name, "-b=main"])
+        .run_jj(["push", "--remote", remote_name, "-b=main"])
         .success();
 }
 
@@ -83,8 +79,8 @@ fn test_git_private_commits_block_pushing() {
 
     // Add tracked tag
     origin_dir.run_jj(["tag", "set", "alpha", "-r@"]).success();
-    origin_dir.run_jj(["git", "export"]).success();
-    work_dir.run_jj(["git", "fetch", "--tag=*"]).success();
+    origin_dir.publish_git_refs();
+    work_dir.run_jj(["fetch", "--tag=*"]).success();
 
     // Update bookmarks and tags
     work_dir.run_jj(["new", "main", "-m=private 1"]).success();
@@ -99,7 +95,7 @@ fn test_git_private_commits_block_pushing() {
 
     // Will not push when a pushed commit is contained in git.private-commits
     test_env.add_config(r#"git.private-commits = "description('private*')""#);
-    let output = work_dir.run_jj(["git", "push", "--all"]);
+    let output = work_dir.run_jj(["push", "--all"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Won't push bookmark main: commit 469f044473ed is private
@@ -111,7 +107,7 @@ fn test_git_private_commits_block_pushing() {
     Nothing changed.
     [EOF]
     ");
-    let output = work_dir.run_jj(["git", "push", "--tracked"]);
+    let output = work_dir.run_jj(["push", "--tracked"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Won't push bookmark main: commit 469f044473ed is private
@@ -123,7 +119,7 @@ fn test_git_private_commits_block_pushing() {
     Nothing changed.
     [EOF]
     ");
-    let output = work_dir.run_jj(["git", "push", "-rall()"]);
+    let output = work_dir.run_jj(["push", "-rall()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Won't push bookmark main: commit 469f044473ed is private
@@ -135,7 +131,7 @@ fn test_git_private_commits_block_pushing() {
     Nothing changed.
     [EOF]
     ");
-    let output = work_dir.run_jj(["git", "push", "--change=@"]);
+    let output = work_dir.run_jj(["push", "--change=@"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Creating bookmark push-wqnwkozpkust for revision wqnwkozpkust
@@ -145,7 +141,7 @@ fn test_git_private_commits_block_pushing() {
     [EOF]
     [exit status: 1]
     ");
-    let output = work_dir.run_jj(["git", "push", "--bookmark=*"]);
+    let output = work_dir.run_jj(["push", "--bookmark=*"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Won't push commit 469f044473ed since it is private
@@ -154,7 +150,7 @@ fn test_git_private_commits_block_pushing() {
     [EOF]
     [exit status: 1]
     ");
-    let output = work_dir.run_jj(["git", "push", "--tag=*"]);
+    let output = work_dir.run_jj(["push", "--tag=*"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Won't push commit 69b30fdbc569 since it is private
@@ -166,7 +162,7 @@ fn test_git_private_commits_block_pushing() {
 
     // May push when the commit is removed from git.private-commits
     test_env.add_config(r#"git.private-commits = "none()""#);
-    let output = work_dir.run_jj(["git", "push", "--all"]);
+    let output = work_dir.run_jj(["push", "--all"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
@@ -189,7 +185,7 @@ fn test_git_private_commits_can_be_overridden() {
 
     // Will not push when a pushed commit is contained in git.private-commits
     test_env.add_config(r#"git.private-commits = "description('private*')""#);
-    let output = work_dir.run_jj(["git", "push", "--all"]);
+    let output = work_dir.run_jj(["push", "--all"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Won't push bookmark main: commit 7f665ca27d4e is private
@@ -200,7 +196,7 @@ fn test_git_private_commits_can_be_overridden() {
     ");
 
     // May push when the commit is removed from git.private-commits
-    let output = work_dir.run_jj(["git", "push", "--all", "--allow-private"]);
+    let output = work_dir.run_jj(["push", "--all", "--allow-private"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
@@ -225,7 +221,7 @@ fn test_git_private_commits_are_checked_even_if_immutable() {
 
     test_env.add_config(r#"git.private-commits = "description('private*')""#);
     test_env.add_config(r#"revset-aliases."immutable_heads()" = "all()""#);
-    let output = work_dir.run_jj(["git", "push", "--all"]);
+    let output = work_dir.run_jj(["push", "--all"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Won't push bookmark main: commit 7f665ca27d4e is private
@@ -254,7 +250,7 @@ fn test_git_private_commits_not_directly_in_line_block_pushing() {
         .success();
 
     test_env.add_config(r#"git.private-commits = "description('private*')""#);
-    let output = work_dir.run_jj(["git", "push", "-b=bookmark1"]);
+    let output = work_dir.run_jj(["push", "-b=bookmark1"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Won't push commit 613114f44bdd since it is private
@@ -281,7 +277,7 @@ fn test_git_private_commits_descending_from_commits_pushed_do_not_block_pushing(
         .success();
 
     test_env.add_config(r#"git.private-commits = "description('private*')""#);
-    let output = work_dir.run_jj(["git", "push", "--all"]);
+    let output = work_dir.run_jj(["push", "--all"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Won't push bookmark wip1: commit c3ad06b3e0ea is private
@@ -315,7 +311,7 @@ fn test_git_private_commits_already_on_the_remote_do_not_block_push() {
     work_dir
         .run_jj(["bookmark", "set", "main", "-r@"])
         .success();
-    let output = work_dir.run_jj(["git", "push", "-b=main", "-b=bookmark1"]);
+    let output = work_dir.run_jj(["push", "-b=main", "-b=bookmark1"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
@@ -333,7 +329,7 @@ fn test_git_private_commits_already_on_the_remote_do_not_block_push() {
     work_dir
         .run_jj(["bookmark", "set", "bookmark1", "-r=main"])
         .success();
-    let output = work_dir.run_jj(["git", "push", "--all"]);
+    let output = work_dir.run_jj(["push", "--all"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
@@ -349,7 +345,7 @@ fn test_git_private_commits_already_on_the_remote_do_not_block_push() {
     work_dir
         .run_jj(["bookmark", "create", "-r@", "bookmark2"])
         .success();
-    let output = work_dir.run_jj(["git", "push", "-b=bookmark2"]);
+    let output = work_dir.run_jj(["push", "-b=bookmark2"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
@@ -373,7 +369,7 @@ fn test_git_private_commits_are_evaluated_separately_for_each_remote() {
     work_dir
         .run_jj(["bookmark", "set", "main", "-r@"])
         .success();
-    let output = work_dir.run_jj(["git", "push", "-b=main"]);
+    let output = work_dir.run_jj(["push", "-b=main"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
@@ -385,7 +381,7 @@ fn test_git_private_commits_are_evaluated_separately_for_each_remote() {
 
     // But pushing to a repo that doesn't have the private commit yet is still
     // blocked
-    let output = work_dir.run_jj(["git", "push", "--remote=other", "-b=main"]);
+    let output = work_dir.run_jj(["push", "--remote=other", "-b=main"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Won't push commit a714fa972186 since it is private

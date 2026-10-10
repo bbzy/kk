@@ -23,7 +23,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_concurrent_operation_divergence() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "message 1"]).success();
@@ -71,7 +71,7 @@ fn test_concurrent_operation_divergence() -> TestResult {
 #[test]
 fn test_concurrent_operations_auto_rebase() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "contents");
@@ -98,7 +98,7 @@ fn test_concurrent_operations_auto_rebase() {
 #[test]
 fn test_concurrent_operations_wc_modified() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "contents\n");
@@ -154,7 +154,7 @@ fn test_concurrent_operations_wc_modified() {
 #[test]
 fn test_concurrent_snapshot_wc_reloadable() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let op_heads_dir = work_dir
         .root()
@@ -320,7 +320,7 @@ fn test_git_head_race_condition() -> TestResult {
     // operations.
 
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create a large initial working copy to make snapshotting slower

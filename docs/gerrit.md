@@ -15,18 +15,18 @@ This guide assumes a basic understanding of Git, Gerrit, and Jujutsu.
 
 Jujutsu communicates with Gerrit by pushing commits to a Git remote. If you're
 starting from an existing Git repository with Gerrit remotes already configured,
-you can use `jj git init` to start using jj in that repo. Otherwise, set up your
+you can use `kk init` to start using jj in that repo. Otherwise, set up your
 Gerrit remote:
 
 ```shell
 # Option 1: Start jj in an existing Git repo with Gerrit remotes
-$ jj git init
+$ kk init
 
 # Option 2: Add a Gerrit remote to a jj repo
-$ jj git remote add gerrit https://review.gerrithub.io/yourname/yourproject
+$ kk remote add gerrit https://review.gerrithub.io/yourname/yourproject
 
 # Option 3: Clone the repo via jj
-$ jj git clone https://review.gerrithub.io/your/project
+$ kk clone https://review.gerrithub.io/your/project
 ```
 
 If you used option 2, you can configure default values in your repository config

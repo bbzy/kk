@@ -18,7 +18,7 @@ use crate::common::to_toml_value;
 #[test]
 fn test_log_with_empty_revision() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["log", "-r="]);
@@ -35,7 +35,7 @@ fn test_log_with_empty_revision() {
 #[test]
 fn test_log_with_no_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["log", "-T"]);
@@ -80,7 +80,7 @@ fn test_log_with_no_template() {
 #[test]
 fn test_log_with_diff_stats() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -139,7 +139,7 @@ fn test_log_with_diff_stats() {
 #[test]
 fn test_log_with_or_without_diff() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -420,7 +420,7 @@ fn test_log_with_or_without_diff() {
 #[test]
 fn test_log_null_terminate_multiline_descriptions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -452,7 +452,7 @@ fn test_log_null_terminate_multiline_descriptions() {
 #[test]
 fn test_log_shortest_accessors() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |rev, template| work_dir.run_jj(["log", "--no-graph", "-r", rev, "-T", template]);
     test_env.add_config(
@@ -569,7 +569,7 @@ fn test_log_shortest_accessors() {
 #[test]
 fn test_log_bad_short_prefixes() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Suppress warning in the commit summary template
@@ -627,7 +627,7 @@ fn test_log_bad_short_prefixes() {
 #[test]
 fn test_log_prefix_highlight_styled() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     fn prefix_format(len: Option<usize>) -> String {
@@ -748,7 +748,7 @@ fn test_log_prefix_highlight_styled() {
 #[test]
 fn test_log_prefix_highlight_counts_hidden_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(
         r#"
@@ -812,7 +812,7 @@ fn test_log_prefix_highlight_counts_hidden_commits() {
 #[test]
 fn test_log_graph_prioritize_hidden_commits() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -865,7 +865,7 @@ fn test_log_graph_prioritize_hidden_commits() {
 #[test]
 fn test_log_author_format() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     insta::assert_snapshot!(work_dir.run_jj(["log", "--revisions=@"]), @"
@@ -892,7 +892,7 @@ fn test_log_author_format() {
 #[test]
 fn test_log_divergence() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let template = r#"description.first_line() ++ if(divergent, " !divergence!")"#;
 
@@ -928,7 +928,7 @@ fn test_log_divergence() {
 #[test]
 fn test_log_reversed() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -953,7 +953,7 @@ fn test_log_reversed() {
 #[test]
 fn test_log_filtered_by_path() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1067,7 +1067,7 @@ fn test_log_filtered_by_path() {
 #[test]
 fn test_log_limit() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "a"]).success();
@@ -1147,7 +1147,7 @@ fn test_log_limit() {
 #[test]
 fn test_log_warn_path_might_be_revset() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1213,7 +1213,7 @@ fn test_log_warn_path_might_be_revset() {
 #[test]
 fn test_default_revset() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1250,7 +1250,7 @@ fn test_default_revset() {
 #[test]
 fn test_default_revset_per_repo() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1270,7 +1270,7 @@ fn test_default_revset_per_repo() {
 #[test]
 fn test_multiple_revsets() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     for name in ["foo", "bar", "baz"] {
         work_dir.run_jj(["new", "-m", name]).success();
@@ -1311,7 +1311,7 @@ fn test_multiple_revsets() {
 fn test_graph_template_color() {
     // Test that color codes from a multi-line template don't span the graph lines.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1361,7 +1361,7 @@ fn test_graph_template_color() {
 fn test_graph_styles() {
     // Test that different graph styles are available.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-m", "initial"]).success();
@@ -1485,7 +1485,7 @@ fn test_graph_styles() {
 #[test]
 fn test_log_word_wrap() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |args: &[&str], columns: u32, word_wrap: bool| {
         let word_wrap = to_toml_value(word_wrap);
@@ -1590,7 +1590,7 @@ fn test_log_word_wrap() {
 #[test]
 fn test_log_word_wrap_with_hyperlinks() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let template = r#"hyperlink("http://example.com", "long line to force wrapping")"#;
@@ -1611,7 +1611,7 @@ fn test_log_word_wrap_with_hyperlinks() {
 #[test]
 fn test_log_diff_stat_width() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |args: &[&str], columns: u32| {
         work_dir.run_jj_with(|cmd| cmd.args(args).env("COLUMNS", columns.to_string()))
@@ -1655,7 +1655,7 @@ fn test_log_diff_stat_width() {
 fn test_elided() {
     // Test that elided commits are shown as synthetic nodes.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "initial"]).success();
@@ -1823,7 +1823,7 @@ fn test_elided() {
 fn test_log_with_custom_symbols() {
     // Test that elided commits are shown as synthetic nodes.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "initial"]).success();
@@ -1890,7 +1890,7 @@ fn test_log_with_custom_symbols() {
 #[test]
 fn test_log_full_description_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -1921,7 +1921,7 @@ fn test_log_full_description_template() {
 fn test_log_anonymize() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     let origin_git_repo = origin_dir.root().join(".jj/repo/store/git");
     let origin_git_repo = origin_git_repo.to_str().unwrap();
@@ -1938,10 +1938,10 @@ fn test_log_anonymize() {
     origin_dir
         .run_jj(["tag", "set", "-r@", "tag1", "tag2"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.publish_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", origin_git_repo, "local"])
+        .run_jj_in(".", ["clone", origin_git_repo, "local"])
         .success();
     let work_dir = test_env.work_dir("local");
     work_dir.run_jj(["bookmark", "track", "b1 | b2"]).success();
@@ -1962,7 +1962,7 @@ fn test_log_anonymize() {
 #[test]
 fn test_log_count() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");

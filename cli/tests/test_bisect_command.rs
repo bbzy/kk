@@ -23,7 +23,7 @@ use crate::common::fake_bisector_path;
 #[test]
 fn test_bisect_run_missing_command() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     insta::assert_snapshot!(work_dir.run_jj(["bisect", "run", "--range=.."]), @"
@@ -39,7 +39,7 @@ fn test_bisect_run_empty_revset() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     let bisection_script = test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     std::fs::write(&bisection_script, ["fail"].join("\0"))?;
@@ -60,7 +60,7 @@ fn test_bisect_run() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     let bisection_script = test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -144,7 +144,7 @@ fn test_bisect_run_nonlinear_no_merge() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // h
@@ -214,7 +214,7 @@ fn test_bisect_run_nonlinear_with_merge() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // h
@@ -303,7 +303,7 @@ fn test_bisect_run_find_first_good() {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -354,7 +354,7 @@ fn test_bisect_run_find_first_good() {
 #[test]
 fn test_bisect_run_missing_bisector() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -407,7 +407,7 @@ fn test_bisect_run_with_args() {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -468,7 +468,7 @@ fn test_bisect_run_crash() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     let bisection_script = test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -512,7 +512,7 @@ fn test_bisect_run_abort() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     let bisection_script = test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -546,7 +546,7 @@ fn test_bisect_run_skip() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     let bisection_script = test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // head (b) is assumed to be bad, even though all revisions are skipped
@@ -581,7 +581,7 @@ fn test_bisect_run_multiple_results() {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // heads (d and b) are assumed to be bad
@@ -623,7 +623,7 @@ fn test_bisect_run_write_file() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     let bisection_script = test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);
@@ -692,7 +692,7 @@ fn test_bisect_run_jj_command() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let bisector_path = fake_bisector_path();
     let bisection_script = test_env.set_up_fake_bisector();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);

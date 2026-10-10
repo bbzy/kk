@@ -217,9 +217,6 @@ pub enum RunnerEvent {
     /// Changes imported from Git have been committed.
     #[cfg(feature = "git")]
     GitRefsImportFinished,
-    /// Refs were exported to Git. There may also have been failures.
-    #[cfg(feature = "git")]
-    GitRefsExported(jj_lib::git::GitExportStats),
 }
 
 /// Why descendant commits were rebased.
@@ -339,11 +336,6 @@ pub enum RunnerError {
     #[cfg(feature = "git")]
     #[error(transparent)]
     GitImport(#[from] jj_lib::git::GitImportError),
-    /// Error exporting to Git.
-    #[cfg(feature = "git")]
-    #[error(transparent)]
-    GitExport(#[from] jj_lib::git::GitExportError),
-    /// Error resetting Git HEAD.
     /// The caller failed to handle a [`RunnerEvent`].
     #[error(transparent)]
     EventHandling(Box<dyn std::error::Error + Send + Sync>),

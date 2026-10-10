@@ -542,7 +542,7 @@
                 },
                 "track-default-bookmark-on-clone": {
                     "type": "boolean",
-                    "description": "Whether `jj git clone` creates a local bookmark tracking the default remote bookmark",
+                    "description": "Whether `kk clone` creates a local bookmark tracking the default remote bookmark",
                     "default": true
                 },
                 "write-change-id-header": {

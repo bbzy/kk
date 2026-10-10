@@ -112,7 +112,7 @@ fn resolve_symbol(repo: &dyn Repo, symbol: &str) -> Result<Vec<CommitId>, Revset
         local_variables: HashMap::new(),
         user_email: "",
         current_time: ZonedDateTime::now(),
-        default_ignored_remote: Some(REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        default_ignored_remote: Some(RemoteName::new("aux")),
         fileset_aliases_map: &FilesetAliasesMap::new(),
         extensions: &RevsetExtensions::default(),
         workspace: None,
@@ -249,7 +249,7 @@ fn test_resolve_symbol_commit_id() -> TestResult {
         local_variables: HashMap::new(),
         user_email: settings.user_email(),
         current_time: jiff::Timestamp::now().to_zoned_datetime(tz::TimeZone::UTC),
-        default_ignored_remote: Some(REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        default_ignored_remote: Some(RemoteName::new("aux")),
         fileset_aliases_map: &FilesetAliasesMap::new(),
         extensions: &RevsetExtensions::default(),
         workspace: None,
@@ -822,7 +822,7 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
         new_remote_ref(mut_repo.get_local_bookmark("local-remote".as_ref()).clone()),
     );
     mut_repo.set_remote_bookmark(
-        remote_symbol("local-remote", REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        remote_symbol("local-remote", RemoteName::new("aux")),
         tracked_remote_ref(mut_repo.get_local_bookmark("local-remote".as_ref()).clone()),
     );
 
@@ -853,7 +853,6 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
         candidates: [
             "\"local-remote@origin\"",
             "local",
-            "local-remote@git",
             "local-remote@mirror",
             "local-remote@origin",
             "remote@origin",
@@ -895,7 +894,7 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
         vec![commit3.id().clone()],
     );
     assert_eq!(
-        resolve_symbol(mut_repo, "local-remote@git")?,
+        resolve_symbol(mut_repo, "local-remote@aux")?,
         vec![commit3.id().clone()],
     );
 
@@ -922,7 +921,7 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
     );
 
     // Typo of local/remote bookmark name:
-    // For "local-emote" (without @remote part), "local-remote@mirror"/"@git" aren't
+    // For "local-emote" (without @remote part), "local-remote@mirror"/"@aux" aren't
     // suggested since they point to the same target as "local-remote". OTOH,
     // "local-remote@untracked" is suggested because non-tracking bookmark is
     // unrelated to the local bookmark of the same name.
@@ -948,7 +947,7 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
             "\"local-remote@origin\"",
             "local",
             "local-remote",
-            "local-remote@git",
+            "local-remote@aux",
             "local-remote@mirror",
             "local-remote@origin",
             "local-remote@untracked",
@@ -965,7 +964,7 @@ fn test_resolve_symbol_bookmarks_only() -> TestResult {
             "\"local-remote@origin\"",
             "local",
             "local-remote",
-            "local-remote@git",
+            "local-remote@aux",
             "local-remote@mirror",
             "local-remote@origin",
             "local-remote@untracked",
@@ -1176,7 +1175,7 @@ fn try_resolve_expression<'a>(
         local_variables: HashMap::new(),
         user_email: settings.user_email(),
         current_time: jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(tz::TimeZone::UTC),
-        default_ignored_remote: Some(REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        default_ignored_remote: Some(RemoteName::new("aux")),
         fileset_aliases_map: &FilesetAliasesMap::new(),
         extensions: &RevsetExtensions::default(),
         workspace: None,
@@ -1228,7 +1227,7 @@ fn resolve_commit_ids_in_workspace(
         local_variables: HashMap::new(),
         user_email: settings.user_email(),
         current_time: jiff::Timestamp::now().to_zoned_datetime(tz::TimeZone::UTC),
-        default_ignored_remote: Some(REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        default_ignored_remote: Some(RemoteName::new("aux")),
         fileset_aliases_map: &FilesetAliasesMap::new(),
         extensions: &RevsetExtensions::default(),
         workspace: Some(workspace_ctx),
@@ -2735,7 +2734,7 @@ fn test_evaluate_expression_remote_bookmarks() {
     );
     // Git-tracking bookmarks aren't included by default
     mut_repo.set_remote_bookmark(
-        remote_symbol("bookmark", REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        remote_symbol("bookmark", RemoteName::new("aux")),
         normal_tracked_remote_ref(commit_git_remote.id()),
     );
     // Can get a few bookmarks
@@ -2784,7 +2783,7 @@ fn test_evaluate_expression_remote_bookmarks() {
     );
     // Can get Git-tracking bookmarks by specifying the remote
     assert_eq!(
-        resolve_commit_ids(mut_repo, "remote_bookmarks(remote=git)"),
+        resolve_commit_ids(mut_repo, "remote_bookmarks(remote=aux)"),
         vec![commit_git_remote.id().clone()]
     );
     assert_eq!(
@@ -3004,7 +3003,7 @@ fn test_evaluate_expression_remote_tags() {
     );
     // Git-tracking tags aren't included by default
     mut_repo.set_remote_tag(
-        remote_symbol("tag", REMOTE_NAME_FOR_LOCAL_GIT_REPO),
+        remote_symbol("tag", RemoteName::new("aux")),
         normal_tracked_remote_ref(commit_git_remote.id()),
     );
     // Can get a few tags
@@ -3053,7 +3052,7 @@ fn test_evaluate_expression_remote_tags() {
     );
     // Can get Git-tracking tags by specifying the remote
     assert_eq!(
-        resolve_commit_ids(mut_repo, "remote_tags(remote=git)"),
+        resolve_commit_ids(mut_repo, "remote_tags(remote=aux)"),
         vec![commit_git_remote.id().clone()]
     );
     assert_eq!(

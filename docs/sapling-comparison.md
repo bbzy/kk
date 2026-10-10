@@ -67,11 +67,11 @@ Here is a list of some differences between jj and Sapling.
 * **Forge workflow:** Sapling has `sl pr submit --stack`, which lets you
   push a stack of commits as separate GitHub PRs, including setting the base
   branch. It only supports GitHub. jj doesn't have any direct integration with
-  GitHub or any other forge. However, it has `jj git push --change` for
+  GitHub or any other forge. However, it has `kk push --change` for
   automatically creating branches for specified commits. You have to specify
   each commit you want to create a branch for by using
-  `jj git push --change X --change Y ...`, and you have to manually set up any
+  `kk push --change X --change Y ...`, and you have to manually set up any
   base branches in GitHub's UI (or GitLab's or ...). On subsequent pushes, you
-  can update all at once by specifying something like `jj git push -r main..@`
+  can update all at once by specifying something like `kk push -r main..@`
   (to push all branches on the current stack of commits from where it forked
   from `main`).

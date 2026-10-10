@@ -123,7 +123,7 @@ impl WorkspaceEnvironment {
         revset_aliases_map: RevsetAliasesMap,
     ) -> Result<Self, WorkspaceEnvironmentError> {
         let settings = workspace.settings();
-        let default_ignored_remote = default_ignored_remote_name(workspace.repo_loader().store());
+        let default_ignored_remote = None;
         let path_converter = RepoPathUiConverter::Fs {
             cwd: cwd.to_owned(),
             base: workspace.workspace_root().to_owned(),

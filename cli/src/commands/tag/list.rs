@@ -134,14 +134,14 @@ pub async fn cmd_tag_list(
     let repo = workspace_command.repo();
     let view = repo.view();
 
-    // Like cmd_git_push(), names and revisions are OR-ed.
+    // Like cmd_push(), names and revisions are OR-ed.
     let name_expr = match (&args.names, &args.revisions) {
         (Some(texts), _) => parse_union_name_patterns(ui, texts)?,
         (None, Some(_)) => StringExpression::none(),
         (None, None) => StringExpression::all(),
     };
     let matched_local_targets: HashSet<_> = if let Some(revisions) = &args.revisions {
-        // Match against local targets only, which is consistent with "jj git push".
+        // Match against local targets only, which is consistent with "kk push".
         let mut expression = workspace_command.parse_union_revsets(ui, revisions)?;
         // Intersects with the set of local tag targets to minimize the lookup
         // space.
@@ -154,15 +154,9 @@ pub async fn cmd_tag_list(
     } else {
         HashSet::new()
     };
-    let ignored_tracked_remote = default_ignored_remote_name(repo.store());
-    // --tracked implies --remote=~git by default
-    let remote_expr = match (
-        &args.remotes,
-        args.tracked.then_some(ignored_tracked_remote).flatten(),
-    ) {
-        (Some(texts), _) => parse_union_name_patterns(ui, texts)?,
-        (None, Some(ignored)) => StringExpression::exact(ignored).negated(),
-        (None, None) => StringExpression::all(),
+    let remote_expr = match &args.remotes {
+        Some(texts) => parse_union_name_patterns(ui, texts)?,
+        None => StringExpression::all(),
     };
     let template: TemplateRenderer<Rc<CommitRef>> = {
         let language = workspace_command.commit_template_language();

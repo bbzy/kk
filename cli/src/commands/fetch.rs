@@ -35,7 +35,7 @@ use crate::cli_util::WorkspaceCommandHelper;
 use crate::cli_util::WorkspaceCommandTransaction;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
-use crate::commands::git::get_single_remote;
+use crate::git_util::get_single_remote;
 use crate::complete;
 use crate::git_util::GitSubprocessUi;
 use crate::git_util::load_git_import_options;
@@ -65,7 +65,7 @@ use crate::ui::Ui;
 /// commit. This is true in general; it is not specific to this command.
 #[derive(clap::Args, Clone, Debug)]
 #[command(group(clap::ArgGroup::new("specific").multiple(true)))]
-pub struct GitFetchArgs {
+pub struct FetchArgs {
     /// Name of the branch to fetch (can be repeated)
     ///
     /// By default, the specified pattern matches branch names with glob syntax,
@@ -127,10 +127,10 @@ pub struct GitFetchArgs {
 }
 
 #[tracing::instrument(skip_all)]
-pub async fn cmd_git_fetch(
+pub async fn cmd_fetch(
     ui: &mut Ui,
     command: &CommandHelper,
-    args: &GitFetchArgs,
+    args: &FetchArgs,
 ) -> Result<(), CommandError> {
     let mut workspace_command = command.workspace_helper(ui).await?;
     let remote_expr = if args.all_remotes {

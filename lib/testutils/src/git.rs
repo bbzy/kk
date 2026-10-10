@@ -19,6 +19,10 @@ use std::process::Command;
 
 use bstr::BString;
 use gix::date::parse::TimeBuf;
+use itertools::Itertools as _;
+use jj_lib::object_id::ObjectId as _;
+use jj_lib::ref_name::RefNameBuf;
+use jj_lib::repo::Repo;
 
 pub const GIT_USER: &str = "Someone";
 pub const GIT_EMAIL: &str = "someone@example.org";
@@ -45,6 +49,86 @@ fn create_options() -> gix::create::Options {
         object_hash: Some(object_hash()),
         ..Default::default()
     }
+}
+
+#[derive(Default)]
+pub struct FixtureRefStats {
+    pub failed_bookmarks: Vec<RefNameBuf>,
+    pub failed_tags: Vec<RefNameBuf>,
+}
+
+/// Publishes local refs so a disposable fixture can act as a Git remote.
+pub fn publish_refs(repo: &dyn Repo) -> FixtureRefStats {
+    let git_repo = jj_lib::git::get_git_repo(repo.store()).unwrap();
+    let view = repo.view();
+    let mut stats = FixtureRefStats::default();
+    let published_path = git_repo.path().join("testutils-published-refs");
+    let previous = std::fs::read_to_string(&published_path).unwrap_or_default();
+    let mut published = Vec::new();
+    for (namespace, targets, failures) in [
+        (
+            "refs/heads/",
+            view.local_bookmarks().collect_vec(),
+            &mut stats.failed_bookmarks,
+        ),
+        (
+            "refs/tags/",
+            view.local_tags().collect_vec(),
+            &mut stats.failed_tags,
+        ),
+    ] {
+        for full_name in previous.lines().filter(|name| name.starts_with(namespace)) {
+            let name = &full_name[namespace.len()..];
+            if !targets
+                .iter()
+                .any(|(target_name, _)| target_name.as_str() == name)
+            {
+                if let Some(reference) = git_repo.try_find_reference(full_name).unwrap() {
+                    reference.delete().unwrap();
+                }
+            }
+        }
+
+        for (name, target) in targets {
+            let Some(id) = target.as_normal() else {
+                if target.is_present() {
+                    failures.push(name.to_owned());
+                }
+                continue;
+            };
+            if id == repo.store().root_commit_id() {
+                failures.push(name.to_owned());
+                continue;
+            }
+
+            let full_name = format!("{namespace}{}", name.as_str());
+            published.push(full_name.clone());
+            let oid = gix::ObjectId::from_bytes_or_panic(id.as_bytes());
+            if namespace == "refs/tags/"
+                && let Some(reference) = git_repo.try_find_reference(full_name.as_str()).unwrap()
+                && reference
+                    .into_fully_peeled_id()
+                    .is_ok_and(|target| target.detach() == oid)
+            {
+                continue;
+            }
+
+            if git_repo
+                .reference(
+                    full_name.as_str(),
+                    oid,
+                    gix::refs::transaction::PreviousValue::Any,
+                    "publish fixture refs",
+                )
+                .is_err()
+            {
+                failures.push(name.to_owned());
+            }
+        }
+    }
+
+    std::fs::write(published_path, published.join("\n")).unwrap();
+    stats
 }
 
 fn git_config() -> Vec<BString> {

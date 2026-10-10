@@ -21,7 +21,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_absorb_simple() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m0"]).success();
@@ -160,7 +160,7 @@ fn test_absorb_simple() {
 #[test]
 fn test_absorb_replace_single_line_hunk() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -237,7 +237,7 @@ fn test_absorb_replace_single_line_hunk() {
 #[test]
 fn test_absorb_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m0"]).success();
@@ -333,7 +333,7 @@ fn test_absorb_merge() {
 #[test]
 fn test_absorb_discardable_merge_with_descendant() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m0"]).success();
@@ -416,7 +416,7 @@ fn test_absorb_discardable_merge_with_descendant() {
 #[test]
 fn test_absorb_conflict() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -481,7 +481,7 @@ fn test_absorb_conflict() {
 #[test]
 fn test_absorb_deleted_file() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -528,7 +528,7 @@ fn test_absorb_deleted_file() {
 #[test]
 fn test_absorb_deleted_file_with_multiple_hunks() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -655,7 +655,7 @@ fn test_absorb_deleted_file_with_multiple_hunks() {
 #[test]
 fn test_absorb_file_mode() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -701,7 +701,7 @@ fn test_absorb_file_mode() {
 #[test]
 fn test_absorb_from_into() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new", "-m1"]).success();
@@ -809,7 +809,7 @@ fn test_absorb_from_into() {
 #[test]
 fn test_absorb_paths() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m1"]).success();
@@ -873,7 +873,7 @@ fn test_absorb_paths() {
 #[test]
 fn test_absorb_immutable() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config("revset-aliases.'immutable_heads()' = 'present(main)'");
 
@@ -957,7 +957,7 @@ fn test_absorb_immutable() {
 fn test_absorb_interactive() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_diff_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m0"]).success();

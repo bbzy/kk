@@ -45,7 +45,7 @@ fn create_commit_with_refs(
 #[test]
 fn test_bookmark_multiple_names() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["bookmark", "create", "-r@", "foo", "bar"]);
@@ -121,7 +121,7 @@ fn test_bookmark_multiple_names() {
 #[test]
 fn test_bookmark_at_root() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["bookmark", "create", "fred", "-r=root()"]);
@@ -131,20 +131,13 @@ fn test_bookmark_at_root() {
     Created 1 bookmarks pointing to zzzzzzzz 00000000 fred | (empty) (no description set)
     [EOF]
     ");
-    let output = work_dir.run_jj(["git", "export"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Nothing changed.
-    Warning: Failed to export some bookmarks:
-      fred@git: Ref cannot point to the root commit in Git
-    [EOF]
-    ");
+    assert_eq!(work_dir.publish_git_refs().failed_bookmarks.len(), 1);
 }
 
 #[test]
 fn test_bookmark_bad_name() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["bookmark", "create", ""]);
@@ -246,14 +239,14 @@ fn test_bookmark_bad_name() {
 #[test]
 fn test_bookmark_move() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up remote
     let git_repo_path = test_env.env_root().join("git-repo");
     git::init_bare(git_repo_path);
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
+        .run_jj(["remote", "add", "origin", "../git-repo"])
         .success();
 
     let output = work_dir.run_jj(["bookmark", "move", "foo"]);
@@ -328,7 +321,7 @@ fn test_bookmark_move() {
 
     // Delete bookmark locally, but is still tracking remote
     work_dir.run_jj(["describe", "@-", "-mcommit"]).success();
-    work_dir.run_jj(["git", "push", "--bookmark=foo"]).success();
+    work_dir.run_jj(["push", "--bookmark=foo"]).success();
     work_dir.run_jj(["bookmark", "delete", "foo"]).success();
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     foo (deleted)
@@ -380,7 +373,7 @@ fn test_bookmark_move() {
 #[test]
 fn test_bookmark_move_matching() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -524,7 +517,7 @@ fn test_bookmark_move_matching() {
 #[test]
 fn test_bookmark_move_conflicting() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let get_log = || {
         let template = r#"separate(" ", description.first_line(), bookmarks)"#;
@@ -591,14 +584,14 @@ fn test_bookmark_move_conflicting() {
 #[test]
 fn test_bookmark_rename() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up remote
     let git_repo_path = test_env.env_root().join("git-repo");
     git::init_bare(git_repo_path);
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
+        .run_jj(["remote", "add", "origin", "../git-repo"])
         .success();
 
     let output = work_dir.run_jj(["bookmark", "rename", "bnoexist", "blocal"]);
@@ -640,14 +633,14 @@ fn test_bookmark_rename() {
         .run_jj(["bookmark", "create", "bremote", "buntracked"])
         .success();
     work_dir
-        .run_jj(["git", "push", "-b=bremote", "-b=buntracked"])
+        .run_jj(["push", "-b=bremote", "-b=buntracked"])
         .success();
 
     let output = work_dir.run_jj(["bookmark", "rename", "bremote", "bremote2"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Tracked remote bookmarks for bookmark bremote were not renamed.
-    Hint: To rename the bookmark on the remote, you can `jj git push --bookmark bremote` first (to delete it on the remote), and then `jj git push --bookmark bremote2`. `jj git push --all --deleted` would also be sufficient.
+    Hint: To rename the bookmark on the remote, you can `kk push --bookmark bremote` first (to delete it on the remote), and then `kk push --bookmark bremote2`. `kk push --all --deleted` would also be sufficient.
     [EOF]
     ");
     let op_id_after_rename = work_dir.current_operation_id();
@@ -661,7 +654,7 @@ fn test_bookmark_rename() {
     work_dir
         .run_jj(["op", "restore", &op_id_after_rename])
         .success();
-    let output = work_dir.run_jj(["git", "push", "--bookmark", "bremote2"]);
+    let output = work_dir.run_jj(["push", "--bookmark", "bremote2"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
@@ -669,7 +662,7 @@ fn test_bookmark_rename() {
     [EOF]
     ");
     work_dir
-        .run_jj(["git", "push", "--named", "bremote-untracked=@"])
+        .run_jj(["push", "--named", "bremote-untracked=@"])
         .success();
     work_dir
         .run_jj(["bookmark", "forget", "bremote-untracked"])
@@ -680,7 +673,7 @@ fn test_bookmark_rename() {
     Warning: The renamed bookmark already exists on the remote 'origin', tracking state was dropped.
     Hint: To track the existing remote bookmark, run `jj bookmark track bremote-untracked@origin`.
     Warning: Tracked remote bookmarks for bookmark bremote2 were not renamed.
-    Hint: To rename the bookmark on the remote, you can `jj git push --bookmark bremote2` first (to delete it on the remote), and then `jj git push --bookmark bremote-untracked`. `jj git push --all --deleted` would also be sufficient.
+    Hint: To rename the bookmark on the remote, you can `kk push --bookmark bremote2` first (to delete it on the remote), and then `kk push --bookmark bremote-untracked`. `kk push --all --deleted` would also be sufficient.
     [EOF]
     ");
 
@@ -695,7 +688,7 @@ fn test_bookmark_rename() {
 #[test]
 fn test_bookmark_rename_overwrite() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commits
@@ -708,7 +701,7 @@ fn test_bookmark_rename_overwrite() {
     let remote_path = test_env.env_root().join("git-repo");
     git::init_bare(remote_path);
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
+        .run_jj(["remote", "add", "origin", "../git-repo"])
         .success();
 
     // Construct old bookmark state
@@ -717,7 +710,6 @@ fn test_bookmark_rename_overwrite() {
         .success();
     work_dir
         .run_jj([
-            "git",
             "push",
             "--named=a-present-tracked=SRC",
             "--named=a-present-untracked=SRC",
@@ -790,7 +782,7 @@ fn test_bookmark_rename_overwrite() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Tracked remote bookmarks for bookmark a-present-tracked were not renamed.
-    Hint: To rename the bookmark on the remote, you can `jj git push --bookmark a-present-tracked` first (to delete it on the remote), and then `jj git push --bookmark c-absent-tracked`. `jj git push --all --deleted` would also be sufficient.
+    Hint: To rename the bookmark on the remote, you can `kk push --bookmark a-present-tracked` first (to delete it on the remote), and then `kk push --bookmark c-absent-tracked`. `kk push --all --deleted` would also be sufficient.
     [EOF]
     ");
     let output = work_dir.run_jj([
@@ -846,7 +838,7 @@ fn test_bookmark_rename_overwrite() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Tracked remote bookmarks for bookmark a-present-tracked were not renamed.
-    Hint: To rename the bookmark on the remote, you can `jj git push --bookmark a-present-tracked` first (to delete it on the remote), and then `jj git push --bookmark c-absent-untracked`. `jj git push --all --deleted` would also be sufficient.
+    Hint: To rename the bookmark on the remote, you can `kk push --bookmark a-present-tracked` first (to delete it on the remote), and then `kk push --bookmark c-absent-untracked`. `kk push --all --deleted` would also be sufficient.
     [EOF]
     ");
     let output = work_dir.run_jj([
@@ -875,7 +867,6 @@ fn test_bookmark_rename_overwrite() {
     // Overwrite present, tracked bookmarks
     work_dir
         .run_jj([
-            "git",
             "push",
             "--named=b-present-tracked=DST",
             "--named=c-present-tracked=DST",
@@ -924,7 +915,7 @@ fn test_bookmark_rename_overwrite() {
     Warning: The renamed bookmark already exists on the remote 'origin', tracking state was dropped.
     Hint: To track the existing remote bookmark, run `jj bookmark track c-present-tracked@origin`.
     Warning: Tracked remote bookmarks for bookmark a-present-tracked were not renamed.
-    Hint: To rename the bookmark on the remote, you can `jj git push --bookmark a-present-tracked` first (to delete it on the remote), and then `jj git push --bookmark c-present-tracked`. `jj git push --all --deleted` would also be sufficient.
+    Hint: To rename the bookmark on the remote, you can `kk push --bookmark a-present-tracked` first (to delete it on the remote), and then `kk push --bookmark c-present-tracked`. `kk push --all --deleted` would also be sufficient.
     [EOF]
     ");
     let output = work_dir.run_jj([
@@ -959,7 +950,6 @@ fn test_bookmark_rename_overwrite() {
     // Overwrite present, untracked bookmarks
     work_dir
         .run_jj([
-            "git",
             "push",
             "--named=b-present-untracked=DST",
             "--named=c-present-untracked=DST",
@@ -1011,7 +1001,7 @@ fn test_bookmark_rename_overwrite() {
     Warning: The renamed bookmark already exists on the remote 'origin', tracking state was dropped.
     Hint: To track the existing remote bookmark, run `jj bookmark track c-present-untracked@origin`.
     Warning: Tracked remote bookmarks for bookmark a-present-tracked were not renamed.
-    Hint: To rename the bookmark on the remote, you can `jj git push --bookmark a-present-tracked` first (to delete it on the remote), and then `jj git push --bookmark c-present-untracked`. `jj git push --all --deleted` would also be sufficient.
+    Hint: To rename the bookmark on the remote, you can `kk push --bookmark a-present-tracked` first (to delete it on the remote), and then `kk push --bookmark c-present-untracked`. `kk push --all --deleted` would also be sufficient.
     [EOF]
     ");
     let output = work_dir.run_jj([
@@ -1041,7 +1031,7 @@ fn test_bookmark_rename_overwrite() {
 #[test]
 fn test_bookmark_forget_glob() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["bookmark", "create", "foo-1"]).success();
@@ -1118,7 +1108,7 @@ fn test_bookmark_forget_glob() {
 fn test_bookmark_delete_glob() -> TestResult {
     // Set up a git repo with a bookmark and a jj repo that has it as a remote.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let git_repo_path = test_env.env_root().join("git-repo");
     let git_repo = git::init_bare(git_repo_path);
@@ -1128,7 +1118,7 @@ fn test_bookmark_delete_glob() -> TestResult {
     tree_editor.upsert("file", gix::object::tree::EntryKind::Blob, blob_oid)?;
     let _tree_id = tree_editor.write()?;
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
+        .run_jj(["remote", "add", "origin", "../git-repo"])
         .success();
 
     work_dir.run_jj(["describe", "-m=commit"]).success();
@@ -1137,7 +1127,7 @@ fn test_bookmark_delete_glob() -> TestResult {
     work_dir.run_jj(["bookmark", "create", "foo-3"]).success();
     work_dir.run_jj(["bookmark", "create", "foo-4"]).success();
     // Push to create remote-tracking bookmarks
-    work_dir.run_jj(["git", "push", "--all"]).success();
+    work_dir.run_jj(["push", "--all"]).success();
     // Add absent-tracked bookmark
     work_dir.run_jj(["bookmark", "create", "foo-5"]).success();
     work_dir.run_jj(["bookmark", "track", "foo-5"]).success();
@@ -1242,71 +1232,55 @@ fn test_bookmark_delete_glob() -> TestResult {
 }
 
 #[test]
-fn test_bookmark_delete_export() {
+fn test_bookmark_delete_ignores_local_git_branch() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-
     work_dir.run_jj(["new"]).success();
     work_dir.run_jj(["bookmark", "create", "foo"]).success();
-    work_dir.run_jj(["git", "export"]).success();
+    work_dir.publish_git_refs();
 
+    let git_repo = git::open(work_dir.git_dir());
+    let original_target = git_repo
+        .find_reference("refs/heads/foo")
+        .unwrap()
+        .id()
+        .detach();
     work_dir.run_jj(["bookmark", "delete", "foo"]).success();
     let output = work_dir.run_jj(["bookmark", "list", "--all-remotes"]);
-    insta::assert_snapshot!(output, @"
-    foo (deleted)
-      @git: rlvkpnrz 43444d88 (empty) (no description set)
-    [EOF]
-    ------- stderr -------
-    Hint: Bookmarks marked as deleted will be deleted from the underlying Git repo on the next `jj git export`.
-    [EOF]
-    ");
-
-    work_dir.run_jj(["git", "export"]).success();
-    insta::assert_snapshot!(get_bookmark_output(&work_dir), @"");
+    insta::assert_snapshot!(output, @"");
+    assert_eq!(
+        git_repo.find_reference("refs/heads/foo").unwrap().id(),
+        original_target
+    );
 }
 
 #[test]
-fn test_bookmark_forget_export() {
+fn test_bookmark_forget_ignores_local_git_branch() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-
     work_dir.run_jj(["new"]).success();
     work_dir.run_jj(["bookmark", "create", "foo"]).success();
-    insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
-    foo: rlvkpnrz 43444d88 (empty) (no description set)
-    [EOF]
-    ");
+    work_dir.publish_git_refs();
 
-    // Exporting the bookmark to git creates a local-git tracking bookmark
-    let output = work_dir.run_jj(["git", "export"]);
-    insta::assert_snapshot!(output, @"");
+    let git_repo = git::open(work_dir.git_dir());
+    let original_target = git_repo
+        .find_reference("refs/heads/foo")
+        .unwrap()
+        .id()
+        .detach();
     let output = work_dir.run_jj(["bookmark", "forget", "--include-remotes", "foo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Forgot 1 local bookmarks.
-    Forgot 1 remote bookmarks.
     [EOF]
     ");
-    // Forgetting a bookmark with --include-remotes deletes local and
-    // remote-tracking bookmarks including the corresponding git-tracking bookmark.
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"");
-    let output = work_dir.run_jj(["log", "-r=foo", "--no-graph"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: Revision `foo` doesn't exist
-    [EOF]
-    [exit status: 1]
-    ");
-
-    // `jj git export` will delete the bookmark from git. In a colocated
-    // workspace, this will happen automatically immediately after a `jj bookmark
-    // forget`. This is demonstrated in `test_git_colocated_bookmark_forget` in
-    // test_git_colocated.rs
-    let output = work_dir.run_jj(["git", "export"]);
-    insta::assert_snapshot!(output, @"");
-    insta::assert_snapshot!(get_bookmark_output(&work_dir), @"");
+    assert_eq!(
+        git_repo.find_reference("refs/heads/foo").unwrap().id(),
+        original_target
+    );
 }
 
 #[test]
@@ -1317,12 +1291,12 @@ fn test_bookmark_forget_fetched_bookmark() {
     // Set up a git repo with a bookmark and a jj repo that has it as a remote.
     let test_env = TestEnvironment::default();
     test_env.add_config("remotes.origin.auto-track-bookmarks = '*'");
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let git_repo_path = test_env.env_root().join("git-repo");
     let git_repo = git::init_bare(git_repo_path);
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
+        .run_jj(["remote", "add", "origin", "../git-repo"])
         .success();
     // Create a commit and a bookmark in the git repo
     let git::CommitResult {
@@ -1337,10 +1311,8 @@ fn test_bookmark_forget_fetched_bookmark() {
         &[],
     );
 
-    // Fetch normally and export the fetched refs
-    work_dir
-        .run_jj(["git", "fetch", "--remote=origin"])
-        .success();
+    // Fetch normally
+    work_dir.run_jj(["fetch", "--remote=origin"]).success();
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     feature1: qomsplrm ebeb70d8 message
       @origin: qomsplrm ebeb70d8 message
@@ -1348,33 +1320,13 @@ fn test_bookmark_forget_fetched_bookmark() {
     ");
     work_dir.run_jj(["git", "export"]).success();
 
-    // TEST 1: with export-import
-    // Forget the bookmark with --include-remotes
     work_dir
         .run_jj(["bookmark", "forget", "--include-remotes", "feature1"])
         .success();
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"");
 
-    // At this point `jj git export && jj git import` does *not* recreate the
-    // bookmark. This behavior is important in colocated workspaces, as otherwise a
-    // forgotten bookmark would be immediately resurrected.
-    //
-    // Technically, this is because `jj bookmark forget` preserved
-    // the ref in jj view's `git_refs` tracking the local git repo's remote-tracking
-    // bookmark.
-    // TODO: Show that jj git push is also a no-op
-    let output = work_dir.run_jj(["git", "export"]);
-    insta::assert_snapshot!(output, @"");
-    let output = work_dir.run_jj(["git", "import"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Nothing changed.
-    [EOF]
-    ");
-    insta::assert_snapshot!(get_bookmark_output(&work_dir), @"");
-
     // We can fetch feature1 again.
-    let output = work_dir.run_jj(["git", "fetch", "--remote=origin"]);
+    let output = work_dir.run_jj(["fetch", "--remote=origin"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
@@ -1393,7 +1345,7 @@ fn test_bookmark_forget_fetched_bookmark() {
         .success();
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"");
     // Fetch works even without the export-import
-    let output = work_dir.run_jj(["git", "fetch", "--remote=origin"]);
+    let output = work_dir.run_jj(["fetch", "--remote=origin"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
@@ -1425,7 +1377,7 @@ fn test_bookmark_forget_fetched_bookmark() {
     ");
 
     // Fetching a moved bookmark does not create a conflict
-    let output = work_dir.run_jj(["git", "fetch", "--remote=origin"]);
+    let output = work_dir.run_jj(["fetch", "--remote=origin"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
@@ -1447,7 +1399,7 @@ fn test_bookmark_forget_fetched_bookmark() {
     [EOF]
     ");
     // There should be no output here since the remote bookmark wasn't forgotten
-    let output = work_dir.run_jj(["git", "fetch", "--remote=origin"]);
+    let output = work_dir.run_jj(["fetch", "--remote=origin"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
@@ -1469,7 +1421,7 @@ fn test_bookmark_forget_deleted_or_nonexistent_bookmark() {
     // Set up a git repo with a bookmark and a jj repo that has it as a remote.
     let test_env = TestEnvironment::default();
     test_env.add_config("remotes.origin.auto-track-bookmarks = '*'");
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let git_repo_path = test_env.env_root().join("git-repo");
     let git_repo = git::init_bare(git_repo_path);
@@ -1483,13 +1435,11 @@ fn test_bookmark_forget_deleted_or_nonexistent_bookmark() {
         &[],
     );
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
+        .run_jj(["remote", "add", "origin", "../git-repo"])
         .success();
 
     // Fetch and then delete the bookmark
-    work_dir
-        .run_jj(["git", "fetch", "--remote=origin"])
-        .success();
+    work_dir.run_jj(["fetch", "--remote=origin"]).success();
     work_dir
         .run_jj(["bookmark", "delete", "feature1"])
         .success();
@@ -1528,7 +1478,7 @@ fn test_bookmark_forget_untracked_remote_only_bookmark() {
     // a contradictory "Forgot 1 local bookmarks." line followed by "Nothing
     // changed." Now neither line is printed since nothing was forgotten.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let git_repo_path = test_env.env_root().join("git-repo");
     let git_repo = git::init_bare(git_repo_path);
@@ -1541,12 +1491,12 @@ fn test_bookmark_forget_untracked_remote_only_bookmark() {
         &[],
     );
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
+        .run_jj(["remote", "add", "origin", "../git-repo"])
         .success();
 
     // Fetch without auto-tracking, so feature1@origin is untracked and there
     // is no local feature1 bookmark.
-    let output = work_dir.run_jj(["git", "fetch", "--remote=origin"]);
+    let output = work_dir.run_jj(["fetch", "--remote=origin"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
@@ -1576,14 +1526,14 @@ fn test_bookmark_forget_untracked_remote_only_bookmark() {
 #[test]
 fn test_bookmark_track_untrack() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up remote
     let git_repo_path = test_env.env_root().join("git-repo");
     let git_repo = git::init(git_repo_path);
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
+        .run_jj(["remote", "add", "origin", "../git-repo"])
         .success();
 
     // Fetch new commit without auto tracking. No local bookmarks should be
@@ -1599,7 +1549,7 @@ fn test_bookmark_track_untrack() -> TestResult {
         ],
     );
     test_env.add_config("remotes.origin.auto-track-bookmarks = '~*'");
-    let output = work_dir.run_jj(["git", "fetch"]);
+    let output = work_dir.run_jj(["fetch"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
@@ -1710,7 +1660,7 @@ fn test_bookmark_track_untrack() -> TestResult {
             "refs/heads/feature2",
         ],
     );
-    let output = work_dir.run_jj(["git", "fetch"]);
+    let output = work_dir.run_jj(["fetch"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
@@ -1751,7 +1701,7 @@ fn test_bookmark_track_untrack() -> TestResult {
         ],
     );
     test_env.add_config("remotes.origin.auto-track-bookmarks = '*'");
-    let output = work_dir.run_jj(["git", "fetch"]);
+    let output = work_dir.run_jj(["fetch"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
@@ -1788,44 +1738,44 @@ fn test_bookmark_track_untrack() -> TestResult {
 #[test]
 fn test_bookmark_track_conflict() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // add three remotes
     let git_repo_path = test_env.env_root().join("git-repo");
     git::init_bare(git_repo_path);
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
+        .run_jj(["remote", "add", "origin", "../git-repo"])
         .success();
     let git_repo_path = test_env.env_root().join("git-repo2");
     git::init_bare(git_repo_path);
     work_dir
-        .run_jj(["git", "remote", "add", "origin2", "../git-repo2"])
+        .run_jj(["remote", "add", "origin2", "../git-repo2"])
         .success();
     let git_repo_path = test_env.env_root().join("git-repo3");
     git::init_bare(git_repo_path);
     work_dir
-        .run_jj(["git", "remote", "add", "origin3", "../git-repo3"])
+        .run_jj(["remote", "add", "origin3", "../git-repo3"])
         .success();
 
     // create bookmark and push to origin
     work_dir.run_jj(["bookmark", "create", "main"]).success();
     work_dir.run_jj(["bookmark", "track", "main"]).success();
     work_dir.run_jj(["describe", "-m", "a"]).success();
-    work_dir.run_jj(["git", "push", "-b", "main"]).success();
+    work_dir.run_jj(["push", "-b", "main"]).success();
 
     // adjust main and push to origin2, again for origin3
     work_dir
         .run_jj(["describe", "-m", "b", "-r", "main", "--ignore-immutable"])
         .success();
     work_dir
-        .run_jj(["git", "push", "-b", "main", "--remote=origin2"])
+        .run_jj(["push", "-b", "main", "--remote=origin2"])
         .success();
     work_dir
         .run_jj(["describe", "-m", "c", "-r", "main", "--ignore-immutable"])
         .success();
     work_dir
-        .run_jj(["git", "push", "-b", "main", "--remote=origin3"])
+        .run_jj(["push", "-b", "main", "--remote=origin3"])
         .success();
 
     // stop and retrack origin; creates conflict
@@ -1879,14 +1829,14 @@ fn test_bookmark_track_conflict() {
 #[test]
 fn test_bookmark_track_untrack_patterns() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up remote
     let git_repo_path = test_env.env_root().join("git-repo");
     let git_repo = git::init(git_repo_path);
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../git-repo"])
+        .run_jj(["remote", "add", "origin", "../git-repo"])
         .success();
 
     // Create remote commit
@@ -1899,7 +1849,7 @@ fn test_bookmark_track_untrack_patterns() -> TestResult {
 
     // Fetch new commit without auto tracking
     test_env.add_config("remotes.origin.auto-track-bookmarks = '~*'");
-    let output = work_dir.run_jj(["git", "fetch"]);
+    let output = work_dir.run_jj(["fetch"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
@@ -1963,28 +1913,26 @@ fn test_bookmark_track_untrack_patterns() -> TestResult {
     ");
 
     // Track/untrack Git-tracking bookmark
-    work_dir.run_jj(["git", "export"]).success();
+    work_dir.publish_git_refs();
     let output = work_dir.run_jj(["bookmark", "track", "main", "--remote=git"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Warning: Remote bookmark already tracked: main@git
+    Warning: No matching remotes for names: git
     Nothing changed.
     [EOF]
     ");
     let output = work_dir.run_jj(["bookmark", "untrack", "main", "--remote=git"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Warning: Git-tracking bookmark cannot be untracked: main@git
+    Warning: No matching remotes for names: git
     Nothing changed.
     [EOF]
     ");
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     feature1: yrnqsqlx 41e7a49d commit
-      @git: yrnqsqlx 41e7a49d commit
       @origin: yrnqsqlx 41e7a49d commit
     feature2@origin: yrnqsqlx 41e7a49d commit
     main: qpvuntsm e8849ae1 (empty) (no description set)
-      @git: qpvuntsm e8849ae1 (empty) (no description set)
     [EOF]
     ");
 
@@ -2000,24 +1948,21 @@ fn test_bookmark_track_untrack_patterns() -> TestResult {
     let output = work_dir.run_jj(["bookmark", "untrack", "~main", "--remote=*"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Warning: Git-tracking bookmark cannot be untracked: feature1@git
     Warning: Remote bookmark not tracked yet: feature2@origin
     Stopped tracking 1 remote bookmarks.
     [EOF]
     ");
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     feature1: yrnqsqlx 41e7a49d commit
-      @git: yrnqsqlx 41e7a49d commit
     feature1@origin: yrnqsqlx 41e7a49d commit
     feature2@origin: yrnqsqlx 41e7a49d commit
     main: qpvuntsm e8849ae1 (empty) (no description set)
-      @git: qpvuntsm e8849ae1 (empty) (no description set)
       @origin (not created yet)
     [EOF]
     ");
 
     // Track by pattern
-    let output = work_dir.run_jj(["bookmark", "track", "'feature?' | main", "--remote=~git"]);
+    let output = work_dir.run_jj(["bookmark", "track", "'feature?' | main", "--remote=origin"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Remote bookmark already tracked: main@origin
@@ -2026,12 +1971,10 @@ fn test_bookmark_track_untrack_patterns() -> TestResult {
     ");
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     feature1: yrnqsqlx 41e7a49d commit
-      @git: yrnqsqlx 41e7a49d commit
       @origin: yrnqsqlx 41e7a49d commit
     feature2: yrnqsqlx 41e7a49d commit
       @origin: yrnqsqlx 41e7a49d commit
     main: qpvuntsm e8849ae1 (empty) (no description set)
-      @git: qpvuntsm e8849ae1 (empty) (no description set)
       @origin (not created yet)
     [EOF]
     ");
@@ -2041,7 +1984,7 @@ fn test_bookmark_track_untrack_patterns() -> TestResult {
 #[test]
 fn test_bookmark_track_untrack_bad_args() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["bookmark", "track", "--remote=foo", "bar@baz"]);
@@ -2094,7 +2037,7 @@ fn test_bookmark_track_untrack_bad_args() {
 #[test]
 fn test_bookmark_track_absent() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up remotes
@@ -2102,7 +2045,7 @@ fn test_bookmark_track_absent() -> TestResult {
         let git_repo_path = test_env.env_root().join("remote1");
         let git_repo = git::init(git_repo_path);
         work_dir
-            .run_jj(["git", "remote", "add", "remote1", "../remote1"])
+            .run_jj(["remote", "add", "remote1", "../remote1"])
             .success();
         git_repo
     };
@@ -2110,7 +2053,7 @@ fn test_bookmark_track_absent() -> TestResult {
         let git_repo_path = test_env.env_root().join("remote2");
         let git_repo = git::init(git_repo_path);
         work_dir
-            .run_jj(["git", "remote", "add", "remote2", "../remote2"])
+            .run_jj(["remote", "add", "remote2", "../remote2"])
             .success();
         git_repo
     };
@@ -2118,7 +2061,7 @@ fn test_bookmark_track_absent() -> TestResult {
     // Create feature1@remote1
     create_commit_with_refs(&git_repo1, "commit", b"", &["refs/heads/feature1"]);
 
-    let output = work_dir.run_jj(["git", "fetch", "--all-remotes"]);
+    let output = work_dir.run_jj(["fetch", "--all-remotes"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: remote1, remote2
@@ -2215,7 +2158,7 @@ fn test_bookmark_list() -> TestResult {
     test_env.add_config("remotes.origin.auto-track-bookmarks = '*'");
 
     // Initialize remote refs
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     for bookmark in [
         "remote-sync",
@@ -2231,16 +2174,13 @@ fn test_bookmark_list() -> TestResult {
             .success();
     }
     remote_dir.run_jj(["new"]).success();
-    remote_dir.run_jj(["git", "export"]).success();
+    remote_dir.publish_git_refs();
 
     // Initialize local refs
     let mut remote_git_path = remote_dir.root().to_owned();
     remote_git_path.extend([".jj", "repo", "store", "git"]);
     test_env
-        .run_jj_in(
-            ".",
-            ["git", "clone", remote_git_path.to_str().unwrap(), "local"],
-        )
+        .run_jj_in(".", ["clone", remote_git_path.to_str().unwrap(), "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir
@@ -2287,7 +2227,7 @@ fn test_bookmark_list() -> TestResult {
       @origin (ahead by 1 commits, behind by 1 commits): zsuskuln 553203ba (empty) remote-unsync
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2305,7 +2245,7 @@ fn test_bookmark_list() -> TestResult {
     remote-untrack@origin: royxmykx 149bc756 (empty) remote-untrack
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2323,7 +2263,7 @@ fn test_bookmark_list() -> TestResult {
     [38;5;5mremote-untrack@origin[39m: [1m[38;5;5mro[0m[38;5;8myxmykx[39m [1m[38;5;4m1[0m[38;5;8m49bc756[39m [38;5;2m(empty)[39m remote-untrack
     [EOF]
     ------- stderr -------
-    [1m[38;5;6mHint: [0m[39mBookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.[39m
+    [1m[38;5;6mHint: [0m[39mBookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.[39m
     [EOF]
     ");
 
@@ -2445,7 +2385,7 @@ fn test_bookmark_list() -> TestResult {
     tracking_behind_count: <Error: Not a tracked remote ref>
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2461,7 +2401,7 @@ fn test_bookmark_list() -> TestResult {
     {"name":"remote-unsync","remote":"origin","target":["553203baa52803406124962dbc0bcdc0227b20b2"],"tracking_target":["0353dd35c56156971ce5f023a1db7a6196160a8a"]}
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     "#);
     Ok(())
@@ -2474,7 +2414,7 @@ fn test_bookmark_list_filtered() -> TestResult {
     test_env.add_config(r#"revset-aliases."immutable_heads()" = "none()""#);
 
     // Initialize remote refs
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     for bookmark in ["remote-keep", "remote-delete", "remote-rewrite"] {
         remote_dir
@@ -2485,16 +2425,13 @@ fn test_bookmark_list_filtered() -> TestResult {
             .success();
     }
     remote_dir.run_jj(["new"]).success();
-    remote_dir.run_jj(["git", "export"]).success();
+    remote_dir.publish_git_refs();
 
     // Initialize local refs
     let mut remote_git_path = remote_dir.root().to_owned();
     remote_git_path.extend([".jj", "repo", "store", "git"]);
     test_env
-        .run_jj_in(
-            ".",
-            ["git", "clone", remote_git_path.to_str().unwrap(), "local"],
-        )
+        .run_jj_in(".", ["clone", remote_git_path.to_str().unwrap(), "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir
@@ -2544,7 +2481,7 @@ fn test_bookmark_list_filtered() -> TestResult {
       @origin (ahead by 1 commits, behind by 1 commits): royxmykx/1 331d500d (hidden) (empty) remote-rewrite
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2584,16 +2521,14 @@ fn test_bookmark_list_filtered() -> TestResult {
     ");
 
     // Select bookmarks by name, combined with --all-remotes
-    local_dir.run_jj(["git", "export"]).success();
+    local_dir.publish_git_refs();
     insta::assert_snapshot!(query(&["--all-remotes", "remote-rewrite"]), @"
     remote-rewrite: royxmykx e6970e0e (empty) rewritten
-      @git: royxmykx e6970e0e (empty) rewritten
       @origin (ahead by 1 commits, behind by 1 commits): royxmykx/1 331d500d (hidden) (empty) remote-rewrite
     [EOF]
     ");
     insta::assert_snapshot!(query(&["--all-remotes", "-rbookmarks(remote-rewrite)"]), @"
     remote-rewrite: royxmykx e6970e0e (empty) rewritten
-      @git: royxmykx e6970e0e (empty) rewritten
       @origin (ahead by 1 commits, behind by 1 commits): royxmykx/1 331d500d (hidden) (empty) remote-rewrite
     [EOF]
     ");
@@ -2608,32 +2543,20 @@ fn test_bookmark_list_filtered() -> TestResult {
       @origin (ahead by 1 commits, behind by 1 commits): royxmykx/1 331d500d (hidden) (empty) remote-rewrite
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
-    insta::assert_snapshot!(query(&["--remote", "'gi?'"]), @"
-    local-keep: kpqxywon 4b2bc95c (empty) local-keep
-      @git: kpqxywon 4b2bc95c (empty) local-keep
-    remote-keep: rlvkpnrz c2f2ee40 (empty) remote-keep
-      @git: rlvkpnrz c2f2ee40 (empty) remote-keep
-    remote-rewrite: royxmykx e6970e0e (empty) rewritten
-      @git: royxmykx e6970e0e (empty) rewritten
-    [EOF]
-    ");
+    insta::assert_snapshot!(query(&["--remote", "'gi?'"]), @"");
     insta::assert_snapshot!(query(&["--remote", "origin", "--remote", "git"]), @"
-    local-keep: kpqxywon 4b2bc95c (empty) local-keep
-      @git: kpqxywon 4b2bc95c (empty) local-keep
     remote-delete (deleted)
       @origin: zsuskuln 0e6b7968 (empty) remote-delete
     remote-keep: rlvkpnrz c2f2ee40 (empty) remote-keep
-      @git: rlvkpnrz c2f2ee40 (empty) remote-keep
       @origin: rlvkpnrz c2f2ee40 (empty) remote-keep
     remote-rewrite: royxmykx e6970e0e (empty) rewritten
-      @git: royxmykx e6970e0e (empty) rewritten
       @origin (ahead by 1 commits, behind by 1 commits): royxmykx/1 331d500d (hidden) (empty) remote-rewrite
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2643,7 +2566,7 @@ fn test_bookmark_list_filtered() -> TestResult {
       @origin: zsuskuln 0e6b7968 (empty) remote-delete
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
     insta::assert_snapshot!(query(&["-rbookmarks(remote-delete)"]), @"");
@@ -2663,7 +2586,7 @@ fn test_bookmark_list_filtered() -> TestResult {
     remote-keep: rlvkpnrz c2f2ee40 (empty) remote-keep
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2677,7 +2600,7 @@ fn test_bookmark_list_filtered() -> TestResult {
     [EOF]
     ------- stderr -------
     Warning: No matching bookmarks for names: unknown
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2695,13 +2618,7 @@ fn test_bookmark_list_filtered() -> TestResult {
         "-rbookmarks(remote-rewrite)",
         "--remote",
         "git",
-    ]), @"
-    local-keep: kpqxywon 4b2bc95c (empty) local-keep
-      @git: kpqxywon 4b2bc95c (empty) local-keep
-    remote-rewrite: royxmykx e6970e0e (empty) rewritten
-      @git: royxmykx e6970e0e (empty) rewritten
-    [EOF]
-    ");
+    ]), @"");
 
     // Syntax error in name pattern
     insta::assert_snapshot!(query(&["foo &"]), @"
@@ -2723,7 +2640,7 @@ fn test_bookmark_list_filtered() -> TestResult {
 #[test]
 fn test_bookmark_list_quoted_name() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -2758,7 +2675,7 @@ fn test_bookmark_list_much_remote_divergence() -> TestResult {
     test_env.add_config("remotes.origin.auto-track-bookmarks = '*'");
 
     // Initialize remote refs
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     remote_dir
         .run_jj(["new", "root()", "-m", "remote-unsync"])
@@ -2770,16 +2687,13 @@ fn test_bookmark_list_much_remote_divergence() -> TestResult {
         .run_jj(["bookmark", "create", "-r@", "remote-unsync"])
         .success();
     remote_dir.run_jj(["new"]).success();
-    remote_dir.run_jj(["git", "export"]).success();
+    remote_dir.publish_git_refs();
 
     // Initialize local refs
     let mut remote_git_path = remote_dir.root().to_owned();
     remote_git_path.extend([".jj", "repo", "store", "git"]);
     test_env
-        .run_jj_in(
-            ".",
-            ["git", "clone", remote_git_path.to_str().unwrap(), "local"],
-        )
+        .run_jj_in(".", ["clone", remote_git_path.to_str().unwrap(), "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir
@@ -2819,7 +2733,7 @@ fn test_bookmark_list_tracked() -> TestResult {
     test_env.add_config("remotes.upstream.auto-track-bookmarks = '*'");
 
     // Initialize remote refs
-    test_env.run_jj_in(".", ["git", "init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     for bookmark in [
         "remote-sync",
@@ -2835,21 +2749,16 @@ fn test_bookmark_list_tracked() -> TestResult {
             .success();
     }
     remote_dir.run_jj(["new"]).success();
-    remote_dir.run_jj(["git", "export"]).success();
+    remote_dir.publish_git_refs();
 
     // Initialize local refs
     let mut remote_git_path = remote_dir.root().to_owned();
     remote_git_path.extend([".jj", "repo", "store", "git"]);
     test_env
-        .run_jj_in(
-            ".",
-            ["git", "clone", remote_git_path.to_str().unwrap(), "local"],
-        )
+        .run_jj_in(".", ["clone", remote_git_path.to_str().unwrap(), "local"])
         .success();
 
-    test_env
-        .run_jj_in(".", ["git", "init", "upstream"])
-        .success();
+    test_env.run_jj_in(".", ["init", "upstream"]).success();
 
     // Initialize a second remote
     let upstream_dir = test_env.work_dir("upstream");
@@ -2860,7 +2769,7 @@ fn test_bookmark_list_tracked() -> TestResult {
         .run_jj(["bookmark", "create", "upstream-sync"])
         .success();
     upstream_dir.run_jj(["new"]).success();
-    upstream_dir.run_jj(["git", "export"]).success();
+    upstream_dir.publish_git_refs();
 
     let mut upstream_git_path = upstream_dir.root().to_owned();
     upstream_git_path.extend([".jj", "repo", "store", "git"]);
@@ -2869,16 +2778,13 @@ fn test_bookmark_list_tracked() -> TestResult {
 
     local_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             "upstream",
             upstream_git_path.to_str().unwrap(),
         ])
         .success();
-    local_dir
-        .run_jj(["git", "fetch", "--all-remotes"])
-        .success();
+    local_dir.run_jj(["fetch", "--all-remotes"]).success();
 
     local_dir
         .run_jj(["new", "root()", "-m", "local-only"])
@@ -2907,12 +2813,7 @@ fn test_bookmark_list_tracked() -> TestResult {
         .run_jj(["bookmark", "track", "remote-unsync", "--remote=upstream"])
         .success();
     local_dir
-        .run_jj([
-            "git",
-            "push",
-            "--remote=upstream",
-            "--bookmark=remote-unsync",
-        ])
+        .run_jj(["push", "--remote=upstream", "--bookmark=remote-unsync"])
         .success();
     local_dir
         .run_jj(["bookmark", "set", "--allow-backwards", "remote-unsync"])
@@ -2921,23 +2822,19 @@ fn test_bookmark_list_tracked() -> TestResult {
     let output = local_dir.run_jj(["bookmark", "list", "--all-remotes"]);
     insta::assert_snapshot!(output, @"
     local-only: nmzmmopx 2a685e16 (empty) local-only
-      @git: nmzmmopx 2a685e16 (empty) local-only
     remote-delete (deleted)
       @origin: vruxwmqv b32031cf (empty) remote-delete
     remote-sync: rlvkpnrz 7a07dbee (empty) remote-sync
-      @git: rlvkpnrz 7a07dbee (empty) remote-sync
       @origin: rlvkpnrz 7a07dbee (empty) remote-sync
     remote-unsync: nmzmmopx 2a685e16 (empty) local-only
-      @git: nmzmmopx 2a685e16 (empty) local-only
       @origin (ahead by 1 commits, behind by 1 commits): zsuskuln 553203ba (empty) remote-unsync
       @upstream (ahead by 1 commits, behind by 1 commits): zsuskuln 553203ba (empty) remote-unsync
     remote-untrack@origin: royxmykx 149bc756 (empty) remote-untrack
     upstream-sync: lylxulpl 169ba7d9 (empty) upstream-sync
-      @git: lylxulpl 169ba7d9 (empty) upstream-sync
       @upstream: lylxulpl 169ba7d9 (empty) upstream-sync
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2954,7 +2851,7 @@ fn test_bookmark_list_tracked() -> TestResult {
       @upstream: lylxulpl 169ba7d9 (empty) upstream-sync
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2968,22 +2865,12 @@ fn test_bookmark_list_tracked() -> TestResult {
       @origin (ahead by 1 commits, behind by 1 commits): zsuskuln 553203ba (empty) remote-unsync
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `jj git push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
     [EOF]
     ");
 
     let output = local_dir.run_jj(["bookmark", "list", "--tracked", "--remote=git"]);
-    insta::assert_snapshot!(output, @"
-    local-only: nmzmmopx 2a685e16 (empty) local-only
-      @git: nmzmmopx 2a685e16 (empty) local-only
-    remote-sync: rlvkpnrz 7a07dbee (empty) remote-sync
-      @git: rlvkpnrz 7a07dbee (empty) remote-sync
-    remote-unsync: nmzmmopx 2a685e16 (empty) local-only
-      @git: nmzmmopx 2a685e16 (empty) local-only
-    upstream-sync: lylxulpl 169ba7d9 (empty) upstream-sync
-      @git: lylxulpl 169ba7d9 (empty) upstream-sync
-    [EOF]
-    ");
+    insta::assert_snapshot!(output, @"");
 
     let output = local_dir.run_jj(["bookmark", "list", "--tracked", "remote-unsync"]);
     insta::assert_snapshot!(output, @"
@@ -3012,7 +2899,7 @@ fn test_bookmark_list_tracked() -> TestResult {
 #[test]
 fn test_bookmark_list_conflicted() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Track existing bookmark. Local bookmark should result in conflict.
@@ -3066,7 +2953,7 @@ fn test_bookmark_list_conflicted() {
 #[test]
 fn test_bookmark_list_sort_unknown_key_error() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     insta::assert_snapshot!(work_dir.run_jj(["bookmark", "list", "--sort", "date"]), @"
@@ -3083,7 +2970,7 @@ fn test_bookmark_list_sort_unknown_key_error() {
 #[test]
 fn test_bookmark_list_sort_multiple_keys() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     for (bookmark, email) in [("c", "bob@g.c"), ("b", "alice@g.c"), ("a", "bob@g.c")] {
         work_dir
@@ -3111,7 +2998,7 @@ fn test_bookmark_list_sort_multiple_keys() {
 #[test]
 fn test_bookmark_list_sort_using_config() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     for (bookmark, email) in [("c", "bob@g.c"), ("b", "alice@g.c"), ("a", "bob@g.c")] {
         work_dir
@@ -3144,7 +3031,7 @@ fn test_bookmark_list_sort_using_config() {
 #[test]
 fn test_bookmark_list_sort_overriding_config() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     for (bookmark, email) in [("c", "bob@g.c"), ("b", "alice@g.c"), ("a", "bob@g.c")] {
         work_dir
@@ -3179,7 +3066,7 @@ fn test_bookmark_list_sort_overriding_config() {
 fn test_create_and_set_auto_track_bookmarks() {
     let test_env = TestEnvironment::default();
     let root_dir = test_env.work_dir("");
-    root_dir.run_jj(["git", "init", "origin"]).success();
+    root_dir.run_jj(["init", "origin"]).success();
 
     // auto-tracking an unknown remote (upstream) will have no effect
     test_env.add_config(
@@ -3193,19 +3080,13 @@ fn test_create_and_set_auto_track_bookmarks() {
         ",
     );
 
-    root_dir.run_jj(["git", "init", "repo"]).success();
+    root_dir.run_jj(["init", "repo"]).success();
     let repo_dir = test_env.work_dir("repo");
     repo_dir
-        .run_jj([
-            "git",
-            "remote",
-            "add",
-            "origin",
-            "../origin/.jj/repo/store/git",
-        ])
+        .run_jj(["remote", "add", "origin", "../origin/.jj/repo/store/git"])
         .success();
     repo_dir
-        .run_jj(["git", "remote", "add", "fork", "dummy"])
+        .run_jj(["remote", "add", "fork", "dummy"])
         .success();
 
     // jj bookmark create obeys remotes.<name>.auto-track-bookmarks
@@ -3245,7 +3126,7 @@ fn test_create_and_set_auto_track_bookmarks() {
     repo_dir.run_jj(["commit", "--message", "set"]).success();
 
     // jj bookmark create/set warns when auto-tracking existing bookmark
-    repo_dir.run_jj(["git", "push"]).success();
+    repo_dir.run_jj(["push"]).success();
     repo_dir
         .run_jj(["bookmark", "forget", "mine/create", "mine/set"])
         .success();
@@ -3271,7 +3152,7 @@ fn test_create_and_set_auto_track_bookmarks() {
 fn test_create_and_set_auto_track_created_bookmarks() {
     let test_env = TestEnvironment::default();
     let root_dir = test_env.work_dir("");
-    root_dir.run_jj(["git", "init", "origin"]).success();
+    root_dir.run_jj(["init", "origin"]).success();
 
     test_env.add_config(
         "
@@ -3281,16 +3162,10 @@ fn test_create_and_set_auto_track_created_bookmarks() {
         ",
     );
 
-    root_dir.run_jj(["git", "init", "repo"]).success();
+    root_dir.run_jj(["init", "repo"]).success();
     let repo_dir = test_env.work_dir("repo");
     repo_dir
-        .run_jj([
-            "git",
-            "remote",
-            "add",
-            "origin",
-            "../origin/.jj/repo/store/git",
-        ])
+        .run_jj(["remote", "add", "origin", "../origin/.jj/repo/store/git"])
         .success();
 
     repo_dir
@@ -3337,7 +3212,7 @@ fn test_create_and_set_auto_track_created_bookmarks() {
 #[test]
 fn test_bad_auto_track_bookmarks() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // silence "Target revision is empty" warning
@@ -3406,7 +3281,7 @@ fn test_bad_auto_track_bookmarks() {
 #[test]
 fn test_bookmark_advance_default() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let get_log = || {

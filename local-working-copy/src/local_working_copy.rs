@@ -1147,6 +1147,13 @@ impl TreeState {
         }: &TreeStateSettings,
     ) -> Self {
         let exec_policy = ExecChangePolicy::new(*exec_change_setting, &state_path);
+        let target_eol_strategy = TargetEolStrategy::new(*eol_conversion_mode);
+        #[cfg(feature = "git")]
+        let conversion_fingerprint = store.backend_impl::<jj_git_backend::git_backend::GitBackend>()
+            .is_none()
+            .then_some(u64::from(target_eol_strategy.legacy_policy()));
+        #[cfg(not(feature = "git"))]
+        let conversion_fingerprint = Some(u64::from(target_eol_strategy.legacy_policy()));
         Self {
             store: store.clone(),
             working_copy_path,
@@ -1160,8 +1167,8 @@ impl TreeState {
             conflict_marker_style: *conflict_marker_style,
             exec_policy,
             fsmonitor_settings: fsmonitor_settings.clone(),
-            target_eol_strategy: TargetEolStrategy::new(*eol_conversion_mode),
-            conversion_fingerprint: None,
+            target_eol_strategy,
+            conversion_fingerprint,
         }
     }
 

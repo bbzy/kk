@@ -27,7 +27,6 @@ use testutils::TestRepoBackend;
 use testutils::TestResult;
 use testutils::TestWorkspace;
 use testutils::assert_tree_eq;
-use testutils::git;
 use testutils::write_random_commit;
 
 fn canonicalize(input: &Path) -> (PathBuf, PathBuf) {

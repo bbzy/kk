@@ -68,7 +68,7 @@ fn test_version() {
 #[test]
 fn test_no_subcommand() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Outside of a repo.
@@ -201,7 +201,7 @@ fn test_no_subcommand() {
 #[test]
 fn test_ignore_working_copy() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "initial");
@@ -231,7 +231,7 @@ fn test_ignore_working_copy() {
 fn test_no_integrate_operation() {
     let test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(test_env.env_root(), &["git", "init", "repo"])
+        .run_jj_in(test_env.env_root(), &["init", "repo"])
         .success();
 
     let repo_path = test_env.env_root().join("repo");
@@ -299,7 +299,7 @@ fn test_no_integrate_operation() {
 #[test]
 fn test_repo_arg_with_git_init() {
     let test_env = TestEnvironment::default();
-    let output = test_env.run_jj_in(".", ["git", "init", "-R=.", "repo"]);
+    let output = test_env.run_jj_in(".", ["init", "-R=.", "repo"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Error: There is no jj repo in "."
@@ -311,7 +311,7 @@ fn test_repo_arg_with_git_init() {
 #[test]
 fn test_repo_arg_with_git_clone() {
     let test_env = TestEnvironment::default();
-    let output = test_env.run_jj_in(".", ["git", "clone", "-R=.", "remote"]);
+    let output = test_env.run_jj_in(".", ["clone", "-R=.", "remote"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Error: There is no jj repo in "."
@@ -323,7 +323,7 @@ fn test_repo_arg_with_git_clone() {
 #[test]
 fn test_resolve_workspace_directory() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let sub_dir = work_dir.create_dir_all("dir/subdir");
 
@@ -392,7 +392,7 @@ fn test_no_workspace_directory() {
     ------- stderr -------
     Error: There is no jj repo in "."
     Hint: It looks like this is a git repo. You can create a jj repo backed by it by running this:
-    jj git init
+    kk init
     [EOF]
     [exit status: 1]
     "#);
@@ -401,7 +401,7 @@ fn test_no_workspace_directory() {
 #[test]
 fn test_bad_path() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let sub_dir = work_dir.create_dir_all("dir");
 
@@ -464,7 +464,7 @@ fn test_bad_path() {
 #[test]
 fn test_invalid_filesets_looking_like_filepaths() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["file", "show", "abc~"]);
@@ -486,7 +486,7 @@ fn test_invalid_filesets_looking_like_filepaths() {
 #[test]
 fn test_broken_repo_structure() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let store_path = work_dir.root().join(".jj").join("repo").join("store");
     let store_type_path = store_path.join("type");
@@ -549,7 +549,7 @@ fn test_broken_repo_structure() {
 fn test_color_config() {
     let mut test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Test that --color=always is respected.
@@ -657,7 +657,7 @@ fn test_color_config() {
 #[test]
 fn test_pager_env_config() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(r#"ui.pager = "user""#);
     test_env.add_env_var("PAGER", "env-base");
     test_env.add_env_var("JJ_PAGER", "env-override");
@@ -688,7 +688,7 @@ fn test_pager_env_config() {
 #[test]
 fn test_color_ui_messages() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config("ui.color = 'always'");
 
@@ -779,7 +779,7 @@ fn test_color_ui_messages() {
 #[test]
 fn test_quiet() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Can skip message about new working copy with `--quiet`
@@ -795,7 +795,7 @@ fn test_repeated_args() {
     // explicitly. See https://github.com/jj-vcs/jj/issues/9859 and
     // https://github.com/jj-vcs/jj/issues/8101.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // `--no-pager` is parsed by the early args parser, `--ignore-working-copy`
@@ -993,7 +993,7 @@ fn test_invalid_config() {
     let test_env = TestEnvironment::default();
 
     test_env.add_config("[section]key = value-missing-quotes");
-    let output = test_env.run_jj_in(".", ["git", "init", "repo"]);
+    let output = test_env.run_jj_in(".", ["init", "repo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: Configuration cannot be parsed as TOML document
@@ -1014,7 +1014,7 @@ fn test_invalid_config() {
 fn test_invalid_config_value() {
     // Test that we get a reasonable error if a config value is invalid
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["status", "--config=snapshot.auto-track=[0]"]);
@@ -1034,10 +1034,10 @@ fn test_invalid_config_value() {
 fn test_conditional_config() {
     let test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(test_env.home_dir(), ["git", "init", "repo1"])
+        .run_jj_in(test_env.home_dir(), ["init", "repo1"])
         .success();
     test_env
-        .run_jj_in(test_env.home_dir(), ["git", "init", "repo2"])
+        .run_jj_in(test_env.home_dir(), ["init", "repo2"])
         .success();
     test_env.add_config(indoc! {"
         aliases.foo = ['new', 'root()', '-mglobal']
@@ -1195,7 +1195,7 @@ fn test_conditional_config_commit_backends() {
 fn test_conditional_config_environments() {
     let mut test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(test_env.home_dir(), ["git", "init", "repo"])
+        .run_jj_in(test_env.home_dir(), ["init", "repo"])
         .success();
     let repo_dir = test_env.home_dir().join("repo");
     test_env.add_config(indoc! {"
@@ -1288,7 +1288,7 @@ fn test_default_config() -> TestResult {
     [EOF]
     ");
 
-    let output = run_jj(&test_env.work_dir(""), &["git", "init", "repo"]);
+    let output = run_jj(&test_env.work_dir(""), &["init", "repo"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Initialized repo in "repo"
@@ -1339,7 +1339,7 @@ fn test_default_config() -> TestResult {
 fn test_no_user_configured() {
     // Test that the user is reminded if they haven't configured their name or email
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj_with(|cmd| {

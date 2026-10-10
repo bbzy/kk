@@ -283,11 +283,10 @@ fn test_lfs_pointer_merges_are_atomic_and_resolutions_are_cleaned() -> TestResul
     assert!(
         get_git_backend(repo.store())?
             .git_repo()
-            .find_object(gix::objs::compute_hash(
-                gix::hash::Kind::Sha1,
-                gix::objs::Kind::Blob,
-                &payload
-            )?)
+            .find_object(
+                gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, &payload)
+                    .map_err(std::io::Error::other)?
+            )
             .is_err()
     );
     Ok(())

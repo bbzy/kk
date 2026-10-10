@@ -21,7 +21,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_log_parents() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new"]).success();
@@ -101,7 +101,7 @@ fn test_log_parents() {
 #[test]
 fn test_log_author_timestamp() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -119,7 +119,7 @@ fn test_log_author_timestamp() {
 #[test]
 fn test_log_author_timestamp_ago() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -140,7 +140,7 @@ fn test_log_author_timestamp_ago() -> TestResult {
 #[test]
 fn test_log_author_timestamp_utc() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["log", "-T", "author.timestamp().utc()"]);
@@ -155,7 +155,7 @@ fn test_log_author_timestamp_utc() {
 #[test]
 fn test_log_author_timestamp_local() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
 
     test_env.add_env_var("TZ", "UTC-05:30");
     let work_dir = test_env.work_dir("repo");
@@ -178,7 +178,7 @@ fn test_log_author_timestamp_local() {
 #[test]
 fn test_log_fill() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -213,7 +213,7 @@ fn test_log_fill() {
 #[test]
 fn test_log_author_timestamp_after_before() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -255,7 +255,7 @@ fn test_log_author_timestamp_after_before() {
 #[test]
 fn test_mine_is_true_when_author_is_user() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
         .run_jj([
@@ -281,7 +281,7 @@ fn test_mine_is_true_when_author_is_user() {
 #[test]
 fn test_log_json() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -299,7 +299,7 @@ fn test_log_json() {
 #[test]
 fn test_log_default() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -346,7 +346,7 @@ fn test_log_default() {
 #[test]
 fn test_log_default_without_working_copy() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["workspace", "forget"]).success();
@@ -360,7 +360,7 @@ fn test_log_default_without_working_copy() {
 #[test]
 fn test_log_builtin_templates() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     // Render without graph to test line ending
     let render = |template| work_dir.run_jj(["log", "-T", template, "--no-graph"]);
@@ -432,7 +432,7 @@ fn test_log_builtin_templates() {
 #[test]
 fn test_log_builtin_templates_colored() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |template| work_dir.run_jj(["--color=always", "log", "-T", template]);
 
@@ -503,7 +503,7 @@ fn test_log_builtin_templates_colored() {
 #[test]
 fn test_log_builtin_templates_colored_debug() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let render = |template| work_dir.run_jj(["--color=debug", "log", "-T", template]);
 
@@ -574,7 +574,7 @@ fn test_log_builtin_templates_colored_debug() {
 #[test]
 fn test_log_evolog_divergence() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file", "foo\n");
@@ -719,7 +719,7 @@ fn test_log_bookmarks() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"revset-aliases."immutable_heads()" = "none()""#);
 
-    test_env.run_jj_in(".", ["git", "init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
     let origin_git_repo_path = origin_dir
         .root()
@@ -747,16 +747,11 @@ fn test_log_bookmarks() {
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "bookmark3"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
+    origin_dir.publish_git_refs();
     test_env
         .run_jj_in(
             ".",
-            [
-                "git",
-                "clone",
-                origin_git_repo_path.to_str().unwrap(),
-                "local",
-            ],
+            ["clone", origin_git_repo_path.to_str().unwrap(), "local"],
         )
         .success();
     let work_dir = test_env.work_dir("local");
@@ -780,8 +775,8 @@ fn test_log_bookmarks() {
     origin_dir
         .run_jj(["describe", "bookmark3", "-m=origin"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    origin_dir.publish_git_refs();
+    work_dir.run_jj(["fetch"]).success();
 
     let template = r#"commit_id.short() ++ " " ++ if(bookmarks, bookmarks, "(no bookmarks)")"#;
     let output = work_dir.run_jj(["log", "-T", template]);
@@ -851,14 +846,14 @@ fn test_log_bookmarks() {
 #[test]
 fn test_log_tags() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-mcommit1"]).success();
     work_dir.run_jj(["commit", "-mcommit2"]).success();
     work_dir.run_jj(["tag", "set", "-r@--", "foo"]).success();
     work_dir.run_jj(["tag", "set", "-r@-", "bar"]).success();
-    work_dir.run_jj(["git", "export"]).success();
+    work_dir.publish_git_refs();
     work_dir
         .run_jj(["tag", "set", "--allow-move", "-r@-", "foo", "baz"])
         .success();
@@ -867,8 +862,8 @@ fn test_log_tags() {
     let output = work_dir.run_jj(["log", "-rall()", "-T", template]);
     insta::assert_snapshot!(output, @"
     @  510df2613fc8 (no tags)
-    ◆  3f672e728535 bar baz foo*
-    ◆  b876c5f49546 foo@git
+    ◆  3f672e728535 bar baz foo
+    ◆  b876c5f49546 (no tags)
     ◆  000000000000 (no tags)
     [EOF]
     ");
@@ -877,8 +872,8 @@ fn test_log_tags() {
     let output = work_dir.run_jj(["log", "-rall()", "-T", template]);
     insta::assert_snapshot!(output, @"
     @  L: R:
-    ◆  L: bar baz foo* R: bar@git
-    ◆  L: R: foo@git
+    ◆  L: bar baz foo R:
+    ◆  L: R:
     ◆  L: R:
     [EOF]
     ");
@@ -887,7 +882,7 @@ fn test_log_tags() {
 #[test]
 fn test_log_customize_short_id() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -922,7 +917,7 @@ fn test_log_customize_short_id() {
 #[test]
 fn test_log_immutable() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new", "-mA", "root()"]).success();
     work_dir.run_jj(["new", "-mB"]).success();
@@ -992,7 +987,7 @@ fn test_log_immutable() {
 #[test]
 fn test_log_contained_in() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["new", "-mA", "root()"]).success();
     work_dir.run_jj(["new", "-mB"]).success();
@@ -1159,7 +1154,7 @@ fn test_log_contained_in() {
 #[test]
 fn test_short_prefix_in_transaction() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     test_env.add_config(r#"
@@ -1234,7 +1229,7 @@ fn test_short_prefix_in_transaction() {
 #[test]
 fn test_log_diff_predefined_formats() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "a\nb\n");
@@ -1563,7 +1558,7 @@ fn test_log_diff_predefined_formats() -> TestResult {
 #[test]
 fn test_log_diff_path_display() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Create a structure with nested directories.
@@ -1627,7 +1622,7 @@ fn test_log_diff_path_display() {
 #[test]
 fn test_file_list_entries() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.create_dir("dir");
@@ -1676,7 +1671,7 @@ fn test_file_list_entries() {
 #[test]
 fn test_conflicted_files() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Base commit with files.
@@ -1754,7 +1749,7 @@ fn test_conflicted_files() {
 #[test]
 fn test_file_list_symlink() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     std::os::unix::fs::symlink("symlink_target", work_dir.root().join("symlink"))?;
@@ -1772,7 +1767,7 @@ fn test_file_list_symlink() -> TestResult {
 fn test_signature_templates() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-m", "unsigned"]).success();
@@ -1861,7 +1856,7 @@ fn test_signature_templates() {
 #[test]
 fn test_log_git_format_patch_template() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("file1", "foo\n");
@@ -1907,7 +1902,7 @@ fn test_log_git_format_patch_template() {
 #[test]
 fn test_log_format_trailers() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj([
@@ -2117,22 +2112,15 @@ fn test_log_revset() {
 #[test]
 fn test_log_git_web_url() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Add test remotes
     work_dir
-        .run_jj([
-            "git",
-            "remote",
-            "add",
-            "origin",
-            "git@github.com:owner/repo",
-        ])
+        .run_jj(["remote", "add", "origin", "git@github.com:owner/repo"])
         .success();
     work_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             "upstream",

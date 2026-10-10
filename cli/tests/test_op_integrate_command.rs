@@ -22,7 +22,7 @@ use crate::common::TestEnvironment;
 #[test]
 fn test_integrate_integrated_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["op", "integrate", "@"]);
@@ -39,7 +39,7 @@ fn test_integrate_integrated_operation() {
 #[test]
 fn test_integrate_sibling_operation() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let base_op_id = work_dir.current_operation_id();
@@ -99,7 +99,7 @@ fn test_integrate_sibling_operation() -> TestResult {
 #[test]
 fn test_integrate_rebase_descendants() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
         .run_jj(["new", "--no-edit", "-m=child 1"])
@@ -184,7 +184,7 @@ fn test_integrate_rebase_descendants() -> TestResult {
 #[test]
 fn test_integrate_concurrent_operations() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     let base_op_id = work_dir.current_operation_id();

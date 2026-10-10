@@ -60,7 +60,7 @@ use crate::ui::Ui;
 ///
 /// ```bash
 /// start_op_id="$(jj op log -G -n 1 -T id)"
-/// jj git fetch || exit
+/// kk fetch || exit
 /// fetch_op_id="$(jj op log -G -n 1 -T id)"
 /// if [[ "${start_op_id}" == "${fetch_op_id}" ]]; then
 ///   # Nothing was fetched.

@@ -32,7 +32,7 @@ fn test_describe() -> TestResult {
         "ui.editor = {}\n",
         toml_edit::Value::from_iter([&fake_editor_path(), "$path", "$line"])
     ));
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set a description using `-m` flag
@@ -209,7 +209,7 @@ fn test_describe() -> TestResult {
 #[test]
 fn test_describe_editor_env() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Fails if the editor doesn't exist
@@ -278,7 +278,7 @@ fn test_describe_editor_env() {
 #[test]
 fn test_describe_no_matching_revisions() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj(["describe", "none()"]);
     insta::assert_snapshot!(output, @"
@@ -297,7 +297,7 @@ fn test_describe_multiple_commits() -> TestResult {
         "ui.editor = {}\n",
         toml_edit::Value::from_iter([&fake_editor_path(), "$path", "$line"])
     ));
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Initial setup
@@ -570,7 +570,7 @@ fn test_describe_multiple_commits() -> TestResult {
 fn test_describe_with_draft_template() {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Initial setup
@@ -681,7 +681,7 @@ fn test_describe_with_draft_template() {
 #[test]
 fn test_multiple_message_args() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set a description using `-m` flag
@@ -752,7 +752,7 @@ fn test_multiple_message_args() {
 fn test_describe_description_file_removed() {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Description file misplaced by the user or a faulty editor
@@ -780,7 +780,7 @@ fn test_describe_description_file_removed() {
 #[test]
 fn test_describe_stdin_description() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj_with(|cmd| {
         force_interactive(cmd)
@@ -805,7 +805,7 @@ fn test_describe_stdin_description() {
 fn test_describe_default_description() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(r#"template-aliases.default_commit_description = '"\n\nTESTED=TODO\n"'"#);
     let work_dir = test_env.work_dir("repo");
 
@@ -840,7 +840,7 @@ fn test_describe_default_description() -> TestResult {
 fn test_describe_avoids_unc() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     std::fs::write(edit_script, "dump-path path")?;
@@ -858,7 +858,7 @@ fn test_describe_avoids_unc() -> TestResult {
 fn test_describe_with_editor_and_message_args_opens_editor() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     std::fs::write(edit_script, ["dump editor"].join("\0"))?;
@@ -885,7 +885,7 @@ fn test_describe_change_with_existing_message_with_editor_and_message_args_opens
 -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir
@@ -914,7 +914,7 @@ fn test_describe_change_with_existing_message_with_editor_and_message_args_opens
 #[test]
 fn test_add_trailer() {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let _edit_script = test_env.set_up_fake_editor();
     let work_dir = test_env.work_dir("repo");
 
@@ -1038,7 +1038,7 @@ fn test_add_trailer() {
 #[test]
 fn test_add_trailer_committer() -> TestResult {
     let mut test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let edit_script = test_env.set_up_fake_editor();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(

@@ -21,7 +21,7 @@ use crate::common::TestWorkDir;
 #[test]
 fn test_revert_root_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // TODO: `jj op revert 'root()'` is not a valid command, so use the
@@ -38,7 +38,7 @@ fn test_revert_root_operation() {
 #[test]
 fn test_revert_merge_operation() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["new"]).success();
@@ -58,7 +58,7 @@ fn test_revert_rewrite_with_child() {
     // Test that if we revert an operation that rewrote some commit, any descendants
     // after that will be rebased on top of the un-rewritten commit.
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "initial"]).success();
@@ -91,7 +91,7 @@ fn test_git_push_revert() {
     let git_repo_path = test_env.env_root().join("git-repo");
     git::init_bare(git_repo_path);
     test_env
-        .run_jj_in(".", ["git", "clone", "git-repo", "repo"])
+        .run_jj_in(".", ["clone", "git-repo", "repo"])
         .success();
     let work_dir = test_env.work_dir("repo");
 
@@ -100,7 +100,7 @@ fn test_git_push_revert() {
         .run_jj(["bookmark", "create", "-r@", "main"])
         .success();
     work_dir.run_jj(["describe", "-m", "AA"]).success();
-    work_dir.run_jj(["git", "push", "--all"]).success();
+    work_dir.run_jj(["push", "--all"]).success();
     test_env.advance_test_rng_seed_to_multiple_of(100_000);
     work_dir.run_jj(["describe", "-m", "BB"]).success();
     //   Refs at this point look as follows (-- means no ref)
@@ -115,7 +115,7 @@ fn test_git_push_revert() {
     [EOF]
     ");
     let pre_push_opid = work_dir.current_operation_id();
-    work_dir.run_jj(["git", "push"]).success();
+    work_dir.run_jj(["push"]).success();
     //                     | jj refs | jj's   | git
     //                     |         |git_refs| repo
     //   ------------------------------------------
@@ -141,7 +141,7 @@ fn test_git_push_revert() {
     ");
     test_env.advance_test_rng_seed_to_multiple_of(100_000);
     work_dir.run_jj(["describe", "-m", "CC"]).success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    work_dir.run_jj(["fetch"]).success();
     // TODO: The user would probably not expect a conflict here. It currently is
     // because the revert made us forget that the remote was at v2, so the fetch
     // made us think it updated from v1 to v2 (instead of the no-op it could
@@ -149,7 +149,7 @@ fn test_git_push_revert() {
     //
     // One option to solve this would be to have `op revert` not restore
     // remote-tracking bookmarks, but that also has undersired consequences: the
-    // second fetch in `jj git fetch && jj op revert && jj git fetch` would
+    // second fetch in `kk fetch && jj op revert && kk fetch` would
     // become a no-op.
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     main (conflicted):
@@ -170,7 +170,7 @@ fn test_git_push_revert_with_import_export() {
     let git_repo_path = test_env.env_root().join("git-repo");
     git::init_bare(git_repo_path);
     test_env
-        .run_jj_in(".", ["git", "clone", "git-repo", "repo"])
+        .run_jj_in(".", ["clone", "git-repo", "repo"])
         .success();
     let work_dir = test_env.work_dir("repo");
 
@@ -179,8 +179,7 @@ fn test_git_push_revert_with_import_export() {
         .run_jj(["bookmark", "create", "-r@", "main"])
         .success();
     work_dir.run_jj(["describe", "-m", "AA"]).success();
-    work_dir.run_jj(["git", "push", "--all"]).success();
-    work_dir.run_jj(["git", "export"]).success();
+    work_dir.run_jj(["push", "--all"]).success();
     test_env.advance_test_rng_seed_to_multiple_of(100_000);
     work_dir.run_jj(["describe", "-m", "BB"]).success();
     //   Refs at this point look as follows (-- means no ref)
@@ -196,8 +195,7 @@ fn test_git_push_revert_with_import_export() {
     [EOF]
     ");
     let pre_push_opid = work_dir.current_operation_id();
-    work_dir.run_jj(["git", "push"]).success();
-    work_dir.run_jj(["git", "export"]).success();
+    work_dir.run_jj(["push"]).success();
     //                     | jj refs | jj's   | git
     //                     |         |git_refs| repo
     //   ------------------------------------------
@@ -224,8 +222,8 @@ fn test_git_push_revert_with_import_export() {
     [EOF]
     ");
 
-    // This import is noop since there are no "new" changes.
-    work_dir.run_jj(["git", "import"]).success();
+    // No new refs have been published, so this import is a no-op.
+    work_dir.import_git_refs();
     //                     | jj refs | jj's   | git
     //                     |         |git_refs| repo
     //   ------------------------------------------
@@ -239,7 +237,9 @@ fn test_git_push_revert_with_import_export() {
     ");
     test_env.advance_test_rng_seed_to_multiple_of(100_000);
     work_dir.run_jj(["describe", "-m", "CC"]).success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    work_dir.run_jj(["fetch"]).success();
+    // There is not a conflict. This seems like a good outcome; reverting `git push`
+    // was essentially a no-op.
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     main (conflicted):
       - qpvuntsm/2 3a44d6c5 (hidden) (empty) AA
@@ -261,7 +261,7 @@ fn test_git_push_revert_repo_only() {
     let git_repo_path = test_env.env_root().join("git-repo");
     git::init_bare(git_repo_path);
     test_env
-        .run_jj_in(".", ["git", "clone", "git-repo", "repo"])
+        .run_jj_in(".", ["clone", "git-repo", "repo"])
         .success();
     let work_dir = test_env.work_dir("repo");
 
@@ -270,7 +270,7 @@ fn test_git_push_revert_repo_only() {
         .run_jj(["bookmark", "create", "-r@", "main"])
         .success();
     work_dir.run_jj(["describe", "-m", "AA"]).success();
-    work_dir.run_jj(["git", "push", "--all"]).success();
+    work_dir.run_jj(["push", "--all"]).success();
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     main: qpvuntsm 3a44d6c5 (empty) AA
       @origin: qpvuntsm 3a44d6c5 (empty) AA
@@ -284,7 +284,7 @@ fn test_git_push_revert_repo_only() {
     [EOF]
     ");
     let pre_push_opid = work_dir.current_operation_id();
-    work_dir.run_jj(["git", "push"]).success();
+    work_dir.run_jj(["push"]).success();
 
     // Revert the push, but keep both the git_refs and the remote-tracking bookmarks
     work_dir
@@ -297,7 +297,7 @@ fn test_git_push_revert_repo_only() {
     ");
     test_env.advance_test_rng_seed_to_multiple_of(100_000);
     work_dir.run_jj(["describe", "-m", "CC"]).success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    work_dir.run_jj(["fetch"]).success();
     // This currently gives an identical result to `test_git_push_revert_import`.
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     main: qpvuntsm 1e742089 (empty) CC
@@ -323,7 +323,7 @@ fn test_bookmark_track_untrack_revert() {
     let git_repo_path = test_env.env_root().join("git-repo");
     git::init_bare(git_repo_path);
     test_env
-        .run_jj_in(".", ["git", "clone", "git-repo", "repo"])
+        .run_jj_in(".", ["clone", "git-repo", "repo"])
         .success();
     let work_dir = test_env.work_dir("repo");
 
@@ -331,7 +331,7 @@ fn test_bookmark_track_untrack_revert() {
     work_dir
         .run_jj(["bookmark", "create", "-r@", "feature1", "feature2"])
         .success();
-    work_dir.run_jj(["git", "push", "--all"]).success();
+    work_dir.run_jj(["push", "--all"]).success();
     work_dir
         .run_jj(["bookmark", "delete", "feature2"])
         .success();

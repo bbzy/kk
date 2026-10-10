@@ -39,7 +39,7 @@ fn recorded_commit(work: &TestWorkDir) -> String {
 #[test]
 fn test_lfs_checkout_keeps_the_revision_and_user_edits() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work = test_env.work_dir("repo");
     let payload = b"payload\r\nwith exact byte endings\n";
     work.write_file(".gitattributes", "*.bin filter=lfs -text\n");
@@ -89,7 +89,7 @@ fn test_lfs_checkout_keeps_the_revision_and_user_edits() -> TestResult {
 #[test]
 fn test_lfs_missing_cache_sparse_and_read_only_checkout() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work = test_env.work_dir("repo");
     work.write_file(".gitattributes", "*.bin filter=lfs -text\n");
     work.write_file("file.bin", "payload");
@@ -101,13 +101,7 @@ fn test_lfs_missing_cache_sparse_and_read_only_checkout() -> TestResult {
         .to_owned();
     let pointer = Pointer::parse(encoded.as_bytes()).unwrap();
     let oid = pointer.oid.to_string();
-    let backing = work
-        .run_jj(["git", "root"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
+    let backing = work.git_dir().display().to_string();
     let object = std::path::Path::new(&backing)
         .join("lfs/objects")
         .join(&oid[..2])
@@ -132,7 +126,7 @@ fn test_lfs_missing_cache_sparse_and_read_only_checkout() -> TestResult {
 #[test]
 fn test_lfs_list_reads_all_recorded_files_without_snapshotting() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work = test_env.work_dir("repo");
     assert!(
         work.run_jj(["lfs", "list"])
@@ -168,13 +162,7 @@ fn test_lfs_list_reads_all_recorded_files_without_snapshotting() -> TestResult {
     // Listing includes sparse exclusions and uses recorded attributes even
     // when local attributes, deletions, and new files have not been snapshotted.
     work.run_jj(["sparse", "set", "--clear"]).success();
-    let backing = work
-        .run_jj(["git", "root"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
+    let backing = work.git_dir().display().to_string();
     let oid = pointer.oid.to_string();
     let object = std::path::Path::new(&backing)
         .join("lfs/objects")
@@ -216,7 +204,7 @@ fn test_lfs_list_reads_all_recorded_files_without_snapshotting() -> TestResult {
 #[test]
 fn test_lfs_list_uses_theme_labels_and_color_choice() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work = test_env.work_dir("repo");
     work.write_file(".gitattributes", "*.bin filter=lfs -text\n");
     work.write_file("file.bin", "payload");
@@ -253,13 +241,7 @@ fn test_lfs_list_uses_theme_labels_and_color_choice() -> TestResult {
         .success();
     assert!(custom.stdout.raw().contains("\x1b[38;5;5mpresent"));
 
-    let backing = work
-        .run_jj(["git", "root"])
-        .success()
-        .stdout
-        .raw()
-        .trim()
-        .to_owned();
+    let backing = work.git_dir().display().to_string();
     let oid = pointer.oid.to_string();
     let object = std::path::Path::new(&backing)
         .join("lfs/objects")

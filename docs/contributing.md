@@ -95,7 +95,7 @@ When you address comments on a PR, don't make the changes in a commit on top (as
 is typical on GitHub). Instead, please make the changes in the appropriate
 commit. You can do that by creating a new commit on top of the initial commit
 (`jj new <commit>`) and then squash in the changes when you're done
-(`jj squash`). `jj git push` will automatically force-push the bookmark.
+(`jj squash`). `kk push` will automatically force-push the bookmark.
 
 Mark conversation threads as resolved when you have addressed them. If you
 realize that a comment requires non-trivial changes, write a reply and ask your
@@ -619,7 +619,7 @@ The different versions of documentation are managed and deployed with
 On a POSIX system or WSL, one way to build the entire website is as follows (on
 Windows, you'll need to understand and adapt the shell script):
 
-1. Check out `jj` (`jj git clone`), cloned from your fork of `jj` (e.g.
+1. Check out `jj` (`kk clone`), cloned from your fork of `jj` (e.g.
   `github.com/jjfan/jj`). You can also use a pure Git repo if you prefer.
 
 2. Make sure `github.com/jjfan/jj` includes the `gh-pages` bookmark of the jj repo
@@ -659,9 +659,9 @@ this can be done with:
 
     ```shell
     # This will LOSE any changes you made to `gh-pages`
-    jj git fetch --remote upstream
+    kk fetch --remote upstream
     jj bookmark set gh-pages -r gh-pages@upstream
-    jj git push --remote origin --bookmark gh-pages
+    kk push --remote origin --bookmark gh-pages
     ```
 
     If you want to preserve some of the changes you made, you can do `jj bookmark

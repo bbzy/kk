@@ -15,7 +15,6 @@
 use clap_complete::ArgValueCandidates;
 use itertools::Itertools as _;
 use jj_frontend::revset_util::default_ignored_remote_name;
-use jj_lib::repo::Repo as _;
 use jj_lib::str_util::StringExpression;
 
 use super::resolve_trackable_remote_tags;
@@ -89,14 +88,10 @@ pub async fn cmd_tag_track(
     let matched_refs = if !remote_symbols.is_empty() {
         resolve_trackable_remote_tags(ui, view, &remote_symbols)?
     } else {
-        let ignored_remote = default_ignored_remote_name(repo.store())
-            // suppress unmatched remotes warning for default-ignored remote
-            .filter(|name| view.get_remote_view(name).is_some());
         let tag_expr = StringExpression::union_all(tag_exprs);
-        let remote_expr = match (&args.remotes, ignored_remote) {
-            (Some(text), _) => parse_union_name_patterns(ui, text)?,
-            (None, Some(ignored)) => StringExpression::exact(ignored).negated(),
-            (None, None) => StringExpression::all(),
+        let remote_expr = match &args.remotes {
+            Some(text) => parse_union_name_patterns(ui, text)?,
+            None => StringExpression::all(),
         };
         let tag_matcher = tag_expr.to_matcher();
         let remote_matcher = remote_expr.to_matcher();

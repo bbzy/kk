@@ -56,7 +56,7 @@ fn get_log_output(work_dir: &TestWorkDir) -> CommandOutput {
 #[test]
 fn test_chmod_regular_conflict() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -158,7 +158,7 @@ fn test_chmod_nonfile() -> TestResult {
     }
 
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     symlink_file("target", work_dir.root().join("symlink"))?;
@@ -192,7 +192,7 @@ fn test_chmod_nonfile() -> TestResult {
 #[test]
 fn test_chmod_file_dir_deletion_conflicts() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -305,7 +305,7 @@ fn test_chmod_file_dir_deletion_conflicts() {
 #[test]
 fn test_chmod_exec_bit_settings() -> TestResult {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let path = &work_dir.root().join("file");
 
@@ -414,7 +414,7 @@ fn test_chmod_exec_bit_settings() -> TestResult {
 #[test]
 fn test_chmod_exec_bit_ignore() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let path = &work_dir.root().join("file");
 
@@ -453,7 +453,7 @@ fn test_chmod_exec_bit_ignore() {
 #[test]
 fn test_chmod_exec_bit_ignore_then_respect() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let path = &work_dir.root().join("file");
 

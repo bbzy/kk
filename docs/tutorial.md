@@ -24,7 +24,7 @@ Let's start by cloning GitHub's Hello-World repo using `jj`:
 ```shell
 # Note the "git" before "clone" (there is no support for cloning native jj
 # repos yet)
-$ jj git clone https://github.com/octocat/Hello-World
+$ kk clone https://github.com/octocat/Hello-World
 Fetching into new repo in "/tmp/tmp.O1DWMiaKd4/Hello-World"
 remote: Enumerating objects: 13, done.
 remote: Total 13 (delta 0), reused 0 (delta 0), pack-reused 13 (from 1)

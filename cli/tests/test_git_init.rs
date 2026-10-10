@@ -46,7 +46,7 @@ fn read_state(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 fn test_git_init_internal(object_hash: &str) {
     let test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(".", ["git", "init", "--object-hash", object_hash, "repo"])
+        .run_jj_in(".", ["init", "--object-hash", object_hash, "repo"])
         .success();
     let work_dir = test_env.work_dir("repo");
     let git_path = work_dir.root().join(".jj/repo/store/git");
@@ -56,15 +56,7 @@ fn test_git_init_internal(object_hash: &str) {
         fs::read_to_string(work_dir.root().join(".jj/repo/store/git_target")).unwrap(),
         "git"
     );
-    assert_eq!(
-        work_dir
-            .run_jj(["git", "root"])
-            .success()
-            .stdout
-            .raw()
-            .trim(),
-        git_path.to_str().unwrap()
-    );
+    assert_eq!(work_dir.git_dir(), git_path);
 }
 
 #[test_case("true")]
@@ -73,7 +65,7 @@ fn test_git_init_internal(object_hash: &str) {
 fn test_git_init_ignores_stale_colocation_setting(value: &str) {
     let test_env = TestEnvironment::default();
     test_env.add_config(format!("git.colocate = {value}"));
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     assert!(!work_dir.root().join(".git").exists());
     assert!(
@@ -98,7 +90,7 @@ fn test_git_init_refuses_git_entry(is_file: bool) {
 
     work_dir.write_file("file", "keep this file");
     let before = read_state(work_dir.root());
-    let output = work_dir.run_jj(["git", "init"]);
+    let output = work_dir.run_jj(["init"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
         output
@@ -114,7 +106,7 @@ fn test_git_init_does_not_inherit_parent_git_worktree() {
     let test_env = TestEnvironment::default();
     let parent = test_env.work_dir("parent");
     testutils::git::init(parent.root());
-    parent.run_jj(["git", "init", "child"]).success();
+    parent.run_jj(["init", "child"]).success();
     assert!(!parent.root().join("child/.git").exists());
     assert!(parent.root().join(".git").exists());
 }
@@ -123,11 +115,11 @@ fn test_git_init_does_not_inherit_parent_git_worktree() {
 fn test_removed_git_layout_controls_are_rejected() {
     let test_env = TestEnvironment::default();
     for args in [
-        vec!["git", "init", "--colocate", "repo"],
-        vec!["git", "init", "--no-colocate", "repo"],
-        vec!["git", "init", "--git-repo=.", "repo"],
-        vec!["git", "clone", "--colocate", "source", "repo"],
-        vec!["git", "clone", "--no-colocate", "source", "repo"],
+        vec!["init", "--colocate", "repo"],
+        vec!["init", "--no-colocate", "repo"],
+        vec!["init", "--git-repo=.", "repo"],
+        vec!["clone", "--colocate", "source", "repo"],
+        vec!["clone", "--no-colocate", "source", "repo"],
         vec!["git", "colocation", "status"],
     ] {
         let output = test_env.run_jj_in(".", args);
@@ -135,7 +127,7 @@ fn test_removed_git_layout_controls_are_rejected() {
         assert!(!test_env.env_root().join("repo").exists());
     }
 
-    for args in [vec!["git"], vec!["git", "init"], vec!["git", "clone"]] {
+    for args in [vec!["init"], vec!["clone"]] {
         let args: Vec<_> = args.into_iter().chain(["--help"]).collect();
         let output = test_env.run_jj_in(".", args).success();
         assert!(!output.stdout.raw().contains("--colocate"));
@@ -149,7 +141,7 @@ fn test_removed_git_layout_controls_are_rejected() {
 #[test_case(true; "colocated")]
 fn test_legacy_git_layout_is_rejected_without_changes(colocated: bool) {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let old_git_path = work_dir.root().join(".jj/repo/store/git");
     let target = if colocated {
@@ -192,7 +184,7 @@ fn test_legacy_git_layout_is_rejected_without_changes(colocated: bool) {
 #[test]
 fn test_internal_store_with_git_worktree_file_is_rejected() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.write_file(".git", "gitdir: .jj/repo/store/git");
     let before = read_state(work_dir.root());
@@ -205,7 +197,7 @@ fn test_internal_store_with_git_worktree_file_is_rejected() {
 #[test]
 fn test_internal_store_must_remain_bare() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let git_path = work_dir.root().join(".jj/repo/store/git");
     let output = std::process::Command::new("git")
@@ -223,16 +215,16 @@ fn test_internal_store_must_remain_bare() {
 }
 
 #[test]
-fn test_git_references_require_explicit_import_and_export() {
+fn test_local_git_references_are_ignored() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir
         .run_jj(["bookmark", "create", "-r@", "main"])
         .success();
     let git = gix::open(work_dir.root().join(".jj/repo/store/git")).unwrap();
     assert!(git.try_find_reference("refs/heads/main").unwrap().is_none());
-    work_dir.run_jj(["git", "export"]).success();
+    work_dir.publish_git_refs();
     let oid = git
         .find_reference("refs/heads/main")
         .unwrap()
@@ -254,9 +246,9 @@ fn test_git_references_require_explicit_import_and_export() {
             .raw()
             .contains("from-git")
     );
-    work_dir.run_jj(["git", "import"]).success();
+    work_dir.run_jj(["status"]).success();
     assert!(
-        work_dir
+        !work_dir
             .run_jj(["bookmark", "list"])
             .success()
             .stdout

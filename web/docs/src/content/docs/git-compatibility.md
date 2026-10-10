@@ -6,9 +6,8 @@ Jujutsu has two backends for storing commits. One of them uses a regular Git
 repo, which means that you can collaborate with Git users without them even
 knowing that you're not using the `git` CLI.
 
-See `jj help git` for help about the `jj git` family of commands, and e.g.
-`jj help git push` for help about a specific command (use `jj git push -h` for
-briefer help).
+See `kk help` for the command list, and `kk help push` or `kk push -h`
+for help about pushing to a Git remote.
 
 ## Supported features
 
@@ -99,7 +98,7 @@ Git operations transfer the tracked revisions separately from LFS contents:
 
 | Command | Effect |
 | --- | --- |
-| `kk git clone`, `fetch`, `push` | Transfer Git data, including pointer blobs. |
+| `kk clone`, `fetch`, `push` | Transfer Git data, including pointer blobs. |
 | `kk lfs list` | List current-revision LFS files, object IDs, sizes, and cache presence. |
 | `kk lfs fetch` | Download current-revision payloads to the LFS cache. |
 | `kk lfs checkout` | Natively replace unchanged pointers with cached contents. |
@@ -128,7 +127,7 @@ whether the working file has been materialized or the remote has the object.
 
 After cloning or selecting a fetched revision, run `kk lfs pull`. Before
 publishing edits, record them through normal kk commands, run `kk lfs push`,
-then `kk git push`. LFS fetch leaves working files unchanged. Checkout and pull
+then `kk push`. LFS fetch leaves working files unchanged. Checkout and pull
 preserve edited files, user deletions, conflicts, and sparse exclusions. If a
 download fails, pull materializes successful downloads, leaves unavailable
 objects as pointers, and reports failure.
@@ -138,8 +137,7 @@ and checkout do not require it, and no Git hooks or global filter installation
 are needed. The cache is shared with git-lfs under the actual backing bare
 repository's `lfs/objects/` directory, respecting `lfs.storage`. Transfer settings
 and authentication are delegated to git-lfs; the selected revision's
-`.lfsconfig` is used, with Git configuration taking precedence. `kk git root`
-prints the backing repository path for direct git-lfs operations.
+`.lfsconfig` is used, with Git configuration taking precedence.
 
 LFS stream-extension pointers remain intact and are not natively materialized.
 kk does not migrate existing history or automatically prune LFS objects. Each
@@ -236,8 +234,7 @@ files when switching a child. It never fetches: if a recorded child commit is
 missing, fetch it inside the child and retry. Missing-commit and local-file
 checks happen before committing the owner's checkout.
 
-Publish the exact recorded child commits through their bookmarks and `kk git
-push` before publishing an owner that references them. Owner push does not
+Publish the exact recorded child commits through their bookmarks and `kk push` before publishing an owner that references them. Owner push does not
 publish children. Gitlinks include empty working-copy commits. `remove` refuses
 conflicts, untracked or ignored files, and unpublished active or retained commits,
 including nested cached work. Its publication checks use the most recently
@@ -250,29 +247,29 @@ or gitlink conflicts with existing kk revision and restore commands.
 
 ## Creating an empty repo
 
-Use `kk git init <name>`. Git data is stored in `.jj/repo/store/git`; the
+Use `kk init <name>`. Git data is stored in `.jj/repo/store/git`; the
 workspace has no top-level `.git` directory. Initialization refuses a
 destination containing a `.git` directory or worktree file.
 
 ## Using an existing Git repository
 
-Use `kk git clone <path-to-existing-Git-repo> <destination>` to copy its
+Use `kk clone <path-to-existing-Git-repo> <destination>` to copy its
 history into a separate kk workspace. The source may be a regular Git
 worktree or a bare repository. kk does not share the source's working copy or
 object database.
 
-To clone another kk repository, obtain its backing directory with
-`kk git root` and use that directory as the source.
+To clone another kk repository, first push its bookmarks to a Git remote,
+then use that remote as the clone source.
 
 ## Creating a repo by cloning a Git repo
 
-To create a Jujutsu repo from a remote Git URL, use `jj git clone <URL>
-[<destination>]`. For example, `jj git clone
+To create a Jujutsu repo from a remote Git URL, use `kk clone <URL>
+[<destination>]`. For example, `kk clone
 https://github.com/octocat/Hello-World` will clone GitHub's "Hello-World" repo
 into a directory by the same name.
 
 By default, the remote repository will be named `origin`. You can use a name of
-your choice by adding `--remote <remote name>` to the `jj git clone` command.
+your choice by adding `--remote <remote name>` to the `kk clone` command.
 
 ## <a name="colocated-jujutsugit-repos"></a>Repository layout and Git interoperability
 
@@ -281,9 +278,9 @@ external-backed repositories are rejected without conversion; use jj to
 access them or clone their Git history into a new kk workspace.
 
 Ordinary kk commands do not synchronize a Git working copy, Git index, or
-Git HEAD. Fetch and push exchange data with remotes. Use `kk git import` and
-`kk git export` explicitly when inspecting or modifying refs in the internal
-Git repository. `kk git root` prints its path.
+Git HEAD. `kk clone`, `kk fetch`, and `kk push` exchange data with Git
+repositories; `kk remote` manages the configured remotes. Importing and
+exporting backing refs are internal library operations.
 
 Multiple kk workspaces can share one kk repository through `kk workspace`.
 Each workspace must be independent of a Git working directory.

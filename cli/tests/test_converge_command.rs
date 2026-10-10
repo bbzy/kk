@@ -26,7 +26,7 @@ use crate::common::force_interactive;
 #[test]
 fn test_converge_no_divergence() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph (without divergent changes)
@@ -59,7 +59,7 @@ fn test_converge_no_divergence() {
 #[test]
 fn test_converge_simple() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph with one divergent change (with two visible commits).
@@ -140,7 +140,7 @@ fn test_converge_simple() {
 #[test]
 fn test_converge_two_divergent_changes_in_non_interactive_mode() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up: first create a base commit
@@ -254,7 +254,7 @@ fn test_converge_two_divergent_changes_in_non_interactive_mode() {
 #[test]
 fn test_converge_two_divergent_changes() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up: first create a base commit
@@ -511,7 +511,7 @@ fn test_converge_two_divergent_changes() {
 #[test]
 fn test_converge_simple_with_revisions_arg() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph with divergent changes
@@ -604,7 +604,7 @@ fn test_converge_simple_with_revisions_arg() {
 #[test]
 fn test_converge_simple_with_revisions_arg_and_two_divergent_changes() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up: first create a base commit
@@ -841,7 +841,7 @@ fn test_converge_simple_with_revisions_arg_and_two_divergent_changes() {
 #[test]
 fn test_converge_one_side_rebased_one_side_description_changed() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph with divergent changes
@@ -922,7 +922,7 @@ fn test_converge_one_side_rebased_one_side_description_changed() {
 fn test_converge_description_changed_inconsistently(invoke_text_editor: bool) -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph with divergent changes
@@ -1109,7 +1109,7 @@ fn test_converge_description_changed_inconsistently(invoke_text_editor: bool) ->
 #[test]
 fn test_converge_with_inconsistent_parents() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Set up commit graph with divergent changes
@@ -1264,7 +1264,7 @@ fn test_converge_with_inconsistent_parents() {
 fn test_converge_one_divergent_commit_is_a_descendant_of_another_divergent_commit() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Start by setting description to "message 1", then simulate two concurrent
@@ -1441,7 +1441,7 @@ fn test_converge_one_divergent_commit_is_a_descendant_of_another_divergent_commi
 fn test_converge_two_divergent_commits_with_unrelated_commit_in_between() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let edit_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // Start by setting description to "message 1", then simulate two concurrent
