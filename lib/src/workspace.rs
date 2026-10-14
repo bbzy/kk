@@ -112,17 +112,13 @@ pub enum WorkspaceInitError {
 /// Error from loading a workspace.
 #[derive(Error, Debug)]
 pub enum WorkspaceLoadError {
-    #[error(
-        "Both .kk and .jj metadata exist in {0}; remove the ambiguity before opening this workspace"
-    )]
-    AmbiguousMetadata(PathBuf),
     #[error("kk does not support workspaces containing a .git directory or worktree file")]
     GitWorkingDirectory,
     /// The repo the workspace points to does not exist.
     #[error("The repo appears to no longer be at {0}")]
     RepoDoesNotExist(PathBuf),
-    /// There is no `.jj/` directory in the given path.
-    #[error("There is no Jujutsu repo in {0}")]
+    /// There is no `.kk/` directory in the given path.
+    #[error("There is no kk repo in {0}")]
     NoWorkspaceHere(PathBuf),
     /// Error from loading the repo's stores.
     #[error("Cannot read the repo")]
@@ -138,34 +134,16 @@ pub enum WorkspaceLoadError {
     Path(#[from] PathError),
 }
 
-pub const METADATA_DIR_NAMES: &[&str] = &[".kk", ".jj"];
+pub const METADATA_DIR: &str = ".kk";
 
-/// Whether a workspace marker exists, including invalid or ambiguous metadata.
+/// Whether a kk workspace marker exists, including invalid metadata.
 pub fn has_workspace_metadata(root: &Path) -> bool {
-    METADATA_DIR_NAMES
-        .iter()
-        .any(|name| root.join(name).symlink_metadata().is_ok())
+    workspace_metadata_dir(root).symlink_metadata().is_ok()
 }
 
-/// Selects existing metadata, or the default location for a new workspace.
-pub fn workspace_metadata_dir(root: &Path) -> Result<PathBuf, WorkspaceLoadError> {
-    let mut selected = None;
-    for name in METADATA_DIR_NAMES {
-        let path = root.join(name);
-        match path.symlink_metadata().context(&path) {
-            Ok(_) => {
-                if selected.is_some() {
-                    return Err(WorkspaceLoadError::AmbiguousMetadata(root.to_owned()));
-                }
-
-                selected = Some(path);
-            }
-            Err(err) if err.source.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
-        }
-    }
-
-    Ok(selected.unwrap_or_else(|| root.join(METADATA_DIR_NAMES[0])))
+/// Returns the metadata directory for a kk workspace.
+pub fn workspace_metadata_dir(root: &Path) -> PathBuf {
+    root.join(METADATA_DIR)
 }
 
 /// The combination of a repo and a working copy.
@@ -189,7 +167,8 @@ fn create_metadata_dir(workspace_root: &Path) -> Result<PathBuf, WorkspaceInitEr
         return Err(WorkspaceInitError::GitWorkingDirectory);
     }
 
-    for name in METADATA_DIR_NAMES {
+    // Preserve foreign Jujutsu metadata when initializing a destination.
+    for name in [METADATA_DIR, ".jj"] {
         let path = workspace_root.join(name);
         match path.symlink_metadata().context(&path) {
             Ok(_) => return Err(WorkspaceInitError::DestinationExists(path)),
@@ -198,7 +177,7 @@ fn create_metadata_dir(workspace_root: &Path) -> Result<PathBuf, WorkspaceInitEr
         }
     }
 
-    let metadata_dir = workspace_root.join(METADATA_DIR_NAMES[0]);
+    let metadata_dir = workspace_metadata_dir(workspace_root);
     match std::fs::create_dir(&metadata_dir).context(&metadata_dir) {
         Ok(()) => Ok(metadata_dir),
         Err(e) if e.source.kind() == io::ErrorKind::AlreadyExists => {
@@ -750,7 +729,7 @@ pub type WorkingCopyFactories = HashMap<String, Box<dyn WorkingCopyFactory>>;
 
 impl DefaultWorkspaceLoader {
     pub fn new(workspace_root: &Path) -> Result<Self, WorkspaceLoadError> {
-        let metadata_dir = workspace_metadata_dir(workspace_root)?;
+        let metadata_dir = workspace_metadata_dir(workspace_root);
         if !metadata_dir.is_dir() {
             return Err(WorkspaceLoadError::NoWorkspaceHere(
                 workspace_root.to_owned(),

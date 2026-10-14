@@ -385,9 +385,7 @@ impl CommandHelper {
         ui: &Ui,
         workspace_root: &Path,
     ) -> Result<(UserSettings, ConfigEnv), CommandError> {
-        let repo_path = jj_lib::workspace::workspace_metadata_dir(workspace_root)
-            .map_err(|err| map_workspace_load_error(err, None))?
-            .join("repo");
+        let repo_path = jj_lib::workspace::workspace_metadata_dir(workspace_root).join("repo");
         let repo_path = if repo_path.is_file() {
             self.new_workspace_loader_at(workspace_root)?
                 .repo_path()
@@ -3141,14 +3139,13 @@ pub fn find_workspace_dir(cwd: &Path) -> &Path {
 
 fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>) -> CommandError {
     match err {
-        WorkspaceLoadError::AmbiguousMetadata(_) => user_error(err),
         WorkspaceLoadError::GitWorkingDirectory => user_error(err).hinted(
             "Use jj to access this workspace, or clone its Git repository into a new kk workspace.",
         ),
         WorkspaceLoadError::NoWorkspaceHere(wc_path) => {
             // Prefer user-specified path instead of absolute wc_path if any.
             let short_wc_path = user_wc_path.map_or(wc_path.as_ref(), Path::new);
-            let message = format!(r#"There is no jj repo in "{}""#, short_wc_path.display());
+            let message = format!(r#"There is no kk repo in "{}""#, short_wc_path.display());
             let git_dir = wc_path.join(".git");
             if git_dir.is_dir() {
                 user_error(message).hinted(

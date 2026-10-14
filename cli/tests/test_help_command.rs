@@ -56,7 +56,7 @@ fn test_help() {
     let output = test_env.run_jj_in(".", ["workspace", "add", "help"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -64,7 +64,7 @@ fn test_help() {
     let output = test_env.run_jj_in(".", ["new", "help", "main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);

@@ -4,11 +4,17 @@ title: Working copy
 
 ## Introduction
 
-New kk repositories and workspaces use `.kk` for metadata. Existing `.jj`
-layouts remain supported in place. Discovery uses the nearest ancestor containing
-either marker and rejects a root containing both. New linked workspaces and
-submodule working copies always use `.kk`, including when their owner uses `.jj`.
-Restoring an existing cached working copy preserves its metadata name.
+kk recognizes only `.kk` metadata for repositories, linked workspaces, and
+submodules. Discovery uses the nearest ancestor containing `.kk`; `.jj` does
+not select a workspace or its configuration. Foreign `.jj` metadata remains
+protected during snapshots and checkout, and initialization preserves existing
+Jujutsu destinations.
+
+To reuse an older kk repository, move its metadata directory from `.jj` to
+`.kk` and repair linked workspaces' `.kk/repo` pointers to the moved repository.
+Loaded and cached submodule working copies also need `.kk` metadata and valid
+repository pointers. These changes are manual; repository data and configuration
+namespaces retain their formats.
 
 The working copy is where the current working-copy commit's files are written so
 you can interact with them. It is also where files are read from in order to

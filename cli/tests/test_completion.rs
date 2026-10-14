@@ -587,7 +587,7 @@ fn test_bad_complete_env() {
     ------- stderr -------
     Hint: Use `jj -h` for a list of available commands.
     Run `jj config set --user ui.default-command log` to disable this message.
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);

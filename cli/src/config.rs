@@ -609,7 +609,7 @@ impl ConfigEnv {
     /// Sets the directory where the workspace-specific config file is stored.
     pub fn reset_workspace_path(&mut self, path: &Path) -> Result<(), CommandError> {
         self.workspace_config = Some(SecureConfig::new_workspace(
-            jj_lib::workspace::workspace_metadata_dir(path).map_err(user_error)?,
+            jj_lib::workspace::workspace_metadata_dir(path),
         ));
         self.workspace_path = Some(path.to_owned());
         Ok(())

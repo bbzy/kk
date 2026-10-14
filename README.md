@@ -10,8 +10,8 @@ cargo build -p jj-cli --bin kk
 
 The executable is `kk`. Git data is stored internally in a bare repository at
 `.kk/repo/store/git`; colocation and external backing repositories are
-unsupported. Existing `.jj` metadata is supported without conversion; roots
-containing both `.kk` and `.jj` are rejected. Use `kk clone` to copy existing Git
+unsupported. Only `.kk` metadata is opened; `.jj` is foreign VCS metadata and
+remains protected against tracking and overwriting. Use `kk clone` to copy Git
 history into a separate workspace. Internal identifiers and configuration
 namespaces retain their upstream names. The inherited upstream README follows
 below.

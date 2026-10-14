@@ -17,24 +17,13 @@ use test_case::test_case;
 
 use crate::common::TestEnvironment;
 
-#[test_case(".kk", ".kk"; "new owner and child")]
-#[test_case(".kk", ".jj"; "new owner and legacy child")]
-#[test_case(".jj", ".kk"; "legacy owner and new child")]
-#[test_case(".jj", ".jj"; "legacy owner and child")]
-fn test_metadata_layout_submodule_cache_and_descendants(owner_marker: &str, child_marker: &str) {
+#[test]
+fn test_metadata_layout_submodule_cache_and_descendants() {
     let (env, url, _) = nested_fixture();
     let parent = env.work_dir("parent");
-    if owner_marker == ".jj" {
-        std::fs::rename(parent.root().join(".kk"), parent.root().join(".jj")).unwrap();
-    }
-
     parent.run_jj(["submodule", "add", &url, "child"]).success();
     let child = env.work_dir("parent/child");
     assert!(child.root().join(".kk/repo").is_file());
-    if child_marker == ".jj" {
-        std::fs::rename(child.root().join(".kk"), child.root().join(".jj")).unwrap();
-    }
-
     parent
         .run_jj(["submodule", "load", "--recursive"])
         .success();
@@ -47,7 +36,7 @@ fn test_metadata_layout_submodule_cache_and_descendants(owner_marker: &str, chil
         &jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap(),
     )
     .unwrap();
-    assert!(cache.join(child_marker).is_dir());
+    assert!(cache.join(".kk").is_dir());
     assert_eq!(
         std::fs::read_to_string(cache.join("scratch")).unwrap(),
         "retained local work\n"
@@ -55,13 +44,52 @@ fn test_metadata_layout_submodule_cache_and_descendants(owner_marker: &str, chil
     parent
         .run_jj(["submodule", "load", "--recursive"])
         .success();
-    assert!(child.root().join(child_marker).is_dir());
+    assert!(child.root().join(".kk").is_dir());
     assert_eq!(
         std::fs::read_to_string(child.root().join("scratch")).unwrap(),
         "retained local work\n"
     );
     parent.run_jj(["status"]).success();
-    assert!(parent.root().join(owner_marker).is_dir());
+    assert!(parent.root().join(".kk").is_dir());
+}
+
+#[test_case(false; "live child")]
+#[test_case(true; "cached child")]
+fn test_metadata_layout_rejects_jj_submodule_without_losing_work(cached: bool) {
+    let (env, url, _) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    let repository = stored_repository(&env, "parent/child");
+    child.write_file("scratch", "retained local work\n");
+    let root = if cached {
+        parent.run_jj(["submodule", "unload", "child"]).success();
+        jj_lib::submodule::working_copy_cache_path(
+            parent.root(),
+            &jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap(),
+        )
+        .unwrap()
+    } else {
+        child.root().to_owned()
+    };
+    std::fs::rename(root.join(".kk"), root.join(".jj")).unwrap();
+
+    for command in ["load", "unload", "remove"] {
+        let output = parent.run_jj(["submodule", command, "child"]);
+        if cached && command == "unload" {
+            assert!(output.status.success(), "{output}");
+        } else {
+            assert!(!output.status.success(), "{output}");
+        }
+
+        assert!(root.join(".jj").is_dir());
+        assert!(!root.join(".kk").exists());
+        assert!(repository.is_dir());
+        assert_eq!(
+            std::fs::read_to_string(root.join("scratch")).unwrap(),
+            "retained local work\n"
+        );
+    }
 }
 
 fn fixture() -> (TestEnvironment, String, String) {

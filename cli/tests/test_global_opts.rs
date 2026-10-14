@@ -77,7 +77,7 @@ fn test_no_subcommand() {
     ------- stderr -------
     Hint: Use `jj -h` for a list of available commands.
     Run `jj config set --user ui.default-command log` to disable this message.
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -86,7 +86,7 @@ fn test_no_subcommand() {
     let output = test_env.run_jj_in(".", [""; 0]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -302,7 +302,7 @@ fn test_repo_arg_with_git_init() {
     let output = test_env.run_jj_in(".", ["init", "-R=.", "repo"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -314,7 +314,7 @@ fn test_repo_arg_with_git_clone() {
     let output = test_env.run_jj_in(".", ["clone", "-R=.", "remote"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -340,7 +340,7 @@ fn test_resolve_workspace_directory() {
     let output = sub_dir.run_jj(["status", "-R", "."]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -358,7 +358,7 @@ fn test_resolve_workspace_directory() {
     let output = sub_dir.run_jj(["status", "-R", "../../.."]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "../../.."
+    Error: There is no kk repo in "../../.."
     [EOF]
     [exit status: 1]
     "#);
@@ -373,7 +373,7 @@ fn test_no_workspace_directory() {
     let output = work_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
     "#);
@@ -381,7 +381,7 @@ fn test_no_workspace_directory() {
     let output = test_env.run_jj_in(".", ["status", "-R", "repo"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "repo"
+    Error: There is no kk repo in "repo"
     [EOF]
     [exit status: 1]
     "#);
@@ -390,7 +390,7 @@ fn test_no_workspace_directory() {
     let output = work_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: There is no jj repo in "."
+    Error: There is no kk repo in "."
     Hint: It looks like this is a git repo. You can create a jj repo backed by it by running this:
     kk init
     [EOF]
@@ -698,7 +698,7 @@ fn test_color_ui_messages() {
     ------- stderr -------
     [1m[38;5;6mHint: [0m[39mUse `jj -h` for a list of available commands.[39m
     [39mRun `jj config set --user ui.default-command log` to disable this message.[39m
-    [1m[38;5;1mError: [39mThere is no jj repo in "."[0m
+    [1m[38;5;1mError: [39mThere is no kk repo in "."[0m
     [EOF]
     [exit status: 1]
     "#);

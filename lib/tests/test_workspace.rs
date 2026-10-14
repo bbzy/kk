@@ -40,7 +40,7 @@ fn test_load_bad_path() {
 }
 
 #[test]
-fn test_metadata_layout_legacy_workspace_and_new_link() -> TestResult {
+fn test_metadata_layout_workspace_and_new_link() -> TestResult {
     let settings = testutils::user_settings();
     let test_workspace = TestWorkspace::init_with_backend_and_settings(
         testutils::TestRepoBackend::Simple,
@@ -49,21 +49,19 @@ fn test_metadata_layout_legacy_workspace_and_new_link() -> TestResult {
     let root = test_workspace.workspace.workspace_root();
     assert_eq!(test_workspace.workspace.metadata_dir(), root.join(".kk"));
     assert!(!root.join(".jj").exists());
-    std::fs::rename(root.join(".kk"), root.join(".jj"))?;
-
-    let legacy = Workspace::load(
+    let workspace = Workspace::load(
         &settings,
         root,
         &test_workspace.env.default_backend_factories(),
         &default_working_copy_factories(),
     )?;
-    assert_eq!(legacy.metadata_dir(), root.join(".jj"));
-    let repo = legacy.repo_loader().load_at_head().block_on()?;
+    assert_eq!(workspace.metadata_dir(), root.join(".kk"));
+    let repo = workspace.repo_loader().load_at_head().block_on()?;
     let linked_root = test_workspace.root_dir().join("linked");
     std::fs::create_dir(&linked_root)?;
     let (linked, _) = Workspace::init_workspace_with_existing_repo(
         &linked_root,
-        legacy.repo_path(),
+        workspace.repo_path(),
         &repo,
         &*default_working_copy_factory(),
         WorkspaceNameBuf::from("linked"),
@@ -73,14 +71,14 @@ fn test_metadata_layout_legacy_workspace_and_new_link() -> TestResult {
         linked.metadata_dir(),
         dunce::canonicalize(linked_root.join(".kk"))?
     );
-    assert_eq!(linked.repo_path(), legacy.repo_path());
+    assert_eq!(linked.repo_path(), workspace.repo_path());
     assert!(linked.metadata_dir().join("repo").is_file());
     assert!(!linked_root.join(".jj").exists());
     Ok(())
 }
 
 #[test]
-fn test_metadata_layout_rejects_ambiguous_and_invalid_markers() -> TestResult {
+fn test_metadata_layout_ignores_foreign_jj_and_rejects_invalid_kk() -> TestResult {
     let settings = testutils::user_settings();
     let test_workspace = TestWorkspace::init_with_settings(&settings);
     let root = test_workspace.workspace.workspace_root();
@@ -93,21 +91,42 @@ fn test_metadata_layout_rejects_ambiguous_and_invalid_markers() -> TestResult {
             &default_working_copy_factories(),
         )
     };
-    assert_matches!(load().err(), Some(WorkspaceLoadError::AmbiguousMetadata(_)));
+    assert!(load().is_ok());
     std::fs::remove_dir(root.join(".jj"))?;
-    std::fs::rename(root.join(".kk"), root.join(".jj"))?;
-    std::fs::write(root.join(".kk"), "invalid marker")?;
-    assert_matches!(load().err(), Some(WorkspaceLoadError::AmbiguousMetadata(_)));
-    assert!(root.join(".jj/repo").is_dir());
-    std::fs::remove_file(root.join(".kk"))?;
-    std::fs::rename(root.join(".jj"), root.join("saved-metadata"))?;
+    std::fs::write(root.join(".jj"), "foreign metadata")?;
+    assert!(load().is_ok());
+    std::fs::rename(root.join(".kk"), root.join("saved-metadata"))?;
     std::fs::write(root.join(".kk"), "invalid marker")?;
     assert_matches!(load().err(), Some(WorkspaceLoadError::NoWorkspaceHere(_)));
+    assert_eq!(
+        std::fs::read_to_string(root.join(".jj"))?,
+        "foreign metadata"
+    );
     Ok(())
 }
 
 #[test]
-fn test_metadata_layout_init_preserves_legacy_marker() -> TestResult {
+fn test_metadata_layout_rejects_jj_workspace() -> TestResult {
+    let settings = testutils::user_settings();
+    let test_workspace = TestWorkspace::init_with_settings(&settings);
+    let root = test_workspace.workspace.workspace_root();
+    std::fs::rename(root.join(".kk"), root.join(".jj"))?;
+
+    let result = Workspace::load(
+        &settings,
+        root,
+        &test_workspace.env.default_backend_factories(),
+        &default_working_copy_factories(),
+    );
+    assert_matches!(result.err(), Some(WorkspaceLoadError::NoWorkspaceHere(_)));
+    assert!(!jj_lib::workspace::has_workspace_metadata(root));
+    assert!(root.join(".jj/repo").is_dir());
+    assert!(!root.join(".kk").exists());
+    Ok(())
+}
+
+#[test]
+fn test_metadata_layout_init_preserves_foreign_jj() -> TestResult {
     let settings = testutils::user_settings();
     let test_env = TestEnvironment::init();
     std::fs::create_dir(test_env.root().join(".jj"))?;

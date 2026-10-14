@@ -357,7 +357,7 @@ impl TestWorkDir<'_> {
 
     /// Returns the internal backing directory, or a standalone Git fixture's directory.
     pub fn git_dir(&self) -> PathBuf {
-        let metadata = jj_lib::workspace::workspace_metadata_dir(&self.root).unwrap();
+        let metadata = jj_lib::workspace::workspace_metadata_dir(&self.root);
         let pointer = metadata.join("repo");
         if pointer.is_file() {
             let target = std::fs::read_to_string(&pointer).unwrap();
