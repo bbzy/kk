@@ -101,7 +101,7 @@ pub async fn cmd_workspace_remove(
             )
             .hinted(USE_WORKSPACE_FORGET_HINT)
         })?;
-        // The repository itself lives under the main workspace (in `.jj/repo`),
+        // The repository itself lives under the main workspace (in `.kk/repo`),
         // so removing that directory would destroy the repository. Don't
         // suggest `jj workspace forget` here: forgetting the main workspace
         // isn't a useful thing to do either.

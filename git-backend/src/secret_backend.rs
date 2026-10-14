@@ -79,7 +79,7 @@ impl SecretBackend {
     pub fn adopt_git_repo(workspace_path: &Path) {
         std::fs::write(
             workspace_path
-                .join(".jj")
+                .join(".kk")
                 .join("repo")
                 .join("store")
                 .join("type"),

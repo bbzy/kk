@@ -157,10 +157,10 @@ impl fmt::Display for CommandSpec {
     }
 }
 
-/// Manages a fixed-size pool of workspaces under `.jj/run/default/`.
+/// Manages a fixed-size pool of workspaces under `.kk/run/default/`.
 ///
-/// Each workspace lives at `.jj/run/default/N/` with subdirs `working_copy/`
-/// and `state/`. Its lockfile is the sibling `.jj/run/default/N.lock`.
+/// Each workspace lives at `.kk/run/default/N/` with subdirs `working_copy/`
+/// and `state/`. Its lockfile is the sibling `.kk/run/default/N.lock`.
 /// Workspaces persist between `jj run` invocations so build artifacts can be
 /// reused. Acquisition picks the first free workspace, so multiple concurrent
 /// `jj run` processes cooperatively share the pool.
@@ -191,7 +191,7 @@ impl WorkspacePool {
         sparsity: Option<Vec<RepoPathBuf>>,
         conflict_marker_style: ConflictMarkerStyle,
     ) -> Result<Self, RunError> {
-        // The parent() call is needed to not write under `.jj/repo/`.
+        // The parent() call is needed to not write under `.kk/repo/`.
         let base_path = repo_path.parent().unwrap().join("run").join("default");
         fs::create_dir_all(&base_path)?;
         Ok(Self {

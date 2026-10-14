@@ -49,11 +49,11 @@ fn test_git_init_internal(object_hash: &str) {
         .run_jj_in(".", ["init", "--object-hash", object_hash, "repo"])
         .success();
     let work_dir = test_env.work_dir("repo");
-    let git_path = work_dir.root().join(".jj/repo/store/git");
+    let git_path = work_dir.root().join(".kk/repo/store/git");
     assert!(gix::open(&git_path).unwrap().is_bare());
     assert!(!work_dir.root().join(".git").exists());
     assert_eq!(
-        fs::read_to_string(work_dir.root().join(".jj/repo/store/git_target")).unwrap(),
+        fs::read_to_string(work_dir.root().join(".kk/repo/store/git_target")).unwrap(),
         "git"
     );
     assert_eq!(work_dir.git_dir(), git_path);
@@ -69,7 +69,7 @@ fn test_git_init_ignores_stale_colocation_setting(value: &str) {
     let work_dir = test_env.work_dir("repo");
     assert!(!work_dir.root().join(".git").exists());
     assert!(
-        gix::open(work_dir.root().join(".jj/repo/store/git"))
+        gix::open(work_dir.root().join(".kk/repo/store/git"))
             .unwrap()
             .is_bare()
     );
@@ -143,7 +143,7 @@ fn test_legacy_git_layout_is_rejected_without_changes(colocated: bool) {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let old_git_path = work_dir.root().join(".jj/repo/store/git");
+    let old_git_path = work_dir.root().join(".kk/repo/store/git");
     let target = if colocated {
         work_dir.root().join(".git")
     } else {
@@ -160,7 +160,7 @@ fn test_legacy_git_layout_is_rejected_without_changes(colocated: bool) {
         assert!(output.status.success());
     }
 
-    work_dir.write_file(".jj/repo/store/git_target", target.to_str().unwrap());
+    work_dir.write_file(".kk/repo/store/git_target", target.to_str().unwrap());
     work_dir.write_file("file", "keep pending changes");
     let operation = work_dir.current_operation_id();
     let before = read_state(test_env.env_root());
@@ -186,7 +186,7 @@ fn test_internal_store_with_git_worktree_file_is_rejected() {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    work_dir.write_file(".git", "gitdir: .jj/repo/store/git");
+    work_dir.write_file(".git", "gitdir: .kk/repo/store/git");
     let before = read_state(work_dir.root());
     let output = work_dir.run_jj(["status", "--ignore-working-copy"]);
     assert_eq!(output.status.code(), Some(1));
@@ -199,7 +199,7 @@ fn test_internal_store_must_remain_bare() {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let git_path = work_dir.root().join(".jj/repo/store/git");
+    let git_path = work_dir.root().join(".kk/repo/store/git");
     let output = std::process::Command::new("git")
         .arg("--git-dir")
         .arg(git_path)
@@ -222,7 +222,7 @@ fn test_local_git_references_are_ignored() {
     work_dir
         .run_jj(["bookmark", "create", "-r@", "main"])
         .success();
-    let git = gix::open(work_dir.root().join(".jj/repo/store/git")).unwrap();
+    let git = gix::open(work_dir.root().join(".kk/repo/store/git")).unwrap();
     assert!(git.try_find_reference("refs/heads/main").unwrap().is_none());
     work_dir.publish_git_refs();
     let oid = git

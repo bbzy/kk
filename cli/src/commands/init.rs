@@ -33,7 +33,7 @@ pub struct InitArgs {
     /// If the directory does not exist, it will be created.
     /// If no directory is given, the current directory is used.
     ///
-    /// Git data is stored in `$destination/.jj/repo/store/git`.
+    /// Git data is stored in `$destination/.kk/repo/store/git`.
     /// The destination must not contain a `.git` directory or worktree file.
     #[arg(default_value = ".", value_hint = clap::ValueHint::DirPath)]
     destination: String,

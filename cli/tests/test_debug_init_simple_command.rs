@@ -25,7 +25,7 @@ fn test_init_local() {
     "#);
 
     let workspace_root = test_env.env_root().join("repo");
-    let jj_path = workspace_root.join(".jj");
+    let jj_path = workspace_root.join(".kk");
     let repo_path = jj_path.join("repo");
     let store_path = repo_path.join("store");
     assert!(workspace_root.is_dir());

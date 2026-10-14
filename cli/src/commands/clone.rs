@@ -187,6 +187,7 @@ pub async fn cmd_clone(
     let canonical_wc_path = dunce::canonicalize(&wc_path)
         .map_err(|err| user_error_with_message(format!("Failed to create {wc_path_str}"), err))?;
 
+    let metadata_created = std::cell::Cell::new(false);
     let clone = async |object_hash: ObjectHash| -> Result<_, CommandError> {
         let (workspace_command, config_env) = init_workspace(
             ui,
@@ -196,6 +197,7 @@ pub async fn cmd_clone(
             object_hash.into(),
         )
         .await?;
+        metadata_created.set(true);
         let remote_settings = workspace_command.settings().remote_settings()?;
         let bookmark = if let Some(expr) = &specific_bookmark_expr {
             expr.clone()
@@ -226,8 +228,8 @@ pub async fn cmd_clone(
         Ok((workspace_command, default_branch, config_env))
     };
     let remove_repo_dirs = || -> io::Result<()> {
-        {
-            let dir = canonical_wc_path.join(".jj");
+        if metadata_created.replace(false) {
+            let dir = canonical_wc_path.join(".kk");
             fs::remove_dir_all(&dir).or_else(|err| match err.kind() {
                 io::ErrorKind::NotFound => Ok(()),
                 _ => Err(err),

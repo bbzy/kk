@@ -2178,7 +2178,7 @@ fn test_bookmark_list() -> TestResult {
 
     // Initialize local refs
     let mut remote_git_path = remote_dir.root().to_owned();
-    remote_git_path.extend([".jj", "repo", "store", "git"]);
+    remote_git_path.extend([".kk", "repo", "store", "git"]);
     test_env
         .run_jj_in(".", ["clone", remote_git_path.to_str().unwrap(), "local"])
         .success();
@@ -2429,7 +2429,7 @@ fn test_bookmark_list_filtered() -> TestResult {
 
     // Initialize local refs
     let mut remote_git_path = remote_dir.root().to_owned();
-    remote_git_path.extend([".jj", "repo", "store", "git"]);
+    remote_git_path.extend([".kk", "repo", "store", "git"]);
     test_env
         .run_jj_in(".", ["clone", remote_git_path.to_str().unwrap(), "local"])
         .success();
@@ -2691,7 +2691,7 @@ fn test_bookmark_list_much_remote_divergence() -> TestResult {
 
     // Initialize local refs
     let mut remote_git_path = remote_dir.root().to_owned();
-    remote_git_path.extend([".jj", "repo", "store", "git"]);
+    remote_git_path.extend([".kk", "repo", "store", "git"]);
     test_env
         .run_jj_in(".", ["clone", remote_git_path.to_str().unwrap(), "local"])
         .success();
@@ -2753,7 +2753,7 @@ fn test_bookmark_list_tracked() -> TestResult {
 
     // Initialize local refs
     let mut remote_git_path = remote_dir.root().to_owned();
-    remote_git_path.extend([".jj", "repo", "store", "git"]);
+    remote_git_path.extend([".kk", "repo", "store", "git"]);
     test_env
         .run_jj_in(".", ["clone", remote_git_path.to_str().unwrap(), "local"])
         .success();
@@ -2772,7 +2772,7 @@ fn test_bookmark_list_tracked() -> TestResult {
     upstream_dir.publish_git_refs();
 
     let mut upstream_git_path = upstream_dir.root().to_owned();
-    upstream_git_path.extend([".jj", "repo", "store", "git"]);
+    upstream_git_path.extend([".kk", "repo", "store", "git"]);
 
     let local_dir = test_env.work_dir("local");
 
@@ -3083,7 +3083,7 @@ fn test_create_and_set_auto_track_bookmarks() {
     root_dir.run_jj(["init", "repo"]).success();
     let repo_dir = test_env.work_dir("repo");
     repo_dir
-        .run_jj(["remote", "add", "origin", "../origin/.jj/repo/store/git"])
+        .run_jj(["remote", "add", "origin", "../origin/.kk/repo/store/git"])
         .success();
     repo_dir
         .run_jj(["remote", "add", "fork", "dummy"])
@@ -3165,7 +3165,7 @@ fn test_create_and_set_auto_track_created_bookmarks() {
     root_dir.run_jj(["init", "repo"]).success();
     let repo_dir = test_env.work_dir("repo");
     repo_dir
-        .run_jj(["remote", "add", "origin", "../origin/.jj/repo/store/git"])
+        .run_jj(["remote", "add", "origin", "../origin/.kk/repo/store/git"])
         .success();
 
     repo_dir

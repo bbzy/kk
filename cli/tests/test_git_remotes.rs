@@ -24,7 +24,7 @@ use testutils::git;
 use crate::common::TestEnvironment;
 
 fn read_git_config(repo_path: &Path) -> String {
-    let git_config = fs::read_to_string(repo_path.join(".jj/repo/store/git/config"))
+    let git_config = fs::read_to_string(repo_path.join(".kk/repo/store/git/config"))
         .or_else(|_| fs::read_to_string(repo_path.join(".git/config")))
         .unwrap();
     git_config
@@ -103,7 +103,7 @@ fn test_git_remotes() {
 
     // named remote that cannot be parsed
     work_dir.write_file(
-        ".jj/repo/store/git/config",
+        ".kk/repo/store/git/config",
         indoc! {r#"
             [remote "foo"]
                 url = https://
@@ -185,7 +185,7 @@ fn test_git_remote_add_duplicate_url_warning_with_url_rewrite() {
     let work_dir = test_env.work_dir("repo");
     let mut config_file = fs::OpenOptions::new()
         .append(true)
-        .open(work_dir.root().join(".jj/repo/store/git/config"))
+        .open(work_dir.root().join(".kk/repo/store/git/config"))
         .unwrap();
     // The warning is about exact configured URL strings. Git rewrite rules can
     // make different strings resolve to the same URL, so they should not affect
@@ -901,7 +901,7 @@ fn test_git_remote_with_branch_config() -> TestResult {
 
     let mut config_file = fs::OpenOptions::new()
         .append(true)
-        .open(work_dir.root().join(".jj/repo/store/git/config"))?;
+        .open(work_dir.root().join(".kk/repo/store/git/config"))?;
     // `git clone` adds branch configuration like this.
     let eol = if cfg!(windows) { "\r\n" } else { "\n" };
     write!(config_file, "[branch \"test\"]{eol}")?;

@@ -913,13 +913,13 @@ fn test_run_sets_workspace_root_env_var() {
     };
     // $TEST_ENV is the normalized placeholder for the test environment's temp
     // root directory. JJ_WORKSPACE_ROOT should point to the slot working copy
-    // under .jj/run/default/1/working_copy, not to the original workspace.
+    // under .kk/run/default/1/working_copy, not to the original workspace.
     insta::assert_snapshot!(
         work_dir
             .run_jj(&["file", "show", "-r", "@-", "workspace_root.txt"])
             .normalize_stdout_with(normalize_whitespace),
         @"
-    $TEST_ENV/repo/.jj/run/default/1/working_copy
+    $TEST_ENV/repo/.kk/run/default/1/working_copy
     [EOF]
     "
     );
@@ -957,7 +957,7 @@ fn test_run_pool_reuses_slot_after_failure() {
     ]);
     assert!(!first.status.success(), "expected first run to fail");
 
-    let slot_state = work_dir.root().join(".jj/run/default/1/state/tree_state");
+    let slot_state = work_dir.root().join(".kk/run/default/1/state/tree_state");
     assert!(
         slot_state.exists(),
         "tree_state must be persisted even after failure"
@@ -1021,7 +1021,7 @@ fn test_run_pool_persists_between_runs() {
         .success();
 
     // The pool slot directory survives the run.
-    let pool_slot = work_dir.root().join(".jj/run/default/1");
+    let pool_slot = work_dir.root().join(".kk/run/default/1");
     assert!(
         pool_slot.exists(),
         "expected pool slot 1 to persist between runs at {pool_slot:?}",
@@ -1074,7 +1074,7 @@ fn test_run_pool_size_from_config() {
         ])
         .success();
 
-    let pool_dir = work_dir.root().join(".jj/run/default");
+    let pool_dir = work_dir.root().join(".kk/run/default");
     assert!(pool_dir.join("1").exists(), "pool/1 should exist");
     assert!(pool_dir.join("2").exists(), "pool/2 should exist");
     assert!(
@@ -1124,7 +1124,7 @@ fn test_run_pool_size_from_jobs_flag() {
         .run_jj(&["run", "--jobs", "2", "-r", "..@", "--", "touch", "ran.txt"])
         .success();
 
-    let pool_dir = work_dir.root().join(".jj/run/default");
+    let pool_dir = work_dir.root().join(".kk/run/default");
     assert!(pool_dir.join("1").exists(), "pool/1 should exist");
     assert!(pool_dir.join("2").exists(), "pool/2 should exist");
     assert!(
@@ -1274,7 +1274,7 @@ fn test_run_pool_removes_previously_ignored_files() {
         .success();
     work_dir.run_jj(&["commit", "-m", "b"]).success();
 
-    let run_wc = work_dir.root().join(".jj/run/default/1/working_copy");
+    let run_wc = work_dir.root().join(".kk/run/default/1/working_copy");
 
     // Leave two ignored files in the run workspace
     work_dir
@@ -1364,7 +1364,7 @@ fn test_run_pool_recovers_from_missing_tree_state() {
         .success();
 
     // Simulate a crash: plant a stale file in the slot and delete tree_state.
-    let slot = work_dir.root().join(".jj/run/default/1");
+    let slot = work_dir.root().join(".kk/run/default/1");
     std::fs::write(slot.join("working_copy/stale.txt"), "crash leftovers").unwrap();
     std::fs::remove_file(slot.join("state/tree_state")).unwrap();
 

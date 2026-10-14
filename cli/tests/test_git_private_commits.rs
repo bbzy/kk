@@ -20,7 +20,7 @@ fn set_up(test_env: &TestEnvironment) {
     let origin_dir = test_env.work_dir("origin");
     let origin_git_repo_path = origin_dir
         .root()
-        .join(".jj")
+        .join(".kk")
         .join("repo")
         .join("store")
         .join("git");
@@ -49,7 +49,7 @@ fn set_up_remote_at_main(test_env: &TestEnvironment, work_dir: &TestWorkDir, rem
     test_env.run_jj_in(".", ["init", remote_name]).success();
     let other_path = test_env.env_root().join(remote_name);
     let other_git_repo_path = other_path
-        .join(".jj")
+        .join(".kk")
         .join("repo")
         .join("store")
         .join("git");

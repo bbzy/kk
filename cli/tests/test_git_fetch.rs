@@ -347,7 +347,7 @@ fn test_git_fetch_with_ignored_refspecs() {
     let work_dir = test_env.work_dir("repo");
     std::fs::OpenOptions::new()
         .append(true)
-        .open(work_dir.root().join(".jj/repo/store/git/config"))
+        .open(work_dir.root().join(".kk/repo/store/git/config"))
         .expect("failed to open config file")
         .write_all(
             br#"
@@ -2121,7 +2121,7 @@ fn test_git_fetch_remotely_rewritten() {
 
     // Check out bookmarked revision
     test_env
-        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.kk/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir.run_jj(["new", "book@origin"]).success();
@@ -2236,7 +2236,7 @@ fn test_git_fetch_remotely_rewritten_no_synthetic_predecessors() {
 
     // Check out bookmarked revision
     test_env
-        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.kk/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir.run_jj(["new", "book@origin"]).success();
@@ -2310,7 +2310,7 @@ fn test_git_fetch_remotely_rewritten_descendants() {
 
     // Check out the base revision
     test_env
-        .run_jj_in(".", ["clone", "remote/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "remote/.kk/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir
@@ -2700,7 +2700,7 @@ fn test_git_fetch_auto_track_bookmarks() {
     root_dir.run_jj(["init", "repo"]).success();
     let repo_dir = test_env.work_dir("repo");
     repo_dir
-        .run_jj(["remote", "add", "origin", "../origin/.jj/repo/store/git"])
+        .run_jj(["remote", "add", "origin", "../origin/.kk/repo/store/git"])
         .success();
 
     let output = repo_dir.run_jj(["fetch"]);

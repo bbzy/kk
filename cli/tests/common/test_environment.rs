@@ -357,10 +357,11 @@ impl TestWorkDir<'_> {
 
     /// Returns the internal backing directory, or a standalone Git fixture's directory.
     pub fn git_dir(&self) -> PathBuf {
-        let pointer = self.root.join(".jj/repo");
+        let metadata = jj_lib::workspace::workspace_metadata_dir(&self.root).unwrap();
+        let pointer = metadata.join("repo");
         if pointer.is_file() {
             let target = std::fs::read_to_string(&pointer).unwrap();
-            dunce::canonicalize(self.root.join(".jj").join(target.trim()))
+            dunce::canonicalize(metadata.join(target.trim()))
                 .unwrap()
                 .join("store/git")
         } else if pointer.is_dir() {
@@ -542,7 +543,7 @@ impl TestWorkDir<'_> {
         // Retarget sibling clone fixtures after relocating their source's Git data.
         for entry in std::fs::read_dir(&self.env.env_root).unwrap() {
             let entry = entry.unwrap();
-            let peer_git = entry.path().join(".jj/repo/store/git");
+            let peer_git = entry.path().join(".kk/repo/store/git");
             if peer_git == git_path || !peer_git.join("config").exists() {
                 continue;
             }
@@ -609,7 +610,7 @@ impl TestWorkDir<'_> {
     pub fn current_operation_id(&self) -> String {
         let heads_dir = self
             .root()
-            .join(PathBuf::from_iter([".jj", "repo", "op_heads", "heads"]));
+            .join(PathBuf::from_iter([".kk", "repo", "op_heads", "heads"]));
         let head_entry = heads_dir
             .read_dir()
             .expect("TestWorkDir must point to the workspace root")

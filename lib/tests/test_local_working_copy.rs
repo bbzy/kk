@@ -2320,6 +2320,7 @@ fn test_check_out_file_removal_over_existing_directory_symlink() -> TestResult {
 
 #[test_case(".git"; "reserved .git dir")]
 #[test_case(".jj"; "reserved .jj dir")]
+#[test_case(".kk"; "reserved .kk dir")]
 #[test_case("symlink"; "looped")]
 #[test_case("unknown"; "dead")]
 #[cfg_attr(windows, ignore = "Windows impl follows symlink")] // FIXME
@@ -2417,12 +2418,16 @@ fn test_check_out_malformed_file_path_windows(file_path_str: &str) {
 
 #[test_case(".git"; "root .git file")]
 #[test_case(".jj"; "root .jj file")]
+#[test_case(".kk"; "root .kk file")]
 #[test_case(".git/pwned"; "root .git dir")]
 #[test_case(".jj/pwned"; "root .jj dir")]
+#[test_case(".kk/pwned"; "root .kk dir")]
 #[test_case("sub/.git"; "sub .git file")]
 #[test_case("sub/.jj"; "sub .jj file")]
+#[test_case("sub/.kk"; "sub .kk file")]
 #[test_case("sub/.git/pwned"; "sub .git dir")]
 #[test_case("sub/.jj/pwned"; "sub .jj dir")]
+#[test_case("sub/.kk/pwned"; "sub .kk dir")]
 fn test_check_out_reserved_file_path(file_path_str: &str) -> TestResult {
     let mut test_workspace = TestWorkspace::init();
     let repo = &test_workspace.repo;
@@ -2444,19 +2449,21 @@ fn test_check_out_reserved_file_path(file_path_str: &str) -> TestResult {
     assert_matches!(result, Err(CheckoutError::ReservedPathComponent { .. }));
 
     // Therefore, "pwned" file shouldn't be created.
-    if ![".git", ".jj"].contains(&file_path_str) {
+    if ![".git", ".kk"].contains(&file_path_str) {
         assert!(!disk_path.exists());
     }
     assert!(!workspace_root.join(".git").join("pwned").exists());
+    assert!(!workspace_root.join(".kk").join("pwned").exists());
     assert!(!workspace_root.join(".jj").join("pwned").exists());
     assert!(!workspace_root.join("sub").join(".git").exists());
+    assert!(!workspace_root.join("sub").join(".kk").exists());
     assert!(!workspace_root.join("sub").join(".jj").exists());
 
     // Pretend that the checkout somehow succeeded.
     let mut locked_ws = ws.start_working_copy_mutation().block_on()?;
     locked_ws.locked_wc().reset(&commit1).block_on()?;
     locked_ws.finish(repo.op_id().clone()).block_on()?;
-    if ![".git", ".jj"].contains(&file_path_str) {
+    if ![".git", ".kk"].contains(&file_path_str) {
         std::fs::create_dir_all(disk_path.parent().unwrap())?;
         std::fs::write(&disk_path, "")?;
     }
@@ -2474,10 +2481,13 @@ fn test_check_out_reserved_file_path(file_path_str: &str) -> TestResult {
 
 #[test_case(".Git/pwned"; "root .git dir")]
 #[test_case(".jJ/pwned"; "root .jj dir")]
+#[test_case(".kK/pwned"; "root .kk dir")]
 #[test_case("sub/.GIt"; "sub .git file")]
 #[test_case("sub/.JJ"; "sub .jj file")]
+#[test_case("sub/.KK"; "sub .kk file")]
 #[test_case("sub/.gIT/pwned"; "sub .git dir")]
 #[test_case("sub/.Jj/pwned"; "sub .jj dir")]
+#[test_case("sub/.Kk/pwned"; "sub .kk dir")]
 fn test_check_out_reserved_file_path_icase_fs(file_path_str: &str) -> TestResult {
     let mut test_workspace = TestWorkspace::init();
     let repo = &test_workspace.repo;
@@ -2508,8 +2518,10 @@ fn test_check_out_reserved_file_path_icase_fs(file_path_str: &str) -> TestResult
         assert!(!disk_path.exists());
     }
     assert!(!workspace_root.join(".git").join("pwned").exists());
+    assert!(!workspace_root.join(".kk").join("pwned").exists());
     assert!(!workspace_root.join(".jj").join("pwned").exists());
     assert!(!workspace_root.join("sub").join(".git").exists());
+    assert!(!workspace_root.join("sub").join(".kk").exists());
     assert!(!workspace_root.join("sub").join(".jj").exists());
 
     // Pretend that the checkout somehow succeeded.
@@ -2540,10 +2552,13 @@ fn test_check_out_reserved_file_path_icase_fs(file_path_str: &str) -> TestResult
 // isn't using deny list.
 #[test_case("\u{200c}.git/pwned"; "root .git dir")]
 #[test_case(".\u{200d}jj/pwned"; "root .jj dir")]
+#[test_case(".\u{200d}kk/pwned"; "root .kk dir")]
 #[test_case("sub/.g\u{200c}it"; "sub .git file")]
 #[test_case("sub/.jj\u{200d}"; "sub .jj file")]
+#[test_case("sub/.kk\u{200d}"; "sub .kk file")]
 #[test_case("sub/.gi\u{200e}t/pwned"; "sub .git dir")]
 #[test_case("sub/.jj\u{200f}/pwned"; "sub .jj dir")]
+#[test_case("sub/.kk\u{200f}/pwned"; "sub .kk dir")]
 fn test_check_out_reserved_file_path_hfs_plus(file_path_str: &str) -> TestResult {
     let mut test_workspace = TestWorkspace::init();
     let repo = &test_workspace.repo;
@@ -2574,8 +2589,10 @@ fn test_check_out_reserved_file_path_hfs_plus(file_path_str: &str) -> TestResult
         assert!(!disk_path.exists());
     }
     assert!(!workspace_root.join(".git").join("pwned").exists());
+    assert!(!workspace_root.join(".kk").join("pwned").exists());
     assert!(!workspace_root.join(".jj").join("pwned").exists());
     assert!(!workspace_root.join("sub").join(".git").exists());
+    assert!(!workspace_root.join("sub").join(".kk").exists());
     assert!(!workspace_root.join("sub").join(".jj").exists());
 
     // Pretend that the checkout somehow succeeded.
@@ -2604,10 +2621,13 @@ fn test_check_out_reserved_file_path_hfs_plus(file_path_str: &str) -> TestResult
 
 #[test_case(".git/pwned", &["GIT~1/pwned", "GI2837~1/pwned"]; "root .git dir short name")]
 #[test_case(".jj/pwned", &["JJ~1/pwned", "JJ2E09~1/pwned"]; "root .jj dir short name")]
+#[test_case(".kk/pwned", &["KK~1/pwned", "KK2E09~1/pwned"]; "root .kk dir short name")]
 #[test_case(".git/pwned", &[".GIT./pwned"]; "root .git dir trailing dots")]
 #[test_case(".jj/pwned", &[".JJ../pwned"]; "root .jj dir trailing dots")]
+#[test_case(".kk/pwned", &[".KK../pwned"]; "root .kk dir trailing dots")]
 #[test_case("sub/.git", &["sub/.GIT.."]; "sub .git file trailing dots")]
 #[test_case("sub/.jj", &["sub/.JJ."]; "sub .jj file trailing dots")]
+#[test_case("sub/.kk", &["sub/.KK."]; "sub .kk file trailing dots")]
 // TODO: Add more weird patterns?
 // - https://en.wikipedia.org/wiki/8.3_filename
 // - See is_ntfs_dotgit() of Git and pathauditor of Mercurial
@@ -2648,8 +2668,10 @@ fn test_check_out_reserved_file_path_vfat(
         assert!(!vfat_disk_path.exists());
     }
     assert!(!workspace_root.join(".git").join("pwned").exists());
+    assert!(!workspace_root.join(".kk").join("pwned").exists());
     assert!(!workspace_root.join(".jj").join("pwned").exists());
     assert!(!workspace_root.join("sub").join(".git").exists());
+    assert!(!workspace_root.join("sub").join(".kk").exists());
     assert!(!workspace_root.join("sub").join(".jj").exists());
 
     // Pretend that the checkout somehow succeeded.

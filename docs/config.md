@@ -1532,7 +1532,7 @@ values have the following properties:
   to an executable file. Arguments can contain these variables that will be
   replaced:
   - `$root` will be replaced with the workspace root path (the directory
-    containing the .jj directory).
+    containing the .kk directory).
   - `$path` will be replaced with the repo-relative path of the file being
     fixed. It is useful to provide the path to tools that include the path in
     error messages, or behave differently based on the directory or file name.
@@ -1892,7 +1892,7 @@ signature details.
 
 ### Repository layout
 
-kk stores Git data in an internal bare repository at `.jj/repo/store/git`.
+kk stores Git data in an internal bare repository at `.kk/repo/store/git`.
 Colocation and external backing repositories are unsupported. The legacy
 `git.colocate` setting has no effect.
 

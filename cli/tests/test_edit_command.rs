@@ -149,7 +149,7 @@ fn test_edit_current_wc_commit_missing() {
         .into_raw();
     // Make the Git backend fail to read the current working copy commit
     let commit_object_path = PathBuf::from_iter([
-        ".jj",
+        ".kk",
         "repo",
         "store",
         "git",

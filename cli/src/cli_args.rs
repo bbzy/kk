@@ -62,7 +62,7 @@ pub struct Args {
 pub struct GlobalArgs {
     /// Path to repository to operate on
     ///
-    /// By default, Jujutsu searches for the closest .jj/ directory in an
+    /// By default, Jujutsu searches for the closest .kk/ directory in an
     /// ancestor of the current working directory.
     #[arg(long, short = 'R', global = true, value_hint = clap::ValueHint::DirPath)]
     pub repository: Option<String>,

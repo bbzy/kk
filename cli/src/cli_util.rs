@@ -385,7 +385,9 @@ impl CommandHelper {
         ui: &Ui,
         workspace_root: &Path,
     ) -> Result<(UserSettings, ConfigEnv), CommandError> {
-        let repo_path = workspace_root.join(".jj/repo");
+        let repo_path = jj_lib::workspace::workspace_metadata_dir(workspace_root)
+            .map_err(|err| map_workspace_load_error(err, None))?
+            .join("repo");
         let repo_path = if repo_path.is_file() {
             self.new_workspace_loader_at(workspace_root)?
                 .repo_path()
@@ -406,7 +408,7 @@ impl CommandHelper {
         let mut raw_config = self.data.raw_config.clone();
         config_env.reset_repo_path(repo_path);
         config_env.reload_repo_config(ui, &mut raw_config)?;
-        config_env.reset_workspace_path(workspace_root);
+        config_env.reset_workspace_path(workspace_root)?;
         config_env.reload_workspace_config(ui, &mut raw_config)?;
         let mut config = config_env.resolve_config(&raw_config)?;
         // No migration messages here, which would usually be emitted before.
@@ -2030,7 +2032,7 @@ impl WorkspaceCommandHelper {
         let (settings, _) = command.settings_for_new_workspace(ui, root)?;
         let workspace = command.load_workspace_at(root, &settings)?;
         if workspace.workspace_root() != root
-            || (workspace.repo_path() != root.join(".jj/repo")
+            || (workspace.repo_path() != workspace.metadata_dir().join("repo")
                 && !workspace
                     .repo_path()
                     .starts_with(jj_lib::submodule::storage_directory(self.workspace_root())?))
@@ -2062,7 +2064,7 @@ impl WorkspaceCommandHelper {
         let (settings, _) = command.settings_for_new_workspace(ui, root)?;
         let workspace = command.load_workspace_at(root, &settings)?;
         if workspace.workspace_root() != root
-            || (workspace.repo_path() != root.join(".jj/repo")
+            || (workspace.repo_path() != workspace.metadata_dir().join("repo")
                 && !workspace
                     .repo_path()
                     .starts_with(jj_lib::submodule::storage_directory(self.workspace_root())?))
@@ -3133,12 +3135,13 @@ impl WorkspaceCommandTransaction<'_> {
 
 pub fn find_workspace_dir(cwd: &Path) -> &Path {
     cwd.ancestors()
-        .find(|path| path.join(".jj").is_dir())
+        .find(|path| jj_lib::workspace::has_workspace_metadata(path))
         .unwrap_or(cwd)
 }
 
 fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>) -> CommandError {
     match err {
+        WorkspaceLoadError::AmbiguousMetadata(_) => user_error(err),
         WorkspaceLoadError::GitWorkingDirectory => user_error(err).hinted(
             "Use jj to access this workspace, or clone its Git repository into a new kk workspace.",
         ),
@@ -4443,7 +4446,7 @@ impl<'a> CliRunner<'a> {
         if let Ok(loader) = &maybe_cwd_workspace_loader {
             config_env.reset_repo_path(loader.repo_path());
             config_env.reload_repo_config(ui, &mut raw_config)?;
-            config_env.reset_workspace_path(loader.workspace_root());
+            config_env.reset_workspace_path(loader.workspace_root())?;
             config_env.reload_workspace_config(ui, &mut raw_config)?;
         }
         let mut config = config_env.resolve_config(&raw_config)?;
@@ -4489,7 +4492,7 @@ impl<'a> CliRunner<'a> {
                 .map_err(|err| map_workspace_load_error(err, Some(path)))?;
             config_env.reset_repo_path(loader.repo_path());
             config_env.reload_repo_config(ui, &mut raw_config)?;
-            config_env.reset_workspace_path(loader.workspace_root());
+            config_env.reset_workspace_path(loader.workspace_root())?;
             config_env.reload_workspace_config(ui, &mut raw_config)?;
             Ok(loader)
         } else {

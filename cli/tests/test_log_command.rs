@@ -1923,7 +1923,7 @@ fn test_log_anonymize() {
 
     test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
-    let origin_git_repo = origin_dir.root().join(".jj/repo/store/git");
+    let origin_git_repo = origin_dir.root().join(".kk/repo/store/git");
     let origin_git_repo = origin_git_repo.to_str().unwrap();
     origin_dir
         .run_jj([

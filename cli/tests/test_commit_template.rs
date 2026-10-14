@@ -723,7 +723,7 @@ fn test_log_bookmarks() {
     let origin_dir = test_env.work_dir("origin");
     let origin_git_repo_path = origin_dir
         .root()
-        .join(".jj")
+        .join(".kk")
         .join("repo")
         .join("store")
         .join("git");

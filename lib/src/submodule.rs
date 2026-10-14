@@ -40,12 +40,19 @@ use crate::repo_path::RepoPathBuf;
 use crate::simple_workspace_store::SimpleWorkspaceStore;
 use crate::workspace::DefaultWorkspaceLoaderFactory;
 use crate::workspace::WorkspaceLoaderFactory as _;
+use crate::workspace::workspace_metadata_dir;
 use crate::workspace_store::WorkspaceStore as _;
 
 /// An invalid declaration or failed local submodule operation.
 #[derive(Debug, Error)]
 #[error("{0}")]
 pub struct SubmoduleError(pub String);
+
+impl From<crate::workspace::WorkspaceLoadError> for SubmoduleError {
+    fn from(error: crate::workspace::WorkspaceLoadError) -> Self {
+        Self(error.to_string())
+    }
+}
 
 impl From<io::Error> for SubmoduleError {
     fn from(error: io::Error) -> Self {
@@ -176,7 +183,7 @@ pub fn validate_path(path: &str) -> Result<RepoPathBuf, SubmoduleError> {
         || path.contains(':')
         || path
             .split('/')
-            .any(|part| part.is_empty() || matches!(part, "." | ".." | ".jj" | ".git"))
+            .any(|part| part.is_empty() || matches!(part, "." | ".." | ".kk" | ".jj" | ".git"))
     {
         return Err(SubmoduleError(format!("Unsafe submodule path {path:?}")));
     }
@@ -207,7 +214,8 @@ pub fn child_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleE
             disk.display()
         )));
     }
-    if fs::symlink_metadata(disk.join(".jj")).is_ok_and(|metadata| !metadata.is_dir()) {
+    if fs::symlink_metadata(workspace_metadata_dir(&disk)?).is_ok_and(|metadata| !metadata.is_dir())
+    {
         return Err(SubmoduleError(format!(
             "Submodule metadata must be a directory: {}",
             disk.display()
@@ -218,8 +226,10 @@ pub fn child_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleE
 
 /// Initializes a persistent workspace namespace without changing revision state.
 pub fn ensure_storage(root: &Path) -> Result<(), SubmoduleError> {
-    let _lock = crate::lock::FileLock::lock(root.join(".jj/working_copy/working_copy.lock"))
-        .map_err(|err| SubmoduleError(err.to_string()))?;
+    let _lock = crate::lock::FileLock::lock(
+        workspace_metadata_dir(root)?.join("working_copy/working_copy.lock"),
+    )
+    .map_err(|err| SubmoduleError(err.to_string()))?;
     let mut states = SubmoduleStates::load(root)?;
     let loader = DefaultWorkspaceLoaderFactory
         .create(root)
@@ -291,15 +301,16 @@ pub fn repository_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, Submo
     Ok(repository)
 }
 
-fn legacy_cache_path(root: &Path, path: &RepoPathBuf) -> PathBuf {
+fn legacy_cache_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
     let key = crate::content_hash::blake2b_hash(path.as_internal_file_string());
-    root.join(".jj/working_copy/submodule_cache")
-        .join(crate::hex_util::encode_hex(&key))
+    Ok(workspace_metadata_dir(root)?
+        .join("working_copy/submodule_cache")
+        .join(crate::hex_util::encode_hex(&key)))
 }
 
 /// Working-copy cache, separate from the permanent repository.
 pub fn working_copy_cache_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
-    let legacy = legacy_cache_path(root, path);
+    let legacy = legacy_cache_path(root, path)?;
     if SubmoduleStates::load(root)?.storage_id.is_none() {
         return Ok(legacy);
     }
@@ -313,11 +324,11 @@ pub fn working_copy_cache_path(root: &Path, path: &RepoPathBuf) -> Result<PathBu
 /// Lists cached workspaces, including caches whose declarations were removed.
 pub fn cached_working_copies(root: &Path) -> Result<Vec<PathBuf>, SubmoduleError> {
     let mut children = Vec::new();
-    let legacy = root.join(".jj/working_copy/submodule_cache");
+    let legacy = workspace_metadata_dir(root)?.join("working_copy/submodule_cache");
     if validate_directory(&legacy)? {
         for entry in fs::read_dir(&legacy)? {
             let entry = entry?;
-            if !entry.file_type()?.is_dir() || !entry.path().join(".jj").is_dir() {
+            if !entry.file_type()?.is_dir() || !workspace_metadata_dir(&entry.path())?.is_dir() {
                 return Err(SubmoduleError(format!(
                     "Unrecognized submodule cache entry: {}",
                     entry.path().display()
@@ -339,7 +350,7 @@ pub fn cached_working_copies(root: &Path) -> Result<Vec<PathBuf>, SubmoduleError
                 }
                 let cache = entry.path().join("working_copy");
                 if validate_directory(&cache)? {
-                    if !cache.join(".jj").is_dir() {
+                    if !workspace_metadata_dir(&cache)?.is_dir() {
                         return Err(SubmoduleError(format!(
                             "Cached submodule has no kk metadata: {}",
                             cache.display()
@@ -361,7 +372,7 @@ pub fn has_cached_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, 
     {
         return Ok(false);
     }
-    if !cache.join(".jj").is_dir() {
+    if !workspace_metadata_dir(&cache)?.is_dir() {
         return Err(SubmoduleError(format!(
             "Cached submodule has no kk metadata: {}",
             cache.display()
@@ -416,7 +427,7 @@ fn workspace_links(repository: &Path) -> Result<Vec<WorkspaceLink>, SubmoduleErr
         })
         .collect::<Vec<_>>();
     for link in &links {
-        if link.root.join(".jj").is_dir() {
+        if workspace_metadata_dir(&link.root)?.is_dir() {
             let loader = DefaultWorkspaceLoaderFactory
                 .create(&link.root)
                 .map_err(|err| SubmoduleError(err.to_string()))?;
@@ -457,11 +468,11 @@ fn rebase_path(path: &Path, from: &Path, to: &Path) -> PathBuf {
 }
 
 fn write_repository_pointer(root: &Path, repository: &Path) -> Result<(), SubmoduleError> {
-    let pointer = crate::file_util::relative_path(&root.join(".jj"), repository);
+    let pointer = crate::file_util::relative_path(&workspace_metadata_dir(root)?, repository);
     let pointer = crate::file_util::slash_path(&pointer);
     let bytes =
         crate::file_util::path_to_bytes(&pointer).map_err(|err| SubmoduleError(err.to_string()))?;
-    write_atomic(&root.join(".jj/repo"), bytes)
+    write_atomic(&workspace_metadata_dir(root)?.join("repo"), bytes)
 }
 
 fn update_workspace_links(
@@ -478,7 +489,7 @@ fn update_workspace_links(
         };
         let root = rebase_path(&link.root, from, to);
         if root != link.root || repository != link.repository {
-            if root.join(".jj").is_dir() {
+            if workspace_metadata_dir(&root)?.is_dir() {
                 write_repository_pointer(&root, &repository)?;
             }
             SimpleWorkspaceStore::load(&repository.join("workspace_store"))
@@ -492,7 +503,9 @@ fn update_workspace_links(
 
 fn restore_workspace_links(links: &[WorkspaceLink]) -> Result<(), SubmoduleError> {
     for link in links {
-        if link.root.join(".jj").is_dir() && link.root.join(".jj/repo") != link.repository {
+        if workspace_metadata_dir(&link.root)?.is_dir()
+            && workspace_metadata_dir(&link.root)?.join("repo") != link.repository
+        {
             write_repository_pointer(&link.root, &link.repository)?;
         }
         SimpleWorkspaceStore::load(&link.repository.join("workspace_store"))
@@ -517,7 +530,9 @@ pub fn adopt_working_copy(
     if previous == target {
         return Ok(());
     }
-    if previous != disk.join(".jj/repo") || !fs::symlink_metadata(&previous)?.is_dir() {
+    if previous != workspace_metadata_dir(disk)?.join("repo")
+        || !fs::symlink_metadata(&previous)?.is_dir()
+    {
         return Err(SubmoduleError(
             "Submodule repository is not owned by this workspace".into(),
         ));
@@ -534,8 +549,8 @@ pub fn adopt_working_copy(
     if let Err(error) = update_workspace_links(&links, &previous, &target, true)
         .and_then(|()| write_repository_pointer(disk, &target))
     {
-        if disk.join(".jj/repo").is_file() {
-            fs::remove_file(disk.join(".jj/repo"))?;
+        if workspace_metadata_dir(disk)?.join("repo").is_file() {
+            fs::remove_file(workspace_metadata_dir(disk)?.join("repo"))?;
         }
         fs::rename(&target, &previous)?;
         restore_workspace_links(&links)?;
@@ -559,7 +574,7 @@ fn move_working_copy(repository: &Path, from: &Path, to: &Path) -> Result<(), Su
 /// Caches local files and working-copy metadata while leaving the repository in place.
 pub fn unload_working_copy(root: &Path, path: &RepoPathBuf) -> Result<(), SubmoduleError> {
     let disk = child_path(root, path)?;
-    if !disk.join(".jj").is_dir() {
+    if !workspace_metadata_dir(&disk)?.is_dir() {
         if disk.exists() && fs::read_dir(&disk)?.next().is_some() {
             return Err(SubmoduleError(format!(
                 "Submodule directory is not empty: {}",
@@ -636,7 +651,8 @@ pub struct SubmoduleStates {
 impl SubmoduleStates {
     /// Loads state without creating any directories.
     pub fn load(root: &Path) -> Result<Self, SubmoduleError> {
-        match fs::read_to_string(root.join(".jj/working_copy/submodules.toml")) {
+        match fs::read_to_string(workspace_metadata_dir(root)?.join("working_copy/submodules.toml"))
+        {
             Ok(text) => toml_edit::de::from_str(&text)
                 .map_err(|err| SubmoduleError(format!("Invalid submodule workspace state: {err}"))),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
@@ -649,7 +665,7 @@ impl SubmoduleStates {
         let bytes =
             toml_edit::ser::to_string(self).map_err(|err| SubmoduleError(err.to_string()))?;
         write_atomic(
-            &root.join(".jj/working_copy/submodules.toml"),
+            &workspace_metadata_dir(root)?.join("working_copy/submodules.toml"),
             bytes.as_bytes(),
         )
     }
@@ -827,7 +843,10 @@ pub async fn check_files(root: &Path, commit: &crate::commit::Commit) -> Result<
     ) -> Result<(), SubmoduleError> {
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
-            if directory == root && entry.file_name() == ".jj" {
+            if directory == root
+                && crate::workspace::METADATA_DIR_NAMES
+                    .contains(&entry.file_name().to_str().unwrap_or_default())
+            {
                 continue;
             }
             let path = entry.path();
@@ -982,7 +1001,9 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_and_overlapping_paths() {
-        for path in ["", "/a", "../a", "a/../b", "a/", ".jj/a", "a/.git", "a\\b"] {
+        for path in [
+            "", "/a", "../a", "a/../b", "a/", ".kk/a", ".jj/a", "a/.git", "a\\b",
+        ] {
             assert!(validate_path(path).is_err(), "{path}");
         }
         assert!(

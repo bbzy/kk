@@ -36,7 +36,7 @@ use crate::ui::Ui;
 
 /// Manage Git remotes
 ///
-/// The Git repo will be a bare git repo stored inside the `.jj/` directory.
+/// The Git repo will be a bare git repo stored inside the `.kk/` directory.
 #[derive(Subcommand, Clone, Debug)]
 pub enum RemoteCommand {
     Add(RemoteAddArgs),

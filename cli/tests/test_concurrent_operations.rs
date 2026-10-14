@@ -158,7 +158,7 @@ fn test_concurrent_snapshot_wc_reloadable() -> TestResult {
     let work_dir = test_env.work_dir("repo");
     let op_heads_dir = work_dir
         .root()
-        .join(".jj")
+        .join(".kk")
         .join("repo")
         .join("op_heads")
         .join("heads");

@@ -802,7 +802,7 @@ fn test_reindex_missing_commit() -> TestResult {
     Ok(())
 }
 
-/// Test that .jj/repo/index/type is created when the repo is created.
+/// Test that .kk/repo/index/type is created when the repo is created.
 #[test]
 fn test_index_store_type() -> TestResult {
     let test_repo = TestRepo::init();

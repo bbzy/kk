@@ -153,7 +153,7 @@ does to not break workflows and gives users the the option to
 provide feedback on features we plan to remove or supersede with other
 approaches.
 
-Changes to the repo format (everything which is in `.jj/`) are more disruptive.
+Changes to the repo format (everything which is in `.kk/`) are more disruptive.
 We aim to be backwards-compatible for at least a year (12 releases). Also
 consider if it's worth being forwards-compatible (i.e making sure that the last
 N versions of `jj` can read the new format). Examples of such changes are moving

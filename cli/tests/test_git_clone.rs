@@ -132,7 +132,7 @@ fn test_git_clone() {
     [exit status: 1]
     "#);
     assert!(failed_dir.root().exists());
-    assert!(!failed_dir.root().join(".jj").exists());
+    assert!(!failed_dir.root().join(".kk").exists());
 
     // Failed clone (if attempted) shouldn't remove the existing workspace
     let output = root_dir.run_jj(["clone", "bad", "clone"]);
@@ -142,7 +142,7 @@ fn test_git_clone() {
     [EOF]
     [exit status: 1]
     ");
-    assert!(clone_dir.root().join(".jj").exists());
+    assert!(clone_dir.root().join(".kk").exists());
 
     // Try cloning into an existing workspace
     let output = root_dir.run_jj(["clone", "source", "clone"]);
@@ -164,7 +164,7 @@ fn test_git_clone() {
     ");
 
     // Try cloning into non-empty, non-workspace directory
-    clone_dir.remove_dir_all(".jj");
+    clone_dir.remove_dir_all(".kk");
     let output = root_dir.run_jj(["clone", "source", "clone"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -910,8 +910,8 @@ fn test_git_clone_malformed() {
     let git_repo_path = test_env.env_root().join("source");
     let git_repo = git::init(git_repo_path);
     let clone_dir = test_env.work_dir("clone");
-    // we can insert ".jj" entry to create a malformed clone
-    set_up_git_repo_with_file(&git_repo, ".jj");
+    // we can insert ".kk" entry to create a malformed clone
+    set_up_git_repo_with_file(&git_repo, ".kk");
 
     // TODO: Perhaps, this should be a user error, not an internal error.
     let output = root_dir.run_jj(["clone", "source", "clone"]);
@@ -920,8 +920,8 @@ fn test_git_clone_malformed() {
     Fetching into new repo in "$TEST_ENV/clone"
     bookmark: main@origin [new] tracked
     Setting the revset alias `trunk()` to `main@origin`.
-    Internal error: Failed to check out commit 2f4286212884d472a0b2013a961b695a144ac65c
-    Caused by: Reserved path component .jj in $TEST_ENV/clone/.jj
+    Internal error: Failed to check out commit 821302451f869950396accaec5a10ae421f2f690
+    Caused by: Reserved path component .kk in $TEST_ENV/clone/.kk
     [EOF]
     [exit status: 255]
     "#);
@@ -930,7 +930,7 @@ fn test_git_clone_malformed() {
     let output = clone_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation 3d2dd7dce71e).
+    Error: The working copy is stale (not updated since operation db0994d8914f).
     Hint: Run `jj workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
@@ -942,8 +942,8 @@ fn test_git_clone_malformed() {
     let output = clone_dir.run_jj(["workspace", "update-stale"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Internal error: Failed to check out commit 2f4286212884d472a0b2013a961b695a144ac65c
-    Caused by: Reserved path component .jj in $TEST_ENV/clone/.jj
+    Internal error: Failed to check out commit 821302451f869950396accaec5a10ae421f2f690
+    Caused by: Reserved path component .kk in $TEST_ENV/clone/.kk
     [EOF]
     [exit status: 255]
     ");

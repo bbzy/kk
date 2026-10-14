@@ -44,7 +44,7 @@ const SCOPE_TABLE_KEY: &str = "--scope";
 pub struct ConfigResolutionContext<'a> {
     /// Home directory. `~` will be substituted with this path.
     pub home_dir: Option<&'a Path>,
-    /// Repository path, which is usually `<main_workspace_root>/.jj/repo`.
+    /// Repository path, which is usually `<main_workspace_root>/.kk/repo`.
     pub repo_path: Option<&'a Path>,
     /// Workspace path: `<workspace_root>`.
     pub workspace_path: Option<&'a Path>,

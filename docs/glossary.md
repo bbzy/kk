@@ -183,7 +183,7 @@ concurrently from jj's perspective result in forks and merges in the DAG.
 
 ## Repository
 
-Basically everything under `.jj/`, i.e. the full set of [operations](#operation)
+Basically everything under `.kk/`, i.e. the full set of [operations](#operation)
 and [commits](#commit).
 
 ## Remote
@@ -265,7 +265,7 @@ snapshot without history, and an [operation](#operation) object is similar to a
 
 A workspace is a [working copy](#working-copy) and an
 associated [repository](#repository). There can be multiple workspaces for a
-single repository. Each workspace has a `.jj/` directory, but the
+single repository. Each workspace has a `.kk/` directory, but the
 [commits](#commit) and [operations](#operation) will be stored in the initial
 workspace; the other workspaces will have pointers to the initial workspace. See
 [here](working-copy.md#workspaces) for details.

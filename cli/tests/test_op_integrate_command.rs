@@ -49,14 +49,14 @@ fn test_integrate_sibling_operation() -> TestResult {
     // Manually remove the last operation from the operation log
     let heads_dir = work_dir
         .root()
-        .join(PathBuf::from_iter([".jj", "repo", "op_heads", "heads"]));
+        .join(PathBuf::from_iter([".kk", "repo", "op_heads", "heads"]));
     std::fs::rename(
         heads_dir.join(&unintegrated_id),
         heads_dir.join(&base_op_id),
     )?;
     // We use --ignore-working-copy to prevent the automatic reloading of the repo
     // at the unintegrated operation that's mentioned in
-    // `.jj/working_copy/checkout`.
+    // `.kk/working_copy/checkout`.
     let output = work_dir.run_jj(["new", "-m=second", "--ignore-working-copy"]);
     insta::assert_snapshot!(output, @"");
 
@@ -112,7 +112,7 @@ fn test_integrate_rebase_descendants() -> TestResult {
     // Manually remove the last operation from the operation log
     let heads_dir = work_dir
         .root()
-        .join(PathBuf::from_iter([".jj", "repo", "op_heads", "heads"]));
+        .join(PathBuf::from_iter([".kk", "repo", "op_heads", "heads"]));
     std::fs::rename(
         heads_dir.join(&unintegrated_id),
         heads_dir.join(&base_op_id),
@@ -120,7 +120,7 @@ fn test_integrate_rebase_descendants() -> TestResult {
 
     // We use --ignore-working-copy to prevent the automatic reloading of the repo
     // at the unintegrated operation that's mentioned in
-    // `.jj/working_copy/checkout`.
+    // `.kk/working_copy/checkout`.
     let output = work_dir.run_jj(["describe", "-m=parent", "--ignore-working-copy"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -194,7 +194,7 @@ fn test_integrate_concurrent_operations() -> TestResult {
     // Manually remove the last operation from the operation log
     let heads_dir = work_dir
         .root()
-        .join(PathBuf::from_iter([".jj", "repo", "op_heads", "heads"]));
+        .join(PathBuf::from_iter([".kk", "repo", "op_heads", "heads"]));
     std::fs::rename(
         heads_dir.join(&unintegrated_id),
         heads_dir.join(&base_op_id),
@@ -202,7 +202,7 @@ fn test_integrate_concurrent_operations() -> TestResult {
 
     // We use --ignore-working-copy to prevent the automatic reloading of the repo
     // at the unintegrated operation that's mentioned in
-    // `.jj/working_copy/checkout`.
+    // `.kk/working_copy/checkout`.
     let output = work_dir.run_jj(["describe", "-m=right", "--ignore-working-copy"]);
     insta::assert_snapshot!(output, @"");
 

@@ -701,7 +701,7 @@ fn sparse_patterns_from_proto(
 /// function returns `Ok(None)` to signal that the path should be skipped.
 /// The `working_copy_path` directory may be a symlink.
 ///
-/// If an existing or newly-created sub directory points to ".git" or ".jj",
+/// If an existing or newly-created sub directory points to ".git", ".kk", or ".jj",
 /// this function returns an error.
 ///
 /// Note that this does not prevent TOCTOU bugs caused by concurrent checkouts.
@@ -716,7 +716,7 @@ fn create_parent_dirs(
     for c in parent_path.components() {
         // Ensure that the name is a normal entry of the current dir_path.
         dir_path.push(c.to_fs_name().map_err(|err| err.with_path(repo_path))?);
-        // A directory named ".git" or ".jj" can be temporarily created. It
+        // A directory named ".git", ".kk", or ".jj" can be temporarily created. It
         // might trick workspace path discovery, but is harmless so long as the
         // directory is empty.
         let (new_dir_created, is_dir) = match fs::create_dir(&dir_path) {
@@ -758,7 +758,7 @@ fn create_parent_dirs(
 /// Removes existing file named `disk_path` if any. Returns `Ok(true)` if the
 /// file was there and got removed, meaning that new file can be safely created.
 ///
-/// If the existing file points to ".git" or ".jj", this function returns an
+/// If the existing file points to ".git", ".kk", or ".jj", this function returns an
 /// error.
 fn remove_old_file(disk_path: &Path) -> Result<bool, CheckoutError> {
     reject_reserved_existing_path(disk_path)?;
@@ -801,13 +801,13 @@ fn remove_old_submodule_dir(disk_path: &Path) -> Result<bool, CheckoutError> {
 /// If the file already exists, this function return `Ok(false)` to signal
 /// that the path should be skipped.
 ///
-/// If the path may point to ".git" or ".jj" entry, this function returns an
+/// If the path may point to ".git", ".kk", or ".jj" entry, this function returns an
 /// error.
 ///
 /// This function can fail if `disk_path.parent()` isn't a directory.
 fn can_create_new_file(disk_path: &Path) -> Result<bool, CheckoutError> {
     // New file or symlink will be created by caller. If it were pointed to by
-    // name ".git" or ".jj", git/jj CLI could be tricked to load configuration
+    // name ".git", ".kk", or ".jj", git/jj CLI could be tricked to load configuration
     // from an attacker-controlled location. So we first test the path by
     // creating an empty file.
     let new_file = match OpenOptions::new()
@@ -847,7 +847,7 @@ fn can_create_new_file(disk_path: &Path) -> Result<bool, CheckoutError> {
     Ok(new_file_created)
 }
 
-const RESERVED_DIR_NAMES: &[&str] = &[".git", ".jj"];
+const RESERVED_DIR_NAMES: &[&str] = &[".git", ".kk", ".jj"];
 
 fn file_identity_from_symlink_path(disk_path: &Path) -> io::Result<Option<FileIdentity>> {
     match FileIdentity::from_symlink_path(disk_path) {
@@ -899,7 +899,7 @@ fn reject_reserved_existing_path(disk_path: &Path) -> Result<(), CheckoutError> 
 }
 
 /// Suppose the `disk_path` exists, checks if the last component points to
-/// ".git" or ".jj" in the same parent directory.
+/// ".git", ".kk", or ".jj" in the same parent directory.
 ///
 /// `disk_identity` is expected to be an identity of the file described by
 /// `disk_path`.

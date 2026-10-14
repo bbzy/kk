@@ -168,7 +168,7 @@ For a repository created by `kk init` or `kk clone`, configure `$GIT_DIR`
 to point GitHub CLI at its internal bare Git repository:
 
 ```shell
-$ GIT_DIR=.jj/repo/store/git gh issue list
+$ GIT_DIR=.kk/repo/store/git gh issue list
 ```
 
 You can make that automatic by installing [direnv](https://direnv.net) and
@@ -176,7 +176,7 @@ defining hooks in a `.envrc` file in the repository root to configure `$GIT_DIR`
 Just add this line into `.envrc`:
 
 ```shell
-export GIT_DIR=$PWD/.jj/repo/store/git
+export GIT_DIR=$PWD/.kk/repo/store/git
 ```
 
 and run `direnv allow` to approve it for direnv to run. Then GitHub CLI will
@@ -252,7 +252,7 @@ or `master@upstream`.
 You might want to `kk fetch` from "upstream" and to `kk push`
 to "origin". You can configure the default remotes to fetch from and
 push to in your configuration file (for example,
-`.jj/repo/config.toml`):
+`.kk/repo/config.toml`):
 
 ```toml
 [git]

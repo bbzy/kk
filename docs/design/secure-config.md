@@ -15,7 +15,7 @@ command = ["malicious", "command"]
 
 When a user then runs `jj fix`, this will run their malicious command and they
 can gain full control over your system. This can be achieved via zipping up a
-repo and sending it to the user, with the `.jj/repo/config.toml` file containing
+repo and sending it to the user, with the `.kk/repo/config.toml` file containing
 the above config (hence why this is colloquially known as the “zip file
 problem”).
 
@@ -141,7 +141,7 @@ $HOME/.config/jj/
     def456/
       config.toml
       metadata.binpb
-my-repo/.jj/
+my-repo/.kk/
   workspace-config-id (contains "def456")
   workspace-config.toml (unused by jj, details below)
   repo/
@@ -195,7 +195,7 @@ the errors.
 
 ##### Without config files
 
-If `$repo/.jj/repo/config.toml` does not exist, the repo doesn't have any config,
+If `$repo/.kk/repo/config.toml` does not exist, the repo doesn't have any config,
 and thus requires no config ID.
 
 Note that the expected way to generate a config-ID would be for the user to either
@@ -252,7 +252,7 @@ repo. If the path stored in the config doesn't match, we know that something has
 happened. To decide precisely what happened:
 * If the path stored in the config no longer exists, we assume it's a move
   * We update `metadata.path` to point to the new path
-* Otherwise, we attempt to write to a temporary file in `$NEW_REPO/.jj/repo`.
+* Otherwise, we attempt to write to a temporary file in `$NEW_REPO/.kk/repo`.
   * If it shows up in the original repository, it's some kind of reference
     (link, mount, etc.), so we don't do anything.
   * Otherwise, it's a copy, so we generate a new config ID and copy the old

@@ -227,7 +227,7 @@ impl StoreFactories {
         settings: &UserSettings,
         store_path: &Path,
     ) -> Result<Box<dyn WorkspaceStore>, StoreLoadError> {
-        // TODO: The .jj/repo/workspace_store/type file is a recent addition, older
+        // TODO: The .kk/repo/workspace_store/type file is a recent addition, older
         // repos do not have this file. In jj 0.51+ switch from read_store_type_compat
         // to read_store_type.
         let workspace_store_type = read_store_type_compat(
@@ -337,7 +337,7 @@ impl StoreFactories {
     }
 
     /// Creates a `RepoLoader` for the repo at `repo_path` by reading the
-    /// various `.jj/repo/<backend>/type` files and loading the right
+    /// various `.kk/repo/<backend>/type` files and loading the right
     /// backends from the registered factories.
     pub fn load_repo(
         &self,

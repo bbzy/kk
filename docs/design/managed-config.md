@@ -28,7 +28,7 @@ so we require a mechanism more complex than just blindly loading the config
 file.
 
 This is currently achieved by projects such as chromium by instructing the user
-to symlink `.jj/repo/config.toml` to a file in the repository. This has several
+to symlink `.kk/repo/config.toml` to a file in the repository. This has several
 drawbacks:
 
 *   It doesn’t work out-of-the-box. I need to manually symlink it

@@ -146,11 +146,11 @@ loaded submodule uses its own repository and LFS cache; commands do not recurse.
 kk stores submodules as standard Git gitlinks and `.gitmodules` declarations.
 Each child is an independent kk repository with internal bare Git storage kept
 permanently in its owner's repository metadata. Its working copy contains a
-`.jj/repo` pointer, not the repository itself. Ordinary Git submodule directories
+`.kk/repo` pointer, not the repository itself. Ordinary Git submodule directories
 are rejected.
 
-For example, `deps/engine/.jj/repo` points to
-`.jj/repo/submodules/<workspace-id>/<module-id>/repo`; its bare Git backend is
+For example, `deps/engine/.kk/repo` points to
+`.kk/repo/submodules/<workspace-id>/<module-id>/repo`; its bare Git backend is
 `repo/store/git`. Each owner workspace has its own stable namespace. Nested
 repositories live under their owner's permanent repository as well, so unloading
 or deleting an outer working copy does not remove any repository data. Pointers
@@ -245,7 +245,7 @@ or gitlink conflicts with existing kk revision and restore commands.
 
 ## Creating an empty repo
 
-Use `kk init <name>`. Git data is stored in `.jj/repo/store/git`; the
+Use `kk init <name>`. Git data is stored in `.kk/repo/store/git`; the
 workspace has no top-level `.git` directory. Initialization refuses a
 destination containing a `.git` directory or worktree file.
 

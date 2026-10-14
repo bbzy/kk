@@ -39,8 +39,8 @@ trait defined yet, but its interface is small and easy to create traits for when
 needed.
 
 The commit backend to use when loading a repo is specified in
-the `.jj/repo/store/type` file. There are similar files for the other backends
-(`.jj/repo/index/type`, `.jj/repo/op_store/type`, `.jj/repo/op_heads/type`).
+the `.kk/repo/store/type` file. There are similar files for the other backends
+(`.kk/repo/index/type`, `.kk/repo/op_store/type`, `.kk/repo/op_heads/type`).
 
 ## Design of the library crate
 
@@ -80,7 +80,7 @@ log, the `GitBackend` stores a ref for each commit in the operation log in
 the `refs/jj/keep/` namespace.
 
 Commit data that is available in Jujutsu's model but not in Git's model is
-stored in a `StackedTable` in `.jj/repo/store/extra/`. That is currently the
+stored in a `StackedTable` in `.kk/repo/store/extra/`. That is currently the
 change ID and the list of predecessors. For commits that don't have any data in
 that table, which is any commit created by `git`, we use an empty list as
 predecessors, and the bit-reversed commit ID as change ID.
@@ -129,7 +129,7 @@ new `ReadonlyRepo`.
 ### RepoLoader
 
 The `RepoLoader` represents a repository at an unspecified operation. You can
-think of as a pointer to the `.jj/repo/` directory. It can create
+think of as a pointer to the `.kk/repo/` directory. It can create
 a `ReadonlyRepo` given an operation ID.
 
 ### TreeState

@@ -2,5 +2,5 @@
   "enforce_root_files": true,
   "root_files": [".watchmanconfig"],
   "ignore_dirs": ["target"],
-  "ignore_vcs": [".git", ".sl", ".jj", ".hg"]
+  "ignore_vcs": [".git", ".sl", ".kk", ".jj", ".hg"]
 }

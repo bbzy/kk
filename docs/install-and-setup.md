@@ -185,7 +185,7 @@ via winget:
 
 ```shell
 # To install the latest release via winget
-winget install jj-vcs.jj
+winget install jj-vcs.kk
 ```
 
 via scoop:

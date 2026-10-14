@@ -160,12 +160,12 @@ impl SecureConfig {
         }
     }
 
-    /// Creates a secure config for a repo. Takes the .jj/repo directory.
+    /// Creates a secure config for a repo. Takes the .kk/repo directory.
     pub fn new_repo(repo_dir: PathBuf) -> Self {
         Self::new(repo_dir, "config-id", "config.toml")
     }
 
-    /// Creates a secure config for a workspace. Takes the .jj directory.
+    /// Creates a secure config for a workspace. Takes its metadata directory.
     pub fn new_workspace(workspace_dir: PathBuf) -> Self {
         Self::new(
             workspace_dir,

@@ -151,14 +151,14 @@ fn test_bookmark_names() {
 
     // add various remote branches
     work_dir
-        .run_jj(["remote", "add", "origin", "../origin/.jj/repo/store/git"])
+        .run_jj(["remote", "add", "origin", "../origin/.kk/repo/store/git"])
         .success();
     work_dir
         .run_jj([
             "remote",
             "add",
             "upstream",
-            "../upstream/.jj/repo/store/git",
+            "../upstream/.kk/repo/store/git",
         ])
         .success();
     work_dir
@@ -1143,7 +1143,7 @@ fn test_revisions() {
     let origin_dir = test_env.work_dir("origin");
     let origin_git_repo_path = origin_dir
         .root()
-        .join(".jj")
+        .join(".kk")
         .join("repo")
         .join("store")
         .join("git");

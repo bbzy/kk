@@ -1314,10 +1314,10 @@ fn test_config_path() {
     let user_config_path = test_env.env_root().join("config.toml");
     let repo_config_path = work_dir
         .root()
-        .join(PathBuf::from_iter([".jj", "repo", "config.toml"]));
+        .join(PathBuf::from_iter([".kk", "repo", "config.toml"]));
     let ws_config_path = work_dir
         .root()
-        .join(PathBuf::from_iter([".jj", "workspace-config.toml"]));
+        .join(PathBuf::from_iter([".kk", "workspace-config.toml"]));
     test_env.set_config_path(&user_config_path);
     let work_dir = test_env.work_dir("repo");
 
@@ -2097,7 +2097,7 @@ fn test_config_gc_missing_default_no() -> TestResult {
     ------- stderr -------
     Missing repo configs (repo path no longer exists):
       $TEST_ENV/home/.config/jj/repos/8e4fac809cbb3b162c95
-        repo path: $TEST_ENV/repo/.jj/repo
+        repo path: $TEST_ENV/repo/.kk/repo
     Missing workspace configs (workspace path no longer exists):
       (none)
     Delete 1 missing config directories? (yN): n
@@ -2116,10 +2116,10 @@ fn test_config_gc_missing_default_no() -> TestResult {
     ------- stderr -------
     Missing repo configs (repo path no longer exists):
       $TEST_ENV/home/.config/jj/repos/8e4fac809cbb3b162c95
-        repo path: $TEST_ENV/repo/.jj/repo
+        repo path: $TEST_ENV/repo/.kk/repo
     Missing workspace configs (workspace path no longer exists):
       $TEST_ENV/home/.config/jj/workspaces/d043564ef93650b06a70
-        workspace path: $TEST_ENV/secondary/.jj
+        workspace path: $TEST_ENV/secondary/.kk
     Delete 2 missing config directories? (yN): n
     Aborted; nothing was deleted.
     [EOF]
@@ -2163,10 +2163,10 @@ fn test_config_gc_missing_confirmed() -> TestResult {
     ------- stderr -------
     Missing repo configs (repo path no longer exists):
       $TEST_ENV/home/.config/jj/repos/8e4fac809cbb3b162c95
-        repo path: $TEST_ENV/repo/.jj/repo
+        repo path: $TEST_ENV/repo/.kk/repo
     Missing workspace configs (workspace path no longer exists):
       $TEST_ENV/home/.config/jj/workspaces/d043564ef93650b06a70
-        workspace path: $TEST_ENV/secondary/.jj
+        workspace path: $TEST_ENV/secondary/.kk
     Delete 2 missing config directories? (yN): Deleted 2 config directories.
     [EOF]
     ");
@@ -2202,7 +2202,7 @@ fn test_config_gc_missing_with_extra_file() -> TestResult {
     ------- stderr -------
     Missing repo configs (repo path no longer exists):
       $TEST_ENV/home/.config/jj/repos/8e4fac809cbb3b162c95
-        repo path: $TEST_ENV/repo/.jj/repo
+        repo path: $TEST_ENV/repo/.kk/repo
     Missing workspace configs (workspace path no longer exists):
       (none)
     Delete 1 missing config directories? (yN): Warning: Failed to delete $TEST_ENV/home/.config/jj/repos/8e4fac809cbb3b162c95: <directory not empty>

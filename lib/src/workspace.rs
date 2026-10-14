@@ -112,6 +112,10 @@ pub enum WorkspaceInitError {
 /// Error from loading a workspace.
 #[derive(Error, Debug)]
 pub enum WorkspaceLoadError {
+    #[error(
+        "Both .kk and .jj metadata exist in {0}; remove the ambiguity before opening this workspace"
+    )]
+    AmbiguousMetadata(PathBuf),
     #[error("kk does not support workspaces containing a .git directory or worktree file")]
     GitWorkingDirectory,
     /// The repo the workspace points to does not exist.
@@ -134,31 +138,71 @@ pub enum WorkspaceLoadError {
     Path(#[from] PathError),
 }
 
+pub const METADATA_DIR_NAMES: &[&str] = &[".kk", ".jj"];
+
+/// Whether a workspace marker exists, including invalid or ambiguous metadata.
+pub fn has_workspace_metadata(root: &Path) -> bool {
+    METADATA_DIR_NAMES
+        .iter()
+        .any(|name| root.join(name).symlink_metadata().is_ok())
+}
+
+/// Selects existing metadata, or the default location for a new workspace.
+pub fn workspace_metadata_dir(root: &Path) -> Result<PathBuf, WorkspaceLoadError> {
+    let mut selected = None;
+    for name in METADATA_DIR_NAMES {
+        let path = root.join(name);
+        match path.symlink_metadata().context(&path) {
+            Ok(_) => {
+                if selected.is_some() {
+                    return Err(WorkspaceLoadError::AmbiguousMetadata(root.to_owned()));
+                }
+
+                selected = Some(path);
+            }
+            Err(err) if err.source.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+
+    Ok(selected.unwrap_or_else(|| root.join(METADATA_DIR_NAMES[0])))
+}
+
 /// The combination of a repo and a working copy.
 ///
 /// Represents the combination of a repo and working copy, i.e. what's typically
-/// the .jj/ directory and its parent. See
+/// the .kk/ directory and its parent. See
 /// <https://github.com/jj-vcs/jj/blob/main/docs/working-copy.md#workspaces>
 /// for more information.
 pub struct Workspace {
-    // Path to the workspace root (typically the parent of a .jj/ directory), which is where
+    // Path to the workspace root (typically the parent of a .kk/ directory), which is where
     // working copy files live.
     workspace_root: PathBuf,
+    metadata_dir: PathBuf,
     repo_path: PathBuf,
     repo_loader: RepoLoader,
     working_copy: Box<dyn WorkingCopy>,
 }
 
-fn create_jj_dir(workspace_root: &Path) -> Result<PathBuf, WorkspaceInitError> {
+fn create_metadata_dir(workspace_root: &Path) -> Result<PathBuf, WorkspaceInitError> {
     if workspace_root.join(".git").symlink_metadata().is_ok() {
         return Err(WorkspaceInitError::GitWorkingDirectory);
     }
 
-    let jj_dir = workspace_root.join(".jj");
-    match std::fs::create_dir(&jj_dir).context(&jj_dir) {
-        Ok(()) => Ok(jj_dir),
+    for name in METADATA_DIR_NAMES {
+        let path = workspace_root.join(name);
+        match path.symlink_metadata().context(&path) {
+            Ok(_) => return Err(WorkspaceInitError::DestinationExists(path)),
+            Err(err) if err.source.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+
+    let metadata_dir = workspace_root.join(METADATA_DIR_NAMES[0]);
+    match std::fs::create_dir(&metadata_dir).context(&metadata_dir) {
+        Ok(()) => Ok(metadata_dir),
         Err(e) if e.source.kind() == io::ErrorKind::AlreadyExists => {
-            Err(WorkspaceInitError::DestinationExists(jj_dir))
+            Err(WorkspaceInitError::DestinationExists(metadata_dir))
         }
         Err(e) => Err(e.into()),
     }
@@ -169,12 +213,12 @@ fn create_jj_dir(workspace_root: &Path) -> Result<PathBuf, WorkspaceInitError> {
 async fn init_working_copy(
     repo: &Arc<ReadonlyRepo>,
     workspace_root: &Path,
-    jj_dir: &Path,
+    metadata_dir: &Path,
     working_copy_factory: &dyn WorkingCopyFactory,
     workspace_name: WorkspaceNameBuf,
     operation_workspace_name: Option<&WorkspaceName>,
 ) -> Result<(Box<dyn WorkingCopy>, Arc<ReadonlyRepo>), WorkspaceInitError> {
-    let working_copy_state_path = jj_dir.join("working_copy");
+    let working_copy_state_path = metadata_dir.join("working_copy");
     std::fs::create_dir(&working_copy_state_path).context(&working_copy_state_path)?;
 
     let mut tx = repo.start_transaction();
@@ -205,13 +249,16 @@ impl Workspace {
     /// Creates a workspace from its parts, canonicalizing `workspace_root`.
     pub fn new(
         workspace_root: &Path,
+        metadata_dir: PathBuf,
         repo_path: PathBuf,
         working_copy: Box<dyn WorkingCopy>,
         repo_loader: RepoLoader,
     ) -> Result<Self, PathError> {
         let workspace_root = file_util::canonicalize(workspace_root).context(workspace_root)?;
+        let metadata_dir = file_util::canonicalize(&metadata_dir).context(&metadata_dir)?;
         Ok(Self::new_no_canonicalize(
             workspace_root,
+            metadata_dir,
             repo_path,
             working_copy,
             repo_loader,
@@ -222,12 +269,14 @@ impl Workspace {
     /// `workspace_root`.
     pub fn new_no_canonicalize(
         workspace_root: PathBuf,
+        metadata_dir: PathBuf,
         repo_path: PathBuf,
         working_copy: Box<dyn WorkingCopy>,
         repo_loader: RepoLoader,
     ) -> Self {
         Self {
             workspace_root,
+            metadata_dir,
             repo_path,
             repo_loader,
             working_copy,
@@ -253,7 +302,7 @@ impl Workspace {
     }
 
     /// Initializes a workspace with a new Git backend and bare Git repo in
-    /// `.jj/repo/store/git`.
+    /// `.kk/repo/store/git`.
     #[cfg(feature = "git")]
     pub async fn init_internal_git(
         user_settings: &UserSettings,
@@ -337,10 +386,10 @@ impl Workspace {
         signer: Signer,
         working_copy_factory: &dyn WorkingCopyFactory,
     ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
-        let jj_dir = create_jj_dir(workspace_root)?;
+        let metadata_dir = create_metadata_dir(workspace_root)?;
         let repo_dir = repository_path
             .map(Path::to_owned)
-            .unwrap_or_else(|| jj_dir.join("repo"));
+            .unwrap_or_else(|| metadata_dir.join("repo"));
         let mut repository_created = false;
         async {
             std::fs::create_dir(&repo_dir).context(&repo_dir)?;
@@ -354,19 +403,19 @@ impl Workspace {
                     RepoInitError::Path(err) => WorkspaceInitError::Path(err),
                 })?;
             if repository_path.is_some() {
-                let pointer = file_util::relative_path(&jj_dir, &repo_dir);
+                let pointer = file_util::relative_path(&metadata_dir, &repo_dir);
                 let pointer = file_util::slash_path(&pointer);
                 fs::write(
-                    jj_dir.join("repo"),
+                    metadata_dir.join("repo"),
                     file_util::path_to_bytes(&pointer)
                         .map_err(WorkspaceInitError::EncodeRepoPath)?,
                 )
-                .context(jj_dir.join("repo"))?;
+                .context(metadata_dir.join("repo"))?;
             }
             let (working_copy, repo) = init_working_copy(
                 &repo,
                 workspace_root,
-                &jj_dir,
+                &metadata_dir,
                 working_copy_factory,
                 workspace_name.to_owned(),
                 None,
@@ -374,7 +423,13 @@ impl Workspace {
             .await?;
             let repo_loader = repo.loader().clone();
             let repo_dir = file_util::canonicalize(&repo_dir).context(&repo_dir)?;
-            let workspace = Self::new(workspace_root, repo_dir, working_copy, repo_loader)?;
+            let workspace = Self::new(
+                workspace_root,
+                metadata_dir.clone(),
+                repo_dir,
+                working_copy,
+                repo_loader,
+            )?;
             repo.loader()
                 .workspace_store()
                 .add(workspace.workspace_name(), workspace.workspace_root())?;
@@ -382,7 +437,7 @@ impl Workspace {
         }
         .await
         .inspect_err(|_err| {
-            std::fs::remove_dir_all(jj_dir).ok();
+            std::fs::remove_dir_all(metadata_dir).ok();
             if repository_path.is_some() && repository_created {
                 std::fs::remove_dir_all(&repo_dir).ok();
             }
@@ -426,11 +481,11 @@ impl Workspace {
             return Err(WorkspaceInitError::GitWorkingDirectory);
         }
 
-        let jj_dir = create_jj_dir(workspace_root)?;
+        let metadata_dir = create_metadata_dir(workspace_root)?;
 
         let repo_dir = file_util::canonicalize(repo_path).context(repo_path)?;
-        let jj_dir_abs = file_util::canonicalize(&jj_dir).context(&jj_dir)?;
-        let path_to_store = file_util::relative_path(&jj_dir_abs, &repo_dir);
+        let metadata_dir_abs = file_util::canonicalize(&metadata_dir).context(&metadata_dir)?;
+        let path_to_store = file_util::relative_path(&metadata_dir_abs, &repo_dir);
         let path_to_store = if path_to_store.is_relative() {
             file_util::slash_path(&path_to_store).into_owned()
         } else {
@@ -438,14 +493,14 @@ impl Workspace {
         };
         let repo_dir_bytes =
             file_util::path_to_bytes(&path_to_store).map_err(WorkspaceInitError::EncodeRepoPath)?;
-        let repo_file_path = jj_dir.join("repo");
+        let repo_file_path = metadata_dir.join("repo");
         fs::write(&repo_file_path, repo_dir_bytes).context(&repo_file_path)?;
 
         let workspace_store = repo.loader().workspace_store();
         let (working_copy, repo) = init_working_copy(
             repo,
             workspace_root,
-            &jj_dir,
+            &metadata_dir,
             working_copy_factory,
             workspace_name,
             operation_workspace_name,
@@ -453,6 +508,7 @@ impl Workspace {
         .await?;
         let workspace = Self::new(
             workspace_root,
+            metadata_dir,
             repo_dir,
             working_copy,
             repo.loader().clone(),
@@ -474,7 +530,7 @@ impl Workspace {
         if workspace_root.join(".git").symlink_metadata().is_ok() {
             return Err(WorkspaceInitError::GitWorkingDirectory);
         }
-        let metadata_dir = create_jj_dir(workspace_root)?;
+        let metadata_dir = create_metadata_dir(workspace_root)?;
         let repo_dir = file_util::canonicalize(repo_path).context(repo_path)?;
         let pointer = file_util::relative_path(&metadata_dir, &repo_dir);
         let pointer = file_util::slash_path(&pointer);
@@ -496,20 +552,25 @@ impl Workspace {
         fs::write(state_path.join("type"), working_copy.name()).context(state_path.join("type"))?;
         let workspace = Self::new(
             workspace_root,
-            repo_dir,
+            metadata_dir,
+            repo_dir.clone(),
             working_copy,
             repo.loader().clone(),
         )?;
         repo.loader()
             .workspace_store()
-            .add(workspace.workspace_name(), workspace.workspace_root())?;
+            .add(workspace.workspace_name(), workspace_root)?;
         Ok(workspace)
     }
 
-    /// Returns the root of the workspace, where the working-copy files live.
     pub fn workspace_root(&self) -> &Path {
         &self.workspace_root
     }
+
+    pub fn metadata_dir(&self) -> &Path {
+        &self.metadata_dir
+    }
+
 
     /// Returns the name of this workspace.
     pub fn workspace_name(&self) -> &WorkspaceName {
@@ -643,6 +704,10 @@ pub trait WorkspaceLoader {
     /// Returns the root of the workspace to be loaded.
     fn workspace_root(&self) -> &Path;
 
+    fn metadata_dir(&self) -> &Path;
+
+    // The path to the repo/ dir for this Workspace.
+
     /// Returns the path to the `repo/` directory for this workspace.
     fn repo_path(&self) -> &Path;
 
@@ -670,11 +735,12 @@ impl WorkspaceLoaderFactory for DefaultWorkspaceLoaderFactory {
     }
 }
 
-/// Helps create a `Workspace` instance by reading `.jj/repo/` and
-/// `.jj/working_copy/` from the file system.
+/// Helps create a `Workspace` instance by reading `.kk/repo/` and
+/// `.kk/working_copy/` from the file system.
 #[derive(Clone, Debug)]
 struct DefaultWorkspaceLoader {
     workspace_root: PathBuf,
+    metadata_dir: PathBuf,
     repo_path: PathBuf,
     working_copy_state_path: PathBuf,
 }
@@ -684,27 +750,28 @@ pub type WorkingCopyFactories = HashMap<String, Box<dyn WorkingCopyFactory>>;
 
 impl DefaultWorkspaceLoader {
     pub fn new(workspace_root: &Path) -> Result<Self, WorkspaceLoadError> {
-        let jj_dir = workspace_root.join(".jj");
-        if !jj_dir.is_dir() {
+        let metadata_dir = workspace_metadata_dir(workspace_root)?;
+        if !metadata_dir.is_dir() {
             return Err(WorkspaceLoadError::NoWorkspaceHere(
                 workspace_root.to_owned(),
             ));
         }
-        let mut repo_dir = jj_dir.join("repo");
-        // If .jj/repo is a file, then we interpret its contents as a relative path to
+        let mut repo_dir = metadata_dir.join("repo");
+        // If .kk/repo is a file, then we interpret its contents as a relative path to
         // the actual repo directory (typically in another workspace).
         if repo_dir.is_file() {
             let buf = fs::read(&repo_dir).context(&repo_dir)?;
             let repo_path =
                 file_util::path_from_bytes(&buf).map_err(WorkspaceLoadError::DecodeRepoPath)?;
-            repo_dir = file_util::canonicalize(jj_dir.join(repo_path)).context(repo_path)?;
+            repo_dir = file_util::canonicalize(metadata_dir.join(repo_path)).context(repo_path)?;
             if !repo_dir.is_dir() {
                 return Err(WorkspaceLoadError::RepoDoesNotExist(repo_dir));
             }
         }
-        let working_copy_state_path = jj_dir.join("working_copy");
+        let working_copy_state_path = metadata_dir.join("working_copy");
         Ok(Self {
             workspace_root: workspace_root.to_owned(),
+            metadata_dir,
             repo_path: repo_dir,
             working_copy_state_path,
         })
@@ -714,6 +781,10 @@ impl DefaultWorkspaceLoader {
 impl WorkspaceLoader for DefaultWorkspaceLoader {
     fn workspace_root(&self) -> &Path {
         &self.workspace_root
+    }
+
+    fn metadata_dir(&self) -> &Path {
+        &self.metadata_dir
     }
 
     fn repo_path(&self) -> &Path {
@@ -740,6 +811,7 @@ impl WorkspaceLoader for DefaultWorkspaceLoader {
         )?;
         let workspace = Workspace::new(
             &self.workspace_root,
+            self.metadata_dir.clone(),
             self.repo_path.clone(),
             working_copy,
             repo_loader,

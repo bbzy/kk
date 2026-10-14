@@ -498,7 +498,7 @@ fn test_abandon_tracking_bookmarks() {
             [
                 "clone",
                 "--config=remotes.origin.auto-track-bookmarks='*'",
-                "remote/.jj/repo/store/git",
+                "remote/.kk/repo/store/git",
                 "local",
             ],
         )

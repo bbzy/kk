@@ -488,7 +488,7 @@ fn test_broken_repo_structure() {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let store_path = work_dir.root().join(".jj").join("repo").join("store");
+    let store_path = work_dir.root().join(".kk").join("repo").join("store");
     let store_type_path = store_path.join("type");
 
     // Test the error message when the git repository can't be located.
@@ -498,7 +498,7 @@ fn test_broken_repo_structure() {
     ------- stderr -------
     Internal error: The repository appears broken or inaccessible
     Caused by:
-    1: Cannot access $TEST_ENV/repo/.jj/repo/store/git_target
+    1: Cannot access $TEST_ENV/repo/.kk/repo/store/git_target
     [EOF]
     [exit status: 255]
     ");
@@ -524,22 +524,22 @@ fn test_broken_repo_structure() {
     Internal error: The repository appears broken or inaccessible
     Caused by:
     1: Failed to read commit backend type
-    2: Cannot access $TEST_ENV/repo/.jj/repo/store/type
+    2: Cannot access $TEST_ENV/repo/.kk/repo/store/type
     [EOF]
     [exit status: 255]
     ");
 
-    // Test when the .jj directory is empty. The error message is identical to
+    // Test when the .kk directory is empty. The error message is identical to
     // the previous one, but writing the default type file would also fail.
-    work_dir.remove_dir_all(".jj");
-    work_dir.create_dir(".jj");
+    work_dir.remove_dir_all(".kk");
+    work_dir.create_dir(".kk");
     let output = work_dir.run_jj(["log"]);
     insta::assert_snapshot!(output.strip_stderr_last_line(), @"
     ------- stderr -------
     Internal error: The repository appears broken or inaccessible
     Caused by:
     1: Failed to read commit backend type
-    2: Cannot access $TEST_ENV/repo/.jj/repo/store/type
+    2: Cannot access $TEST_ENV/repo/.kk/repo/store/type
     [EOF]
     [exit status: 255]
     ");

@@ -240,7 +240,7 @@ fn test_tag_track_untrack() {
     origin_dir.export_git_refs();
 
     // Remote tags are tracked by default
-    let output = test_env.run_jj_in(".", ["clone", "origin/.jj/repo/store/git", "local"]);
+    let output = test_env.run_jj_in(".", ["clone", "origin/.kk/repo/store/git", "local"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Fetching into new repo in "$TEST_ENV/local"
@@ -387,11 +387,11 @@ fn test_tag_track_untrack_multiple_remotes() {
     test_env.run_jj_in(".", ["init", "local"]).success();
     let local_dir = test_env.work_dir("local");
     local_dir
-        .run_jj(["remote", "add", "remote1", "../remote1/.jj/repo/store/git"])
+        .run_jj(["remote", "add", "remote1", "../remote1/.kk/repo/store/git"])
         .success();
     local_dir.export_git_refs();
     local_dir
-        .run_jj(["remote", "add", "remote2", "../remote2/.jj/repo/store/git"])
+        .run_jj(["remote", "add", "remote2", "../remote2/.kk/repo/store/git"])
         .success();
     local_dir.export_git_refs();
 

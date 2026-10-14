@@ -266,7 +266,7 @@ fn test_debug_stacked_table() {
     let output = work_dir.run_jj([
         "debug",
         "stacked-table",
-        ".jj/repo/store/extra",
+        ".kk/repo/store/extra",
         "--key-size=20", // HASH_LENGTH
     ]);
     assert_snapshot!(filter_index_stats(output), @"

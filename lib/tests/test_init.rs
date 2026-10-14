@@ -61,11 +61,11 @@ fn test_init_internal_git(object_hash: gix::hash::Kind) -> TestResult {
         Workspace::init_internal_git(&settings, &uncanonical, WorkspaceName::DEFAULT, object_hash)
             .block_on()?;
     let git_backend: &GitBackend = repo.store().backend_impl().unwrap();
-    let repo_path = canonical.join(".jj").join("repo");
+    let repo_path = canonical.join(".kk").join("repo");
     assert_eq!(workspace.workspace_root(), &canonical);
     assert_eq!(
         git_backend.git_repo_path(),
-        canonical.join(PathBuf::from_iter([".jj", "repo", "store", "git"])),
+        canonical.join(PathBuf::from_iter([".kk", "repo", "store", "git"])),
     );
     assert!(git_backend.git_repo().workdir().is_none());
     assert_eq!(

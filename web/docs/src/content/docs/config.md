@@ -16,10 +16,10 @@ settings are located in [the user config files], which can be found with `jj
 config path --user`.
 
 - The repo settings. These can be edited with `jj config edit --repo` and are
-located in `.jj/repo/config.toml`.
+located in `.kk/repo/config.toml`.
 
 - The workspace settings. These can be edited with `jj config edit --workspace`
-and are located in `.jj/workspace-config.toml` in the workspace root.
+and are located in `.kk/workspace-config.toml` in the workspace root.
 
 - Settings [specified in the command-line](#specifying-config-on-the-command-line).
 
@@ -1216,7 +1216,7 @@ the values have the following properties:
    path to an executable file. Arguments can contain these variables that will
    be replaced:
    - `$root` will be replaced with the workspace root path (the directory
-     containing the .jj directory).
+     containing the .kk directory).
    - `$path` will be replaced with the repo-relative path of the file being
      fixed. It is useful to provide the path to tools that include the path
      in error messages, or behave differently based on the directory or file
@@ -1485,7 +1485,7 @@ signature details.
 
 ### Repository layout
 
-kk stores Git data in an internal bare repository at `.jj/repo/store/git`.
+kk stores Git data in an internal bare repository at `.kk/repo/store/git`.
 Colocation and external backing repositories are unsupported. The legacy
 `git.colocate` setting has no effect.
 

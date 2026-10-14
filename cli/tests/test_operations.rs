@@ -1142,7 +1142,7 @@ fn test_op_corrupted_operation_file() -> TestResult {
     let work_dir = test_env.work_dir("repo");
     let op_store_path = work_dir
         .root()
-        .join(PathBuf::from_iter([".jj", "repo", "op_store"]));
+        .join(PathBuf::from_iter([".kk", "repo", "op_store"]));
 
     let op_id = work_dir.current_operation_id();
     insta::assert_snapshot!(op_id, @"f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030");

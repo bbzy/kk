@@ -93,7 +93,7 @@ A similar result can be achieved with [watchexec](https://github.com/watchexec/w
 which triggers on op log changes instead of using a two-second interval:
 
 ```sh
-watchexec --quiet --clear --restart --watch=.jj/repo/op_heads/heads --ignore-nothing --wrap-process=none -- jj --ignore-working-copy log
+watchexec --quiet --clear --restart --watch=.kk/repo/op_heads/heads --ignore-nothing --wrap-process=none -- jj --ignore-working-copy log
 ```
 
 Alternatively, you can use [jj-fzf](https://github.com/tim-janik/jj-fzf), where the central piece is the `jj log` view and common operations can be carried out via key bindings while the log view updates.
@@ -546,11 +546,11 @@ When using Vite or Vitest in a Jujutsu repository, you may experience:
 - Errors with 3rd party visual tools like `jjk` or `visual-jj`
 - Corrupted `working_copy.lock` files
 
-This happens because Vite watches the `.jj` directory where Jujutsu stores its internal state.
+This happens because Vite watches the `.kk` directory where Jujutsu stores its internal state.
 This creates unnecessary overhead as Vite processes Jujutsu's frequent internal file changes,
 which can slow down both tools and occasionally cause file access conflicts.
 
-**Solution**: Configure Vite to ignore the `.jj` directory by adding it to the
+**Solution**: Configure Vite to ignore the `.kk` directory by adding it to the
 `server.watch.ignored` array inside your Vite configuration, for example:
 
 ```js
@@ -560,14 +560,14 @@ export default defineConfig({
   server: {
     watch: {
       ignored: [
-        "**/.jj/**",
+        "**/.kk/**",
       ]
     }
   },
 })
 ```
 
-Note: There was a [request](https://github.com/vitejs/vite/issues/20036) to include `.jj`
+Note: There was a [request](https://github.com/vitejs/vite/issues/20036) to include `.kk`
 in the default ignore list, but manual configuration remains the recommended approach.
 
 ### How can I manually trigger (e.g., periodic) snapshots?

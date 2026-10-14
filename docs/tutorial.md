@@ -586,7 +586,7 @@ $ jj git init
 ```
 
 This creates a [colocated
-workspace](git-compatibility.md#colocated-jujutsugit-workspaces) (`.jj/` next to
+workspace](git-compatibility.md#colocated-jujutsugit-workspaces) (`.kk/` next to
 `.git/`), so you can use both `jj` and `git` commands in the same directory. See
 [Creating a repo backed by an existing Git
 repo](git-compatibility.md#creating-a-repo-backed-by-an-existing-git-repo) for

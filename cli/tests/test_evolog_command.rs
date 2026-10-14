@@ -238,7 +238,7 @@ fn test_evolog_template() {
     origin_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["clone", "origin/.jj/repo/store/git", "local"])
+        .run_jj_in(".", ["clone", "origin/.kk/repo/store/git", "local"])
         .success();
     let work_dir = test_env.work_dir("local");
 

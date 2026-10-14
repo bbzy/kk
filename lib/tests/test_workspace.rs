@@ -40,6 +40,92 @@ fn test_load_bad_path() {
 }
 
 #[test]
+fn test_metadata_layout_legacy_workspace_and_new_link() -> TestResult {
+    let settings = testutils::user_settings();
+    let test_workspace = TestWorkspace::init_with_backend_and_settings(
+        testutils::TestRepoBackend::Simple,
+        &settings,
+    );
+    let root = test_workspace.workspace.workspace_root();
+    assert_eq!(test_workspace.workspace.metadata_dir(), root.join(".kk"));
+    assert!(!root.join(".jj").exists());
+    std::fs::rename(root.join(".kk"), root.join(".jj"))?;
+
+    let legacy = Workspace::load(
+        &settings,
+        root,
+        &test_workspace.env.default_backend_factories(),
+        &default_working_copy_factories(),
+    )?;
+    assert_eq!(legacy.metadata_dir(), root.join(".jj"));
+    let repo = legacy.repo_loader().load_at_head().block_on()?;
+    let linked_root = test_workspace.root_dir().join("linked");
+    std::fs::create_dir(&linked_root)?;
+    let (linked, _) = Workspace::init_workspace_with_existing_repo(
+        &linked_root,
+        legacy.repo_path(),
+        &repo,
+        &*default_working_copy_factory(),
+        WorkspaceNameBuf::from("linked"),
+    )
+    .block_on()?;
+    assert_eq!(
+        linked.metadata_dir(),
+        dunce::canonicalize(linked_root.join(".kk"))?
+    );
+    assert_eq!(linked.repo_path(), legacy.repo_path());
+    assert!(linked.metadata_dir().join("repo").is_file());
+    assert!(!linked_root.join(".jj").exists());
+    Ok(())
+}
+
+#[test]
+fn test_metadata_layout_rejects_ambiguous_and_invalid_markers() -> TestResult {
+    let settings = testutils::user_settings();
+    let test_workspace = TestWorkspace::init_with_settings(&settings);
+    let root = test_workspace.workspace.workspace_root();
+    std::fs::create_dir(root.join(".jj"))?;
+    let load = || {
+        Workspace::load(
+            &settings,
+            root,
+            &test_workspace.env.default_backend_factories(),
+            &default_working_copy_factories(),
+        )
+    };
+    assert_matches!(load().err(), Some(WorkspaceLoadError::AmbiguousMetadata(_)));
+    std::fs::remove_dir(root.join(".jj"))?;
+    std::fs::rename(root.join(".kk"), root.join(".jj"))?;
+    std::fs::write(root.join(".kk"), "invalid marker")?;
+    assert_matches!(load().err(), Some(WorkspaceLoadError::AmbiguousMetadata(_)));
+    assert!(root.join(".jj/repo").is_dir());
+    std::fs::remove_file(root.join(".kk"))?;
+    std::fs::rename(root.join(".jj"), root.join("saved-metadata"))?;
+    std::fs::write(root.join(".kk"), "invalid marker")?;
+    assert_matches!(load().err(), Some(WorkspaceLoadError::NoWorkspaceHere(_)));
+    Ok(())
+}
+
+#[test]
+fn test_metadata_layout_init_preserves_legacy_marker() -> TestResult {
+    let settings = testutils::user_settings();
+    let test_env = TestEnvironment::init();
+    std::fs::create_dir(test_env.root().join(".jj"))?;
+    std::fs::write(test_env.root().join(".jj/kept"), "local metadata")?;
+    let result = Workspace::init_simple(&settings, test_env.root()).block_on();
+    assert_matches!(
+        result.err(),
+        Some(jj_lib::workspace::WorkspaceInitError::DestinationExists(_))
+    );
+    assert_eq!(
+        std::fs::read_to_string(test_env.root().join(".jj/kept"))?,
+        "local metadata"
+    );
+    assert!(!test_env.root().join(".kk").exists());
+    Ok(())
+}
+
+#[test]
 fn test_init_additional_workspace() -> TestResult {
     let settings = testutils::user_settings();
     let test_workspace = TestWorkspace::init_with_settings(&settings);
@@ -77,10 +163,10 @@ fn test_init_additional_workspace() -> TestResult {
     );
     assert_eq!(*ws2.workspace_root(), dunce::canonicalize(&ws2_root)?);
 
-    let repo_file_path = ws2_root.join(".jj").join("repo");
+    let repo_file_path = ws2_root.join(".kk").join("repo");
     let repo_file_contents = std::fs::read(&repo_file_path)?;
     let stored_path = String::from_utf8(repo_file_contents)?;
-    assert_eq!(stored_path, "../../repo/.jj/repo");
+    assert_eq!(stored_path, "../../repo/.kk/repo");
 
     let same_workspace = test_workspace.env.load_workspace(&settings, &ws2_root);
     assert!(same_workspace.is_ok());
@@ -113,7 +199,7 @@ fn test_init_additional_workspace_absolute_path_compat() -> TestResult {
     )
     .block_on()?;
 
-    let repo_file_path = ws2_root.join(".jj").join("repo");
+    let repo_file_path = ws2_root.join(".kk").join("repo");
     let abs_repo_path = dunce::canonicalize(workspace.repo_path())?;
     std::fs::write(
         &repo_file_path,
