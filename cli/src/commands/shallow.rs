@@ -35,12 +35,16 @@ use crate::ui::Ui;
 /// Resets old operation history and protects subsequent fetches from restoring
 /// the discarded commits. Does not remove LFS payloads or submodule repositories.
 #[derive(clap::Args, Clone, Debug)]
-pub struct ShallowArgs {}
+pub struct ShallowArgs {
+    /// Show what would be removed without changing history
+    #[arg(long, short = 'n')]
+    dry_run: bool,
+}
 
 pub async fn cmd_shallow(
     ui: &mut Ui,
     command: &CommandHelper,
-    _args: &ShallowArgs,
+    args: &ShallowArgs,
 ) -> Result<(), CommandError> {
     if !command.is_at_head_operation() || command.global_args().ignore_working_copy {
         return Err(user_error(
@@ -59,6 +63,11 @@ pub async fn cmd_shallow(
     let backend = git::get_git_backend(loader.store())?;
     let git_path = backend.git_repo_path().to_owned();
     let mut journal = ShallowJournal::load(&repo_path)?;
+    if args.dry_run && journal.is_some() {
+        return Err(user_error(
+            "Cannot preview interrupted shallow maintenance; run `kk shallow` to resume",
+        ));
+    }
     if journal.is_none() {
         // The normal helper resolves divergent operations by merging them.
         // Maintenance must reject divergence before that can change the repo.
@@ -163,6 +172,20 @@ pub async fn cmd_shallow(
             if plan.retained.contains(&id) {
                 boundaries.insert(id);
             }
+        }
+        if args.dry_run {
+            writeln!(
+                ui.status(),
+                "Would remove {} commits; retain {} commits and {} shallow boundaries.",
+                plan.discarded.len(),
+                plan.retained.len(),
+                boundaries.len()
+            )?;
+            writeln!(
+                ui.status(),
+                "Would reset previous operation history. No changes made (dry run)."
+            )?;
+            return Ok(());
         }
         let op = op_store::Operation {
             view_id: repo.operation().view_id().clone(),

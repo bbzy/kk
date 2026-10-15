@@ -1,7 +1,10 @@
 // Copyright 2026 The kk Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
 
 use testutils::git;
 
@@ -102,6 +105,85 @@ fn set_ref(repo: &gix::Repository, name: &str, oid: gix::ObjectId) {
         "test update",
     )
     .unwrap();
+}
+
+fn metadata_files(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            files.extend(metadata_files(&entry.path()));
+        } else {
+            files.insert(entry.path(), fs::read(entry.path()).unwrap());
+        }
+    }
+    files
+}
+
+#[test]
+fn test_shallow_dry_run_preserves_repository_and_workspaces() {
+    let env = TestEnvironment::default();
+    setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["workspace", "add", "../second"]).success();
+    let second = env.work_dir("second");
+    current(&work);
+    current(&second);
+    work.write_file("file", "unsnapshotted edit");
+    second.write_file("untracked", "other workspace edit");
+    let before = metadata_files(&work.root().join(".kk"));
+    let second_before = metadata_files(&second.root().join(".kk"));
+    for option in ["--dry-run", "-n"] {
+        let result = work.run_jj(["shallow", option]).success();
+        assert!(
+            result.stderr.raw().contains("Would remove 2 commits;"),
+            "{result}"
+        );
+        assert!(
+            result
+                .stderr
+                .raw()
+                .contains("Would reset previous operation history. No changes made (dry run)."),
+            "{result}"
+        );
+        // Compare all persisted metadata, including objects, operations, index,
+        // refs and workspace baselines, so even an unreferenced write is caught.
+        assert_eq!(metadata_files(&work.root().join(".kk")), before);
+        assert_eq!(metadata_files(&second.root().join(".kk")), second_before);
+        assert_eq!(
+            fs::read(work.root().join("file")).unwrap(),
+            b"unsnapshotted edit"
+        );
+        assert_eq!(
+            fs::read(second.root().join("untracked")).unwrap(),
+            b"other workspace edit"
+        );
+    }
+    let result = work.run_jj(["shallow"]).success();
+    assert!(
+        result.stderr.raw().contains("Removed 2 commits;"),
+        "{result}"
+    );
+}
+
+#[test]
+fn test_shallow_dry_run_nothing_to_remove() {
+    let env = TestEnvironment::default();
+    setup(&env);
+    let work = env.work_dir("repo");
+    current(&work);
+    let before = metadata_files(&work.root().join(".kk"));
+    for option in ["--dry-run", "-n"] {
+        let result = work
+            .run_jj([
+                "--config=revset-aliases.'immutable_heads()'='root()'",
+                "shallow",
+                option,
+            ])
+            .success();
+        assert_eq!(result.stderr.raw(), "No history can be removed.\n");
+        assert_eq!(metadata_files(&work.root().join(".kk")), before);
+    }
 }
 
 #[test]
@@ -277,6 +359,19 @@ fn test_shallow_resumes_after_collection_failure() {
     let blocked = work.run_jj(["status"]);
     assert!(!blocked.status.success(), "{blocked}");
     assert!(blocked.stderr.raw().contains("run `kk shallow` to resume"));
+    let interrupted = metadata_files(&work.root().join(".kk"));
+    for option in ["--dry-run", "-n"] {
+        let result = work.run_jj(["shallow", option]);
+        assert!(!result.status.success(), "{result}");
+        assert!(
+            result
+                .stderr
+                .raw()
+                .contains("Cannot preview interrupted shallow maintenance"),
+            "{result}"
+        );
+        assert_eq!(metadata_files(&work.root().join(".kk")), interrupted);
+    }
     work.run_jj(["shallow"]).success();
     assert_eq!(current(&work), before);
     assert_eq!(

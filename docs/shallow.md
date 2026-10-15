@@ -8,6 +8,12 @@ remote. Remote coverage describes the last recorded remote state; custom
 immutable configuration alone does not prove publication. `--ignore-immutable`
 does not relax these checks.
 
+Use `kk shallow --dry-run` or `kk shallow -n` to preview the same retention plan
+and workspace checks. It reports the commit and boundary counts without removing
+objects, resetting operation history, or changing workspace files and baselines.
+Reclaimed byte counts are available only after actual collection. If maintenance
+was interrupted, dry run fails without resuming it; run `kk shallow` to resume.
+
 The command retains current reference targets, workspace revisions, mutable
 and unpublished history, and the immediate parents needed as complete boundary
 snapshots. All merge parents participate in the calculation; commit dates need

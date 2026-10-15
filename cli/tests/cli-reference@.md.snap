@@ -3168,7 +3168,11 @@ Remove published immutable history older than seven days
 
 Keeps complete boundary snapshots and all mutable or unpublished commits. Resets old operation history and protects subsequent fetches from restoring the discarded commits. Does not remove LFS payloads or submodule repositories.
 
-**Usage:** `kk shallow`
+**Usage:** `kk shallow [OPTIONS]`
+
+###### **Options:**
+
+* `-n`, `--dry-run` — Show what would be removed without changing history
 
 
 
