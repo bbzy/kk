@@ -2987,6 +2987,7 @@ dependencies = [
  "regex",
  "rustversion",
  "serde",
+ "serde_json",
  "smallvec",
  "tempfile",
  "test-case",

@@ -90,6 +90,8 @@ pub use jj_config::settings;
 pub use jj_core::signing;
 #[cfg(feature = "testing")]
 pub use jj_git_backend::secret_backend;
+#[cfg(feature = "git")]
+pub mod shallow;
 pub mod signing_factory;
 pub mod store_factories;
 pub use jj_core::tree_merge;
