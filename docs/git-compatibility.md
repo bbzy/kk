@@ -271,9 +271,36 @@ your choice by adding `--remote <remote name>` to the `kk clone` command.
 
 ## <a name="colocated-jujutsugit-repos"></a>Repository layout and Git interoperability
 
-kk supports internal bare Git storage only. Existing colocated and
-external-backed repositories are rejected without conversion; use jj to
-access them or clone their Git history into a new kk workspace.
+kk supports internal bare Git storage only. Use `kk migrate` to convert a
+colocated JJ repository in place, including all its shared workspaces. Run it
+from any workspace, or select one with `kk -R <workspace> migrate`. No JJ
+executable is needed for migration itself. Migration renames every workspace's
+`.jj` directory to `.kk` and updates shared repository pointers. Ordinary kk
+commands continue to recognize only `.kk`; they do not open `.jj` repositories.
+
+Migration preserves commits, change IDs, local bookmarks and tags, real remote
+records, operation history, LFS cache, workspace revisions, sparse patterns,
+and local files. It never snapshots or checks out working copies. One new
+operation removes obsolete Git HEAD, local mirror-ref, and synthetic `@git`
+bookkeeping; commits referenced by that bookkeeping remain visible. Already
+migrated repositories succeed without another operation.
+
+Stop concurrent Git/JJ writers before migrating. All affected workspaces must
+be accessible and their paths known. If Git branches, tags, or HEAD changed
+since JJ last imported them, synchronize those changes through JJ first.
+Preflight failures leave the repository unchanged. Filesystem failures before
+commit are rolled back; interrupted migrations are recovered by rerunning
+`kk migrate`. Ordinary KK commands refuse an incomplete migration, and recovery
+refuses unexpected changes to the files or operation history it would restore.
+Once the migration operation is committed, rerunning finishes any remaining
+metadata renames and pointer updates.
+
+External backing, Git-only worktrees, locked Git worktrees, Git submodule
+storage, per-worktree Git configuration, explicit `core.worktree`, and
+conditional Git configuration includes are unsupported by migration. Regular
+KK commands continue rejecting colocated and external-backed layouts. Use JJ
+to access unsupported repositories or clone their Git history into a new KK
+workspace; cloning does not retain JJ's full operation or workspace state.
 
 Ordinary kk commands do not synchronize a Git working copy, Git index, or
 Git HEAD. `kk clone`, `kk fetch`, and `kk push` exchange data with Git

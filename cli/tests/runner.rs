@@ -61,6 +61,7 @@ mod test_interdiff_command;
 mod test_lfs_command;
 mod test_log_command;
 mod test_metaedit_command;
+mod test_migrate_command;
 mod test_new_command;
 mod test_next_prev_commands;
 mod test_op_integrate_command;

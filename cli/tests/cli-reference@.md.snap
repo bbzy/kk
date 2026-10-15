@@ -70,6 +70,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk lfs push`↴](#kk-lfs-push)
 * [`kk log`↴](#kk-log)
 * [`kk metaedit`↴](#kk-metaedit)
+* [`kk migrate`↴](#kk-migrate)
 * [`kk new`↴](#kk-new)
 * [`kk next`↴](#kk-next)
 * [`kk operation`↴](#kk-operation)
@@ -183,6 +184,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `lfs` — Manage the contents referenced by LFS pointers
 * `log` — Show revision history
 * `metaedit` — Modify the metadata of a revision without changing its content
+* `migrate` — Migrate a colocated JJ repository and all its workspaces to kk
 * `new` — Create a new, empty change and (by default) edit it in the working copy
 * `next` — Move the working-copy commit to the child revision
 * `operation` — Commands for working with the operation log
@@ -2084,6 +2086,18 @@ Whenever any metadata is updated, the committer name, email, and timestamp are a
    You can use it in combination with the `JJ_USER` and `JJ_EMAIL` environment variables to set a different committer:
 
    $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com jj metaedit --force-rewrite
+
+
+
+## `kk migrate`
+
+Migrate a colocated JJ repository and all its workspaces to kk
+
+Renames .jj metadata to .kk, converts the shared Git storage to internal bare storage, and disconnects secondary Git worktrees. Run from any workspace, or select one with -R. Commits, bookmarks, remotes, workspace revisions, sparse patterns, and local files are preserved. Migration never snapshots or checks out files. Obsolete Git HEAD, local mirror-ref, and @git bookkeeping is removed in one new operation; earlier operations remain accessible.
+
+Stop concurrent Git/JJ writers first. Every affected workspace must be accessible. Synchronize changed Git branches or HEAD through JJ first. External backing, Git-only worktrees, per-worktree Git configuration, and Git submodule storage, explicit core.worktree, and conditional Git includes are unsupported. Already migrated repositories succeed without changes. Rerun this command to recover an interruption.
+
+**Usage:** `kk migrate`
 
 
 

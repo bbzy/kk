@@ -776,6 +776,16 @@ impl WorkspaceLoader for DefaultWorkspaceLoader {
         store_factories: &StoreFactories,
         working_copy_factories: &WorkingCopyFactories,
     ) -> Result<Workspace, WorkspaceLoadError> {
+        #[cfg(feature = "git")]
+        if crate::migration::is_incomplete(&self.repo_path) {
+            return Err(WorkspaceLoadError::Path(crate::file_util::PathError {
+                path: self.repo_path.join("migration"),
+                source: std::io::Error::other(
+                    "Repository migration is incomplete; run kk migrate to recover it.",
+                ),
+            }));
+        }
+
         if self.workspace_root.join(".git").symlink_metadata().is_ok() {
             return Err(WorkspaceLoadError::GitWorkingDirectory);
         }

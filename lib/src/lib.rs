@@ -72,6 +72,8 @@ pub use jj_core::matchers;
 pub use jj_core::merge;
 pub use jj_core::merged_tree;
 pub use jj_core::merged_tree_builder;
+#[cfg(feature = "git")]
+pub mod migration;
 pub use jj_core::object_id;
 pub use jj_core::op_heads_store;
 pub use jj_core::op_store;

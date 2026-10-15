@@ -3176,7 +3176,7 @@ pub fn find_workspace_dir(cwd: &Path) -> &Path {
 fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>) -> CommandError {
     match err {
         WorkspaceLoadError::GitWorkingDirectory => user_error(err).hinted(
-            "Use jj to access this workspace, or clone its Git repository into a new kk workspace.",
+            "For a colocated JJ repository, run `kk migrate` to convert all its workspaces in place. Otherwise, use jj to access it.",
         ),
         WorkspaceLoadError::NoWorkspaceHere(wc_path) => {
             // Prefer user-specified path instead of absolute wc_path if any.
@@ -3210,7 +3210,7 @@ fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>)
                 Some(jj_lib::git_backend::GitBackendLoadError::UnsupportedLayout)
             ) {
                 return user_error(err).hinted(
-                    "Use jj to access this repository, or clone its Git repository into a new kk workspace.",
+                    "For a colocated JJ repository, run `kk migrate` to convert all its workspaces in place. External Git backing remains unsupported.",
                 );
             }
 
@@ -4514,7 +4514,11 @@ impl<'a> CliRunner<'a> {
         }
         config_env.set_command_name(command_name(&matches));
 
-        let maybe_workspace_loader = if let Some(path) = &args.global_args.repository {
+        let maybe_workspace_loader = if matches.subcommand_name() == Some("migrate") {
+            // Only migration can inspect foreign .jj metadata or interrupted
+            // directory moves. Do not load it through the ordinary kk loader.
+            maybe_cwd_workspace_loader
+        } else if let Some(path) = &args.global_args.repository {
             // TODO: maybe path should be canonicalized by WorkspaceLoader?
             let abs_path = cwd.join(path);
             let abs_path = dunce::canonicalize(&abs_path).unwrap_or(abs_path);

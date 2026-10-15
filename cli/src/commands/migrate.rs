@@ -1,0 +1,79 @@
+// Copyright 2026 The Jujutsu Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::io::Write as _;
+
+use crate::cli_util::CommandHelper;
+use crate::command_error::CommandError;
+use crate::command_error::cli_error;
+use crate::command_error::user_error;
+use crate::ui::Ui;
+
+/// Migrate a colocated JJ repository and all its workspaces to kk
+///
+/// Renames .jj metadata to .kk, converts the shared Git storage to internal bare
+/// storage, and disconnects secondary Git worktrees. Run from any workspace,
+/// or select one with -R.
+/// Commits, bookmarks, remotes, workspace revisions, sparse patterns, and local
+/// files are preserved. Migration never snapshots or checks out files.
+/// Obsolete Git HEAD, local mirror-ref, and @git bookkeeping is removed in one
+/// new operation; earlier operations remain accessible.
+///
+/// Stop concurrent Git/JJ writers first. Every affected workspace must be
+/// accessible. Synchronize changed Git branches or HEAD through JJ first.
+/// External backing, Git-only worktrees, per-worktree Git configuration, and
+/// Git submodule storage, explicit core.worktree, and conditional Git includes
+/// are unsupported. Already migrated repositories
+/// succeed without changes. Rerun this command to recover an interruption.
+#[derive(clap::Args, Clone, Debug)]
+pub struct MigrateArgs {}
+
+pub async fn cmd_migrate(
+    ui: &mut Ui,
+    command: &CommandHelper,
+    _args: &MigrateArgs,
+) -> Result<(), CommandError> {
+    if command.global_args().at_operation.is_some() {
+        return Err(cli_error("--at-op is not supported by kk migrate"));
+    }
+
+    if command.global_args().no_integrate_operation {
+        return Err(cli_error(
+            "--no-integrate-operation is not supported by kk migrate",
+        ));
+    }
+
+    let selected = command
+        .global_args()
+        .repository
+        .as_ref()
+        .map_or_else(|| command.cwd().to_owned(), |path| command.cwd().join(path));
+    let result = jj_lib::migration::migrate(command.settings(), &selected)
+        .await
+        .map_err(user_error)?;
+    if result.changed {
+        writeln!(
+            ui.status(),
+            "Migrated repository and {} workspaces to kk.",
+            result.workspaces.len()
+        )?;
+    } else {
+        writeln!(
+            ui.status(),
+            "Repository and all workspaces already support kk."
+        )?;
+    }
+
+    Ok(())
+}
