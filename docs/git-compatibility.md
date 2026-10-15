@@ -288,6 +288,9 @@ migrated repositories succeed without another operation.
 Stop concurrent Git/JJ writers before migrating. All affected workspaces must
 be accessible and their paths known. If Git branches, tags, or HEAD changed
 since JJ last imported them, synchronize those changes through JJ first.
+If a workspace has no recorded Git HEAD, migration verifies that its actual HEAD
+matches the first parent of its current working-copy commit (or is unborn when
+that parent is the virtual root). Existing HEAD records must still match exactly.
 Preflight failures leave the repository unchanged. Filesystem failures before
 commit are rolled back; interrupted migrations are recovered by rerunning
 `kk migrate`. Ordinary KK commands refuse an incomplete migration, and recovery

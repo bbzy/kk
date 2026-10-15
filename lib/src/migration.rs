@@ -319,15 +319,44 @@ fn check_git_state(git: &gix::Repository, name: &WorkspaceNameBuf, view: &View) 
             git.head_id().map_err(wrap)?.as_bytes(),
         ))
     };
-    let recorded = view
-        .git_heads
-        .get(name)
-        .and_then(|target| target.as_normal());
-    if actual.as_ref() != recorded {
-        return fail(format!(
-            "Git HEAD changed in workspace '{}'; synchronize it with JJ before running kk migrate.",
-            name.as_symbol()
-        ));
+    if let Some(recorded) = view.git_heads.get(name) {
+        if recorded.as_resolved() != Some(&actual) {
+            return fail(format!(
+                "Git HEAD changed in workspace '{}'; synchronize it with JJ before running kk migrate.",
+                name.as_symbol()
+            ));
+        }
+    } else {
+        // A missing per-workspace record does not prove that HEAD moved. JJ
+        // normally exports the first parent of the working-copy commit as HEAD.
+        let wc_id = view.wc_commit_ids.get(name).ok_or_else(|| {
+            wrap(format!(
+                "Cannot verify Git HEAD in workspace '{}': no working-copy commit is recorded.",
+                name.as_symbol()
+            ))
+        })?;
+        let wc_id = gix::ObjectId::from_hex(wc_id.hex().as_bytes()).map_err(wrap)?;
+        let commit = git.find_commit(wc_id).map_err(wrap)?;
+        let is_shallow = git
+            .shallow_commits()
+            .map_err(wrap)?
+            .is_some_and(|ids| ids.contains(&wc_id));
+        let first_parent = if is_shallow {
+            None
+        } else {
+            commit
+                .decode()
+                .map_err(wrap)?
+                .parents()
+                .next()
+                .map(|id| CommitId::from_bytes(id.as_bytes()))
+        };
+        if actual != first_parent {
+            return fail(format!(
+                "Git HEAD in workspace '{}' has no JJ synchronization record and does not match the working-copy first parent; synchronize it with JJ before running kk migrate.",
+                name.as_symbol()
+            ));
+        }
     }
 
     Ok(())
@@ -1312,6 +1341,22 @@ mod tests {
             fs::write(self.repo.join("store/git_target"), b"../../../.git").unwrap();
         }
 
+        fn write_commit(&self, message: &str, parents: &[CommitId]) -> CommitId {
+            let git = gix::open(self.owner.join(".git")).unwrap();
+            let template =
+                self.view().wc_commit_ids[crate::ref_name::WorkspaceName::DEFAULT].clone();
+            let template = git
+                .find_commit(gix::ObjectId::from_hex(template.hex().as_bytes()).unwrap())
+                .unwrap();
+            let mut commit = template.decode().unwrap().to_owned().unwrap();
+            commit.parents = parents
+                .iter()
+                .map(|id| gix::ObjectId::from_hex(id.hex().as_bytes()).unwrap())
+                .collect();
+            commit.message = message.into();
+            CommitId::from_bytes(git.write_object(&commit).unwrap().as_bytes())
+        }
+
         fn add_child(&self, colocated: bool) {
             fs::create_dir_all(self.child.join(".kk/working_copy")).unwrap();
             fs::write(self.child.join(".kk/repo"), b"../../owner/.kk/repo").unwrap();
@@ -1645,6 +1690,116 @@ mod tests {
         assert_eq!(fixture.view().wc_commit_ids, original);
         fixture.load(&fixture.owner);
         fixture.load(&fixture.child);
+    }
+
+    #[test_case(gix::hash::Kind::Sha1, false)]
+    #[test_case(gix::hash::Kind::Sha256, false)]
+    #[test_case(gix::hash::Kind::Sha1, true; "shallow root has unborn head")]
+    fn unrecorded_git_head_at_first_parent_is_migrated(
+        object_hash: gix::hash::Kind,
+        shallow: bool,
+    ) {
+        let mut fixture = Fixture::with_hash(object_hash);
+        fixture.colocate();
+        fixture.add_child(true);
+        let first = fixture.view().wc_commit_ids[crate::ref_name::WorkspaceName::DEFAULT].clone();
+        let second = fixture.write_commit("second parent", &[]);
+        let merge = fixture.write_commit("working copy", &[first.clone(), second]);
+        let mut view = fixture.view();
+        view.wc_commit_ids.insert("child".into(), merge.clone());
+        view.head_ids.insert(merge.clone());
+        assert!(
+            !view
+                .git_heads
+                .contains_key(crate::ref_name::WorkspaceName::new("child"))
+        );
+        fixture.update_view(&view);
+        if shallow {
+            fs::write(
+                fixture.owner.join(".git/shallow"),
+                format!("{}\n", merge.hex()),
+            )
+            .unwrap();
+        } else {
+            fs::write(
+                fixture.owner.join(".git/worktrees/child/HEAD"),
+                format!("{}\n", first.hex()),
+            )
+            .unwrap();
+        }
+        fixture.use_legacy_metadata();
+        fs::write(fixture.child.join("pending"), b"unsnapshotted bytes\r\n").unwrap();
+        let baseline = state(&fixture.child.join(".jj/working_copy"));
+        migrate(&fixture.settings, &fixture.child)
+            .block_on()
+            .unwrap();
+        fixture.repo = fixture.owner.join(".kk/repo");
+        assert_eq!(fixture.view().wc_commit_ids, view.wc_commit_ids);
+        assert_eq!(state(&fixture.child.join(".kk/working_copy")), baseline);
+        assert_eq!(
+            fs::read(fixture.child.join("pending")).unwrap(),
+            b"unsnapshotted bytes\r\n"
+        );
+        assert!(!fixture.child.join(".git").exists());
+        assert!(!has_git_bookkeeping(&fixture.view()));
+        fixture.load(&fixture.owner);
+        fixture.load(&fixture.child);
+    }
+
+    #[test_case("second-parent")]
+    #[test_case("ancestor")]
+    #[test_case("working-copy")]
+    #[test_case("unborn")]
+    #[test_case("recorded-mismatch")]
+    #[test_case("recorded-conflict")]
+    fn inconsistent_git_head_fails_without_changes(problem: &str) {
+        let fixture = Fixture::new();
+        fixture.colocate();
+        fixture.add_child(true);
+        let ancestor =
+            fixture.view().wc_commit_ids[crate::ref_name::WorkspaceName::DEFAULT].clone();
+        let first = fixture.write_commit("first parent", std::slice::from_ref(&ancestor));
+        let second = fixture.write_commit("second parent", &[]);
+        let merge = fixture.write_commit("working copy", &[first.clone(), second.clone()]);
+        let mut view = fixture.view();
+        view.wc_commit_ids.insert("child".into(), merge.clone());
+        view.head_ids.insert(merge.clone());
+        let actual = match problem {
+            "second-parent" => Some(&second),
+            "ancestor" => Some(&ancestor),
+            "working-copy" => Some(&merge),
+            "unborn" => None,
+            "recorded-mismatch" => {
+                view.git_heads
+                    .insert("child".into(), RefTarget::normal(second.clone()));
+                Some(&first)
+            }
+            "recorded-conflict" => {
+                view.git_heads.insert(
+                    "child".into(),
+                    RefTarget::from_legacy_form(
+                        [ancestor.clone()],
+                        [first.clone(), second.clone()],
+                    ),
+                );
+                Some(&first)
+            }
+            _ => unreachable!(),
+        };
+        fixture.update_view(&view);
+        if let Some(actual) = actual {
+            fs::write(
+                fixture.owner.join(".git/worktrees/child/HEAD"),
+                format!("{}\n", actual.hex()),
+            )
+            .unwrap();
+        }
+        let before = state(fixture._directory.path());
+        let error = migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap_err();
+        assert!(error.to_string().contains("workspace 'child'"), "{error}");
+        assert_eq!(state(fixture._directory.path()), before);
     }
 
     #[test]

@@ -14,13 +14,33 @@
 
 use std::fs;
 
+use test_case::test_case;
+
 use crate::common::TestEnvironment;
 
-#[test]
-fn test_migrate_colocated_repository_preserves_pending_changes() {
+#[test_case(false; "unborn head")]
+#[test_case(true; "unrecorded head")]
+fn test_migrate_colocated_repository_preserves_pending_changes(unrecorded_head: bool) {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let root = test_env.work_dir("repo");
+    let head = root
+        .run_jj([
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            "@",
+            "-T",
+            "commit_id",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    if unrecorded_head {
+        root.run_jj(["new"]).success();
+    }
     let before = root.current_operation_id();
     let git_path = root.root().join(".kk/repo/store/git");
     let mut config = gix::config::File::from_path_no_includes(
@@ -30,6 +50,9 @@ fn test_migrate_colocated_repository_preserves_pending_changes() {
     .unwrap();
     config.set_raw_value("core.bare", "false").unwrap();
     fs::write(git_path.join("config"), config.to_string()).unwrap();
+    if unrecorded_head {
+        fs::write(git_path.join("HEAD"), format!("{head}\n")).unwrap();
+    }
     fs::rename(git_path, root.root().join(".git")).unwrap();
     root.write_file(".kk/repo/store/git_target", "../../../.git");
     root.write_file("pending", "keep these bytes\r\n");
