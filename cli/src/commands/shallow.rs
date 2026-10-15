@@ -1,0 +1,310 @@
+// Copyright 2026 The Jujutsu Authors
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Write as _;
+use std::time::SystemTime;
+
+use futures::TryStreamExt as _;
+use jj_lib::backend::CommitId;
+use jj_lib::backend::Timestamp;
+use jj_lib::default_index::DefaultIndexStore;
+use jj_lib::git;
+use jj_lib::object_id::ObjectId as _;
+use jj_lib::op_store;
+use jj_lib::operation::Operation;
+use jj_lib::ref_name::WorkspaceName;
+use jj_lib::repo::Repo as _;
+use jj_lib::shallow;
+use jj_lib::shallow::ShallowJournal;
+use jj_lib::shallow::ShallowPlan;
+use jj_lib::shallow::ShallowState;
+use jj_lib::shallow::ShallowWorkspace;
+use jj_lib::simple_workspace_store::SimpleWorkspaceStore;
+
+use crate::cli_util::CommandHelper;
+use crate::command_error::CommandError;
+use crate::command_error::user_error;
+use crate::revset_util::RevsetExpressionEvaluator;
+use crate::ui::Ui;
+
+/// Remove published immutable history older than seven days
+///
+/// Keeps complete boundary snapshots and all mutable or unpublished commits.
+/// Resets old operation history and protects subsequent fetches from restoring
+/// the discarded commits. Does not remove LFS payloads or submodule repositories.
+#[derive(clap::Args, Clone, Debug)]
+pub struct ShallowArgs {}
+
+pub async fn cmd_shallow(
+    ui: &mut Ui,
+    command: &CommandHelper,
+    _args: &ShallowArgs,
+) -> Result<(), CommandError> {
+    if !command.is_at_head_operation() || command.global_args().ignore_working_copy {
+        return Err(user_error(
+            "Shallow requires the current operation and all working-copy baselines",
+        ));
+    }
+    // Loading acquires the same repository lock held by other CLI commands.
+    // Do not snapshot: maintenance never changes workspace files or revisions.
+    let workspace = command.load_workspace()?;
+    let repo_path = workspace.repo_path().to_owned();
+    let loader = workspace.repo_loader();
+    let index_store = loader
+        .index_store()
+        .downcast_ref::<DefaultIndexStore>()
+        .ok_or_else(|| user_error("Shallow requires the default index store"))?;
+    let backend = git::get_git_backend(loader.store())?;
+    let git_path = backend.git_repo_path().to_owned();
+    let mut journal = ShallowJournal::load(&repo_path)?;
+    if journal.is_none() {
+        // The normal helper resolves divergent operations by merging them.
+        // Maintenance must reject divergence before that can change the repo.
+        if loader.op_heads_store().get_op_heads().await?.len() != 1 {
+            return Err(user_error("Shallow requires a single current operation"));
+        }
+        let helper = command.workspace_helper_no_snapshot(ui).await?;
+        let repo = helper.repo();
+        if repo.op_heads_store().get_op_heads().await? != vec![repo.op_id().clone()] {
+            return Err(user_error("Shallow requires a single current operation"));
+        }
+        let history = shallow::collect_history(repo).await?;
+        let mut immutable: BTreeSet<CommitId> = history.keys().cloned().collect();
+        let store =
+            SimpleWorkspaceStore::load(&repo_path.join("workspace_store")).map_err(user_error)?;
+        let entries = store.entries().map_err(user_error)?;
+        if entries.len() != repo.view().wc_commit_ids().len() {
+            return Err(user_error(
+                "Workspace registration differs from the current view; reconcile workspaces before shallow",
+            ));
+        }
+        let mut records = Vec::new();
+        for (name, _) in entries {
+            let path = loader
+                .workspace_store()
+                .get_workspace_path(&name)
+                .map_err(user_error)?
+                .ok_or_else(|| user_error(format!("Workspace {name:?} has no recorded path")))?;
+            let (settings, _) = command.settings_for_new_workspace(ui, &path)?;
+            let mut ws = command.load_workspace_at(&path, &settings)?;
+            if ws.repo_path() != repo_path || ws.workspace_name().as_str() != name.as_str() {
+                return Err(user_error(format!(
+                    "Workspace {name:?} no longer belongs to this repository"
+                )));
+            }
+            let env = command.workspace_environment(ui, &ws)?;
+            let prefixes = env.new_id_prefix_context();
+            let ids: BTreeSet<_> = RevsetExpressionEvaluator::new(
+                repo.as_ref(),
+                command.revset_extensions().clone(),
+                &prefixes,
+                env.immutable_expression(),
+            )
+            .evaluate_to_commit_ids().await?
+            .try_collect()
+            .await?;
+            immutable.retain(|id| ids.contains(id));
+            let expected = repo.view().get_wc_commit_id(&name).ok_or_else(|| {
+                user_error(format!(
+                    "Workspace {name:?} is absent from the current view"
+                ))
+            })?;
+            let expected_tree = repo.store().get_commit(expected)?.tree();
+            let mut locked = ws.start_working_copy_mutation().await?;
+            let old_operation = locked.locked_wc().old_operation_id().clone();
+            let old = loader.op_store().read_operation(&old_operation).await?;
+            let old_view = loader.op_store().read_view(&old.view_id).await?;
+            if old_view.wc_commit_ids.get(&name) != Some(expected)
+                || locked.locked_wc().old_tree().tree_ids_and_labels()
+                    != expected_tree.tree_ids_and_labels()
+            {
+                return Err(user_error(format!(
+                    "Workspace {name:?} is stale; update it before shallow"
+                )));
+            }
+            records.push(ShallowWorkspace {
+                path,
+                name: name.as_str().to_owned(),
+                old_operation,
+            });
+        }
+        let remote_heads = repo
+            .view()
+            .store_view()
+            .remote_views
+            .iter()
+            .filter(|(name, _)| name.as_str() != "git")
+            .flat_map(|(_, remote)| remote.bookmarks.values().chain(remote.tags.values()))
+            .flat_map(|remote_ref| remote_ref.target.present_adds().cloned());
+        let covered = shallow::ancestors(&history, remote_heads);
+        let pinned = repo.view().all_referenced_commit_ids().cloned().collect();
+        let plan = ShallowPlan::calculate(
+            &history,
+            &immutable,
+            &covered,
+            &pinned,
+            Timestamp::now().timestamp.0 - shallow::RETENTION_MILLIS,
+        );
+        if plan.discarded.is_empty() {
+            writeln!(ui.status(), "No history can be removed.")?;
+            return Ok(());
+        }
+        let mut boundaries = plan.boundaries;
+        for id in backend
+            .git_repo()
+            .shallow_commits()
+            .map_err(user_error)?
+            .iter()
+            .flat_map(|ids| ids.iter())
+        {
+            let id = CommitId::from_bytes(id.as_bytes());
+            if plan.retained.contains(&id) {
+                boundaries.insert(id);
+            }
+        }
+        let op = op_store::Operation {
+            view_id: repo.operation().view_id().clone(),
+            parents: vec![loader.op_store().root_operation_id().clone()],
+            metadata: jj_lib::transaction::create_op_metadata(
+                command.settings(),
+                "shallow history".to_owned(),
+                false,
+            ),
+            // Keep hidden mutable history indexed and GC-protected without
+            // making it visible by adding it to the view's heads.
+            commit_predecessors: Some(
+                plan.retained
+                    .iter()
+                    .map(|id| (id.clone(), Vec::new()))
+                    .collect(),
+            ),
+        };
+        let new_operation = loader.op_store().write_operation(&op).await?;
+        let intent = ShallowJournal {
+            old_operation: repo.op_id().clone(),
+            new_operation,
+            boundaries,
+            retained: plan.retained,
+            discarded: plan.discarded,
+            workspaces: records,
+            bytes_before: shallow::storage_bytes(&git_path.join("objects"))?,
+        };
+        intent.save(&repo_path)?;
+        journal = Some(intent);
+    }
+    let journal = journal.expect("created or recovered journal");
+    let heads = loader.op_heads_store().get_op_heads().await?;
+    if heads
+        .iter()
+        .any(|id| id != &journal.old_operation && id != &journal.new_operation)
+    {
+        return Err(user_error(
+            "Repository operation changed during interrupted shallow maintenance",
+        ));
+    }
+    let mut workspaces = Vec::new();
+    for record in &journal.workspaces {
+        let (settings, _) = command.settings_for_new_workspace(ui, &record.path)?;
+        let ws = command.load_workspace_at(&record.path, &settings)?;
+        if ws.repo_path() != repo_path || ws.workspace_name().as_str() != record.name {
+            return Err(user_error(
+                "A recorded shallow workspace has moved or changed identity",
+            ));
+        }
+        workspaces.push(ws);
+    }
+    let mut locked_workspaces = Vec::new();
+    let intended_op = loader
+        .op_store()
+        .read_operation(&journal.new_operation)
+        .await?;
+    let intended_view = loader.op_store().read_view(&intended_op.view_id).await?;
+    for (ws, record) in workspaces.iter_mut().zip(&journal.workspaces) {
+        let mut locked = ws.start_working_copy_mutation().await?;
+        let old = locked.locked_wc().old_operation_id();
+        if old != &record.old_operation && old != &journal.new_operation {
+            return Err(user_error(format!(
+                "Workspace {} changed during shallow maintenance",
+                record.name
+            )));
+        }
+        let expected = intended_view
+            .wc_commit_ids
+            .get::<WorkspaceName>(record.name.as_str().as_ref())
+            .ok_or_else(|| user_error("Recorded workspace is absent from the shallow operation"))?;
+        if locked.locked_wc().old_tree().tree_ids_and_labels()
+            != loader
+                .store()
+                .get_commit(expected)?
+                .tree()
+                .tree_ids_and_labels()
+        {
+            return Err(user_error(format!(
+                "Workspace {} changed its checkout during shallow maintenance",
+                record.name
+            )));
+        }
+        locked_workspaces.push(locked);
+    }
+    let mut state = ShallowState::load(&repo_path)?;
+    state.discarded.extend(journal.discarded.iter().cloned());
+    state.save(&repo_path)?;
+    let mut boundaries = journal
+        .boundaries
+        .iter()
+        .map(|id| id.hex())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !boundaries.is_empty() {
+        boundaries.push('\n');
+    }
+    shallow::atomic_write(&git_path.join("shallow"), boundaries.as_bytes())?;
+    backend.validate_snapshots(&journal.retained)?;
+    index_store.reinit().map_err(user_error)?;
+    // Reopen the backend: shallow roots are cached for its entire lifetime.
+    let fresh_workspace = command.load_workspace()?;
+    let fresh_loader = fresh_workspace.repo_loader();
+    let data = fresh_loader
+        .op_store()
+        .read_operation(&journal.new_operation)
+        .await?;
+    let operation = Operation::new(
+        fresh_loader.op_store().clone(),
+        journal.new_operation.clone(),
+        data,
+    );
+    let fresh = fresh_loader.load_at(&operation).await?;
+    fresh
+        .op_heads_store()
+        .update_op_heads(&heads, &journal.new_operation)
+        .await?;
+    for locked in locked_workspaces {
+        locked.finish(journal.new_operation.clone()).await?;
+    }
+    // All workspace baselines now refer to the replacement operation. Collection
+    // may fail safely; the journal leaves the next shallow invocation resumable.
+    let keep_newer = SystemTime::now();
+    fresh
+        .op_store()
+        .gc(std::slice::from_ref(&journal.new_operation), keep_newer)
+        .await?;
+    git::get_git_backend(fresh.store())?.gc_after_shallow(fresh.index(), &journal.discarded).await?;
+    let bytes_after = shallow::storage_bytes(&git_path.join("objects"))?;
+    fs::remove_file(repo_path.join("shallow-journal"))?;
+    writeln!(
+        ui.status(),
+        "Removed {} commits; retained {} commits and {} shallow boundaries.",
+        journal.discarded.len(),
+        journal.retained.len(),
+        journal.boundaries.len()
+    )?;
+    writeln!(
+        ui.status(),
+        "Object storage: {} -> {} bytes. Previous operation history was reset.",
+        journal.bytes_before,
+        bytes_after
+    )?;
+    Ok(())
+}

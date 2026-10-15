@@ -315,6 +315,7 @@ pub struct CommandHelper {
 }
 
 struct CommandHelperData {
+    repository_locks: std::cell::RefCell<HashMap<PathBuf, std::fs::File>>,
     app: Command,
     cwd: PathBuf,
     string_args: Vec<String>,
@@ -334,6 +335,38 @@ struct CommandHelperData {
 }
 
 impl CommandHelper {
+    // Hold the lock for the whole command, including snapshot and transaction
+    // publication. Multiple workspaces in one command share the same lock.
+    fn lock_repository(&self, path: &Path) -> Result<(), CommandError> {
+        let path = dunce::canonicalize(path)?;
+        let mut locks = self.data.repository_locks.borrow_mut();
+        if !locks.contains_key(&path) {
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path.join("maintenance.lock"))?;
+            let result = if self.data.matches.subcommand_name() == Some("shallow") {
+                lock.try_lock()
+            } else {
+                lock.try_lock_shared()
+            };
+            result.map_err(|err| {
+                user_error(format!("Cannot lock repository for maintenance: {err}"))
+            })?;
+            locks.insert(path.clone(), lock);
+        }
+        if path.join("shallow-journal").exists()
+            && self.data.matches.subcommand_name() != Some("shallow")
+        {
+            return Err(user_error(
+                "Interrupted shallow maintenance; run `kk shallow` to resume",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn app(&self) -> &Command {
         &self.data.app
     }
@@ -612,6 +645,7 @@ impl CommandHelper {
     #[instrument(skip_all)]
     pub fn load_workspace(&self) -> Result<Workspace, CommandError> {
         let loader = self.workspace_loader()?;
+        self.lock_repository(loader.repo_path())?;
         loader
             .load(
                 &self.data.settings,
@@ -630,6 +664,7 @@ impl CommandHelper {
         settings: &UserSettings,
         path: &Path,
     ) -> Result<RepoLoader, CommandError> {
+        self.lock_repository(path)?;
         self.data.store_factories.load_repo(settings, path).map_err(
             |err| {
                 crate::command_error::user_error_with_message(
@@ -648,6 +683,7 @@ impl CommandHelper {
         settings: &UserSettings,
     ) -> Result<Workspace, CommandError> {
         let loader = self.new_workspace_loader_at(workspace_root)?;
+        self.lock_repository(loader.repo_path())?;
         loader
             .load(
                 settings,
@@ -4527,6 +4563,7 @@ impl<'a> CliRunner<'a> {
             config_env.home_dir().map(ToOwned::to_owned),
         )?;
         let command_helper_data = CommandHelperData {
+            repository_locks: Default::default(),
             app: self.app,
             cwd,
             string_args,

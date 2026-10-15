@@ -61,6 +61,8 @@ mod restore;
 mod revert;
 mod root;
 mod run;
+#[cfg(feature = "git")]
+mod shallow;
 mod show;
 mod sign;
 mod simplify_parents;
@@ -171,6 +173,8 @@ enum Command {
     Revert(revert::RevertArgs),
     Root(root::RootArgs),
     Run(run::RunArgs),
+    #[cfg(feature = "git")]
+    Shallow(shallow::ShallowArgs),
     Show(show::ShowArgs),
     Sign(sign::SignArgs),
     SimplifyParents(simplify_parents::SimplifyParentsArgs),
@@ -253,6 +257,8 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::SimplifyParents(args) => {
             simplify_parents::cmd_simplify_parents(ui, command_helper, args).await
         }
+        #[cfg(feature = "git")]
+        Command::Shallow(args) => shallow::cmd_shallow(ui, command_helper, args).await,
         Command::Show(args) => show::cmd_show(ui, command_helper, args).await,
         Command::Sign(args) => sign::cmd_sign(ui, command_helper, args).await,
         Command::Sparse(args) => sparse::cmd_sparse(ui, command_helper, args).await,
