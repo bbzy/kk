@@ -2,7 +2,7 @@
 
 Run `kk shallow` without arguments to reclaim old Git objects. A commit is
 eligible only when its committer timestamp is strictly more than seven days
-old, it is immutable in every registered workspace, and it is reachable from
+old, it is immutable in every active workspace, and it is reachable from
 a locally recorded remote bookmark or tag. The command does not contact the
 remote. Remote coverage describes the last recorded remote state; custom
 immutable configuration alone does not prove publication. `--ignore-immutable`
@@ -21,11 +21,13 @@ not be in ancestry order. Retained commit IDs do not change. Old commits pinned
 by references can therefore prevent some space from being reclaimed.
 
 Successful maintenance resets the previous operation history, rebuilds the
-commit index, updates every workspace's operation baseline, and collects loose
-and packed Git objects. Old `undo` and operation-restore positions are lost.
-Workspace files and unsnapshotted edits are preserved. All registered workspaces
-must be accessible and have current revision/tree baselines. LFS caches and
-submodule repositories are outside this command's scope.
+commit index, updates every active workspace's operation baseline, and collects
+loose and packed Git objects. Old `undo` and operation-restore positions are lost.
+Workspace files and unsnapshotted edits are preserved. Every workspace in the
+current repository view must have a recorded path, be accessible, and have current
+revision/tree baselines. Path registrations for forgotten workspaces are ignored
+and left unchanged. LFS caches and submodule repositories are outside this
+command's scope.
 
 Other kk commands hold shared repository locks; shallow maintenance requires
 an exclusive lock. If interrupted after recording its intent, the repository

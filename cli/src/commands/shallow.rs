@@ -21,7 +21,6 @@ use jj_lib::shallow::ShallowJournal;
 use jj_lib::shallow::ShallowPlan;
 use jj_lib::shallow::ShallowState;
 use jj_lib::shallow::ShallowWorkspace;
-use jj_lib::simple_workspace_store::SimpleWorkspaceStore;
 
 use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
@@ -81,19 +80,11 @@ pub async fn cmd_shallow(
         }
         let history = shallow::collect_history(repo).await?;
         let mut immutable: BTreeSet<CommitId> = history.keys().cloned().collect();
-        let store =
-            SimpleWorkspaceStore::load(&repo_path.join("workspace_store")).map_err(user_error)?;
-        let entries = store.entries().map_err(user_error)?;
-        if entries.len() != repo.view().wc_commit_ids().len() {
-            return Err(user_error(
-                "Workspace registration differs from the current view; reconcile workspaces before shallow",
-            ));
-        }
         let mut records = Vec::new();
-        for (name, _) in entries {
+        for (name, expected) in repo.view().wc_commit_ids() {
             let path = loader
                 .workspace_store()
-                .get_workspace_path(&name)
+                .get_workspace_path(name)
                 .map_err(user_error)?
                 .ok_or_else(|| user_error(format!("Workspace {name:?} has no recorded path")))?;
             let (settings, _) = command.settings_for_new_workspace(ui, &path)?;
@@ -115,17 +106,12 @@ pub async fn cmd_shallow(
             .try_collect()
             .await?;
             immutable.retain(|id| ids.contains(id));
-            let expected = repo.view().get_wc_commit_id(&name).ok_or_else(|| {
-                user_error(format!(
-                    "Workspace {name:?} is absent from the current view"
-                ))
-            })?;
             let expected_tree = repo.store().get_commit(expected)?.tree();
             let mut locked = ws.start_working_copy_mutation().await?;
             let old_operation = locked.locked_wc().old_operation_id().clone();
             let old = loader.op_store().read_operation(&old_operation).await?;
             let old_view = loader.op_store().read_view(&old.view_id).await?;
-            if old_view.wc_commit_ids.get(&name) != Some(expected)
+            if old_view.wc_commit_ids.get(name) != Some(expected)
                 || locked.locked_wc().old_tree().tree_ids_and_labels()
                     != expected_tree.tree_ids_and_labels()
             {

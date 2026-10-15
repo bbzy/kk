@@ -6,6 +6,9 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
+use jj_lib::simple_workspace_store::SimpleWorkspaceStore;
+use jj_lib::workspace_store::WorkspaceStore as _;
+use test_case::test_case;
 use testutils::git;
 
 use crate::common::TestEnvironment;
@@ -299,16 +302,98 @@ fn test_shallow_intersects_workspace_immutable_configuration() {
 }
 
 #[test]
+fn test_shallow_missing_workspace_registration_fails_before_mutation() {
+    let env = TestEnvironment::default();
+    setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["workspace", "add", "../second"]).success();
+    let store = SimpleWorkspaceStore::load(&work.root().join(".kk/repo/workspace_store")).unwrap();
+    store.forget(&["second".as_ref()]).unwrap();
+    let before = metadata_files(&work.root().join(".kk"));
+    let second_before = metadata_files(&env.work_dir("second").root().join(".kk"));
+    for args in [vec!["shallow", "--dry-run"], vec!["shallow"]] {
+        let result = work.run_jj(args);
+        assert!(!result.status.success(), "{result}");
+        assert!(
+            result
+                .stderr
+                .raw()
+                .contains("Workspace WorkspaceNameBuf(\"second\") has no recorded path"),
+            "{result}"
+        );
+        assert_eq!(metadata_files(&work.root().join(".kk")), before);
+        assert_eq!(
+            metadata_files(&env.work_dir("second").root().join(".kk")),
+            second_before
+        );
+    }
+}
+
+#[test_case(false; "directory_exists")]
+#[test_case(true; "directory_deleted")]
+fn test_shallow_ignores_forgotten_workspace_registration(delete_directory: bool) {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["workspace", "add", "../second"]).success();
+    let second = env.work_dir("second");
+    second
+        .run_jj([
+            "config",
+            "set",
+            "--workspace",
+            "revset-aliases.'immutable_heads()'",
+            "root()",
+        ])
+        .success();
+    second.write_file("untracked", "forgotten workspace edit");
+    work.run_jj(["workspace", "forget", "second"]).success();
+    let second_before = metadata_files(second.root());
+    if delete_directory {
+        fs::remove_dir_all(second.root()).unwrap();
+    }
+    let index_path = work.root().join(".kk/repo/workspace_store/index");
+    let index_before = fs::read(&index_path).unwrap();
+    let before = metadata_files(&work.root().join(".kk"));
+    for option in ["--dry-run", "-n"] {
+        let result = work.run_jj(["shallow", option]).success();
+        assert!(
+            result.stderr.raw().contains("Would remove 2 commits;"),
+            "{result}"
+        );
+        assert_eq!(metadata_files(&work.root().join(".kk")), before);
+    }
+    let result = work.run_jj(["shallow"]).success();
+    assert!(
+        result.stderr.raw().contains("Removed 2 commits;"),
+        "{result}"
+    );
+    assert!(
+        git::open(work.git_dir())
+            .find_object(fixture.discarded)
+            .is_err()
+    );
+    assert_eq!(fs::read(index_path).unwrap(), index_before);
+    if delete_directory {
+        assert!(!second.root().exists());
+    } else {
+        assert_eq!(metadata_files(second.root()), second_before);
+    }
+}
+
+#[test]
 fn test_shallow_missing_workspace_fails_before_mutation() {
     let env = TestEnvironment::default();
     let fixture = setup(&env);
     let work = env.work_dir("repo");
     work.run_jj(["workspace", "add", "../second"]).success();
     fs::rename(env.env_root().join("second"), env.env_root().join("moved")).unwrap();
-    let before = work.current_operation_id();
-    let result = work.run_jj(["shallow"]);
-    assert!(!result.status.success(), "{result}");
-    assert_eq!(work.current_operation_id(), before);
+    let before = metadata_files(&work.root().join(".kk"));
+    for args in [vec!["shallow", "--dry-run"], vec!["shallow"]] {
+        let result = work.run_jj(args);
+        assert!(!result.status.success(), "{result}");
+        assert_eq!(metadata_files(&work.root().join(".kk")), before);
+    }
     assert!(!work.root().join(".kk/repo/shallow-journal").exists());
     assert!(!work.git_dir().join("shallow").exists());
     assert!(
