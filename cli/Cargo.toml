@@ -137,9 +137,10 @@ testutils = { workspace = true }
 jj-cli = { path = ".", features = ["test-fakes"], default-features = false }
 
 [features]
-default = ["watchman", "git"]
+default = ["watchman", "git", "git-network"]
 bench = ["dep:criterion"]
 git = ["jj-lib/git", "jj-frontend/git", "dep:gix"]
+git-network = ["git", "jj-lib/git-network"]
 test-fakes = ["jj-lib/testing"]
 watchman = ["jj-lib/watchman"]
 

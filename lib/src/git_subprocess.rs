@@ -138,6 +138,10 @@ impl GitSubprocessContext {
         git_cmd
     }
 
+    pub(crate) fn at_git_dir(&self, git_dir: PathBuf) -> Self {
+        Self::new(git_dir, self.options.clone())
+    }
+
     /// Spawn the git command
     pub(crate) fn spawn_cmd(&self, mut git_cmd: Command) -> Result<Child, GitSubprocessError> {
         tracing::debug!(cmd = ?git_cmd, "spawning a git subprocess");

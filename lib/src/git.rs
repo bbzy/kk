@@ -33,6 +33,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::iter;
 use std::num::NonZeroU32;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -2431,6 +2432,19 @@ impl<'a> GitFetch<'a> {
             return Ok(());
         }
 
+        let repo_path = self
+            .git_repo
+            .path()
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| GitSubprocessError::External("Invalid internal Git path".to_owned()))?;
+        let state = crate::shallow::ShallowState::load(repo_path)
+            .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+        if !state.discarded.is_empty() {
+            return self.fetch_after_shallow(remote_name, expr, &state, callback);
+        }
+
+        let mut branches_to_prune = Vec::new();
         // git unfortunately errors out if one of the many refspecs is not found
         //
         // our approach is to filter out failures and retry,
@@ -2476,6 +2490,107 @@ impl<'a> GitFetch<'a> {
             remote: remote_name.to_owned(),
             bookmark_matcher: expr.bookmark.to_matcher(),
             tag_matcher: expr.tag.to_matcher(),
+        });
+        Ok(())
+    }
+
+    fn fetch_after_shallow(
+        &mut self,
+        remote: &RemoteName,
+        expr: GitFetchRefExpression,
+        state: &crate::shallow::ShallowState,
+        callback: &mut dyn GitSubprocessCallback,
+    ) -> Result<(), GitFetchError> {
+        let inspection = crate::git_shallow_fetch::inspect(
+            &self.git_repo,
+            &self.git_ctx,
+            remote,
+            &expr,
+            state,
+            callback,
+        )?;
+        let mut bookmarks = Vec::new();
+        let mut tags = Vec::new();
+        let mut refspecs = Vec::new();
+        for reference in inspection.accepted {
+            let destination = if let Some(name) = reference.source.strip_prefix("refs/heads/") {
+                bookmarks.push(StringExpression::exact(name));
+                format!(
+                    "{REMOTE_BOOKMARK_REF_NAMESPACE}{remote}/{name}",
+                    remote = remote.as_str()
+                )
+            } else if let Some(name) = reference.source.strip_prefix("refs/tags/") {
+                tags.push(StringExpression::exact(name));
+                format!(
+                    "{REMOTE_TAG_REF_NAMESPACE}{remote}/{name}",
+                    remote = remote.as_str()
+                )
+            } else {
+                continue;
+            };
+            // Fetch the inspected object, never the potentially moved ref name.
+            refspecs.push(RefSpec::forced(reference.oid, destination));
+        }
+        if !refspecs.is_empty() {
+            match self
+                .git_ctx
+                .spawn_fetch(remote, &refspecs, &[], callback, None)?
+            {
+                GitFetchStatus::Updates(updates) if updates.rejected.is_empty() => {}
+                GitFetchStatus::Updates(updates) => {
+                    return Err(GitFetchError::RejectedUpdates(
+                        updates.rejected.into_iter().map(|(name, _)| name).collect(),
+                    ));
+                }
+                GitFetchStatus::NoRemoteRef(_) => {
+                    callback.local_sideband(b"Skipped changed remote targets; retry fetch to inspect their new positions.", Some(GitSidebandLineTerminator::Lf))
+                        .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+                    return Ok(());
+                }
+            }
+        }
+        // Prune only references actually absent from the advertisement. A
+        // rejected update is still present remotely and must retain its old tip.
+        let bookmark_matcher = expr.bookmark.to_matcher();
+        let tag_matcher = expr.tag.to_matcher();
+        let mut deleted = Vec::new();
+        for (name, _) in self.mut_repo.view().local_remote_bookmarks(remote) {
+            if bookmark_matcher.is_match(name.as_str())
+                && !inspection
+                    .advertised
+                    .contains(&format!("refs/heads/{}", name.as_str()))
+            {
+                bookmarks.push(StringExpression::exact(name));
+                deleted.push(format!(
+                    "{REMOTE_BOOKMARK_REF_NAMESPACE}{remote}/{name}",
+                    remote = remote.as_str(),
+                    name = name.as_str()
+                ));
+            }
+        }
+        for (name, _) in self.mut_repo.view().local_remote_tags(remote) {
+            if tag_matcher.is_match(name.as_str())
+                && !inspection
+                    .advertised
+                    .contains(&format!("refs/tags/{}", name.as_str()))
+            {
+                tags.push(StringExpression::exact(name));
+                deleted.push(format!(
+                    "{REMOTE_TAG_REF_NAMESPACE}{remote}/{name}",
+                    remote = remote.as_str(),
+                    name = name.as_str()
+                ));
+            }
+        }
+        for name in deleted {
+            let mut command = self.git_ctx.create_command();
+            command.args(["update-ref", "-d", &name]);
+            crate::git_shallow_fetch::output(command)?;
+        }
+        self.fetched.push(FetchedRefs {
+            remote: remote.to_owned(),
+            bookmark_matcher: StringExpression::union_all(bookmarks).to_matcher(),
+            tag_matcher: StringExpression::union_all(tags).to_matcher(),
         });
         Ok(())
     }

@@ -54,6 +54,8 @@ pub mod git;
 #[cfg(feature = "git")]
 pub use jj_git_backend::git_backend;
 #[cfg(feature = "git")]
+mod git_shallow_fetch;
+#[cfg(feature = "git")]
 mod git_subprocess;
 pub use jj_working_copy::gitignore;
 pub mod gpg_signing;
