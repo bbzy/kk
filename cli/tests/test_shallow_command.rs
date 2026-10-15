@@ -1,0 +1,469 @@
+// Copyright 2026 The kk Authors
+// SPDX-License-Identifier: Apache-2.0
+
+use std::fs;
+
+use testutils::git;
+
+use crate::common::TestEnvironment;
+use crate::common::TestWorkDir;
+
+struct Fixture {
+    remote: gix::Repository,
+    discarded: gix::ObjectId,
+    blob: gix::ObjectId,
+    boundary: gix::ObjectId,
+    tip: gix::ObjectId,
+}
+
+fn setup(env: &TestEnvironment) -> Fixture {
+    env.add_config("[revset-aliases]\n'immutable_heads()' = 'remote_bookmarks()'\n");
+    let remote = git::init_bare(env.env_root().join("remote"));
+    let mut seed = 0x12345678_u32;
+    let payload: Vec<u8> = (0..262_144)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        })
+        .collect();
+    let old = git::add_commit(&remote, "refs/heads/master", "file", &payload, "old", &[]);
+    let blob = remote.write_blob(&payload).unwrap().detach();
+    let next = git::add_commit(
+        &remote,
+        "refs/heads/master",
+        "file",
+        b"retained payload",
+        "next",
+        &[old.commit_id],
+    );
+    let boundary = git::write_commit(
+        &remote,
+        "refs/heads/master",
+        next.tree_id,
+        "boundary",
+        &[next.commit_id],
+    );
+    let tip = git::write_commit(
+        &remote,
+        "refs/heads/master",
+        next.tree_id,
+        "tip",
+        &[boundary],
+    );
+    env.run_jj_in(".", ["clone", "remote", "repo"]).success();
+    Fixture {
+        remote,
+        discarded: old.commit_id,
+        blob,
+        boundary,
+        tip,
+    }
+}
+
+fn current(work: &TestWorkDir) -> String {
+    work.run_jj([
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        "@",
+        "-T",
+        "commit_id",
+    ])
+    .success()
+    .stdout
+    .raw()
+    .to_owned()
+}
+
+fn target(work: &TestWorkDir, rev: &str) -> String {
+    work.run_jj([
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        rev,
+        "-T",
+        "commit_id",
+    ])
+    .success()
+    .stdout
+    .raw()
+    .to_owned()
+}
+
+fn set_ref(repo: &gix::Repository, name: &str, oid: gix::ObjectId) {
+    repo.reference(
+        name,
+        oid,
+        gix::refs::transaction::PreviousValue::Any,
+        "test update",
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_shallow_reclaims_objects_preserving_workspace_files_and_ids() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["workspace", "add", "../second"]).success();
+    let second = env.work_dir("second");
+    let before = current(&work);
+    let second_before = current(&second);
+    work.write_file("file", "unsnapshotted edit");
+    second.write_file("untracked", "other workspace edit");
+    let bytes_before = jj_lib::shallow::storage_bytes(&work.git_dir().join("objects")).unwrap();
+    let result = work.run_jj(["shallow"]).success();
+    assert!(
+        result.stderr.raw().contains("Removed 2 commits"),
+        "{result}"
+    );
+    assert_eq!(current(&work), before);
+    assert_eq!(current(&second), second_before);
+    assert_eq!(
+        fs::read(work.root().join("file")).unwrap(),
+        b"unsnapshotted edit"
+    );
+    assert_eq!(
+        fs::read(second.root().join("untracked")).unwrap(),
+        b"other workspace edit"
+    );
+    let backing = git::open(work.git_dir());
+    assert!(backing.find_object(fixture.discarded).is_err());
+    assert!(backing.find_object(fixture.blob).is_err());
+    assert!(backing.find_commit(fixture.boundary).is_ok());
+    assert!(backing.find_commit(fixture.tip).is_ok());
+    let bytes_after = jj_lib::shallow::storage_bytes(&work.git_dir().join("objects")).unwrap();
+    assert!(
+        bytes_after < bytes_before,
+        "object storage: {bytes_before} -> {bytes_after}"
+    );
+    let result = work.run_jj(["shallow"]).success();
+    assert!(
+        result.stderr.raw().contains("No history can be removed"),
+        "{result}"
+    );
+    work.run_jj(["status"]).success();
+    second.run_jj(["status"]).success();
+}
+
+#[test]
+fn test_shallow_respects_immutable_even_with_ignore_immutable() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    let result = work
+        .run_jj([
+            "--ignore-immutable",
+            "--config=revset-aliases.'immutable_heads()'='root()'",
+            "shallow",
+        ])
+        .success();
+    assert!(
+        result.stderr.raw().contains("No history can be removed"),
+        "{result}"
+    );
+    assert!(
+        git::open(work.git_dir())
+            .find_object(fixture.discarded)
+            .is_ok()
+    );
+    assert!(!work.root().join(".kk/repo/shallow-state").exists());
+}
+
+#[test]
+fn test_shallow_preserves_hidden_unpublished_commits() {
+    let env = TestEnvironment::default();
+    setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["describe", "-m", "hidden local version"])
+        .success();
+    let hidden = gix::ObjectId::from_hex(current(&work).as_bytes()).unwrap();
+    work.run_jj(["describe", "-m", "current local version"])
+        .success();
+    work.run_jj([
+        "--config=revset-aliases.'immutable_heads()'='all()'",
+        "shallow",
+    ])
+    .success();
+    assert!(git::open(work.git_dir()).find_commit(hidden).is_ok());
+}
+
+#[test]
+fn test_shallow_intersects_workspace_immutable_configuration() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["workspace", "add", "../second"]).success();
+    env.work_dir("second")
+        .run_jj([
+            "config",
+            "set",
+            "--workspace",
+            "revset-aliases.'immutable_heads()'",
+            "root()",
+        ])
+        .success();
+    work.run_jj(["shallow"]).success();
+    assert!(
+        git::open(work.git_dir())
+            .find_commit(fixture.discarded)
+            .is_ok()
+    );
+    assert!(!work.root().join(".kk/repo/shallow-state").exists());
+}
+
+#[test]
+fn test_shallow_missing_workspace_fails_before_mutation() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["workspace", "add", "../second"]).success();
+    fs::rename(env.env_root().join("second"), env.env_root().join("moved")).unwrap();
+    let before = work.current_operation_id();
+    let result = work.run_jj(["shallow"]);
+    assert!(!result.status.success(), "{result}");
+    assert_eq!(work.current_operation_id(), before);
+    assert!(!work.root().join(".kk/repo/shallow-journal").exists());
+    assert!(!work.git_dir().join("shallow").exists());
+    assert!(
+        git::open(work.git_dir())
+            .find_object(fixture.discarded)
+            .is_ok()
+    );
+}
+
+#[test]
+fn test_shallow_lock_excludes_maintenance_but_allows_normal_commands() {
+    let env = TestEnvironment::default();
+    setup(&env);
+    let work = env.work_dir("repo");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(work.root().join(".kk/repo/maintenance.lock"))
+        .unwrap();
+    lock.lock_shared().unwrap();
+    work.run_jj(["--ignore-working-copy", "log"]).success();
+    let result = work.run_jj(["shallow"]);
+    assert!(!result.status.success(), "{result}");
+    assert!(!work.root().join(".kk/repo/shallow-journal").exists());
+    lock.unlock().unwrap();
+    lock.lock().unwrap();
+    let result = work.run_jj(["--ignore-working-copy", "log"]);
+    assert!(!result.status.success(), "{result}");
+    lock.unlock().unwrap();
+    work.run_jj(["shallow"]).success();
+}
+
+#[test]
+fn test_shallow_resumes_after_collection_failure() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    let before = current(&work);
+    work.write_file("file", "keep this edit");
+    let result = work.run_jj([
+        "--config=git.executable-path='missing-git-binary'",
+        "shallow",
+    ]);
+    assert!(!result.status.success(), "{result}");
+    assert!(work.root().join(".kk/repo/shallow-journal").exists());
+    let blocked = work.run_jj(["status"]);
+    assert!(!blocked.status.success(), "{blocked}");
+    assert!(blocked.stderr.raw().contains("run `kk shallow` to resume"));
+    work.run_jj(["shallow"]).success();
+    assert_eq!(current(&work), before);
+    assert_eq!(
+        fs::read(work.root().join("file")).unwrap(),
+        b"keep this edit"
+    );
+    assert!(
+        git::open(work.git_dir())
+            .find_object(fixture.discarded)
+            .is_err()
+    );
+    assert!(!work.root().join(".kk/repo/shallow-journal").exists());
+}
+
+#[test]
+fn test_fetch_keeps_skipped_refs_and_accepts_known_safe_targets() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    set_ref(&fixture.remote, "refs/heads/master", fixture.discarded);
+    set_ref(&fixture.remote, "refs/heads/old", fixture.discarded);
+    set_ref(&fixture.remote, "refs/tags/old", fixture.discarded);
+    set_ref(&fixture.remote, "refs/heads/safe", fixture.tip);
+    set_ref(&fixture.remote, "refs/tags/safe-tag", fixture.boundary);
+    let result = work.run_jj(["fetch", "--all-remotes"]).success();
+    assert!(
+        result.stderr.raw().contains("depends on discarded history"),
+        "{result}"
+    );
+    assert_eq!(target(&work, "master@origin"), fixture.tip.to_string());
+    assert_eq!(target(&work, "safe@origin"), fixture.tip.to_string());
+    assert!(
+        git::open(work.git_dir())
+            .find_object(fixture.discarded)
+            .is_err()
+    );
+    fixture
+        .remote
+        .find_reference("refs/heads/safe")
+        .unwrap()
+        .delete()
+        .unwrap();
+    work.run_jj(["fetch", "--all-remotes"]).success();
+    let result = work.run_jj(["bookmark", "list", "--all-remotes"]);
+    assert!(!result.stdout.raw().contains("safe"), "{result}");
+}
+
+#[test]
+fn test_fetch_skips_unverifiable_targets_without_filter_support() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    let update = git::add_commit(
+        &fixture.remote,
+        "refs/heads/master",
+        "new-file",
+        b"not fetched",
+        "update",
+        &[fixture.tip],
+    );
+    let blob = fixture.remote.write_blob(b"not fetched").unwrap().detach();
+    let result = work.run_jj(["fetch"]).success();
+    assert!(
+        result.stderr.raw().contains("cannot verify dependencies"),
+        "{result}"
+    );
+    assert_eq!(target(&work, "master@origin"), fixture.tip.to_string());
+    let backing = git::open(work.git_dir());
+    assert!(backing.find_object(update.commit_id).is_err());
+    assert!(backing.find_object(blob).is_err());
+}
+
+#[cfg(feature = "git-network")]
+#[test]
+fn test_fetch_metadata_rejects_merge_but_fetches_safe_snapshot() {
+    check_fetch_metadata("2");
+}
+
+#[cfg(feature = "git-network")]
+#[test]
+fn test_fetch_metadata_with_protocol_v1() {
+    check_fetch_metadata("1");
+}
+
+#[cfg(feature = "git-network")]
+fn check_fetch_metadata(protocol: &str) {
+    use std::fmt::Write as _;
+
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    let local_config = work.git_dir().join("config");
+    let mut config = fs::read_to_string(&local_config).unwrap();
+    writeln!(config, "\n[protocol]\nversion = {protocol}").unwrap();
+    fs::write(local_config, config).unwrap();
+    let config_path = fixture.remote.path().join("config");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    config.push_str("\n[uploadpack]\nallowFilter = true\n");
+    fs::write(config_path, config).unwrap();
+    let old_payload = fixture.remote.find_blob(fixture.blob).unwrap();
+    let safe = git::add_commit(
+        &fixture.remote,
+        "refs/heads/master",
+        "file",
+        &old_payload.data,
+        "safe",
+        &[fixture.tip],
+    );
+    let unsafe_commit = git::add_commit(
+        &fixture.remote,
+        "refs/heads/unsafe",
+        "forbidden",
+        b"must not download",
+        "unsafe merge",
+        &[fixture.tip, fixture.discarded],
+    );
+    let forbidden_blob = fixture
+        .remote
+        .write_blob(b"must not download")
+        .unwrap()
+        .detach();
+    set_ref(&fixture.remote, "refs/tags/unsafe", unsafe_commit.commit_id);
+    for (name, target) in [
+        ("safe-annotated", safe.commit_id),
+        ("unsafe-annotated", unsafe_commit.commit_id),
+    ] {
+        fixture
+            .remote
+            .tag(
+                name,
+                target,
+                gix::object::Kind::Commit,
+                None,
+                "annotated tag",
+                gix::refs::transaction::PreviousValue::MustNotExist,
+            )
+            .unwrap();
+    }
+    // An opaque tag may point to a blob. It must never be explicitly wanted
+    // during metadata inspection, since filters do not omit wanted objects.
+    set_ref(&fixture.remote, "refs/tags/blob", forbidden_blob);
+    let result = work.run_jj(["fetch", "--all-remotes"]).success();
+    assert!(
+        result.stderr.raw().contains("depends on discarded history"),
+        "{result}"
+    );
+    assert_eq!(target(&work, "master@origin"), safe.commit_id.to_string());
+    let backing = git::open(work.git_dir());
+    assert!(backing.find_object(fixture.discarded).is_err());
+    assert!(backing.find_object(unsafe_commit.commit_id).is_err());
+    assert!(backing.find_object(forbidden_blob).is_err());
+    assert_eq!(target(&work, "safe-annotated"), safe.commit_id.to_string());
+    for name in ["unsafe", "unsafe-annotated", "blob"] {
+        assert!(
+            backing
+                .try_find_reference(&format!("refs/jj/remote-tags/origin/{name}"))
+                .unwrap()
+                .is_none(),
+            "unexpectedly fetched tag {name} using protocol {protocol}"
+        );
+    }
+    // The safe snapshot can reuse content whose only old copy was collected.
+    assert!(backing.find_object(fixture.blob).is_ok());
+}
+
+#[test]
+fn test_fetch_ordinary_shallow_clone_accepts_new_history() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    env.run_jj_in(".", ["clone", "--depth", "1", "remote", "shallow-clone"])
+        .success();
+    let work = env.work_dir("shallow-clone");
+    assert!(work.git_dir().join("shallow").exists());
+    assert!(!work.root().join(".kk/repo/shallow-state").exists());
+    let update = git::add_commit(
+        &fixture.remote,
+        "refs/heads/master",
+        "new-file",
+        b"ordinary shallow fetch",
+        "update",
+        &[fixture.tip],
+    );
+    // This remote does not advertise filter support. Existing shallow clones
+    // must still use the normal fetch path until kk shallow discards history.
+    work.run_jj(["fetch"]).success();
+    assert_eq!(target(&work, "master@origin"), update.commit_id.to_string());
+}

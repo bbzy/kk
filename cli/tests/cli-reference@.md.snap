@@ -96,6 +96,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk revert`↴](#kk-revert)
 * [`kk root`↴](#kk-root)
 * [`kk run`↴](#kk-run)
+* [`kk shallow`↴](#kk-shallow)
 * [`kk show`↴](#kk-show)
 * [`kk sign`↴](#kk-sign)
 * [`kk simplify-parents`↴](#kk-simplify-parents)
@@ -196,6 +197,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `revert` — Apply the reverse of the given revision(s)
 * `root` — Show the current workspace root directory (shortcut for `jj workspace root`)
 * `run` — Run a command across a set of revisions.
+* `shallow` — Remove published immutable history older than seven days
 * `show` — Show revision metadata and diff
 * `sign` — Cryptographically sign a revision
 * `simplify-parents` — Simplify parent edges for the specified revision(s)
@@ -3157,6 +3159,16 @@ $ jj run -j 4 -- pre-commit run .github/pre-commit.yaml
   - `empty`:
     Clear all files from the workspace (it will be empty)
 
+
+
+
+## `kk shallow`
+
+Remove published immutable history older than seven days
+
+Keeps complete boundary snapshots and all mutable or unpublished commits. Resets old operation history and protects subsequent fetches from restoring the discarded commits. Does not remove LFS payloads or submodule repositories.
+
+**Usage:** `kk shallow`
 
 
 

@@ -16,6 +16,10 @@ history into a separate workspace. Internal identifiers and configuration
 namespaces retain their upstream names. The inherited upstream README follows
 below.
 
+`kk shallow` reclaims old published immutable history while preserving commit
+IDs and current workspace files. See [shallow history](docs/shallow.md) for the
+retention rules, operation-history reset, and subsequent fetch behavior.
+
 ---
 
 <div class="title-block" style="text-align: center;" align="center">
