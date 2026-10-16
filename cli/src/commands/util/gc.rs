@@ -29,15 +29,7 @@ use crate::ui::Ui;
 /// To garbage-collect old operations and the commits/objects referenced by
 /// them, run `jj op abandon ..<some old operation>` before `jj util gc`.
 ///
-/// Git reflogs are always cleared, regardless of `--expire`. Commits retained
-/// by kk's operation history remain protected.
-/// Obsolete Git index files are also removed. If the Git staging area contains
-/// file content not retained by kk, garbage collection stops without removing
-/// the index; preserve that content in kk before retrying.
-/// Local Git branches and tags are removed when their names and targets are
-/// retained by kk; annotated tags also need a remote tag retaining the annotation.
-/// Git HEAD is made unborn once its commit is retained by kk. Unretained Git
-/// information stops collection so it can be preserved first.
+/// Use `kk migrate` to remove obsolete Git metadata left by migration.
 #[derive(clap::Args, Clone, Debug)]
 pub struct UtilGcArgs {
     /// Time threshold
@@ -73,9 +65,8 @@ pub async fn cmd_util_gc(
     repo.op_store()
         .gc(slice::from_ref(repo.op_id()), keep_newer)
         .await?;
-    #[cfg(feature = "git")]
-    if let Ok(git_backend) = jj_lib::git::get_git_backend(repo.store()) {
-        git_backend.gc_with_view(repo.index(), repo.view(), keep_newer)?;
-    }
+
+    let new_heads = repo.index().all_heads_for_gc()?.collect_vec();
+    repo.store().backend().gc(&new_heads, keep_newer).await?;
     Ok(())
 }

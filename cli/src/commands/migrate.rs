@@ -29,13 +29,19 @@ use crate::ui::Ui;
 /// files are preserved. Migration never snapshots or checks out files.
 /// Obsolete Git HEAD, local mirror-ref, and @git bookkeeping is removed in one
 /// new operation; earlier operations remain accessible.
+/// Git indexes, reflogs, local branch/tag mirrors, stale fetch/merge metadata,
+/// and rerere caches are removed. HEAD remains valid without pointing to a commit.
+/// Staged content and reference targets must be retained in kk's history;
+/// tag annotations must have a retaining remote tag. Otherwise migration stops
+/// before changing files so the Git-only information can be preserved first.
 ///
 /// Stop concurrent Git/JJ writers first. Every affected workspace must be
 /// accessible. Synchronize changed Git branches or HEAD through JJ first.
 /// External backing, Git-only worktrees, per-worktree Git configuration, and
 /// Git submodule storage, explicit core.worktree, and conditional Git includes
-/// are unsupported. Already migrated repositories
-/// succeed without changes. Rerun this command to recover an interruption.
+/// are unsupported. Rerunning also cleans leftover metadata in already migrated
+/// repositories; a clean repository succeeds without changes. Rerun this command
+/// to recover an interruption.
 #[derive(clap::Args, Clone, Debug)]
 pub struct MigrateArgs {}
 

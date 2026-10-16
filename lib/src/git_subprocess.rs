@@ -118,6 +118,7 @@ impl GitSubprocessContext {
             // interactions.
             //
             .args(["-c", "core.fsmonitor=false"])
+            .args(["-c", "core.logAllRefUpdates=false"])
             // Avoids an error message when fetching repos with submodules if
             // user has `submodule.recurse` configured to true in their Git
             // config (#7565).

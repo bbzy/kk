@@ -14,6 +14,8 @@
 
 //! In-place migration of a colocated repository and its shared workspaces.
 
+mod git_cleanup;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
@@ -85,6 +87,17 @@ struct Journal {
     files: Vec<FileChange>,
     metadata_roots: Vec<PathBuf>,
     pointers: Vec<FileChange>,
+}
+
+struct MigrationLock(fs::File);
+
+impl Drop for MigrationLock {
+    fn drop(&mut self) {
+        // A subprocess started by another thread can temporarily inherit the
+        // handle until exec. Release the lock explicitly so recovery need not
+        // wait for that unrelated process to close its copy.
+        self.0.unlock().ok();
+    }
 }
 
 struct Inspection {
@@ -322,7 +335,8 @@ fn check_git_state(git: &gix::Repository, name: &WorkspaceNameBuf, view: &View) 
     if let Some(recorded) = view.git_heads.get(name) {
         if recorded.as_resolved() != Some(&actual) {
             return fail(format!(
-                "Git HEAD changed in workspace '{}'; synchronize it with JJ before running kk migrate.",
+                "Git HEAD changed in workspace '{}'; synchronize it with JJ before running kk \
+                 migrate.",
                 name.as_symbol()
             ));
         }
@@ -353,7 +367,8 @@ fn check_git_state(git: &gix::Repository, name: &WorkspaceNameBuf, view: &View) 
         };
         if actual != first_parent {
             return fail(format!(
-                "Git HEAD in workspace '{}' has no JJ synchronization record and does not match the working-copy first parent; synchronize it with JJ before running kk migrate.",
+                "Git HEAD in workspace '{}' has no JJ synchronization record and does not match \
+                 the working-copy first parent; synchronize it with JJ before running kk migrate.",
                 name.as_symbol()
             ));
         }
@@ -476,7 +491,7 @@ fn collect_registration_files(
     Ok(())
 }
 
-async fn inspect(repo: &Path, selected: &Path) -> Result<Inspection> {
+async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Result<Inspection> {
     require_type(repo, "store", "git")?;
     require_type(repo, "op_store", SimpleOpStore::NAME)?;
     require_type(repo, "op_heads", SimpleOpHeadsStore::NAME)?;
@@ -720,18 +735,29 @@ async fn inspect(repo: &Path, selected: &Path) -> Result<Inspection> {
     }
 
     files.extend(registrations);
+    files.extend(
+        git_cleanup::collect(settings, &git, &destination, &op_store, &old_operation).await?,
+    );
+    let before_config = read(&source.join("config"))?;
     if colocated {
-        let before = read(&source.join("config"))?;
         config.set_raw_value("core.bare", "true").map_err(wrap)?;
-        files.push(FileChange {
-            path: destination.join("config"),
-            before: Some(before),
-            after: Some(config.to_string().into_bytes()),
-        });
         files.push(FileChange {
             path: repo.join("store/git_target"),
             before: Some(bytes),
             after: Some(b"git".to_vec()),
+        });
+    }
+    if git.refs.write_reflog != gix::refs::store::WriteReflog::Disable {
+        config
+            .set_raw_value("core.logAllRefUpdates", "false")
+            .map_err(wrap)?;
+    }
+    let after_config = config.to_string().into_bytes();
+    if before_config != after_config {
+        files.push(FileChange {
+            path: destination.join("config"),
+            before: Some(before_config),
+            after: Some(after_config),
         });
     }
 
@@ -811,6 +837,7 @@ fn write_journal(repo: &Path, journal: &Journal) -> Result<()> {
 
 fn set_file(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
     if let Some(bytes) = bytes {
+        fs::create_dir_all(path.parent().expect("migration file has a parent")).map_err(wrap)?;
         atomic_write(path, bytes)
     } else {
         fs::remove_file(path).map_err(wrap)?;
@@ -878,7 +905,7 @@ async fn recover(repo: &Path) -> Result<()> {
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| wrap("Invalid repository path"))?;
-    if journal.version != 2
+    if !matches!(journal.version, 2 | 3)
         || journal.metadata_path(&journal.repository)? != repo
         || journal.destination != journal.repository.join("store/git")
         || (journal.source != journal.destination && journal.source != owner.join(".git"))
@@ -890,6 +917,10 @@ async fn recover(repo: &Path) -> Result<()> {
         || journal.files.iter().any(|file| {
             file.path != journal.repository.join("store/git_target")
                 && file.path != journal.destination.join("config")
+                && !file
+                    .path
+                    .strip_prefix(&journal.destination)
+                    .is_ok_and(git_cleanup::is_metadata_path)
                 && !file
                     .path
                     .strip_prefix(journal.destination.join("worktrees"))
@@ -1036,7 +1067,11 @@ fn finish_metadata(journal: &Journal, hook: &mut impl FnMut(Step) -> Result<()>)
             hook(Step::UpdatedPointer)?;
         }
     }
-    finish_journal(&journal.metadata_path(&journal.repository)?)
+    let repo = journal.metadata_path(&journal.repository)?;
+    for directory in ["logs", "refs/heads", "refs/tags", "rr-cache"] {
+        remove_empty_directories(&repo.join("store/git").join(directory))?;
+    }
+    finish_journal(&repo)
 }
 
 async fn migrate_with_hook(
@@ -1057,7 +1092,7 @@ async fn migrate_with_hook(
         return fail("Interrupted shallow maintenance; run `kk shallow` to resume.");
     }
     if !is_incomplete(&repo) {
-        let inspection = inspect(&repo, selected).await?;
+        let inspection = inspect(settings, &repo, selected).await?;
         if !inspection.changed() {
             return Ok(MigrationSummary {
                 changed: false,
@@ -1077,14 +1112,15 @@ async fn migrate_with_hook(
     migration_lock
         .try_lock()
         .map_err(|err| wrap(format!("Repository is busy: {err}")))?;
+    let _migration_lock = MigrationLock(migration_lock);
     if repo.join("shallow-journal").exists() {
         return fail("Interrupted shallow maintenance; run `kk shallow` to resume.");
     }
     recover(&repo).await?;
     let repo = workspace_repo(selected)?;
-    let inspection = inspect(&repo, selected).await?;
+    let inspection = inspect(settings, &repo, selected).await?;
     let _locks = lock_paths(&repo, inspection.workspaces.values().cloned())?;
-    let current = inspect(&repo, selected).await?;
+    let current = inspect(settings, &repo, selected).await?;
     if inspection.old_operation != current.old_operation
         || inspection.workspaces != current.workspaces
         || inspection.files != current.files
@@ -1126,7 +1162,7 @@ async fn migrate_with_hook(
     sync_directory(&repo.join("op_store/views"))?;
     sync_directory(&repo.join("op_store/operations"))?;
     let mut journal = Journal {
-        version: 2,
+        version: 3,
         repository: repo.clone(),
         source: inspection.source,
         destination: inspection.destination,
@@ -1419,6 +1455,94 @@ mod tests {
             .unwrap();
         }
 
+        fn add_obsolete_git_metadata(&self) {
+            let git = self.owner.join(".git");
+            let mut view = self.view();
+            let id = view.wc_commit_ids[crate::ref_name::WorkspaceName::DEFAULT].clone();
+            let target = RefTarget::normal(id.clone());
+            fs::remove_file(git.join(format!("refs/jj/keep/{}", id.hex()))).unwrap();
+            view.git_heads.insert("default".into(), target.clone());
+            for name in ["refs/heads/main", "refs/heads/packed", "refs/tags/release"] {
+                view.git_refs.insert(name.into(), target.clone());
+            }
+            view.local_bookmarks.insert("main".into(), target.clone());
+            self.update_view(&view);
+
+            for (name, content) in [
+                ("HEAD", "ref: refs/heads/main\n".to_owned()),
+                ("refs/heads/main", format!("{}\n", id.hex())),
+                ("refs/tags/release", format!("{}\n", id.hex())),
+                (
+                    "packed-refs",
+                    format!(
+                        "# pack-refs with: sorted\n{} refs/heads/packed\n{} \
+                         refs/remotes/origin/main\n",
+                        id.hex(),
+                        id.hex()
+                    ),
+                ),
+                ("logs/HEAD", "old reflog\n".to_owned()),
+                ("logs/refs/heads/main", "old branch reflog\n".to_owned()),
+                ("FETCH_HEAD", format!("{}\t\tbranch 'main'\n", id.hex())),
+                ("ORIG_HEAD", format!("{}\n", id.hex())),
+                ("COMMIT_EDITMSG", "old message\n".to_owned()),
+                ("rr-cache/conflict/preimage", "old conflict\n".to_owned()),
+            ] {
+                let path = git.join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, content).unwrap();
+            }
+            let mut config = fs::read_to_string(git.join("config")).unwrap();
+            config.push_str("\n[core]\nlogAllRefUpdates = true\n");
+            fs::write(git.join("config"), config).unwrap();
+            for directory in [&git, &git.join("worktrees/child")] {
+                let output = std::process::Command::new("git")
+                    .arg("--git-dir")
+                    .arg(directory)
+                    .args(["read-tree", "--empty"])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{output:?}");
+            }
+        }
+
+        fn assert_git_metadata_cleaned(&self) {
+            let git = self.repo.join("store/git");
+            for name in [
+                "index",
+                "logs",
+                "refs/heads",
+                "refs/tags",
+                "FETCH_HEAD",
+                "ORIG_HEAD",
+                "COMMIT_EDITMSG",
+                "rr-cache",
+                "worktrees",
+            ] {
+                assert!(!git.join(name).exists(), "{name} remains");
+            }
+            assert_eq!(
+                fs::read(git.join("HEAD")).unwrap(),
+                b"ref: refs/heads/kk-unborn\n"
+            );
+            let git = gix::open(git).unwrap();
+            assert!(
+                !git.config_snapshot()
+                    .boolean("core.logAllRefUpdates")
+                    .unwrap()
+            );
+            assert!(
+                git.try_find_reference("refs/heads/packed")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                git.try_find_reference("refs/remotes/origin/main")
+                    .unwrap()
+                    .is_some()
+            );
+        }
+
         fn use_legacy_metadata(&mut self) {
             fs::rename(self.owner.join(".kk"), self.owner.join(".jj")).unwrap();
             self.repo = self.owner.join(".jj/repo");
@@ -1521,6 +1645,7 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture.colocate();
         fixture.add_child(true);
+        fixture.add_obsolete_git_metadata();
         fixture.use_legacy_metadata();
         let mut visited = 0;
         let interruption = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1545,6 +1670,7 @@ mod tests {
         assert_eq!(workspace_repo(&fixture.child).unwrap(), fixture.repo);
         fixture.load(&fixture.owner);
         fixture.load(&fixture.child);
+        fixture.assert_git_metadata_cleaned();
     }
 
     #[test_case(false)]
@@ -2066,6 +2192,49 @@ mod tests {
         assert_eq!(state(fixture._directory.path()), before);
     }
 
+    #[test_case(false; "regular index")]
+    #[test_case(true; "split index")]
+    fn linked_worktree_staged_content_is_checked_before_cleanup(split_index: bool) {
+        let fixture = Fixture::new();
+        fixture.colocate();
+        fixture.add_child(true);
+        fixture.add_obsolete_git_metadata();
+        let git = gix::open(fixture.owner.join(".git")).unwrap();
+        let blob = git
+            .write_blob(b"only in linked worktree staging area")
+            .unwrap();
+        let directory = fixture.owner.join(".git/worktrees/child");
+        let mut command = std::process::Command::new("git");
+        command.arg("--git-dir").arg(&directory).args([
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},staged"),
+        ]);
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        if split_index {
+            let output = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(&directory)
+                .args(["update-index", "--split-index"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let before = state(fixture._directory.path());
+        let error = migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("file content not retained by kk"),
+            "{error}"
+        );
+        assert_eq!(state(fixture._directory.path()), before);
+    }
+
     #[test_case(Step::Prepared)]
     #[test_case(Step::Detached)]
     #[test_case(Step::Relocated)]
@@ -2075,6 +2244,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.colocate();
         fixture.add_child(true);
+        fixture.add_obsolete_git_metadata();
         let original_operation = fixture.operation();
         let original_git = state(&fixture.owner.join(".git"));
         let original_pointer = fs::read(fixture.child.join(".git")).unwrap();
@@ -2106,6 +2276,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.colocate();
         fixture.add_child(true);
+        fixture.add_obsolete_git_metadata();
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
             migrate_with_hook(&fixture.settings, &fixture.child, |current| {
                 assert_ne!(current, step, "injected interruption");
@@ -2130,6 +2301,7 @@ mod tests {
         assert!(!is_incomplete(&fixture.repo));
         fixture.load(&fixture.owner);
         fixture.load(&fixture.child);
+        fixture.assert_git_metadata_cleaned();
     }
 
     #[test]

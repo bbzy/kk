@@ -14,7 +14,6 @@
 
 #![expect(missing_docs)]
 
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt::Debug;
@@ -72,8 +71,6 @@ use jj_core::index::Index;
 use jj_core::merge::Merge;
 use jj_core::merge::MergeBuilder;
 use jj_core::object_id::ObjectId;
-use jj_core::ref_name::RefName;
-use jj_core::view::View;
 use jj_core::repo_path::RepoPath;
 use jj_core::repo_path::RepoPathBuf;
 use jj_core::repo_path::RepoPathComponentBuf;
@@ -91,7 +88,6 @@ use once_cell::sync::OnceCell as OnceLock;
 use prost::Message as _;
 use smallvec::SmallVec;
 use thiserror::Error;
-use crate::view::View;
 
 const CHANGE_ID_LENGTH: usize = 16;
 /// Ref namespace used only for preventing GC.
@@ -134,7 +130,8 @@ impl From<Box<GitBackendInitError>> for BackendInitError {
 #[derive(Debug, Error)]
 pub enum GitBackendLoadError {
     #[error(
-        "kk only supports internal bare Git repositories; colocated and external Git backing are unsupported"
+        "kk only supports internal bare Git repositories; colocated and external Git backing are \
+         unsupported"
     )]
     UnsupportedLayout,
     #[error("Failed to open git repository")]
@@ -192,28 +189,6 @@ pub struct GitBackend {
 }
 
 impl GitBackend {
-    /// Collects storage after verifying that local Git refs are retained by the view.
-    pub fn gc_with_view(&self, index: &dyn Index, view: &View, keep_newer: SystemTime) -> BackendResult<()> {
-        let heads = index.all_heads_for_gc()
-            .map_err(|err| BackendError::Other(err.into()))?
-            .filter(|id| *id != self.root_commit_id)
-            .collect_vec();
-        {
-            let git_repo = self.lock_git_repo();
-            let ref_edits = git_ref_cleanup_edits(&git_repo, index, view)?;
-            let retained_heads = heads.iter().collect();
-            remove_git_index(self.git_executable.as_ref(), &git_repo, &retained_heads)?;
-            recreate_no_gc_refs(&git_repo, &retained_heads, keep_newer)?;
-            git_repo.edit_references(ref_edits)
-                .map_err(|err| BackendError::Other(err.into()))?;
-            let refs_dir = git_repo.path().join("refs");
-            fs::create_dir_all(&refs_dir).context(&refs_dir)
-                .map_err(|err| BackendError::Other(err.into()))?;
-        }
-
-        self.gc(&heads, keep_newer).block_on()
-    }
-
     /// Verifies every retained snapshot before destructive shallow collection.
     pub fn validate_snapshots(
         &self,
@@ -254,10 +229,12 @@ impl GitBackend {
     pub async fn gc_after_shallow(
         &self,
         index: &dyn Index,
-        view: &View,
         discarded: &std::collections::BTreeSet<CommitId>,
     ) -> BackendResult<()> {
-        self.gc_with_view(index, view, SystemTime::now())?;
+        let heads = index.all_heads_for_gc()
+            .map_err(|err| BackendError::Other(err.into()))?
+            .collect_vec();
+        self.gc(&heads, SystemTime::now()).block_on()?;
         let repo =
             gix::open(self.git_repo_path()).map_err(|err| BackendError::Other(err.into()))?;
         for id in discarded {
@@ -267,8 +244,8 @@ impl GitBackend {
             {
                 return Err(BackendError::Other(
                     format!(
-                        "Discarded commit {} is still retained by Git; \
-                         remove its external retention and rerun kk shallow",
+                        "Discarded commit {} is still retained by Git; remove its external \
+                         retention and rerun kk shallow",
                         id.hex()
                     )
                     .into(),
@@ -631,8 +608,7 @@ fn gix_open_opts_from_settings(settings: &GitBackendSettings) -> gix::open::Opti
     let user_email = &settings.user_email;
     gix::open::Options::default()
         .config_overrides([
-            // Committer has to be configured to record reflog. Author isn't
-            // needed, but let's copy the same values.
+            "core.logAllRefUpdates=false".to_owned(),
             format!("author.name={user_name}"),
             format!("author.email={user_email}"),
             format!("committer.name={user_name}"),
@@ -982,154 +958,6 @@ fn recreate_no_gc_refs(
     Ok(())
 }
 
-fn git_ref_cleanup_edits(
-    git_repo: &gix::Repository,
-    index: &dyn Index,
-    view: &View,
-) -> BackendResult<Vec<gix::refs::transaction::RefEdit>> {
-    use gix::refs::Target;
-    use gix::refs::transaction::Change;
-    use gix::refs::transaction::PreviousValue;
-    use gix::refs::transaction::RefEdit;
-
-    let references = git_repo
-        .references()
-        .map_err(|err| BackendError::Other(err.into()))?;
-    let mut local_refs = Vec::new();
-    let mut remote_tags = HashMap::new();
-    for git_ref in references
-        .all()
-        .map_err(|err| BackendError::Other(err.into()))?
-    {
-        let git_ref = git_ref
-            .map_err(|err| BackendError::Other(err.into()))?
-            .detach();
-        let name = git_ref.name.as_bstr();
-        if name.starts_with(b"refs/heads/") || name.starts_with(b"refs/tags/") {
-            local_refs.push(git_ref);
-        } else if name.starts_with(b"refs/jj/remote-tags/")
-            && let Some(id) = git_ref.target.try_id()
-        {
-            remote_tags.insert(id.to_owned(), git_ref);
-        }
-    }
-
-    let unretained = |name: &gix::refs::FullName, reason: &str| {
-        BackendError::Other(
-            format!(
-                "Cannot remove Git reference {}: {reason}. Preserve its information before \
-                 retrying garbage collection.",
-                name.as_bstr()
-            )
-            .into(),
-        )
-    };
-    let mut edits = Vec::new();
-    let mut protected_tags = HashSet::new();
-    for git_ref in local_refs {
-        let name = str::from_utf8(git_ref.name.as_bstr())
-            .map_err(|_| unretained(&git_ref.name, "its name is not valid UTF-8"))?;
-        let target = if let Some(name) = name.strip_prefix("refs/heads/") {
-            view.get_local_bookmark(RefName::new(name))
-        } else {
-            view.get_local_tag(RefName::new(name.strip_prefix("refs/tags/").unwrap()))
-        };
-        let oid = git_ref.target.try_id().ok_or_else(|| {
-            unretained(
-                &git_ref.name,
-                "symbolic local references are not represented in kk",
-            )
-        })?;
-        let object = git_repo
-            .find_object(oid)
-            .map_err(|err| BackendError::Other(err.into()))?;
-        let annotated = object.kind == gix::objs::Kind::Tag;
-        let commit = object
-            .peel_to_commit()
-            .map_err(|_| unretained(&git_ref.name, "its target is not a readable commit"))?;
-        let commit_id = CommitId::from_bytes(commit.id.as_bytes());
-        if !target.present_adds().any(|id| id == &commit_id)
-            || !index
-                .has_id(&commit_id)
-                .block_on()
-                .map_err(|err| BackendError::Other(err.into()))?
-        {
-            return Err(unretained(
-                &git_ref.name,
-                "its name and target are not retained by a kk bookmark or tag",
-            ));
-        }
-        if annotated {
-            let remote_tag = remote_tags.get(oid).ok_or_else(|| {
-                unretained(
-                    &git_ref.name,
-                    "its tag annotation is not retained by a remote tag",
-                )
-            })?;
-            if protected_tags.insert(oid.to_owned()) {
-                // Lock and verify the reference that will retain the annotation.
-                edits.push(RefEdit {
-                    name: remote_tag.name.clone(),
-                    change: Change::Update {
-                        log: Default::default(),
-                        expected: PreviousValue::MustExistAndMatch(remote_tag.target.clone()),
-                        new: remote_tag.target.clone(),
-                    },
-                    deref: false,
-                });
-            }
-        }
-        edits.push(to_ref_deletion(git_ref));
-    }
-
-    let head = git_repo
-        .head()
-        .map_err(|err| BackendError::Other(err.into()))?;
-    if !head.is_unborn() {
-        let head_ref = git_repo
-            .find_reference("HEAD")
-            .map_err(|err| BackendError::Other(err.into()))?
-            .detach();
-        let id = git_repo
-            .head_commit()
-            .map_err(|err| BackendError::Other(err.into()))?
-            .id;
-        if head_ref
-            .target
-            .try_id()
-            .is_some_and(|target| target != id.as_ref())
-        {
-            return Err(unretained(&head_ref.name, "its target is not a commit"));
-        }
-        if !index
-            .has_id(&CommitId::from_bytes(id.as_bytes()))
-            .block_on()
-            .map_err(|err| BackendError::Other(err.into()))?
-        {
-            return Err(unretained(
-                &head_ref.name,
-                "its commit is not retained by kk",
-            ));
-        }
-        // All local branches are deleted in the same transaction. Keep HEAD valid
-        // without leaving an object reachable through it.
-        let unborn = match &head_ref.target {
-            Target::Symbolic(name) if name.as_bstr().starts_with(b"refs/heads/") => name.clone(),
-            _ => "refs/heads/kk-unborn".try_into().unwrap(),
-        };
-        edits.push(RefEdit {
-            name: head_ref.name,
-            change: Change::Update {
-                log: Default::default(),
-                expected: PreviousValue::MustExistAndMatch(head_ref.target),
-                new: Target::Symbolic(unborn),
-            },
-            deref: false,
-        });
-    }
-    Ok(edits)
-}
-
 fn run_git_gc(program: &OsStr, git_dir: &Path, keep_newer: SystemTime) -> Result<(), GitGcError> {
     let keep_newer = keep_newer
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -1151,133 +979,7 @@ fn run_git_gc(program: &OsStr, git_dir: &Path, keep_newer: SystemTime) -> Result
     Ok(())
 }
 
-fn remove_git_index(
-    program: &OsStr,
-    git_repo: &gix::Repository,
-    retained_heads: &HashSet<&CommitId>,
-) -> BackendResult<()> {
-    use std::io::BufRead as _;
-    use std::io::Write as _;
 
-    let git_dir = git_repo.path();
-    let index_path = git_dir.join("index");
-    let _lock = gix::lock::Marker::acquire_to_hold_resource(
-        &index_path,
-        gix::lock::acquire::Fail::Immediately,
-        None,
-    )
-    .map_err(|err| BackendError::Other(err.into()))?;
-    let mut index_files = Vec::new();
-    for entry in fs::read_dir(git_dir)
-        .context(git_dir)
-        .map_err(|err| BackendError::Other(err.into()))?
-    {
-        let entry = entry
-            .context(git_dir)
-            .map_err(|err| BackendError::Other(err.into()))?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        let is_shared_index = name.strip_prefix("sharedindex.").is_some_and(|hash| {
-            hash.len() == git_repo.object_hash().len_in_hex()
-                && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        });
-        if name == "index" || is_shared_index {
-            index_files.push(entry.path());
-        }
-    }
-
-    if index_files.contains(&index_path) {
-        let output = Command::new(program)
-            .current_dir(git_dir)
-            .env("GIT_INDEX_FILE", &index_path)
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .args([
-                "--git-dir=.",
-                "rev-list",
-                "--objects",
-                "--no-object-names",
-                "--filter=object:type=blob",
-                "--filter-provided-objects",
-                "--single-worktree",
-                "--indexed-objects",
-            ])
-            .output()
-            .map_err(|err| BackendError::Other(err.into()))?;
-        if !output.status.success() {
-            return Err(BackendError::Other(
-                String::from_utf8_lossy(&output.stderr).into_owned().into(),
-            ));
-        }
-        let mut staged_objects: HashSet<&[u8]> = output
-            .stdout
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-            .collect();
-        if !staged_objects.is_empty() {
-            let mut input = tempfile::tempfile().map_err(|err| BackendError::Other(err.into()))?;
-            for id in retained_heads {
-                writeln!(input, "{}", id.hex()).map_err(|err| BackendError::Other(err.into()))?;
-            }
-            std::io::Seek::rewind(&mut input).map_err(|err| BackendError::Other(err.into()))?;
-            // Bound memory use when checking a large retained history.
-            let mut retained =
-                tempfile::tempfile().map_err(|err| BackendError::Other(err.into()))?;
-            let output = Command::new(program)
-                .current_dir(git_dir)
-                .env("GIT_NO_LAZY_FETCH", "1")
-                .env("GIT_NO_REPLACE_OBJECTS", "1")
-                .args([
-                    "--git-dir=.",
-                    "rev-list",
-                    "--objects",
-                    "--no-object-names",
-                    "--filter=object:type=blob",
-                    "--filter-provided-objects",
-                    "--stdin",
-                ])
-                .stdin(input)
-                .stdout(
-                    retained
-                        .try_clone()
-                        .map_err(|err| BackendError::Other(err.into()))?,
-                )
-                .output()
-                .map_err(|err| BackendError::Other(err.into()))?;
-            if !output.status.success() {
-                return Err(BackendError::Other(
-                    String::from_utf8_lossy(&output.stderr).into_owned().into(),
-                ));
-            }
-            std::io::Seek::rewind(&mut retained).map_err(|err| BackendError::Other(err.into()))?;
-            for line in std::io::BufReader::new(retained).split(b'\n') {
-                let id = line.map_err(|err| BackendError::Other(err.into()))?;
-                staged_objects.remove(id.as_slice());
-                if staged_objects.is_empty() {
-                    break;
-                }
-            }
-            if !staged_objects.is_empty() {
-                return Err(BackendError::Other(
-                    "The Git index contains file content not retained by kk. Preserve the staged \
-                     changes in kk before retrying garbage collection."
-                        .into(),
-                ));
-            }
-        }
-    }
-
-    // Remove the main index before the shared files it may reference.
-    index_files.sort_unstable();
-    for path in index_files {
-        fs::remove_file(&path)
-            .context(&path)
-            .map_err(|err| BackendError::Other(err.into()))?;
-    }
-    Ok(())
-}
 
 fn validate_git_object_id(
     repo: &gix::Repository,
@@ -1810,9 +1512,6 @@ impl Backend for GitBackend {
     /// All commits found in the `index` won't be removed. In addition to that,
     /// objects created after `keep_newer` will be preserved. This mitigates a
     /// risk of deleting new commits created concurrently by another process.
-    /// Git reflogs are cleared regardless of `keep_newer`; retained commits are
-    /// protected by the index instead. Git index files are removed after checking
-    /// that their file content is retained by kk.
     #[tracing::instrument(skip(self, new_heads))]
     async fn gc(&self, new_heads: &[CommitId], keep_newer: SystemTime) -> BackendResult<()> {
         let git_repo = self.lock_git_repo();
@@ -1821,7 +1520,8 @@ impl Backend for GitBackend {
             .filter(|id| *id != &self.root_commit_id)
             .collect();
         recreate_no_gc_refs(&git_repo, &new_heads, keep_newer)?;
-        remove_git_index(self.git_executable.as_ref(), &git_repo, &new_heads)?;
+        fs::create_dir_all(git_repo.path().join("refs"))
+            .map_err(|err| BackendError::Other(err.into()))?;
 
         // No locking is needed since we aren't going to add new "commits".
         let table = self.cached_extra_metadata_table()?;
@@ -1831,24 +1531,6 @@ impl Backend for GitBackend {
         self.extra_metadata_store
             .gc(&table, keep_newer)
             .map_err(|err| BackendError::Other(err.into()))?;
-
-        let output = Command::new(&self.git_executable)
-            .current_dir(self.git_repo_path())
-            .args([
-                "--git-dir=.",
-                "reflog",
-                "expire",
-                "--expire=now",
-                "--expire-unreachable=now",
-                "--all",
-            ])
-            .output()
-            .map_err(|err| BackendError::Other(err.into()))?;
-        if !output.status.success() {
-            return Err(BackendError::Other(
-                String::from_utf8_lossy(&output.stderr).into_owned().into(),
-            ));
-        }
 
         run_git_gc(
             self.git_executable.as_ref(),

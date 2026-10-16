@@ -54,18 +54,10 @@ a comparison with Git, including how workflows are different, see the
   [ways of fulfilling your use cases without a staging
   area](git-comparison.md#the-index).
 * **Garbage collection: Yes.** Use `kk util gc` to clean up unreachable kk
-  metadata and Git objects. Git reflogs are always cleared; commits retained
-  by kk's operation history remain protected. Obsolete Git `index` and
-  `sharedindex.*` files are removed after checking that staged file content is
-  retained by kk. Otherwise, collection stops and leaves the index intact so
-  that the staged content can be preserved first. Local Git branches and tags
-  are removed only when kk bookmarks or tags retain their names and targets;
-  annotated tags also require a remote tag retaining the annotation object.
-  Git `HEAD` becomes unborn once kk retains its commit. Unretained Git
-  information stops collection before local refs are removed. Remote refs are
-  preserved, and kk continues to protect its retained history. Obsolete objects
-  and operations retain the default two-week grace period unless `--expire=now`
-  is specified.
+  metadata and Git objects. Commits retained by kk's operation history remain
+  protected. Obsolete objects and operations retain the default two-week grace
+  period unless `--expire=now` is specified. Migration cleanup belongs to
+  `kk migrate`; garbage collection does not remove Git indexes or local refs.
 * **Bare repositories: Yes.** kk uses internal bare storage and can clone
   an existing bare Git repository.
 * **Submodules: Yes.** Use `kk submodule` to manage Git-compatible gitlinks
@@ -290,8 +282,20 @@ Migration preserves commits, change IDs, local bookmarks and tags, real remote
 records, operation history, LFS cache, workspace revisions, sparse patterns,
 and local files. It never snapshots or checks out working copies. One new
 operation removes obsolete Git HEAD, local mirror-ref, and synthetic `@git`
-bookkeeping; commits referenced by that bookkeeping remain visible. Already
-migrated repositories succeed without another operation.
+bookkeeping; commits referenced by that bookkeeping remain visible. Migration
+also removes Git indexes (including split indexes and linked-worktree indexes),
+reflogs, local branch/tag mirrors (loose and packed), stale `FETCH_HEAD`,
+`ORIG_HEAD`, `AUTO_MERGE`, commit/merge message files, and rerere caches. It leaves
+an unborn HEAD and disables reflog creation. Objects, real remote refs, LFS,
+configuration, hooks, and attributes remain available. kk operations do not
+create reflogs or a Git working-copy index.
+
+Git-only staged content, unrecorded reference names/targets, and tag annotations
+without a retaining remote tag stop migration before any files change. Previously
+recorded names and targets are recognized through retained operation history.
+Migration does not collect objects; run `kk util gc` afterward to reclaim
+unreachable objects. Rerunning `kk migrate` also completes this cleanup for older
+migrations. A clean repository succeeds without another operation.
 
 Stop concurrent Git/JJ writers before migrating. All affected workspaces must
 be accessible and their paths known. If Git branches, tags, or HEAD changed

@@ -2093,9 +2093,9 @@ Whenever any metadata is updated, the committer name, email, and timestamp are a
 
 Migrate a colocated JJ repository and all its workspaces to kk
 
-Renames .jj metadata to .kk, converts the shared Git storage to internal bare storage, and disconnects secondary Git worktrees. Run from any workspace, or select one with -R. Commits, bookmarks, remotes, workspace revisions, sparse patterns, and local files are preserved. Migration never snapshots or checks out files. Obsolete Git HEAD, local mirror-ref, and @git bookkeeping is removed in one new operation; earlier operations remain accessible.
+Renames .jj metadata to .kk, converts the shared Git storage to internal bare storage, and disconnects secondary Git worktrees. Run from any workspace, or select one with -R. Commits, bookmarks, remotes, workspace revisions, sparse patterns, and local files are preserved. Migration never snapshots or checks out files. Obsolete Git HEAD, local mirror-ref, and @git bookkeeping is removed in one new operation; earlier operations remain accessible. Git indexes, reflogs, local branch/tag mirrors, stale fetch/merge metadata, and rerere caches are removed. HEAD remains valid without pointing to a commit. Staged content and reference targets must be retained in kk's history; tag annotations must have a retaining remote tag. Otherwise migration stops before changing files so the Git-only information can be preserved first.
 
-Stop concurrent Git/JJ writers first. Every affected workspace must be accessible. Synchronize changed Git branches or HEAD through JJ first. External backing, Git-only worktrees, per-worktree Git configuration, and Git submodule storage, explicit core.worktree, and conditional Git includes are unsupported. Already migrated repositories succeed without changes. Rerun this command to recover an interruption.
+Stop concurrent Git/JJ writers first. Every affected workspace must be accessible. Synchronize changed Git branches or HEAD through JJ first. External backing, Git-only worktrees, per-worktree Git configuration, and Git submodule storage, explicit core.worktree, and conditional Git includes are unsupported. Rerunning also cleans leftover metadata in already migrated repositories; a clean repository succeeds without changes. Rerun this command to recover an interruption.
 
 **Usage:** `kk migrate`
 
@@ -3976,7 +3976,7 @@ Run backend-dependent garbage collection.
 
 To garbage-collect old operations and the commits/objects referenced by them, run `jj op abandon ..<some old operation>` before `jj util gc`.
 
-Git reflogs are always cleared, regardless of `--expire`. Commits retained by kk's operation history remain protected. Obsolete Git index files are also removed. If the Git staging area contains file content not retained by kk, garbage collection stops without removing the index; preserve that content in kk before retrying. Local Git branches and tags are removed when their names and targets are retained by kk; annotated tags also need a remote tag retaining the annotation. Git HEAD is made unborn once its commit is retained by kk. Unretained Git information stops collection so it can be preserved first.
+Use `kk migrate` to remove obsolete Git metadata left by migration.
 
 **Usage:** `kk util gc [OPTIONS]`
 
