@@ -13,12 +13,14 @@
 // limitations under the License.
 
 use std::fs;
+use std::process::Command;
 
 use insta::assert_snapshot;
 use test_case::test_case;
 use testutils::TestRepoBackend;
 use testutils::TestResult;
 use testutils::TestWorkspace;
+use testutils::git;
 
 use crate::common::TestEnvironment;
 
@@ -119,6 +121,88 @@ fn test_gc_operation_log() {
     [EOF]
     [exit status: 255]
     ");
+}
+
+#[test_case(false; "default expiration")]
+#[test_case(true; "immediate expiration")]
+fn test_gc_clears_reflogs(expire_now: bool) {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+    work_dir.write_file("file", "old content\n");
+    work_dir.run_jj(["describe", "-m", "old"]).success();
+    let old_operation = work_dir.current_operation_id();
+    work_dir.write_file("file", "current content\n");
+    work_dir.run_jj(["describe", "-m", "current"]).success();
+    let current_operation = work_dir.current_operation_id();
+    let current_commit = work_dir
+        .run_jj(["log", "--no-graph", "-r", "@", "-T", "commit_id"])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+
+    let git_dir = work_dir.git_dir();
+    let git_repo = git::open(&git_dir);
+    let reference = "refs/heads/reflog-test";
+    let reflog_only = git::add_commit(
+        &git_repo,
+        reference,
+        "file",
+        b"reflog-only content",
+        "reflog-only commit",
+        &[],
+    );
+    let run_git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("--git-dir")
+            .arg(&git_dir)
+            .env("GIT_COMMITTER_NAME", "Test User")
+            .env("GIT_COMMITTER_EMAIL", "test.user@example.com")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    run_git(&["config", "gc.reflogExpire", "never"]);
+    run_git(&["config", "gc.reflogExpireUnreachable", "never"]);
+    run_git(&["update-ref", "--create-reflog", reference, &current_commit]);
+    let reflog_path = git_dir.join("logs").join(reference);
+    assert!(
+        fs::read_to_string(&reflog_path)
+            .unwrap()
+            .contains(&reflog_only.commit_id.to_string())
+    );
+
+    let mut args = vec!["util", "gc"];
+    if expire_now {
+        args.push("--expire=now");
+    }
+    work_dir.run_jj(args).success();
+
+    assert!(fs::read(&reflog_path).unwrap().is_empty());
+    let git_repo = git::open(&git_dir);
+    assert_eq!(
+        git_repo.find_commit(reflog_only.commit_id).is_ok(),
+        !expire_now
+    );
+    assert_eq!(work_dir.current_operation_id(), current_operation);
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "current content\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["--at-op", &old_operation, "file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "old content\n"
+    );
 }
 
 #[test]

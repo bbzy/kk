@@ -67,6 +67,7 @@ use jj_core::backend::Tree;
 use jj_core::backend::TreeId;
 use jj_core::backend::TreeValue;
 use jj_core::backend::make_root_commit;
+use jj_core::index::Index;
 use jj_core::merge::Merge;
 use jj_core::merge::MergeBuilder;
 use jj_core::object_id::ObjectId;
@@ -187,6 +188,72 @@ pub struct GitBackend {
 }
 
 impl GitBackend {
+    /// Verifies every retained snapshot before destructive shallow collection.
+    pub fn validate_snapshots(
+        &self,
+        retained: &std::collections::BTreeSet<CommitId>,
+    ) -> BackendResult<()> {
+        use std::io::Write as _;
+        use std::process::Stdio;
+
+        let mut input = tempfile::tempfile().map_err(|err| BackendError::Other(err.into()))?;
+        for id in retained {
+            writeln!(input, "{}", id.hex()).map_err(|err| BackendError::Other(err.into()))?;
+        }
+        std::io::Seek::rewind(&mut input).map_err(|err| BackendError::Other(err.into()))?;
+        let output = Command::new(&self.git_executable)
+            .current_dir(self.git_repo_path())
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args([
+                "--git-dir=.",
+                "rev-list",
+                "--objects",
+                "--missing=error",
+                "--stdin",
+            ])
+            .stdin(input)
+            .stdout(Stdio::null())
+            .output()
+            .map_err(|err| BackendError::Other(err.into()))?;
+        if !output.status.success() {
+            return Err(BackendError::Other(
+                String::from_utf8_lossy(&output.stderr).into_owned().into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Expires references to discarded history and verifies physical collection.
+    /// The caller must hold the exclusive repository maintenance lock.
+    pub async fn gc_after_shallow(
+        &self,
+        index: &dyn Index,
+        discarded: &std::collections::BTreeSet<CommitId>,
+    ) -> BackendResult<()> {
+        let heads = index.all_heads_for_gc()
+            .map_err(|err| BackendError::Other(err.into()))?
+            .collect_vec();
+        self.gc(&heads, SystemTime::now()).await?;
+        let repo =
+            gix::open(self.git_repo_path()).map_err(|err| BackendError::Other(err.into()))?;
+        for id in discarded {
+            if repo
+                .find_commit(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
+                .is_ok()
+            {
+                return Err(BackendError::Other(
+                    format!(
+                        "Discarded commit {} is still retained by Git; \
+                         remove its external retention and rerun kk shallow",
+                        id.hex()
+                    )
+                    .into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub const NAME: &str = "git";
 
     fn new(
@@ -1438,91 +1505,13 @@ impl Backend for GitBackend {
         Ok(futures::stream::iter(records).boxed())
     }
 
-    /// Verifies every retained snapshot before destructive shallow collection.
-    pub fn validate_snapshots(
-        &self,
-        retained: &std::collections::BTreeSet<CommitId>,
-    ) -> BackendResult<()> {
-        use std::io::Write as _;
-        use std::process::Stdio;
-
-        let mut input = tempfile::tempfile().map_err(|err| BackendError::Other(err.into()))?;
-        for id in retained {
-            writeln!(input, "{}", id.hex()).map_err(|err| BackendError::Other(err.into()))?;
-        }
-        std::io::Seek::rewind(&mut input).map_err(|err| BackendError::Other(err.into()))?;
-        let output = Command::new(&self.git_executable)
-            .current_dir(self.git_repo_path())
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .args([
-                "--git-dir=.",
-                "rev-list",
-                "--objects",
-                "--missing=error",
-                "--stdin",
-            ])
-            .stdin(input)
-            .stdout(Stdio::null())
-            .output()
-            .map_err(|err| BackendError::Other(err.into()))?;
-        if !output.status.success() {
-            return Err(BackendError::Other(
-                String::from_utf8_lossy(&output.stderr).into_owned().into(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Expires references to discarded history and verifies physical collection.
-    /// The caller must hold the exclusive repository maintenance lock.
-    pub async fn gc_after_shallow(
-        &self,
-        index: &dyn Index,
-        discarded: &std::collections::BTreeSet<CommitId>,
-    ) -> BackendResult<()> {
-        let output = Command::new(&self.git_executable)
-            .current_dir(self.git_repo_path())
-            .args([
-                "--git-dir=.",
-                "reflog",
-                "expire",
-                "--expire=now",
-                "--expire-unreachable=now",
-                "--all",
-            ])
-            .output()
-            .map_err(|err| BackendError::Other(err.into()))?;
-        if !output.status.success() {
-            return Err(BackendError::Other(
-                String::from_utf8_lossy(&output.stderr).into_owned().into(),
-            ));
-        }
-        self.gc(index, SystemTime::now())?;
-        let repo =
-            gix::open(self.git_repo_path()).map_err(|err| BackendError::Other(err.into()))?;
-        for id in discarded {
-            if repo
-                .find_commit(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
-                .is_ok()
-            {
-                return Err(BackendError::Other(
-                    format!(
-                        "Discarded commit {} is still retained by Git; \
-                         remove its external retention and rerun kk shallow",
-                        id.hex()
-                    )
-                    .into(),
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// Perform garbage collection.
     ///
     /// All commits found in the `index` won't be removed. In addition to that,
     /// objects created after `keep_newer` will be preserved. This mitigates a
     /// risk of deleting new commits created concurrently by another process.
+    /// Git reflogs are cleared regardless of `keep_newer`; retained commits are
+    /// protected by the index instead.
     #[tracing::instrument(skip(self, new_heads))]
     async fn gc(&self, new_heads: &[CommitId], keep_newer: SystemTime) -> BackendResult<()> {
         let git_repo = self.lock_git_repo();
@@ -1540,6 +1529,24 @@ impl Backend for GitBackend {
         self.extra_metadata_store
             .gc(&table, keep_newer)
             .map_err(|err| BackendError::Other(err.into()))?;
+
+        let output = Command::new(&self.git_executable)
+            .current_dir(self.git_repo_path())
+            .args([
+                "--git-dir=.",
+                "reflog",
+                "expire",
+                "--expire=now",
+                "--expire-unreachable=now",
+                "--all",
+            ])
+            .output()
+            .map_err(|err| BackendError::Other(err.into()))?;
+        if !output.status.success() {
+            return Err(BackendError::Other(
+                String::from_utf8_lossy(&output.stderr).into_owned().into(),
+            ));
+        }
 
         run_git_gc(
             self.git_executable.as_ref(),

@@ -3976,6 +3976,8 @@ Run backend-dependent garbage collection.
 
 To garbage-collect old operations and the commits/objects referenced by them, run `jj op abandon ..<some old operation>` before `jj util gc`.
 
+Git reflogs are always cleared, regardless of `--expire`. Commits retained by kk's operation history remain protected.
+
 **Usage:** `kk util gc [OPTIONS]`
 
 ###### **Options:**

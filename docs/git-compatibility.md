@@ -53,11 +53,10 @@ a comparison with Git, including how workflows are different, see the
   `jj diff` will show a diff from the Git HEAD to the working copy. There are
   [ways of fulfilling your use cases without a staging
   area](git-comparison.md#the-index).
-* **Garbage collection: Yes.** It should be safe to run `git gc` in the Git
-  repo, but it's not tested, so it's probably a good idea to make a backup of
-  the whole workspace first. There's [no garbage collection and repacking of
-  Jujutsu's own data structures yet](https://github.com/jj-vcs/jj/issues/12),
-  however.
+* **Garbage collection: Yes.** Use `kk util gc` to clean up unreachable kk
+  metadata and Git objects. Git reflogs are always cleared; commits retained
+  by kk's operation history remain protected. Obsolete objects and operations
+  retain the default two-week grace period unless `--expire=now` is specified.
 * **Bare repositories: Yes.** kk uses internal bare storage and can clone
   an existing bare Git repository.
 * **Submodules: Yes.** Use `kk submodule` to manage Git-compatible gitlinks
