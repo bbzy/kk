@@ -979,6 +979,134 @@ fn run_git_gc(program: &OsStr, git_dir: &Path, keep_newer: SystemTime) -> Result
     Ok(())
 }
 
+fn remove_git_index(
+    program: &OsStr,
+    git_repo: &gix::Repository,
+    retained_heads: &HashSet<&CommitId>,
+) -> BackendResult<()> {
+    use std::io::BufRead as _;
+    use std::io::Write as _;
+
+    let git_dir = git_repo.path();
+    let index_path = git_dir.join("index");
+    let _lock = gix::lock::Marker::acquire_to_hold_resource(
+        &index_path,
+        gix::lock::acquire::Fail::Immediately,
+        None,
+    )
+    .map_err(|err| BackendError::Other(err.into()))?;
+    let mut index_files = Vec::new();
+    for entry in fs::read_dir(git_dir)
+        .context(git_dir)
+        .map_err(|err| BackendError::Other(err.into()))?
+    {
+        let entry = entry
+            .context(git_dir)
+            .map_err(|err| BackendError::Other(err.into()))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let is_shared_index = name.strip_prefix("sharedindex.").is_some_and(|hash| {
+            hash.len() == git_repo.object_hash().len_in_hex()
+                && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+        if name == "index" || is_shared_index {
+            index_files.push(entry.path());
+        }
+    }
+
+    if index_files.contains(&index_path) {
+        let output = Command::new(program)
+            .current_dir(git_dir)
+            .env("GIT_INDEX_FILE", &index_path)
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .args([
+                "--git-dir=.",
+                "rev-list",
+                "--objects",
+                "--no-object-names",
+                "--filter=object:type=blob",
+                "--filter-provided-objects",
+                "--single-worktree",
+                "--indexed-objects",
+            ])
+            .output()
+            .map_err(|err| BackendError::Other(err.into()))?;
+        if !output.status.success() {
+            return Err(BackendError::Other(
+                String::from_utf8_lossy(&output.stderr).into_owned().into(),
+            ));
+        }
+        let mut staged_objects: HashSet<&[u8]> = output
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .collect();
+        if !staged_objects.is_empty() {
+            let mut input = tempfile::tempfile().map_err(|err| BackendError::Other(err.into()))?;
+            for id in retained_heads {
+                writeln!(input, "{}", id.hex()).map_err(|err| BackendError::Other(err.into()))?;
+            }
+            std::io::Seek::rewind(&mut input).map_err(|err| BackendError::Other(err.into()))?;
+            // Bound memory use when checking a large retained history.
+            let mut retained =
+                tempfile::tempfile().map_err(|err| BackendError::Other(err.into()))?;
+            let output = Command::new(program)
+                .current_dir(git_dir)
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_NO_REPLACE_OBJECTS", "1")
+                .args([
+                    "--git-dir=.",
+                    "rev-list",
+                    "--objects",
+                    "--no-object-names",
+                    "--filter=object:type=blob",
+                    "--filter-provided-objects",
+                    "--stdin",
+                ])
+                .stdin(input)
+                .stdout(
+                    retained
+                        .try_clone()
+                        .map_err(|err| BackendError::Other(err.into()))?,
+                )
+                .output()
+                .map_err(|err| BackendError::Other(err.into()))?;
+            if !output.status.success() {
+                return Err(BackendError::Other(
+                    String::from_utf8_lossy(&output.stderr).into_owned().into(),
+                ));
+            }
+            std::io::Seek::rewind(&mut retained).map_err(|err| BackendError::Other(err.into()))?;
+            for line in std::io::BufReader::new(retained).split(b'\n') {
+                let id = line.map_err(|err| BackendError::Other(err.into()))?;
+                staged_objects.remove(id.as_slice());
+                if staged_objects.is_empty() {
+                    break;
+                }
+            }
+            if !staged_objects.is_empty() {
+                return Err(BackendError::Other(
+                    "The Git index contains file content not retained by kk. Preserve the staged \
+                     changes in kk before retrying garbage collection."
+                        .into(),
+                ));
+            }
+        }
+    }
+
+    // Remove the main index before the shared files it may reference.
+    index_files.sort_unstable();
+    for path in index_files {
+        fs::remove_file(&path)
+            .context(&path)
+            .map_err(|err| BackendError::Other(err.into()))?;
+    }
+    Ok(())
+}
+
 fn validate_git_object_id(
     repo: &gix::Repository,
     id: &impl ObjectId,
@@ -1511,7 +1639,8 @@ impl Backend for GitBackend {
     /// objects created after `keep_newer` will be preserved. This mitigates a
     /// risk of deleting new commits created concurrently by another process.
     /// Git reflogs are cleared regardless of `keep_newer`; retained commits are
-    /// protected by the index instead.
+    /// protected by the index instead. Git index files are removed after checking
+    /// that their file content is retained by kk.
     #[tracing::instrument(skip(self, new_heads))]
     async fn gc(&self, new_heads: &[CommitId], keep_newer: SystemTime) -> BackendResult<()> {
         let git_repo = self.lock_git_repo();
@@ -1520,6 +1649,7 @@ impl Backend for GitBackend {
             .filter(|id| *id != &self.root_commit_id)
             .collect();
         recreate_no_gc_refs(&git_repo, &new_heads, keep_newer)?;
+        remove_git_index(self.git_executable.as_ref(), &git_repo, &new_heads)?;
 
         // No locking is needed since we aren't going to add new "commits".
         let table = self.cached_extra_metadata_table()?;

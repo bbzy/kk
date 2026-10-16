@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use insta::assert_snapshot;
@@ -23,6 +24,18 @@ use testutils::TestWorkspace;
 use testutils::git;
 
 use crate::common::TestEnvironment;
+
+fn run_git(git_dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("--git-dir")
+        .arg(git_dir)
+        .env("GIT_COMMITTER_NAME", "Test User")
+        .env("GIT_COMMITTER_EMAIL", "test.user@example.com")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
 
 #[test_case(TestRepoBackend::Simple, "Simple" ; "simple backend")]
 #[test_case(TestRepoBackend::Git, "git" ; "git backend")]
@@ -153,20 +166,12 @@ fn test_gc_clears_reflogs(expire_now: bool) {
         "reflog-only commit",
         &[],
     );
-    let run_git = |args: &[&str]| {
-        let output = Command::new("git")
-            .arg("--git-dir")
-            .arg(&git_dir)
-            .env("GIT_COMMITTER_NAME", "Test User")
-            .env("GIT_COMMITTER_EMAIL", "test.user@example.com")
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    };
-    run_git(&["config", "gc.reflogExpire", "never"]);
-    run_git(&["config", "gc.reflogExpireUnreachable", "never"]);
-    run_git(&["update-ref", "--create-reflog", reference, &current_commit]);
+    run_git(&git_dir, &["config", "gc.reflogExpire", "never"]);
+    run_git(&git_dir, &["config", "gc.reflogExpireUnreachable", "never"]);
+    run_git(
+        &git_dir,
+        &["update-ref", "--create-reflog", reference, &current_commit],
+    );
     let reflog_path = git_dir.join("logs").join(reference);
     assert!(
         fs::read_to_string(&reflog_path)
@@ -203,6 +208,165 @@ fn test_gc_clears_reflogs(expire_now: bool) {
             .raw(),
         "old content\n"
     );
+}
+
+#[test_case(false, false; "regular index")]
+#[test_case(true, false; "split index")]
+#[test_case(false, true; "regular index with unsaved content")]
+#[test_case(true, true; "split index with unsaved content")]
+fn test_gc_cleans_git_index(split_index: bool, unsaved_content: bool) {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+    work_dir.write_file("file", "old content\n");
+    work_dir.run_jj(["describe", "-m", "old"]).success();
+    let old_operation = work_dir.current_operation_id();
+    let old_commit = work_dir
+        .run_jj(["log", "--no-graph", "-r", "@", "-T", "commit_id"])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    work_dir.write_file("file", "current content\n");
+    work_dir.run_jj(["describe", "-m", "current"]).success();
+
+    let git_dir = work_dir.git_dir();
+    run_git(&git_dir, &["read-tree", &old_commit]);
+    if unsaved_content {
+        let staged_blob = git::open(&git_dir)
+            .write_blob(b"staged content\n")
+            .unwrap()
+            .detach();
+        run_git(
+            &git_dir,
+            &[
+                "update-index",
+                "--cacheinfo",
+                &format!("100644,{staged_blob},file"),
+            ],
+        );
+    }
+    if split_index {
+        run_git(&git_dir, &["update-index", "--split-index"]);
+    }
+    let index_files: Vec<_> = fs::read_dir(&git_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name == "index" || name.starts_with("sharedindex.")
+        })
+        .map(|path| {
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect();
+    assert_eq!(index_files.len() > 1, split_index);
+
+    if unsaved_content {
+        let output = work_dir.run_jj(["util", "gc", "--expire=now"]);
+        assert!(!output.status.success());
+        assert!(
+            output
+                .stderr
+                .raw()
+                .contains("file content not retained by kk")
+        );
+        for (path, bytes) in &index_files {
+            assert_eq!(fs::read(path).unwrap(), *bytes);
+        }
+        work_dir.write_file("file", "staged content\n");
+        work_dir
+            .run_jj(["describe", "-m", "preserve staged content"])
+            .success();
+    }
+
+    work_dir.run_jj(["util", "gc"]).success();
+    for (path, _) in &index_files {
+        assert!(!path.exists());
+    }
+    assert!(!git_dir.join("index.lock").exists());
+    work_dir.run_jj(["util", "gc", "--expire=now"]).success();
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        if unsaved_content {
+            "staged content\n"
+        } else {
+            "current content\n"
+        }
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["--at-op", &old_operation, "file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "old content\n"
+    );
+}
+
+#[test_case(false; "locked index")]
+#[test_case(true; "corrupt index")]
+fn test_gc_preserves_unreadable_git_index(corrupt: bool) {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+    let git_dir = work_dir.git_dir();
+    run_git(&git_dir, &["read-tree", "--empty"]);
+    let index_path = git_dir.join("index");
+    if corrupt {
+        fs::write(&index_path, b"invalid index").unwrap();
+    } else {
+        fs::write(git_dir.join("index.lock"), b"another writer").unwrap();
+    }
+    let bytes = fs::read(&index_path).unwrap();
+    let output = work_dir.run_jj(["util", "gc", "--expire=now"]);
+    assert!(!output.status.success());
+    assert_eq!(fs::read(&index_path).unwrap(), bytes);
+    if !corrupt {
+        assert_eq!(
+            fs::read(git_dir.join("index.lock")).unwrap(),
+            b"another writer"
+        );
+    }
+}
+
+#[test_case(false, "sha1"; "empty index")]
+#[test_case(true, "sha1"; "orphan shared index")]
+#[test_case(true, "sha256"; "orphan sha256 shared index")]
+fn test_gc_cleans_unused_git_index(orphan_shared_index: bool, object_hash: &str) {
+    let test_env = TestEnvironment::default();
+    test_env
+        .run_jj_in(".", ["init", "--object-hash", object_hash, "repo"])
+        .success();
+    let work_dir = test_env.work_dir("repo");
+    let git_dir = work_dir.git_dir();
+    run_git(&git_dir, &["read-tree", "--empty"]);
+    if orphan_shared_index {
+        run_git(&git_dir, &["update-index", "--split-index"]);
+        fs::remove_file(git_dir.join("index")).unwrap();
+    }
+    let index_files: Vec<_> = fs::read_dir(&git_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name == "index" || name.starts_with("sharedindex.")
+        })
+        .collect();
+    assert!(!index_files.is_empty());
+    let other_file = git_dir.join("sharedindex.backup");
+    fs::write(&other_file, b"preserve").unwrap();
+
+    work_dir.run_jj(["util", "gc"]).success();
+    for path in index_files {
+        assert!(!path.exists());
+    }
+    assert_eq!(fs::read(other_file).unwrap(), b"preserve");
 }
 
 #[test]

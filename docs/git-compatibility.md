@@ -55,8 +55,12 @@ a comparison with Git, including how workflows are different, see the
   area](git-comparison.md#the-index).
 * **Garbage collection: Yes.** Use `kk util gc` to clean up unreachable kk
   metadata and Git objects. Git reflogs are always cleared; commits retained
-  by kk's operation history remain protected. Obsolete objects and operations
-  retain the default two-week grace period unless `--expire=now` is specified.
+  by kk's operation history remain protected. Obsolete Git `index` and
+  `sharedindex.*` files are removed after checking that staged file content is
+  retained by kk. Otherwise, collection stops and leaves the index intact so
+  that the staged content can be preserved first. Obsolete objects and
+  operations retain the default two-week grace period unless `--expire=now`
+  is specified.
 * **Bare repositories: Yes.** kk uses internal bare storage and can clone
   an existing bare Git repository.
 * **Submodules: Yes.** Use `kk submodule` to manage Git-compatible gitlinks

@@ -31,6 +31,9 @@ use crate::ui::Ui;
 ///
 /// Git reflogs are always cleared, regardless of `--expire`. Commits retained
 /// by kk's operation history remain protected.
+/// Obsolete Git index files are also removed. If the Git staging area contains
+/// file content not retained by kk, garbage collection stops without removing
+/// the index; preserve that content in kk before retrying.
 #[derive(clap::Args, Clone, Debug)]
 pub struct UtilGcArgs {
     /// Time threshold
