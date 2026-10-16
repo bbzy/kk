@@ -3976,7 +3976,7 @@ Run backend-dependent garbage collection.
 
 To garbage-collect old operations and the commits/objects referenced by them, run `jj op abandon ..<some old operation>` before `jj util gc`.
 
-Git reflogs are always cleared, regardless of `--expire`. Commits retained by kk's operation history remain protected. Obsolete Git index files are also removed. If the Git staging area contains file content not retained by kk, garbage collection stops without removing the index; preserve that content in kk before retrying.
+Git reflogs are always cleared, regardless of `--expire`. Commits retained by kk's operation history remain protected. Obsolete Git index files are also removed. If the Git staging area contains file content not retained by kk, garbage collection stops without removing the index; preserve that content in kk before retrying. Local Git branches and tags are removed when their names and targets are retained by kk; annotated tags also need a remote tag retaining the annotation. Git HEAD is made unborn once its commit is retained by kk. Unretained Git information stops collection so it can be preserved first.
 
 **Usage:** `kk util gc [OPTIONS]`
 

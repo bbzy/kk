@@ -58,8 +58,13 @@ a comparison with Git, including how workflows are different, see the
   by kk's operation history remain protected. Obsolete Git `index` and
   `sharedindex.*` files are removed after checking that staged file content is
   retained by kk. Otherwise, collection stops and leaves the index intact so
-  that the staged content can be preserved first. Obsolete objects and
-  operations retain the default two-week grace period unless `--expire=now`
+  that the staged content can be preserved first. Local Git branches and tags
+  are removed only when kk bookmarks or tags retain their names and targets;
+  annotated tags also require a remote tag retaining the annotation object.
+  Git `HEAD` becomes unborn once kk retains its commit. Unretained Git
+  information stops collection before local refs are removed. Remote refs are
+  preserved, and kk continues to protect its retained history. Obsolete objects
+  and operations retain the default two-week grace period unless `--expire=now`
   is specified.
 * **Bare repositories: Yes.** kk uses internal bare storage and can clone
   an existing bare Git repository.

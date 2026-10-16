@@ -157,7 +157,7 @@ fn test_gc_clears_reflogs(expire_now: bool) {
 
     let git_dir = work_dir.git_dir();
     let git_repo = git::open(&git_dir);
-    let reference = "refs/heads/reflog-test";
+    let reference = "refs/reflog-test";
     let reflog_only = git::add_commit(
         &git_repo,
         reference,
@@ -367,6 +367,147 @@ fn test_gc_cleans_unused_git_index(orphan_shared_index: bool, object_hash: &str)
         assert!(!path.exists());
     }
     assert_eq!(fs::read(other_file).unwrap(), b"preserve");
+}
+
+#[test_case(false, false, "sha1"; "loose refs with symbolic HEAD")]
+#[test_case(true, true, "sha1"; "packed refs with detached HEAD")]
+#[test_case(true, false, "sha256"; "packed sha256 refs")]
+fn test_gc_cleans_git_refs(packed: bool, detached: bool, object_hash: &str) {
+    let test_env = TestEnvironment::default();
+    test_env
+        .run_jj_in(".", ["init", "--object-hash", object_hash, "repo"])
+        .success();
+    let work_dir = test_env.work_dir("repo");
+    work_dir.write_file("file", "retained content\n");
+    work_dir.run_jj(["commit", "-m", "retained"]).success();
+    work_dir
+        .run_jj(["bookmark", "create", "main", "-r@-"])
+        .success();
+    work_dir
+        .run_jj(["tag", "set", "release", "annotated", "-r@-"])
+        .success();
+    let old_operation = work_dir.current_operation_id();
+    let commit = work_dir
+        .run_jj(["log", "--no-graph", "-r", "@-", "-T", "commit_id"])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    work_dir.write_file("file", "current content\n");
+    work_dir.run_jj(["describe", "-m", "current"]).success();
+    let operation = work_dir.current_operation_id();
+    let bookmarks = work_dir.run_jj(["bookmark", "list"]).success().stdout;
+    let tags = work_dir.run_jj(["tag", "list"]).success().stdout;
+
+    let git_dir = work_dir.git_dir();
+    for reference in [
+        "refs/heads/main",
+        "refs/tags/release",
+        "refs/remotes/origin/main",
+        "refs/stash",
+    ] {
+        run_git(&git_dir, &["update-ref", reference, &commit]);
+    }
+    run_git(
+        &git_dir,
+        &[
+            "tag",
+            "-a",
+            "annotated",
+            "-m",
+            "preserve annotation",
+            &commit,
+        ],
+    );
+    let annotation = git::open(&git_dir)
+        .find_reference("refs/tags/annotated")
+        .unwrap()
+        .id()
+        .detach();
+    run_git(
+        &git_dir,
+        &[
+            "update-ref",
+            "refs/jj/remote-tags/origin/annotated",
+            &annotation.to_string(),
+        ],
+    );
+    if detached {
+        run_git(&git_dir, &["update-ref", "--no-deref", "HEAD", &commit]);
+    } else {
+        run_git(&git_dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    }
+    if packed {
+        run_git(&git_dir, &["pack-refs", "--all", "--prune"]);
+        assert!(!git_dir.join("refs/heads/main").exists());
+    }
+
+    work_dir.run_jj(["util", "gc", "--expire=now"]).success();
+    let git_repo = git::open(&git_dir);
+    for reference in [
+        "refs/heads/main",
+        "refs/tags/release",
+        "refs/tags/annotated",
+    ] {
+        assert!(git_repo.try_find_reference(reference).unwrap().is_none());
+    }
+    for reference in ["refs/remotes/origin/main", "refs/stash"] {
+        assert_eq!(
+            git_repo.find_reference(reference).unwrap().id().to_string(),
+            commit
+        );
+    }
+    assert_eq!(
+        git_repo
+            .find_reference("refs/jj/remote-tags/origin/annotated")
+            .unwrap()
+            .id()
+            .detach(),
+        annotation
+    );
+    assert!(
+        git_repo
+            .find_tag(annotation)
+            .unwrap()
+            .decode()
+            .unwrap()
+            .message
+            .starts_with(b"preserve annotation")
+    );
+    assert!(git_repo.head().unwrap().is_unborn());
+    assert!(git_dir.join("HEAD").is_file());
+    assert!(
+        git_repo
+            .references()
+            .unwrap()
+            .prefixed("refs/jj/keep/")
+            .unwrap()
+            .next()
+            .is_some()
+    );
+    assert_eq!(work_dir.current_operation_id(), operation);
+    assert_eq!(
+        work_dir.run_jj(["bookmark", "list"]).success().stdout,
+        bookmarks
+    );
+    assert_eq!(work_dir.run_jj(["tag", "list"]).success().stdout, tags);
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "current content\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["--at-op", &old_operation, "file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "retained content\n"
+    );
+    work_dir.run_jj(["util", "gc", "--expire=now"]).success();
 }
 
 #[test]

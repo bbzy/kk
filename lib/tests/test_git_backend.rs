@@ -37,6 +37,7 @@ use jj_core::repo_path::RepoPathBuf;
 use jj_core::store::Store;
 use jj_git_backend::git_backend::GitBackend;
 use jj_git_backend::git_backend::JJ_TREES_COMMIT_HEADER;
+use jj_core::op_store::RefTarget;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::transaction::Transaction;
@@ -45,6 +46,7 @@ use jj_local_util::stacked_table::TableStore;
 use maplit::hashmap;
 use maplit::hashset;
 use pollster::FutureExt as _;
+use test_case::test_case;
 use testutils::CommitBuilderExt as _;
 use testutils::TestRepo;
 use testutils::TestRepoBackend;
@@ -54,6 +56,7 @@ use testutils::commit_with_tree;
 use testutils::create_random_commit;
 use testutils::create_single_tree;
 use testutils::create_tree;
+use testutils::git;
 use testutils::is_external_tool_installed;
 use testutils::repo_path;
 use testutils::repo_path_buf;
@@ -174,9 +177,7 @@ fn test_gc() -> TestResult {
 
     // Empty list of heads, but all kept by file modification time
     // (Beware that this invokes "git gc" and refs will be packed.)
-    get_git_backend(&repo)
-        .gc(&[], SystemTime::UNIX_EPOCH)
-        .block_on()?;
+    get_git_backend(&repo).gc_with_view(base_index.as_index(), repo.view(), SystemTime::UNIX_EPOCH)?;
     assert_eq!(
         collect_no_gc_refs(git_repo_path),
         hashset! {
@@ -202,7 +203,7 @@ fn test_gc() -> TestResult {
     };
 
     // All reachable: redundant no-gc refs will be removed
-    gc(&repo, repo.index())?;
+    get_git_backend(&repo).gc_with_view(repo.index(), repo.view(), now())?;
     assert_eq!(
         collect_no_gc_refs(git_repo_path),
         hashset! {
@@ -221,7 +222,7 @@ fn test_gc() -> TestResult {
     mut_index.add_commit(&commit_e).block_on()?;
     mut_index.add_commit(&commit_f).block_on()?;
     mut_index.add_commit(&commit_h).block_on()?;
-    gc(&repo, mut_index.as_index())?;
+    get_git_backend(&repo).gc_with_view(mut_index.as_index(), repo.view(), now())?;
     assert_eq!(
         collect_no_gc_refs(git_repo_path),
         hashset! {
@@ -237,7 +238,7 @@ fn test_gc() -> TestResult {
     mut_index.add_commit(&commit_b).block_on()?;
     mut_index.add_commit(&commit_c).block_on()?;
     mut_index.add_commit(&commit_f).block_on()?;
-    gc(&repo, mut_index.as_index())?;
+    get_git_backend(&repo).gc_with_view(mut_index.as_index(), repo.view(), now())?;
     assert_eq!(
         collect_no_gc_refs(git_repo_path),
         hashset! {
@@ -249,7 +250,7 @@ fn test_gc() -> TestResult {
     // B|C|F are no longer reachable
     let mut mut_index = base_index.start_modification();
     mut_index.add_commit(&commit_a).block_on()?;
-    gc(&repo, mut_index.as_index())?;
+    get_git_backend(&repo).gc_with_view(mut_index.as_index(), repo.view(), now())?;
     assert_eq!(
         collect_no_gc_refs(git_repo_path),
         hashset! {
@@ -258,8 +259,199 @@ fn test_gc() -> TestResult {
     );
 
     // All unreachable
-    gc(&repo, base_index.as_index())?;
+    get_git_backend(&repo).gc_with_view(base_index.as_index(), repo.view(), now())?;
     assert_eq!(collect_no_gc_refs(git_repo_path), hashset! {});
+    Ok(())
+}
+
+#[test_case("branch name")]
+#[test_case("tag name")]
+#[test_case("moved branch")]
+#[test_case("unindexed commit")]
+#[test_case("annotation")]
+#[test_case("blob tag")]
+#[test_case("symbolic branch")]
+#[test_case("detached HEAD")]
+#[test_case("HEAD annotation")]
+#[test_case("branch lock")]
+#[test_case("HEAD lock")]
+fn test_gc_preserves_git_only_refs(problem: &str) -> TestResult {
+    use gix::refs::transaction::PreviousValue;
+
+    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let mut tx = test_repo.repo.start_transaction();
+    let commit = write_random_commit(tx.repo_mut());
+    let other = write_random_commit(tx.repo_mut());
+    tx.repo_mut()
+        .set_local_bookmark_target("main".as_ref(), RefTarget::normal(commit.id().clone()));
+    tx.repo_mut()
+        .set_local_tag_target("release".as_ref(), RefTarget::normal(commit.id().clone()));
+    let repo = tx.commit("test").block_on()?;
+    let backend = get_git_backend(&repo);
+    let git_repo = git::open(backend.git_repo_path());
+    let oid = gix::ObjectId::from_bytes_or_panic(commit.id().as_bytes());
+    for name in [
+        "refs/heads/main",
+        "refs/tags/release",
+        "refs/remotes/origin/main",
+    ] {
+        git_repo.reference(name, oid, PreviousValue::Any, "test")?;
+    }
+    git::set_symbolic_reference(&git_repo, "HEAD", "refs/heads/main");
+    let expected_error = match problem {
+        "branch name" | "tag name" => {
+            let name = if problem == "branch name" {
+                "refs/heads/only-git"
+            } else {
+                "refs/tags/only-git"
+            };
+            git_repo.reference(name, oid, PreviousValue::Any, "test")?;
+            "its name and target are not retained"
+        }
+        "moved branch" => {
+            git_repo.reference(
+                "refs/heads/main",
+                gix::ObjectId::from_bytes_or_panic(other.id().as_bytes()),
+                PreviousValue::Any,
+                "test",
+            )?;
+            "its name and target are not retained"
+        }
+        "unindexed commit" | "detached HEAD" => {
+            let external = git::add_commit(
+                &git_repo,
+                "refs/temporary",
+                "file",
+                b"Git-only",
+                "Git-only commit",
+                &[],
+            );
+            git_repo.find_reference("refs/temporary")?.delete()?;
+            if problem == "unindexed commit" {
+                git_repo.reference(
+                    "refs/heads/main",
+                    external.commit_id,
+                    PreviousValue::Any,
+                    "test",
+                )?;
+                "its name and target are not retained"
+            } else {
+                git::set_head_to_id(&git_repo, external.commit_id);
+                "its commit is not retained by kk"
+            }
+        }
+        "annotation" | "HEAD annotation" => {
+            let annotation = git_repo
+                .tag(
+                    "release",
+                    oid,
+                    gix::objs::Kind::Commit,
+                    None,
+                    "unique annotation",
+                    PreviousValue::Any,
+                )?
+                .id()
+                .detach();
+            if problem == "HEAD annotation" {
+                // Leave the annotation reachable only through HEAD.
+                git_repo.reference("refs/tags/release", oid, PreviousValue::Any, "test")?;
+                git::set_head_to_id(&git_repo, annotation);
+                "its target is not a commit"
+            } else {
+                "its tag annotation is not retained"
+            }
+        }
+        "blob tag" => {
+            let blob = git_repo.write_blob(b"tagged blob")?.detach();
+            git_repo.reference("refs/tags/release", blob, PreviousValue::Any, "test")?;
+            "its target is not a readable commit"
+        }
+        "symbolic branch" => {
+            git::set_symbolic_reference(&git_repo, "refs/heads/main", "refs/remotes/origin/main");
+            "symbolic local references"
+        }
+        "branch lock" | "HEAD lock" => {
+            let name = if problem == "branch lock" {
+                "refs/heads/main.lock"
+            } else {
+                "HEAD.lock"
+            };
+            std::fs::write(git_repo.path().join(name), b"another writer")?;
+            "lock"
+        }
+        _ => unreachable!(),
+    };
+    let refs_before = git_repo
+        .references()?
+        .all()?
+        .map(|r| r.unwrap().detach())
+        .collect_vec();
+    let head_before = std::fs::read(git_repo.path().join("HEAD"))?;
+    let error = backend
+        .gc_with_view(repo.index(), repo.view(), SystemTime::now())
+        .unwrap_err();
+    assert!(format!("{error:?}").contains(expected_error), "{error:?}");
+    let git_repo = git::open(backend.git_repo_path());
+    assert_eq!(
+        git_repo
+            .references()?
+            .all()?
+            .map(|r| r.unwrap().detach())
+            .collect_vec(),
+        refs_before
+    );
+    assert_eq!(std::fs::read(git_repo.path().join("HEAD"))?, head_before);
+    if problem.ends_with("lock") {
+        let name = if problem == "branch lock" {
+            "refs/heads/main.lock"
+        } else {
+            "HEAD.lock"
+        };
+        assert_eq!(
+            std::fs::read(git_repo.path().join(name))?,
+            b"another writer"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_gc_collects_after_git_refs_removed() -> TestResult {
+    use gix::refs::transaction::PreviousValue;
+
+    if !is_external_tool_installed("git") {
+        eprintln!("Skipping because git command might fail to run");
+        return Ok(());
+    }
+
+    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let mut tx = test_repo.repo.start_transaction();
+    let commit = write_random_commit(tx.repo_mut());
+    tx.repo_mut()
+        .set_local_bookmark_target("main".as_ref(), RefTarget::normal(commit.id().clone()));
+    tx.repo_mut()
+        .set_local_tag_target("release".as_ref(), RefTarget::normal(commit.id().clone()));
+    let repo = tx.commit("test").block_on()?;
+    let backend = get_git_backend(&repo);
+    let git_repo = git::open(backend.git_repo_path());
+    let oid = gix::ObjectId::from_bytes_or_panic(commit.id().as_bytes());
+    for name in ["refs/heads/main", "refs/tags/release"] {
+        git_repo.reference(name, oid, PreviousValue::Any, "test")?;
+    }
+    git::set_head_to_id(&git_repo, oid);
+
+    backend.gc_with_view(repo.index(), repo.view(), SystemTime::now())?;
+    assert!(git::open(backend.git_repo_path()).find_commit(oid).is_ok());
+    // Once kk no longer retains this history, old Git metadata must not pin it.
+    backend.gc_with_view(
+        test_repo.repo.index(),
+        test_repo.repo.view(),
+        SystemTime::now() + Duration::from_secs(1),
+    )?;
+    let git_repo = git::open(backend.git_repo_path());
+    assert!(git_repo.head()?.is_unborn());
+    assert!(git_repo.path().join("refs").is_dir());
+    assert!(git_repo.find_commit(oid).is_err());
     Ok(())
 }
 
