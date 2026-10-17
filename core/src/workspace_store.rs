@@ -14,6 +14,7 @@
 
 //! Workspace store for managing workspace metadata.
 
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::Path;
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use crate::ref_name::WorkspaceName;
+use crate::ref_name::WorkspaceNameBuf;
 
 /// Errors that can occur when interacting with a workspace store.
 #[derive(Error, Debug)]
@@ -43,6 +45,13 @@ pub trait WorkspaceStore: Send + Sync + Debug {
 
     /// Forgets the workspaces with the given names.
     fn forget(&self, workspace_names: &[&WorkspaceName]) -> Result<(), WorkspaceStoreError>;
+
+    /// Returns all recorded workspace names and absolute paths, including
+    /// workspaces that are no longer in the repository view.
+    fn workspace_paths(&self) -> Result<BTreeMap<WorkspaceNameBuf, PathBuf>, WorkspaceStoreError>;
+
+    /// Removes path records while preserving associated submodule namespaces.
+    fn forget_paths(&self, workspace_names: &[&WorkspaceName]) -> Result<(), WorkspaceStoreError>;
 
     /// Renames a workspace from `old_name` to `new_name`.
     fn rename(

@@ -139,6 +139,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk workspace add`↴](#kk-workspace-add)
 * [`kk workspace forget`↴](#kk-workspace-forget)
 * [`kk workspace list`↴](#kk-workspace-list)
+* [`kk workspace prune`↴](#kk-workspace-prune)
 * [`kk workspace remove`↴](#kk-workspace-remove)
 * [`kk workspace rename`↴](#kk-workspace-rename)
 * [`kk workspace root`↴](#kk-workspace-root)
@@ -4102,6 +4103,7 @@ Each workspace also has own sparse patterns.
 * `add` — Add a workspace
 * `forget` — Stop tracking a workspace's working-copy commit in the repo
 * `list` — List workspaces
+* `prune` — Clean up registrations for missing workspaces
 * `remove` — Remove a workspace and its working-copy files from disk
 * `rename` — Renames the current workspace
 * `root` — Show the workspace root directory
@@ -4178,6 +4180,20 @@ List workspaces
    [WorkspaceRef]: https://docs.jj-vcs.dev/latest/templates/#workspaceref-type
 
    [templates]: https://docs.jj-vcs.dev/latest/templates/
+
+
+
+## `kk workspace prune`
+
+Clean up registrations for missing workspaces
+
+Removes workspace registrations and recorded paths when the workspace directory or its `.kk` directory is missing. This also cleans up missing paths left behind by `kk workspace forget`.
+
+Existing working-copy files, submodule storage and LFS caches are preserved. Workspaces with unknown paths, inaccessible paths or existing but invalid metadata are retained with a warning. The current workspace and workspaces containing the shared repository are always retained.
+
+Cleanup happens immediately. Temporarily unmounted workspaces can appear missing; make them accessible before running this command. Undo restores removed registrations, but cannot restore their deleted path records.
+
+**Usage:** `kk workspace prune`
 
 
 

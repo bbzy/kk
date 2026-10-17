@@ -14,6 +14,7 @@
 
 //! Contains the implementation of a simple file-based `WorkspaceStore`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
@@ -263,6 +264,26 @@ impl WorkspaceStore for SimpleWorkspaceStore {
         Ok(())
     }
 
+    fn workspace_paths(&self) -> Result<BTreeMap<WorkspaceNameBuf, PathBuf>, WorkspaceStoreError> {
+        Ok(self
+            .entries()?
+            .into_iter()
+            .map(|(name, path)| (name, normalize_path(&self.repo_path().join(path))))
+            .collect())
+    }
+
+    fn forget_paths(&self, workspace_names: &[&WorkspaceName]) -> Result<(), WorkspaceStoreError> {
+        let _lock = self.lock().map_err(SimpleWorkspaceStoreError::Lock)?;
+        let mut workspaces = self.read_store()?;
+        workspaces.workspaces.retain(|workspace| {
+            !workspace_names
+                .iter()
+                .any(|name| name.as_str() == workspace.name)
+        });
+        self.write_store(workspaces)?;
+        Ok(())
+    }
+
     fn rename(
         &self,
         old_name: &WorkspaceName,
@@ -305,5 +326,57 @@ impl WorkspaceStore for SimpleWorkspaceStore {
         let path = path_from_bytes(&w.path).map_err(SimpleWorkspaceStoreError::BadPathEncoding)?;
         // Resolve ".." components literally and convert to native separators
         Ok(Some(normalize_path(&self.repo_path().join(path))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_forget_paths_preserves_namespaces_and_other_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let store_dir = temp.path().join("workspace_store");
+        fs::create_dir(&store_dir).unwrap();
+        let store = SimpleWorkspaceStore::init(&store_dir).unwrap();
+        let removed = WorkspaceNameBuf::from("removed");
+        let retained = WorkspaceNameBuf::from("retained");
+        let path = temp.path().join("retained");
+        store.add(&removed, &temp.path().join("removed")).unwrap();
+        store.add(&retained, &path).unwrap();
+        let namespace = store.submodule_namespace(&removed, None).unwrap();
+        store.forget_paths(&[&removed]).unwrap();
+        assert_eq!(
+            store.workspace_paths().unwrap(),
+            BTreeMap::from([(retained, path)])
+        );
+        assert_eq!(
+            store.submodule_namespace(&removed, None).unwrap(),
+            namespace
+        );
+        store.forget_paths(&[&removed]).unwrap();
+        assert!(store.get_workspace_path(&removed).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_forget_paths_failed_write_can_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let store_dir = temp.path().join("workspace_store");
+        fs::create_dir(&store_dir).unwrap();
+        let store = SimpleWorkspaceStore::init(&store_dir).unwrap();
+        let name = WorkspaceNameBuf::from("missing");
+        store.add(&name, &temp.path().join("missing")).unwrap();
+        // Atomic replacement must fail without losing the saved table when
+        // the destination has unexpectedly become a directory.
+        let workspaces = store.read_store().unwrap();
+        let original = fs::read(&store.store_file).unwrap();
+        fs::remove_file(&store.store_file).unwrap();
+        fs::create_dir(&store.store_file).unwrap();
+        assert!(store.write_store(workspaces).is_err());
+        fs::remove_dir(&store.store_file).unwrap();
+        fs::write(&store.store_file, original).unwrap();
+        assert!(store.get_workspace_path(&name).unwrap().is_some());
+        store.forget_paths(&[&name]).unwrap();
+        assert!(store.get_workspace_path(&name).unwrap().is_none());
     }
 }

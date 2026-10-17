@@ -347,11 +347,17 @@ impl CommandHelper {
                 .create(true)
                 .truncate(false)
                 .open(path.join("maintenance.lock"))?;
-            let result = if self.data.matches.subcommand_name() == Some("shallow") {
-                lock.try_lock()
-            } else {
-                lock.try_lock_shared()
-            };
+            let workspace_prune = self
+                .data
+                .matches
+                .subcommand_matches("workspace")
+                .is_some_and(|matches| matches.subcommand_name() == Some("prune"));
+            let result =
+                if self.data.matches.subcommand_name() == Some("shallow") || workspace_prune {
+                    lock.try_lock()
+                } else {
+                    lock.try_lock_shared()
+                };
             result.map_err(|err| {
                 user_error(format!("Cannot lock repository for maintenance: {err}"))
             })?;

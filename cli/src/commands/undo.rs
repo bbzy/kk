@@ -142,6 +142,21 @@ pub async fn cmd_undo(
     if target_op
         .metadata()
         .description
+        .starts_with("prune workspaces ")
+    {
+        writeln!(
+            ui.warning_default(),
+            "Undoing workspace pruning restores registrations, but does not restore deleted path \
+             records.",
+        )?;
+        writeln!(
+            ui.hint_default(),
+            "Use `kk workspace forget` then `kk workspace add` to recreate a missing workspace.",
+        )?;
+    }
+    if target_op
+        .metadata()
+        .description
         .starts_with("remove workspace")
     {
         writeln!(

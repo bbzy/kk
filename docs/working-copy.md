@@ -110,6 +110,25 @@ removed. Removing the current workspace works on Unix, but Windows won't remove
 a directory that a process is running in; run the command from another directory
 using `jj -R` instead.
 
+Use `kk workspace prune` after manually deleting workspace directories. It
+removes registrations and recorded paths when the workspace directory or its
+`.kk` directory is missing, including stale paths left by `kk workspace forget`.
+If only `.kk` was deleted, all remaining files in the directory are preserved.
+Pruning does not snapshot or check out files, collect objects, or delete
+submodule storage, submodule namespaces, or LFS caches.
+
+Workspaces with unknown paths, inaccessible paths, or existing but invalid
+metadata are kept with a warning. The current workspace and paths containing
+the shared repository are always kept. Cleanup is immediate, so make
+temporarily unmounted workspaces accessible before running the command.
+
+Pruning removes active registrations in one operation, then clears the path
+records. If path cleanup fails, rerun `kk workspace prune` to finish it.
+`kk undo` restores active registrations but cannot restore cleared path records
+or missing directories. Cleaning only leftover paths does not create an
+operation. Pruning supports `--ignore-working-copy`, but cannot be combined
+with `--at-operation` or `--no-integrate-operation`.
+
 ## Stale working copy
 
 Almost all commands go through three main steps:
