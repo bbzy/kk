@@ -125,6 +125,7 @@ pub use jj_core::union_find;
 pub use jj_core::view;
 pub use jj_working_copy::working_copy;
 pub mod workspace;
+pub mod workspace_repair;
 pub use jj_core::workspace_store;
 
 #[cfg(test)]

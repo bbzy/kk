@@ -142,6 +142,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk workspace prune`↴](#kk-workspace-prune)
 * [`kk workspace remove`↴](#kk-workspace-remove)
 * [`kk workspace rename`↴](#kk-workspace-rename)
+* [`kk workspace repair`↴](#kk-workspace-repair)
 * [`kk workspace root`↴](#kk-workspace-root)
 * [`kk workspace update-stale`↴](#kk-workspace-update-stale)
 
@@ -4106,6 +4107,7 @@ Each workspace also has own sparse patterns.
 * `prune` — Clean up registrations for missing workspaces
 * `remove` — Remove a workspace and its working-copy files from disk
 * `rename` — Renames the current workspace
+* `repair` — Restore workspace registrations and repair their paths
 * `root` — Show the workspace root directory
 * `update-stale` — Update a workspace that has become stale
 
@@ -4220,6 +4222,24 @@ Renames the current workspace
 ###### **Arguments:**
 
 * `<NEW_WORKSPACE_NAME>` — The name of the workspace to update to
+
+
+
+## `kk workspace repair`
+
+Restore workspace registrations and repair their paths
+
+By default, repairs only the current workspace. Existing working-copy metadata identifies the workspace and its original commit. Forgotten workspaces are registered again; already registered workspaces keep their current commit, including any stale working-copy state.
+
+Files are never snapshotted or checked out. Missing history or invalid working-copy metadata cannot be reconstructed. If a repository pointer is broken, use `kk -R <available-workspace> workspace repair <target-path>`.
+
+All targets are validated before repairs begin. If a metadata write fails, rerun the command to finish the repair. Undo affects registrations, but does not undo corrected paths or repository pointers.
+
+**Usage:** `kk workspace repair [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Paths to existing workspaces (defaults to the current workspace)
 
 
 

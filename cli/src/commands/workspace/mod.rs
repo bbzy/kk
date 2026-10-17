@@ -18,6 +18,7 @@ mod list;
 mod prune;
 mod remove;
 mod rename;
+mod repair;
 mod root;
 mod update_stale;
 
@@ -37,6 +38,8 @@ use self::remove::WorkspaceRemoveArgs;
 use self::remove::cmd_workspace_remove;
 use self::rename::WorkspaceRenameArgs;
 use self::rename::cmd_workspace_rename;
+use self::repair::WorkspaceRepairArgs;
+use self::repair::cmd_workspace_repair;
 use self::root::WorkspaceRootArgs;
 use self::root::cmd_workspace_root;
 use self::update_stale::WorkspaceUpdateStaleArgs;
@@ -64,6 +67,7 @@ pub(crate) enum WorkspaceCommand {
     Prune(WorkspacePruneArgs),
     Remove(WorkspaceRemoveArgs),
     Rename(WorkspaceRenameArgs),
+    Repair(WorkspaceRepairArgs),
     Root(WorkspaceRootArgs),
     UpdateStale(WorkspaceUpdateStaleArgs),
 }
@@ -81,6 +85,7 @@ pub(crate) async fn cmd_workspace(
         WorkspaceCommand::Prune(args) => cmd_workspace_prune(ui, command, args).await,
         WorkspaceCommand::Remove(args) => cmd_workspace_remove(ui, command, args).await,
         WorkspaceCommand::Rename(args) => cmd_workspace_rename(ui, command, args).await,
+        WorkspaceCommand::Repair(args) => cmd_workspace_repair(ui, command, args).await,
         WorkspaceCommand::Root(args) => cmd_workspace_root(ui, command, args).await,
         WorkspaceCommand::UpdateStale(args) => cmd_workspace_update_stale(ui, command, args).await,
     }

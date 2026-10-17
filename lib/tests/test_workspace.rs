@@ -21,6 +21,8 @@ use jj_lib::default_backend_factories::default_working_copy_factory;
 use jj_lib::repo::Repo as _;
 use jj_lib::workspace::Workspace;
 use jj_lib::workspace::WorkspaceLoadError;
+use jj_lib::workspace_repair::WorkspaceRepair;
+use jj_lib::workspace_repair::WorkspaceRepairError;
 use pollster::FutureExt as _;
 use testutils::TestEnvironment;
 use testutils::TestResult;
@@ -37,6 +39,137 @@ fn test_load_bad_path() {
         result.err(),
         Some(WorkspaceLoadError::NoWorkspaceHere(root)) if root == workspace_root
     );
+}
+
+#[test]
+fn test_repair_loads_broken_pointer_without_writing() -> TestResult {
+    let original = TestWorkspace::init_with_backend(testutils::TestRepoBackend::Simple);
+    let linked_root = original.root_dir().join("linked");
+    std::fs::create_dir(&linked_root)?;
+    let (linked, repo) = Workspace::init_workspace_with_existing_repo(
+        &linked_root,
+        original.repo_path(),
+        &original.repo,
+        &*default_working_copy_factory(),
+        WorkspaceNameBuf::from("linked"),
+    )
+    .block_on()?;
+    let original_pointer = std::fs::read(linked.metadata_dir().join("repo"))?;
+    let checkout = std::fs::read(linked.metadata_dir().join("working_copy/checkout"))?;
+    let tree = std::fs::read(linked.metadata_dir().join("working_copy/tree_state"))?;
+    std::fs::write(linked.metadata_dir().join("repo"), "broken")?;
+    std::fs::write(linked_root.join("unsaved"), "keep me")?;
+    let load = || {
+        Workspace::load_for_repair(
+            repo.settings(),
+            &linked_root,
+            original.repo_path(),
+            &original.env.default_backend_factories(),
+            &default_working_copy_factories(),
+        )
+    };
+    let repair = WorkspaceRepair::prepare(load()?, &repo).block_on()?;
+    assert_eq!(
+        repair.recorded_commit().id(),
+        repo.view().get_wc_commit_id("linked".as_ref()).unwrap()
+    );
+    assert!(repair.needs_pointer_update());
+    assert_eq!(
+        std::fs::read_to_string(linked.metadata_dir().join("repo"))?,
+        "broken"
+    );
+    repair.update_repo_pointer()?;
+    repair.finish(repo.op_id().clone()).block_on()?;
+    assert_eq!(
+        std::fs::read(linked.metadata_dir().join("repo"))?,
+        original_pointer
+    );
+    assert_eq!(
+        std::fs::read(linked.metadata_dir().join("working_copy/checkout"))?,
+        checkout
+    );
+    assert_eq!(
+        std::fs::read(linked.metadata_dir().join("working_copy/tree_state"))?,
+        tree
+    );
+    assert_eq!(
+        std::fs::read_to_string(linked_root.join("unsaved"))?,
+        "keep me"
+    );
+    assert!(
+        !WorkspaceRepair::prepare(load()?, &repo)
+            .block_on()?
+            .needs_pointer_update()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_repair_rejects_inconsistent_tree_state() -> TestResult {
+    let mut original = TestWorkspace::init_with_backend(testutils::TestRepoBackend::Simple);
+    std::fs::write(
+        original.workspace.workspace_root().join("file"),
+        "new content",
+    )?;
+    original.snapshot()?;
+    let result = WorkspaceRepair::prepare(original.workspace, &original.repo).block_on();
+    assert_matches!(result.err(), Some(WorkspaceRepairError::TreeMismatch));
+    Ok(())
+}
+
+#[test]
+fn test_repair_preserves_repository_directories() -> TestResult {
+    let original = TestWorkspace::init_with_backend(testutils::TestRepoBackend::Simple);
+    let linked_root = original.root_dir().join("linked");
+    std::fs::create_dir(&linked_root)?;
+    let (linked, repo) = Workspace::init_workspace_with_existing_repo(
+        &linked_root,
+        original.repo_path(),
+        &original.repo,
+        &*default_working_copy_factory(),
+        WorkspaceNameBuf::from("linked"),
+    )
+    .block_on()?;
+    let pointer = linked.metadata_dir().join("repo");
+    std::fs::remove_file(&pointer)?;
+    std::fs::create_dir(&pointer)?;
+    std::fs::write(pointer.join("keep"), "repository storage")?;
+    let result = WorkspaceRepair::prepare(linked, &repo).block_on();
+    assert_matches!(
+        result.err(),
+        Some(WorkspaceRepairError::ProtectedRepoPath(_))
+    );
+    assert_eq!(
+        std::fs::read_to_string(pointer.join("keep"))?,
+        "repository storage"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_repair_preserves_symlink_pointer() -> TestResult {
+    let original = TestWorkspace::init_with_backend(testutils::TestRepoBackend::Simple);
+    let linked_root = original.root_dir().join("linked");
+    std::fs::create_dir(&linked_root)?;
+    let (linked, repo) = Workspace::init_workspace_with_existing_repo(
+        &linked_root,
+        original.repo_path(),
+        &original.repo,
+        &*default_working_copy_factory(),
+        WorkspaceNameBuf::from("linked"),
+    )
+    .block_on()?;
+    let pointer = linked.metadata_dir().join("repo");
+    std::fs::remove_file(&pointer)?;
+    std::os::unix::fs::symlink(original.repo_path(), &pointer)?;
+    let result = WorkspaceRepair::prepare(linked, &repo).block_on();
+    assert_matches!(
+        result.err(),
+        Some(WorkspaceRepairError::ProtectedRepoPath(_))
+    );
+    assert!(pointer.symlink_metadata()?.is_symlink());
+    Ok(())
 }
 
 #[test]

@@ -542,6 +542,34 @@ impl Workspace {
         Ok(workspace)
     }
 
+    /// Loads existing working-copy metadata against an explicitly selected repo.
+    ///
+    /// This bypasses `.kk/repo` so that a broken pointer can be repaired. The
+    /// caller must verify the working copy's operation in the selected repo
+    /// before updating either its registration or its pointer.
+    pub fn load_for_repair(
+        user_settings: &UserSettings,
+        workspace_root: &Path,
+        repo_path: &Path,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+    ) -> Result<Self, WorkspaceLoadError> {
+        let workspace_root = dunce::canonicalize(workspace_root).context(workspace_root)?;
+        let metadata_dir = workspace_metadata_dir(&workspace_root);
+        let metadata = fs::symlink_metadata(&metadata_dir).context(&metadata_dir)?;
+        if !metadata.is_dir() {
+            return Err(WorkspaceLoadError::NoWorkspaceHere(workspace_root));
+        }
+        let repo_path = dunce::canonicalize(repo_path).context(repo_path)?;
+        let loader = DefaultWorkspaceLoader {
+            working_copy_state_path: metadata_dir.join("working_copy"),
+            workspace_root,
+            metadata_dir,
+            repo_path,
+        };
+        loader.load(user_settings, store_factories, working_copy_factories)
+    }
+
     pub fn workspace_root(&self) -> &Path {
         &self.workspace_root
     }

@@ -1499,7 +1499,7 @@ fn test_workspaces_forget() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The current workspace 'default' no longer exists after this operation. The working copy was left untouched.
-    Hint: Restore to an operation that contains the workspace (e.g. `jj undo` or `jj redo`).
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `jj undo` to undo the operation.
     [EOF]
     ");
 
@@ -1588,7 +1588,7 @@ fn test_workspaces_forget_from_before_workspace_store() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The current workspace 'default' no longer exists after this operation. The working copy was left untouched.
-    Hint: Restore to an operation that contains the workspace (e.g. `jj undo` or `jj redo`).
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `jj undo` to undo the operation.
     [EOF]
     ");
 
@@ -2022,7 +2022,7 @@ fn test_workspaces_remove_current_workspace() {
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
     Warning: The current workspace 'secondary' no longer exists after this operation. The working copy was left untouched.
-    Hint: Restore to an operation that contains the workspace (e.g. `jj undo` or `jj redo`).
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `jj undo` to undo the operation.
     Removed workspace directory "$TEST_ENV/secondary".
     [EOF]
     "#);

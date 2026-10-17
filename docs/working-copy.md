@@ -129,6 +129,35 @@ or missing directories. Cleaning only leftover paths does not create an
 operation. Pruning supports `--ignore-working-copy`, but cannot be combined
 with `--at-operation` or `--no-integrate-operation`.
 
+Use `kk workspace repair` inside an existing workspace to restore a forgotten
+registration or correct its recorded path. This includes the main workspace,
+even if every workspace has been forgotten. Only the current workspace is
+repaired by default; `kk workspace repair <path>...` selects other directories.
+Paths are relative to the directory where the command was invoked.
+
+Repair uses the workspace name, operation, and tree baseline in
+`.kk/working_copy` to find its original working-copy commit. It restores that
+commit, including an abandoned empty commit, without reverting later repository
+operations. An already registered workspace keeps its current commit and stale
+state. Files are never snapshotted or checked out; uncommitted changes, sparse
+patterns, submodule storage and namespaces, and LFS caches are preserved.
+
+If moving a directory or editing `.kk/repo` broke its repository pointer, run
+`kk -R <available-workspace> workspace repair .` from the affected workspace.
+Repair validates its recorded operation in the selected repository before
+writing a corrected relative pointer. A main repository directory cannot be
+replaced by a pointer. Missing history, invalid working-copy metadata, and an
+existing workspace at another path with the same identity stop the repair.
+
+Repair holds the exclusive maintenance lock and validates every target before
+publishing registration changes in one operation. It then atomically updates
+individual pointers, path records, and restored checkout operation IDs. If a
+write fails, completed updates remain in place; rerun the same command to finish.
+Path-only repairs do not create operations. Undo affects registrations, but
+does not undo path or pointer corrections. Like prune, repair supports
+`--ignore-working-copy`, but rejects `--at-operation` and
+`--no-integrate-operation`.
+
 ## Stale working copy
 
 Almost all commands go through three main steps:

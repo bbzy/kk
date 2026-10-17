@@ -92,4 +92,5 @@ mod test_undo_redo_commands;
 mod test_util_command;
 mod test_working_copy;
 mod test_workspace_prune;
+mod test_workspace_repair;
 mod test_workspaces;
