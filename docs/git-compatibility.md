@@ -297,6 +297,11 @@ Migration does not collect objects; run `kk util gc` afterward to reclaim
 unreachable objects. Rerunning `kk migrate` also completes this cleanup for older
 migrations. A clean repository succeeds without another operation.
 
+If Git storage was already moved into the internal repository, migration also
+recognizes linked-worktree pointers that still name its former `.git` location.
+The matching registration must point back to that workspace; its Git HEAD,
+index, and locks are checked at the new location before cleanup.
+
 Stop concurrent Git/JJ writers before migrating. All affected workspaces must
 be accessible and their paths known. If Git branches, tags, or HEAD changed
 since JJ last imported them, synchronize those changes through JJ first.

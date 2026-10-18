@@ -432,13 +432,13 @@ fn collect_worktrees(
     source: &Path,
     destination: &Path,
     files: &mut Vec<FileChange>,
-) -> Result<Vec<PathBuf>> {
+) -> Result<BTreeMap<PathBuf, PathBuf>> {
     let directory = source.join("worktrees");
     if !directory.exists() {
-        return Ok(Vec::new());
+        return Ok(BTreeMap::new());
     }
 
-    let mut roots = Vec::new();
+    let mut roots = BTreeMap::new();
     for entry in fs::read_dir(&directory).map_err(wrap)? {
         let entry = entry.map_err(wrap)?;
         if entry.path().join("locked").exists() {
@@ -453,6 +453,12 @@ fn collect_worktrees(
         let root = gitlink
             .parent()
             .ok_or_else(|| wrap("Invalid Git worktree path"))?;
+        if gitlink != root.join(".git") {
+            return fail(format!(
+                "Invalid Git worktree pointer: {}",
+                gitlink.display()
+            ));
+        }
         if !root.join(".jj").is_dir() && !root.join(".kk").is_dir() {
             return fail(format!(
                 "Git-only worktree {} is unsupported by kk migrate.",
@@ -460,7 +466,12 @@ fn collect_worktrees(
             ));
         }
 
-        roots.push(root.to_owned());
+        if roots.insert(root.to_owned(), entry.path()).is_some() {
+            return fail(format!(
+                "Duplicate Git worktree registration: {}",
+                root.display()
+            ));
+        }
         collect_registration_files(&entry.path(), source, destination, files)?;
     }
 
@@ -617,8 +628,9 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
     add_workspace(&mut workspaces, owner, repo, None)?;
     add_workspace(&mut workspaces, selected, repo, None)?;
     let mut registrations = Vec::new();
-    for root in collect_worktrees(&source, &destination, &mut registrations)? {
-        add_workspace(&mut workspaces, &root, repo, None)?;
+    let worktrees = collect_worktrees(&source, &destination, &mut registrations)?;
+    for root in worktrees.keys() {
+        add_workspace(&mut workspaces, root, repo, None)?;
     }
 
     if let Some(bytes) = optional_read(&repo.join("workspace_store/index"))? {
@@ -673,7 +685,29 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
             ));
         }
 
-        let work_git = gix::open(root).map_err(wrap)?;
+        let mut git_path = dot_git.clone();
+        if !colocated
+            && metadata.is_file()
+            && let Some(registration) = worktrees.get(root)
+            && matches!(fs::symlink_metadata(owner.join(".git")), Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound)
+        {
+            let target = gix::discover::path::from_gitdir_file(&dot_git).map_err(wrap)?;
+            let old_registration = owner
+                .join(".git")
+                .join(registration.strip_prefix(&source).map_err(wrap)?);
+            // The common directory may already have moved while the worktree's
+            // pointer still names its old location. The registration's backlink
+            // was checked above; inspect its HEAD and index at the new location.
+            if normalize_path(&target) == old_registration {
+                git_path.clone_from(registration);
+            }
+        }
+        let work_git = gix::open_opts(
+            &git_path,
+            gix::open::Options::default().open_path_as_is(true),
+        )
+        .map_err(wrap)?;
         if canonical(work_git.common_dir())? != source {
             return fail(format!(
                 "Workspace {} has unrelated Git storage.",
@@ -1377,6 +1411,19 @@ mod tests {
             fs::write(self.repo.join("store/git_target"), b"../../../.git").unwrap();
         }
 
+        fn relocate_git(&self) {
+            let path = self.owner.join(".git");
+            let mut config = gix::config::File::from_path_no_includes(
+                path.join("config"),
+                gix::config::Source::Local,
+            )
+            .unwrap();
+            config.set_raw_value("core.bare", "true").unwrap();
+            fs::write(path.join("config"), config.to_string()).unwrap();
+            fs::rename(path, self.repo.join("store/git")).unwrap();
+            fs::write(self.repo.join("store/git_target"), b"git").unwrap();
+        }
+
         fn write_commit(&self, message: &str, parents: &[CommitId]) -> CommitId {
             let git = gix::open(self.owner.join(".git")).unwrap();
             let template =
@@ -2009,6 +2056,113 @@ mod tests {
         assert_eq!(fixture.operation(), operation);
     }
 
+    #[test_case(false, false)]
+    #[test_case(false, true)]
+    #[test_case(true, false)]
+    #[test_case(true, true)]
+    fn relocated_linked_worktrees_are_migrated(from_child: bool, relative: bool) {
+        let mut fixture = Fixture::new();
+        fixture.colocate();
+        fixture.add_child(true);
+        fixture.add_obsolete_git_metadata();
+        if relative {
+            fs::write(
+                fixture.child.join(".git"),
+                "gitdir: ../owner/.git/worktrees/child\n",
+            )
+            .unwrap();
+        }
+        fixture.relocate_git();
+        fixture.use_legacy_metadata();
+        fs::write(fixture.child.join("pending"), b"unsnapshotted bytes\r\n").unwrap();
+        let original = fixture.view().wc_commit_ids;
+        let owner_state = state(&fixture.owner.join(".jj/working_copy"));
+        let child_state = state(&fixture.child.join(".jj/working_copy"));
+        let selected = if from_child {
+            &fixture.child
+        } else {
+            &fixture.owner
+        };
+        assert!(
+            migrate(&fixture.settings, selected)
+                .block_on()
+                .unwrap()
+                .changed
+        );
+        fixture.repo = fixture.owner.join(".kk/repo");
+        assert_eq!(fixture.view().wc_commit_ids, original);
+        assert_eq!(state(&fixture.owner.join(".kk/working_copy")), owner_state);
+        assert_eq!(state(&fixture.child.join(".kk/working_copy")), child_state);
+        assert_eq!(
+            fs::read(fixture.child.join("pending")).unwrap(),
+            b"unsnapshotted bytes\r\n"
+        );
+        assert!(!fixture.child.join(".git").exists());
+        fixture.assert_git_metadata_cleaned();
+        fixture.load(&fixture.owner);
+        fixture.load(&fixture.child);
+        let before = state(fixture._directory.path());
+        assert!(
+            !migrate(&fixture.settings, selected)
+                .block_on()
+                .unwrap()
+                .changed
+        );
+        assert_eq!(state(fixture._directory.path()), before);
+    }
+
+    #[test_case("pointer")]
+    #[test_case("backlink")]
+    #[test_case("head")]
+    #[test_case("lock")]
+    #[test_case("common-directory")]
+    fn inconsistent_relocated_worktrees_fail_without_changes(problem: &str) {
+        let fixture = Fixture::new();
+        fixture.colocate();
+        fixture.add_child(true);
+        fixture.relocate_git();
+        let registration = fixture.repo.join("store/git/worktrees/child");
+        match problem {
+            "pointer" => {
+                fs::write(
+                    fixture.child.join(".git"),
+                    "gitdir: ../unrelated/.git/worktrees/child\n",
+                )
+                .unwrap();
+            }
+            "backlink" => {
+                let path = fixture.child.join("other-gitlink");
+                fs::write(&path, fs::read(fixture.child.join(".git")).unwrap()).unwrap();
+                fs::write(registration.join("gitdir"), path_to_bytes(&path).unwrap()).unwrap();
+            }
+            "head" => {
+                let id =
+                    fixture.view().wc_commit_ids[crate::ref_name::WorkspaceName::DEFAULT].clone();
+                fs::write(registration.join("HEAD"), format!("{}\n", id.hex())).unwrap();
+            }
+            "lock" => {
+                fs::write(registration.join("index.lock"), "busy").unwrap();
+            }
+            "common-directory" => {
+                let unrelated = fixture._directory.path().join("unrelated.git");
+                gix::init_bare(&unrelated).unwrap();
+                fs::write(
+                    registration.join("commondir"),
+                    path_to_bytes(&unrelated).unwrap(),
+                )
+                .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let before = state(fixture._directory.path());
+        assert!(
+            migrate(&fixture.settings, &fixture.owner)
+                .block_on()
+                .is_err()
+        );
+        assert_eq!(state(fixture._directory.path()), before);
+    }
+
     #[test]
     fn legacy_bookkeeping_is_removed_without_losing_refs() {
         let fixture = Fixture::new();
@@ -2192,9 +2346,14 @@ mod tests {
         assert_eq!(state(fixture._directory.path()), before);
     }
 
-    #[test_case(false; "regular index")]
-    #[test_case(true; "split index")]
-    fn linked_worktree_staged_content_is_checked_before_cleanup(split_index: bool) {
+    #[test_case(false, false; "regular index")]
+    #[test_case(true, false; "split index")]
+    #[test_case(false, true; "relocated regular index")]
+    #[test_case(true, true; "relocated split index")]
+    fn linked_worktree_staged_content_is_checked_before_cleanup(
+        split_index: bool,
+        relocated: bool,
+    ) {
         let fixture = Fixture::new();
         fixture.colocate();
         fixture.add_child(true);
@@ -2221,6 +2380,9 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
+        }
+        if relocated {
+            fixture.relocate_git();
         }
         let before = state(fixture._directory.path());
         let error = migrate(&fixture.settings, &fixture.owner)
