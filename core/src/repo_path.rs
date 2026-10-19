@@ -343,7 +343,7 @@ impl RepoPath {
     /// Converts repository path to filesystem path relative to the `base`.
     ///
     /// The returned path should never contain `..`, `C:` (on Windows), etc.
-    /// However, it may contain reserved working-copy directories such as `.jj`.
+    /// However, it may contain reserved working-copy directories such as `.kk`.
     pub fn to_fs_path(&self, base: &Path) -> Result<PathBuf, InvalidRepoPathError> {
         let mut result = PathBuf::with_capacity(base.as_os_str().len() + self.value.len() + 1);
         result.push(base);

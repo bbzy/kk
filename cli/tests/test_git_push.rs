@@ -125,7 +125,7 @@ fn test_git_push_default_remote_selection() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Refusing to create new remote bookmark bookmark1@other
-    Hint: Run `jj bookmark track bookmark1@other` and try again.
+    Hint: Run `kk bookmark track bookmark1@other` and try again.
     [EOF]
     [exit status: 1]
     ");
@@ -904,7 +904,7 @@ fn test_git_push_locally_created_and_rewritten() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Refusing to create new remote bookmark my@origin
-    Hint: Run `jj bookmark track my@origin` and try again.
+    Hint: Run `kk bookmark track my@origin` and try again.
     Nothing changed.
     [EOF]
     ");
@@ -1253,7 +1253,7 @@ fn test_git_push_changes() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Bookmark already exists: push-yostqsxwqrlt
-    Hint: Use 'jj bookmark move' to move it, and 'kk push -b push-yostqsxwqrlt' to push it
+    Hint: Use 'kk bookmark move' to move it, and 'kk push -b push-yostqsxwqrlt' to push it
     [EOF]
     [exit status: 1]
     ");
@@ -1293,7 +1293,7 @@ fn test_git_push_changes() {
     ------- stderr -------
     Creating bookmark dupe-bookmark for revision yostqsxwqrlt
     Error: Bookmark already exists: dupe-bookmark
-    Hint: Use 'jj bookmark move' to move it, and 'kk push -b dupe-bookmark' to push it
+    Hint: Use 'kk bookmark move' to move it, and 'kk push -b dupe-bookmark' to push it
     [EOF]
     [exit status: 1]
     ");
@@ -1413,7 +1413,7 @@ fn test_git_push_changes_with_name() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Bookmark already exists: b1
-    Hint: Use 'jj bookmark move' to move it, and 'kk push -b b1' to push it
+    Hint: Use 'kk bookmark move' to move it, and 'kk push -b b1' to push it
     [EOF]
     [exit status: 1]
     ");
@@ -1486,7 +1486,7 @@ fn test_git_push_changes_with_name_deleted_tracked() {
       @origin: kpqxywon 08f401c1 pushed
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -1496,7 +1496,7 @@ fn test_git_push_changes_with_name_deleted_tracked() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Tracked remote bookmarks exist for deleted bookmark: b1
-    Hint: Use `jj bookmark set` to recreate the local bookmark. Run `jj bookmark untrack b1` to disassociate them.
+    Hint: Use `kk bookmark set` to recreate the local bookmark. Run `kk bookmark untrack b1` to disassociate them.
     [EOF]
     [exit status: 1]
     ");
@@ -1504,7 +1504,7 @@ fn test_git_push_changes_with_name_deleted_tracked() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Tracked remote bookmarks exist for deleted bookmark: b1
-    Hint: Use `jj bookmark set` to recreate the local bookmark. Run `jj bookmark untrack b1` to disassociate them.
+    Hint: Use `kk bookmark set` to recreate the local bookmark. Run `kk bookmark untrack b1` to disassociate them.
     [EOF]
     [exit status: 1]
     ");
@@ -1586,7 +1586,7 @@ fn test_git_push_changes_with_name_untracked_or_forgotten() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Non-tracking remote bookmark b1@origin exists
-    Hint: Run `jj bookmark track b1@origin` to import the remote bookmark.
+    Hint: Run `kk bookmark track b1@origin` to import the remote bookmark.
     [EOF]
     [exit status: 1]
     ");
@@ -1595,7 +1595,7 @@ fn test_git_push_changes_with_name_untracked_or_forgotten() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Non-tracking remote bookmark b1@origin exists
-    Hint: Run `jj bookmark track b1@origin` to import the remote bookmark.
+    Hint: Run `kk bookmark track b1@origin` to import the remote bookmark.
     [EOF]
     [exit status: 1]
     ");
@@ -1833,9 +1833,9 @@ fn test_git_push_mixed() {
     ------- stderr -------
     Creating bookmark push-yqosqzytrlsw for revision yqosqzytrlsw
     Warning: Refusing to create new remote bookmark bookmark-2a@origin
-    Hint: Run `jj bookmark track bookmark-2a@origin` and try again.
+    Hint: Run `kk bookmark track bookmark-2a@origin` and try again.
     Warning: Refusing to create new remote bookmark bookmark-2b@origin
-    Hint: Run `jj bookmark track bookmark-2b@origin` and try again.
+    Hint: Run `kk bookmark track bookmark-2b@origin` and try again.
     Changes to push to origin:
       bookmark: push-yqosqzytrlsw [add to 0f8164cd580b]
       bookmark: bookmark-1 [add to bc7f5ebae839]
@@ -1975,7 +1975,7 @@ fn test_git_push_allow_new_heuristics() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Refusing to create new remote bookmark untracked@origin
-    Hint: Run `jj bookmark track untracked@origin` and try again.
+    Hint: Run `kk bookmark track untracked@origin` and try again.
     [EOF]
     [exit status: 1]
     ");
@@ -1983,7 +1983,7 @@ fn test_git_push_allow_new_heuristics() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Refusing to create new remote tag untracked@origin
-    Hint: Run `jj tag track untracked@origin` and try again.
+    Hint: Run `kk tag track untracked@origin` and try again.
     [EOF]
     [exit status: 1]
     ");
@@ -2021,8 +2021,8 @@ fn test_git_push_conflict() {
     let output = work_dir.run_jj(["push", "--all"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Warning: Won't push bookmark my-bookmark: commit b96eaa9bb3d8 has conflicts
-      yostqsxw b96eaa9b my-bookmark | (conflict) third
+    Warning: Won't push bookmark my-bookmark: commit eadd44c39134 has conflicts
+      yostqsxw eadd44c3 my-bookmark | (conflict) third
     Nothing changed.
     [EOF]
     ");
@@ -2034,7 +2034,7 @@ fn test_git_push_conflict() {
     origin_dir.import_git_refs();
     let output = origin_dir.run_jj(["log", "-r=my-bookmark"]);
     insta::assert_snapshot!(output, @"
-    ×  yostqsxw test.user@example.com 2001-02-03 08:05:18 my-bookmark b96eaa9b (conflict)
+    ×  yostqsxw test.user@example.com 2001-02-03 08:05:18 my-bookmark eadd44c3 (conflict)
     │  third
     ~
     [EOF]
@@ -2438,7 +2438,7 @@ fn test_git_push_conflicting_bookmarks() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Bookmark bookmark2 is conflicted
-    Hint: Run `jj bookmark list` to inspect, and use `jj bookmark set` to fix it up.
+    Hint: Run `kk bookmark list` to inspect, and use `kk bookmark set` to fix it up.
     Nothing changed.
     [EOF]
     ");
@@ -2448,7 +2448,7 @@ fn test_git_push_conflicting_bookmarks() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Bookmark bookmark2 is conflicted
-    Hint: Run `jj bookmark list` to inspect, and use `jj bookmark set` to fix it up.
+    Hint: Run `kk bookmark list` to inspect, and use `kk bookmark set` to fix it up.
     [EOF]
     [exit status: 1]
     ");
@@ -2459,7 +2459,7 @@ fn test_git_push_conflicting_bookmarks() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Bookmark bookmark2 is conflicted
-    Hint: Run `jj bookmark list` to inspect, and use `jj bookmark set` to fix it up.
+    Hint: Run `kk bookmark list` to inspect, and use `kk bookmark set` to fix it up.
     Changes to push to origin:
       bookmark: bookmark1 [move forward from 9b2e76de3920 to 142ce0a84c92]
     [EOF]
@@ -2471,7 +2471,7 @@ fn test_git_push_conflicting_bookmarks() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Bookmark bookmark2 is conflicted
-    Hint: Run `jj bookmark list` to inspect, and use `jj bookmark set` to fix it up.
+    Hint: Run `kk bookmark list` to inspect, and use `kk bookmark set` to fix it up.
     Changes to push to origin:
       bookmark: bookmark1 [move forward from 142ce0a84c92 to 820a8b0ea8c9]
     [EOF]
@@ -2718,7 +2718,7 @@ fn test_git_push_tracked_vs_all() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Non-tracking remote bookmark bookmark1@origin exists
-    Hint: Run `jj bookmark track bookmark1@origin` to import the remote bookmark.
+    Hint: Run `kk bookmark track bookmark1@origin` to import the remote bookmark.
     Warning: Refusing to push deleted tag tag2
     Hint: Push deleted tags with --deleted.
     Changes to push to origin:
@@ -2747,7 +2747,7 @@ fn test_git_push_moved_forward_untracked() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Non-tracking remote bookmark bookmark1@origin exists
-    Hint: Run `jj bookmark track bookmark1@origin` to import the remote bookmark.
+    Hint: Run `kk bookmark track bookmark1@origin` to import the remote bookmark.
     Nothing changed.
     [EOF]
     ");
@@ -2772,7 +2772,7 @@ fn test_git_push_moved_sideways_untracked() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Non-tracking remote bookmark bookmark1@origin exists
-    Hint: Run `jj bookmark track bookmark1@origin` to import the remote bookmark.
+    Hint: Run `kk bookmark track bookmark1@origin` to import the remote bookmark.
     Nothing changed.
     [EOF]
     ");
@@ -2821,7 +2821,7 @@ fn test_git_push_to_remote_with_slashes() {
     Changes to push to slash/origin:
       bookmark: bookmark1 [add to 9b2e76de3920]
       bookmark: bookmark2 [add to 38a204733702]
-    Error: Git remotes with slashes are incompatible with jj: slash/origin
+    Error: Git remotes with slashes are incompatible with kk: slash/origin
     Hint: Run `kk remote rename` to give a different name.
     [EOF]
     [exit status: 1]

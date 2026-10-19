@@ -25,7 +25,7 @@ fn test_op_restore_warns_when_workspace_missing() {
     ------- stderr -------
     Restored to operation: 000000000000 root()
     Warning: The current workspace 'default' no longer exists after this operation. The working copy was left untouched.
-    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `jj undo` to undo the operation.
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `kk undo` to undo the operation.
     [EOF]
     ");
 }

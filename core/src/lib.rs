@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The core library powering the Jujutsu Version Control System. It contains
+//! The core library powering the kk Version Control System. It contains
 //! all "base" types such as `Commit` and the `Backend` trait.
 
 #![warn(missing_docs)]

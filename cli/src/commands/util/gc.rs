@@ -27,7 +27,7 @@ use crate::ui::Ui;
 /// Run backend-dependent garbage collection.
 ///
 /// To garbage-collect old operations and the commits/objects referenced by
-/// them, run `jj op abandon ..<some old operation>` before `jj util gc`.
+/// them, run `kk op abandon ..<some old operation>` before `kk util gc`.
 ///
 /// Use `kk migrate` to remove obsolete Git metadata left by migration.
 #[derive(clap::Args, Clone, Debug)]

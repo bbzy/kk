@@ -16,17 +16,17 @@
 
 use std::process::Command;
 
-/// Keeps a console window from popping up when `jj` is used from a GUI
+/// Keeps a console window from popping up when `kk` is used from a GUI
 /// application on Windows.
 ///
-/// The flag is only set if the current process has no console. When `jj` runs
+/// The flag is only set if the current process has no console. When `kk` runs
 /// in a terminal, its console is passed down to the child instead. That
 /// matters for programs that prompt the user, such as `ssh` asking for a key
 /// passphrase or for confirmation of an unknown host key: those prompts are
 /// written to the console, not to the inherited standard streams.
 ///
 /// Setting `CREATE_NO_WINDOW` unconditionally gives the child an *invisible*
-/// console, which the child then happily prompts on, leaving `jj` waiting
+/// console, which the child then happily prompts on, leaving `kk` waiting
 /// forever for input that the user can neither see nor provide.
 #[cfg(windows)]
 pub fn suppress_console_window(command: &mut Command) {

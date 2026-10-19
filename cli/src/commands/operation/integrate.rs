@@ -28,7 +28,7 @@ use crate::ui::Ui;
 /// operation log.
 ///
 /// Running this command on an operation that is already in the operation log
-/// (`jj op log`) has no effect.
+/// (`kk op log`) has no effect.
 #[derive(clap::Args, Clone, Debug)]
 pub struct OperationIntegrateArgs {
     /// The operation to integrate

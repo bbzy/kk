@@ -407,7 +407,7 @@ impl CommandHelper {
 
     /// Unprocessed (or unresolved) configuration data.
     ///
-    /// Use this only if the unmodified config data is needed. For example, `jj
+    /// Use this only if the unmodified config data is needed. For example, `kk
     /// config set` should use this to write updated data back to file.
     pub fn raw_config(&self) -> &RawConfig {
         &self.data.raw_config
@@ -616,7 +616,7 @@ impl CommandHelper {
             )?;
             writeln!(
                 ui.hint_default(),
-                "Use `jj config edit --repo` to adjust the `trunk()` alias."
+                "Use `kk config edit --repo` to adjust the `trunk()` alias."
             )?;
             let base_env = Arc::make_mut(&mut env.base);
             base_env
@@ -1029,7 +1029,7 @@ pub struct AdvanceableBookmark {
 
 /// Parses advance-bookmarks settings into matcher.
 ///
-/// Settings are configured in the jj config.toml as lists of string matcher
+/// Settings are configured in the kk config.toml as lists of string matcher
 /// expressions for enabled and disabled bookmarks. Example:
 /// ```toml
 /// [experimental-advance-branches]
@@ -2220,11 +2220,11 @@ impl WorkspaceCommandHelper {
             locked_ws.locked_wc(),
             self.runner.user_repo.repo(),
             workspace_name,
-            "RECOVERY COMMIT FROM `jj workspace update-stale`
+            "RECOVERY COMMIT FROM `kk workspace update-stale`
 
 This commit contains changes that were written to the working copy by an
 operation that was subsequently lost (or was at least unavailable when you ran
-`jj workspace update-stale`). Because the operation was lost, we don't know
+`kk workspace update-stale`). Because the operation was lost, we don't know
 what the parent commits are supposed to be. That means that the diff compared
 to the current parents may contain changes from multiple commits.
 ",
@@ -2682,7 +2682,7 @@ to the current parents may contain changes from multiple commits.
             error.add_hint(indoc::indoc! {"
                 For more information, see:
                       - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-                      - `jj help -k config`, \"Set of immutable commits\""});
+                      - `kk help -k config`, \"Set of immutable commits\""});
 
             let (lower_bound, upper_bound) = immutable_expr
                 .intersection(&to_rewrite_expr.descendants())
@@ -2887,7 +2887,7 @@ impl WorkspaceReporter<'_> {
             writeln!(
                 fmt.labeled("hint").with_heading("Hint: "),
                 "Run `kk workspace repair` to register an existing workspace directory again, or \
-                 `jj undo` to undo the operation.",
+                 `kk undo` to undo the operation.",
             )?;
         }
 
@@ -2897,7 +2897,7 @@ impl WorkspaceReporter<'_> {
         // filtering here. That way, we can afford to evaluate the revset even if there
         // are millions of commits added to the repo, assuming the revset engine can
         // efficiently skip non-conflicting commits. Filter out empty commits mostly so
-        // `jj new <conflicted commit>` doesn't result in a message about new conflicts.
+        // `kk new <conflicted commit>` doesn't result in a message about new conflicts.
         let conflicts = RevsetExpression::filter(RevsetFilterPredicate::HasConflict)
             .filtered(RevsetFilterPredicate::File(FilesetExpression::all()));
         let removed_conflicts_expr = new_heads.range(&old_heads).intersection(&conflicts);
@@ -2959,7 +2959,7 @@ impl WorkspaceReporter<'_> {
             )?;
         }
 
-        // Hint that the user might want to `jj new` to the first conflict commit to
+        // Hint that the user might want to `kk new` to the first conflict commit to
         // resolve conflicts. Only show the hints if there were any new or resolved
         // conflicts, and only if there are still some conflicts.
         if !(added_conflict_commits.is_empty()
@@ -3041,7 +3041,7 @@ impl WorkspaceReporter<'_> {
         {
             let mut fmt = fmt.labeled("hint");
             for commit in &root_conflict_commits {
-                write!(fmt, "  jj new ")?;
+                write!(fmt, "  kk new ")?;
                 format_short_change_id.format(commit, *fmt)?;
                 writeln!(fmt)?;
             }
@@ -3049,9 +3049,9 @@ impl WorkspaceReporter<'_> {
         writedoc!(
             fmt.labeled("hint"),
             "
-            Then use `jj resolve`, or edit the conflict markers in the file directly.
-            Once the conflicts are resolved, you can inspect the result with `jj diff`.
-            Then run `jj squash` to move the resolution into the conflicted commit.
+            Then use `kk resolve`, or edit the conflict markers in the file directly.
+            Once the conflicts are resolved, you can inspect the result with `kk diff`.
+            Then run `kk squash` to move the resolution into the conflicted commit.
             ",
         )?;
         Ok(())
@@ -3236,7 +3236,7 @@ fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>)
         )),
         WorkspaceLoadError::StoreLoadError(err @ StoreLoadError::UnsupportedType { .. }) => {
             internal_error_with_message(
-                "This version of the jj binary doesn't support this type of repo",
+                "This version of the kk binary doesn't support this type of repo",
                 err,
             )
         }
@@ -3302,7 +3302,7 @@ fn command_args_to_transaction_attribute(command_args: &[String]) -> Vec<(String
             format!("'{}'", arg.replace('\'', "\\'"))
         }
     };
-    let mut quoted_strings = vec!["jj".to_string()];
+    let mut quoted_strings = vec!["kk".to_string()];
     quoted_strings.extend(command_args.iter().skip(1).map(shell_escape));
     vec![("args".to_string(), quoted_strings.join(" "))]
 }
@@ -3456,10 +3456,10 @@ pub fn print_conflicted_paths(
                     "{deletions} deletion{}",
                     if deletions > 1 { "s" } else { "" }
                 ),
-                "normal", // Deletions don't interfere with `jj resolve` or diff display
+                "normal", // Deletions don't interfere with `kk resolve` or diff display
             );
         }
-        // TODO: We might decide it's OK for `jj resolve` to ignore special files in the
+        // TODO: We might decide it's OK for `kk resolve` to ignore special files in the
         // `removes` of a conflict (see e.g. https://github.com/jj-vcs/jj/pull/978). In
         // that case, `conflict.removes` should be removed below.
         for term in itertools::chain(conflict.removes(), conflict.adds()).flatten() {
@@ -3533,7 +3533,7 @@ fn build_untracked_reason_message(reason: &UntrackedReason) -> Option<String> {
         }
         // Paths with UntrackedReason::FileNotAutoTracked shouldn't be warned about
         // every time we make a snapshot. These paths will be printed by
-        // "jj status" instead.
+        // "kk status" instead.
         UntrackedReason::FileNotAutoTracked => None,
     }
 }
@@ -3624,7 +3624,7 @@ pub fn print_large_file_hint(
             let command = format!("file track {files_list}");
             let extra = format!(
                 r"
-  * Run `jj file track --include-ignored {files_list}`
+  * Run `kk file track --include-ignored {files_list}`
     This will track the file(s) regardless of size."
             );
             (command, extra)
@@ -3636,9 +3636,9 @@ pub fn print_large_file_hint(
         r"
         This is to prevent large files from being added by accident. To fix this:
           * Add the file(s) to `.gitignore`
-          * Run `jj config set --repo snapshot.max-new-file-size {max_size}`
+          * Run `kk config set --repo snapshot.max-new-file-size {max_size}`
             This will increase the maximum file size allowed for new files, in this repository only.
-          * Run `jj --config snapshot.max-new-file-size={max_size} {command}`
+          * Run `kk --config snapshot.max-new-file-size={max_size} {command}`
             This will increase the maximum file size allowed for new files, for this command only.{extra}
         "
     )?;
@@ -3668,8 +3668,8 @@ pub fn print_checkout_stats(
         )?;
         writeln!(
             ui.hint_default(),
-            "Inspect the changes compared to the intended target with `jj diff --from {}`.
-Discard the conflicting changes with `jj restore --from {}`.",
+            "Inspect the changes compared to the intended target with `kk diff --from {}`.
+Discard the conflicting changes with `kk restore --from {}`.",
             short_commit_hash(new_commit.id()),
             short_commit_hash(new_commit.id())
         )?;
@@ -4131,11 +4131,11 @@ fn handle_shell_completion(
 
     let mut args = vec![];
     // Take the first two arguments as is, they must be passed to clap_complete
-    // without any changes. They are usually "jj --".
+    // without any changes. They are usually "kk --".
     args.extend(orig_args.by_ref().take(2));
 
     // Make sure aliases are expanded before passing them to clap_complete. We
-    // skip the first two args ("jj" and "--") for alias resolution, then we
+    // skip the first two args ("kk" and "--") for alias resolution, then we
     // stitch the args back together, like clap_complete expects them.
     if orig_args.len() > 0 {
         let complete_index: Option<usize> = env::var("_CLAP_COMPLETE_INDEX")
@@ -4351,7 +4351,7 @@ impl<'a> CliRunner<'a> {
         self
     }
 
-    /// Set the version to be displayed by `jj version`.
+    /// Set the version to be displayed by `kk version`.
     pub fn version(mut self, version: &str) -> Self {
         self.app = self.app.version(version.to_string());
         self
@@ -4668,7 +4668,7 @@ fn map_clap_cli_error(err: clap::Error, ui: &Ui, config: &StackedConfig) -> Comm
         if cmd == "amend" {
             return CommandError::from(remove_useless_error_context(err))
                 .hinted(
-                    r#"You probably want `jj squash`. You can configure `aliases.amend = ["squash"]` if you want `jj amend` to work."#);
+                    r#"You probably want `kk squash`. You can configure `aliases.amend = ["squash"]` if you want `kk amend` to work."#);
         }
     }
     if let (Some(ContextValue::String(arg)), Some(ContextValue::String(value))) = (

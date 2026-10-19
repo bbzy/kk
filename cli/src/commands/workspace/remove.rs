@@ -32,7 +32,7 @@ use crate::progress::snapshot_progress;
 use crate::ui::Ui;
 
 const USE_WORKSPACE_FORGET_HINT: &str =
-    "Use `jj workspace forget` to stop tracking a workspace without deleting files.";
+    "Use `kk workspace forget` to stop tracking a workspace without deleting files.";
 
 /// Remove a workspace and its working-copy files from disk
 ///
@@ -103,7 +103,7 @@ pub async fn cmd_workspace_remove(
         })?;
         // The repository itself lives under the main workspace (in `.kk/repo`),
         // so removing that directory would destroy the repository. Don't
-        // suggest `jj workspace forget` here: forgetting the main workspace
+        // suggest `kk workspace forget` here: forgetting the main workspace
         // isn't a useful thing to do either.
         if repo_path.starts_with(&ws_path) {
             return Err(user_error(format!(

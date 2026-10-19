@@ -98,7 +98,7 @@ use crate::ui::Ui;
 /// If the local reference has changed from the last fetch, push will update the
 /// remote reference to the new position after passing safety checks. This is
 /// similar to `git push --force-with-lease` - the remote is updated only if its
-/// current state matches what Jujutsu last fetched.
+/// current state matches what kk last fetched.
 ///
 /// Unlike in Git, the remote to push to is not derived from the tracked remote
 /// bookmarks. Use `--remote` to select the remote Git repositories.
@@ -1177,7 +1177,7 @@ fn classify_bookmark_update(
                 name = remote_symbol.name.as_symbol()
             ),
             hint: Some(
-                "Run `jj bookmark list` to inspect, and use `jj bookmark set` to fix it up."
+                "Run `kk bookmark list` to inspect, and use `kk bookmark set` to fix it up."
                     .to_owned(),
             ),
         }),
@@ -1188,14 +1188,14 @@ fn classify_bookmark_update(
         RefPushAction::RemoteUntracked => Err(RejectedRefUpdateReason {
             message: format!("Non-tracking remote bookmark {remote_symbol} exists"),
             hint: Some(format!(
-                "Run `jj bookmark track {remote_symbol}` to import the remote bookmark."
+                "Run `kk bookmark track {remote_symbol}` to import the remote bookmark."
             )),
         }),
         RefPushAction::Update(_) if !targets.remote_ref.is_tracked() && !params.allow_new => {
             Err(RejectedRefUpdateReason {
                 message: format!("Refusing to create new remote bookmark {remote_symbol}"),
                 hint: Some(format!(
-                    "Run `jj bookmark track {remote_symbol}` and try again."
+                    "Run `kk bookmark track {remote_symbol}` and try again."
                 )),
             })
         }
@@ -1230,7 +1230,7 @@ fn classify_tag_update(
                 name = remote_symbol.name.as_symbol()
             ),
             hint: Some(
-                "Run `jj tag list` to inspect, and use `jj tag set` to fix it up.".to_owned(),
+                "Run `kk tag list` to inspect, and use `kk tag set` to fix it up.".to_owned(),
             ),
         }),
         RefPushAction::RemoteConflicted => Err(RejectedRefUpdateReason {
@@ -1245,7 +1245,7 @@ fn classify_tag_update(
         RefPushAction::Update(_) if !targets.remote_ref.is_tracked() && !params.allow_new => {
             Err(RejectedRefUpdateReason {
                 message: format!("Refusing to create new remote tag {remote_symbol}"),
-                hint: Some(format!("Run `jj tag track {remote_symbol}` and try again.")),
+                hint: Some(format!("Run `kk tag track {remote_symbol}` and try again.")),
             })
         }
         RefPushAction::Update(update) if update.after.is_none() && !params.allow_delete => {
@@ -1254,7 +1254,7 @@ fn classify_tag_update(
                     "Refusing to push deleted tag {name}",
                     name = remote_symbol.name.as_symbol(),
                 ),
-                // TODO: suggest `jj tag forget`?
+                // TODO: suggest `kk tag forget`?
                 hint: Some("Push deleted tags with --deleted.".to_owned()),
             })
         }
@@ -1267,7 +1267,7 @@ fn ensure_new_bookmark_name(repo: &dyn Repo, name: &RefName) -> Result<(), Comma
     if repo.view().get_local_bookmark(name).is_present() {
         return Err(
             user_error(format!("Bookmark already exists: {symbol}")).hinted(format!(
-                "Use 'jj bookmark move' to move it, and 'kk push -b {symbol}' to push it"
+                "Use 'kk bookmark move' to move it, and 'kk push -b {symbol}' to push it"
             )),
         );
     }
@@ -1276,7 +1276,7 @@ fn ensure_new_bookmark_name(repo: &dyn Repo, name: &RefName) -> Result<(), Comma
             "Tracked remote bookmarks exist for deleted bookmark: {symbol}"
         ))
         .hinted(format!(
-            "Use `jj bookmark set` to recreate the local bookmark. Run `jj bookmark untrack \
+            "Use `kk bookmark set` to recreate the local bookmark. Run `kk bookmark untrack \
              {symbol}` to disassociate them."
         )));
     }

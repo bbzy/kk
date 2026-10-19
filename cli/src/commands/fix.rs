@@ -61,7 +61,7 @@ use crate::ui::Ui;
 /// code formatting tools to revisions that may not be properly formatted yet.
 /// It can also be used to modify files with other tools like `sed` or `sort`.
 ///
-/// The modification made by `jj fix` can be reviewed by `jj op show -p`.
+/// The modification made by `kk fix` can be reviewed by `kk op show -p`.
 ///
 /// ### How it works
 ///
@@ -83,12 +83,12 @@ use crate::ui::Ui;
 ///
 /// When fixing multiple commits, if the same file content appears at the same
 /// path in different commits, the tool is run only once and the result is
-/// reused. This means that tools used with `jj fix` must produce deterministic
+/// reused. This means that tools used with `kk fix` must produce deterministic
 /// output.
 ///
 /// ### Configuration
 ///
-/// See `jj help -k config` chapter `Code formatting and other file content
+/// See `kk help -k config` chapter `Code formatting and other file content
 /// transformations` to understand how to configure your tools.
 ///
 /// ### Execution example
@@ -109,7 +109,7 @@ use crate::ui::Ui;
 /// ```
 ///
 /// Now, let's see what would happen to the following history, when executing
-/// `jj fix`.
+/// `kk fix`.
 ///
 /// ```text
 /// C (mutable)
@@ -124,8 +124,8 @@ use crate::ui::Ui;
 /// X (immutable)
 /// ```
 ///
-/// By default, `jj fix` will modify revisions that match the revset
-/// `reachable(@, mutable())` (see `jj help -k revsets`), which corresponds to
+/// By default, `kk fix` will modify revisions that match the revset
+/// `reachable(@, mutable())` (see `kk help -k revsets`), which corresponds to
 /// the revisions `A`, `B` and `C` here.
 ///
 /// The following operations will then happen:
@@ -451,7 +451,7 @@ fn run_tool(
     let mut vars: HashMap<&str, &str> = HashMap::new();
     vars.insert("path", file_to_fix.repo_path.as_internal_file_string());
     // TODO: workspace_root.to_str() returns None if the workspace path is not
-    // UTF-8, but we ignore that failure so `jj fix` still runs in that
+    // UTF-8, but we ignore that failure so `kk fix` still runs in that
     // situation. Maybe we should do something like substituting bytes instead
     // of strings so we can handle any Path here.
     if let Some(root) = workspace_root.to_str() {

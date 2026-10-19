@@ -29,7 +29,7 @@ use crate::ui::Ui;
 /// Find and optionally delete repo and workspace config directories whose paths
 /// no longer exist.
 // TODO: support a path argument to filter which repo paths to delete, e.g.
-// `jj config gc /tmp` to only delete repo configs whose recorded path is
+// `kk config gc /tmp` to only delete repo configs whose recorded path is
 // under `/tmp`.
 #[derive(clap::Args, Clone, Debug)]
 pub struct ConfigGcArgs {}

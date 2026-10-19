@@ -263,7 +263,7 @@ impl StringPattern {
         // components (like internationalized domain names in email addresses). The
         // availability of normalization and case folding schemes in database backends
         // will also need to be considered. A locale‐specific case folding
-        // scheme would likely not be appropriate for Jujutsu.
+        // scheme would likely not be appropriate for kk.
         //
         // For some discussion of this topic, see:
         // <https://github.com/unicode-org/icu4x/issues/3151>

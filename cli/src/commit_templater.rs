@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Template environment for `jj log`, `jj evolog` and similar.
+//! Template environment for `kk log`, `kk evolog` and similar.
 
 use std::any::Any;
 use std::cmp::max;
@@ -131,7 +131,7 @@ pub trait CommitTemplateLanguageExtension {
     fn build_cache_extensions(&self, extensions: &mut ExtensionsMap);
 }
 
-/// Template environment for `jj log` and `jj evolog`.
+/// Template environment for `kk log` and `kk evolog`.
 pub struct CommitTemplateLanguage<'repo> {
     repo: &'repo dyn Repo,
     path_converter: &'repo RepoPathUiConverter,
@@ -754,7 +754,7 @@ fn register_commit_methods(table: &mut CommitTemplateSymbolTable<'_>) {
             function.expect_no_arguments()?;
             let repo = language.repo;
             let out_property = self_property.and_then(|commit| {
-                // The given commit could be hidden in e.g. `jj evolog`.
+                // The given commit could be hidden in e.g. `kk evolog`.
                 let maybe_targets = repo.resolve_change_id(commit.change_id()).block_on()?;
                 let divergent = maybe_targets.is_some_and(|targets| targets.is_divergent());
                 Ok(divergent)
@@ -781,7 +781,7 @@ fn register_commit_methods(table: &mut CommitTemplateSymbolTable<'_>) {
             function.expect_no_arguments()?;
             let repo = language.repo;
             let out_property = self_property.and_then(|commit| {
-                // The given commit could be hidden in e.g. `jj evolog`.
+                // The given commit could be hidden in e.g. `kk evolog`.
                 let maybe_targets = repo.resolve_change_id(commit.change_id()).block_on()?;
                 let offset = maybe_targets
                     .and_then(|targets| targets.find_offset(commit.id()))
@@ -1367,7 +1367,7 @@ fn register_workspace_ref_methods(table: &mut CommitTemplateSymbolTable<'_>) {
             let workspace_store = language.repo.base_repo().loader().workspace_store();
             // Workspaces created before jj 0.38.0 may not have a recorded path. List
             // templates should also keep rendering if a recorded path is stale or
-            // unavailable. Use `jj workspace root --name` for strict path diagnostics.
+            // unavailable. Use `kk workspace root --name` for strict path diagnostics.
             let out_property = self_property
                 .and_then(|ws_ref| Ok(workspace_store.get_workspace_path(&ws_ref.name)?));
             Ok(out_property.into_dyn_wrapped())

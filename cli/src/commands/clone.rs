@@ -63,7 +63,7 @@ pub struct CloneArgs {
     #[arg(value_hint = clap::ValueHint::Url)]
     source: String,
 
-    /// Specifies the target directory for the Jujutsu repository clone.
+    /// Specifies the target directory for the kk repository clone.
     /// If not provided, defaults to a directory named after the last component
     /// of the source URL. The full directory path will be created if it
     /// doesn't exist.

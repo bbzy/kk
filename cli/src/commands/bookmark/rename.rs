@@ -117,7 +117,7 @@ pub async fn cmd_bookmark_rename(
             )?;
             writeln!(
                 ui.hint_default(),
-                "To track the existing remote bookmark, run `jj bookmark track \
+                "To track the existing remote bookmark, run `kk bookmark track \
                  {new_remote_bookmark}`.",
             )?;
             continue;
@@ -149,7 +149,7 @@ pub async fn cmd_bookmark_rename(
             )?;
             writeln!(
                 ui.hint_default(),
-                "Use `jj bookmark track` to re-track if needed.",
+                "Use `kk bookmark track` to re-track if needed.",
             )?;
         }
     }
@@ -195,7 +195,7 @@ pub async fn cmd_bookmark_rename(
             )?;
             writeln!(
                 ui.hint_default(),
-                "Run `jj bookmark untrack {new_bookmark}` to disassociate them.",
+                "Run `kk bookmark untrack {new_bookmark}` to disassociate them.",
                 new_bookmark = new_bookmark.as_symbol()
             )?;
         }

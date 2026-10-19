@@ -26,7 +26,7 @@ fn test_undo_root_operation() {
     Undid operation: f63ee16f9553 (2001-02-03 08:05:07) add workspace 'default'
     Restored to operation: 000000000000 root()
     Warning: The current workspace 'default' no longer exists after this operation. The working copy was left untouched.
-    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `jj undo` to undo the operation.
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `kk undo` to undo the operation.
     [EOF]
     ");
 
@@ -52,7 +52,7 @@ fn test_undo_merge_operation() {
     ------- stderr -------
     Concurrent modification detected, resolving automatically.
     Error: Cannot undo a merge operation
-    Hint: Consider using `jj op restore` instead
+    Hint: Consider using `kk op restore` instead
     [EOF]
     [exit status: 1]
     ");
@@ -186,7 +186,7 @@ fn test_undo_redo_cross_workspace() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Refusing to undo operation b560ac028cf9 because it was performed in workspace second
-    Hint: Use `--allow-cross-workspace` to undo it anyway, or use `jj op revert` to revert a specific operation
+    Hint: Use `--allow-cross-workspace` to undo it anyway, or use `kk op revert` to revert a specific operation
     [EOF]
     [exit status: 1]
     ");
@@ -205,7 +205,7 @@ fn test_undo_redo_cross_workspace() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Refusing to redo operation ba101dd2628e because it was performed in workspace default
-    Hint: Use `--allow-cross-workspace` to redo it anyway, or use `jj op revert` to revert a specific undo operation
+    Hint: Use `--allow-cross-workspace` to redo it anyway, or use `kk op revert` to revert a specific undo operation
     [EOF]
     [exit status: 1]
     ");

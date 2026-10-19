@@ -50,7 +50,7 @@ fn test_rewrite_immutable_generic() {
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -64,7 +64,7 @@ fn test_rewrite_immutable_generic() {
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 2 immutable commits.
     [EOF]
     [exit status: 1]
@@ -88,7 +88,7 @@ fn test_rewrite_immutable_generic() {
     ------- stderr -------
     Config error: Invalid `revset-aliases.immutable_heads()`
     Caused by: Revision `bookmark_that_does_not_exist` doesn't exist
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -347,7 +347,7 @@ fn test_rewrite_immutable_commands() {
     insta::assert_snapshot!(output, @"
     @  yqosqzyt test.user@example.com 2001-02-03 08:05:14 55c97dc7
     │  (no description set)
-    │ ◆  mzvwutvl test.user@example.com 2001-02-03 08:05:12 main 1ca17106 (conflict)
+    │ ◆  mzvwutvl test.user@example.com 2001-02-03 08:05:12 main 2f7f70e0 (conflict)
     ╭─┤  merge
     │ │
     │ ~
@@ -362,12 +362,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["abandon", "main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -381,7 +381,7 @@ fn test_rewrite_immutable_commands() {
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 2 immutable commits.
     [EOF]
     [exit status: 1]
@@ -390,12 +390,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["arrange", "-r=main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -404,12 +404,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["file", "chmod", "-r=main", "x", "file"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -418,12 +418,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["describe", "main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -432,12 +432,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["diffedit", "-r=main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -446,12 +446,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["edit", "main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -460,12 +460,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["file", "delete", "-r=main", "file"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -474,12 +474,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["file", "edit", "-r=main", "file"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -488,12 +488,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["metaedit", "-r=main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -502,12 +502,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["new", "--insert-before", "main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -516,12 +516,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["new", "--insert-after", "subject(b)"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -530,12 +530,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["parallelize", "subject(b)", "main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -544,12 +544,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["rebase", "-s=main", "-d=@"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -563,7 +563,7 @@ fn test_rewrite_immutable_commands() {
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 2 immutable commits.
     [EOF]
     [exit status: 1]
@@ -572,12 +572,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["rebase", "-r=main", "-d=@"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -586,12 +586,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["resolve", "-r=subject(merge)", "file"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -600,12 +600,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["restore", "-c=main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -614,12 +614,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["restore", "--into=main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -628,12 +628,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["split", "-r=main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -642,12 +642,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["split", "-B=main", "-m", "will fail", "file"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -661,7 +661,7 @@ fn test_rewrite_immutable_commands() {
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 4 immutable commits.
     [EOF]
     [exit status: 1]
@@ -670,12 +670,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["squash", "--from=main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -684,12 +684,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["squash", "--into=main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -698,12 +698,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["squash", "--after=main-"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -712,12 +712,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["squash", "--before=main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -726,12 +726,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["sign", "-r=main", "--config=signing.backend=test"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -740,12 +740,12 @@ fn test_rewrite_immutable_commands() {
     let output = work_dir.run_jj(["unsign", "-r=main"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Error: Commit 1ca17106e94f is immutable
-    Hint: Could not modify commit: mzvwutvl 1ca17106 main | (conflict) merge
+    Error: Commit 2f7f70e03f8c is immutable
+    Hint: Could not modify commit: mzvwutvl 2f7f70e0 main | (conflict) merge
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]

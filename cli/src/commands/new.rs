@@ -39,11 +39,11 @@ use crate::ui::Ui;
 
 /// Create a new, empty change and (by default) edit it in the working copy
 ///
-/// By default, `jj` will edit the new change, making the [working copy]
+/// By default, `kk` will edit the new change, making the [working copy]
 /// represent the new commit. This can be avoided with `--no-edit`.
 ///
 /// Note that you can create a merge commit by specifying multiple revisions as
-/// argument. For example, `jj new @ main` will create a new commit with the
+/// argument. For example, `kk new @ main` will create a new commit with the
 /// working copy and the `main` bookmark as parents.
 ///
 /// [working copy]:
@@ -81,7 +81,7 @@ pub(crate) struct NewArgs {
 
     /// Insert the new change after the given commit(s)
     ///
-    /// Example: `jj new --insert-after A` creates a new change between `A` and
+    /// Example: `kk new --insert-after A` creates a new change between `A` and
     /// its children:
     ///
     /// ```text
@@ -95,7 +95,7 @@ pub(crate) struct NewArgs {
     /// Specifying `--insert-after` multiple times will relocate all children of
     /// the given commits.
     ///
-    /// Example: `jj new --insert-after A --insert-after X` creates a change
+    /// Example: `kk new --insert-after A --insert-after X` creates a change
     /// with `A` and `X` as parents, and rebases all children on top of the new
     /// change:
     ///
@@ -119,7 +119,7 @@ pub(crate) struct NewArgs {
 
     /// Insert the new change before the given commit(s)
     ///
-    /// Example: `jj new --insert-before C` creates a new change between `C` and
+    /// Example: `kk new --insert-before C` creates a new change between `C` and
     /// its parents:
     ///
     /// ```text
@@ -132,7 +132,7 @@ pub(crate) struct NewArgs {
     ///
     /// `--insert-after` and `--insert-before` can be combined.
     ///
-    /// Example: `jj new --insert-after A --insert-before D`:
+    /// Example: `kk new --insert-after A --insert-before D`:
     ///
     /// ```text
     ///     D            D
@@ -227,7 +227,7 @@ pub(crate) async fn cmd_new(
     };
     if !description.is_empty() {
         // The first trailer would become the first line of the description.
-        // Also, a commit with no description is treated in a special way in jujutsu: it
+        // Also, a commit with no description is treated in a special way in kk: it
         // can be discarded as soon as it's no longer the working copy. Adding a
         // trailer to an empty description would break that logic.
         commit_builder.set_description(&description);

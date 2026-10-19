@@ -218,7 +218,7 @@ impl ExecChangePolicy {
 /// changes.
 ///
 /// This will only ever be true on Windows if the repo is also being accessed
-/// from a Unix version of jj, such as when accessed from WSL.
+/// from a Unix version of kk, such as when accessed from WSL.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExecBit(bool);
 
@@ -604,7 +604,7 @@ fn file_state_from_proto(proto: &crate::protos::local_working_copy::FileState) -
             exec_bit: ExecBit(false),
         },
         // On Windows, `FileType::Executable` can exist if the repo is being
-        // shared with a Unix version of jj, such as when accessed from WSL.
+        // shared with a Unix version of kk, such as when accessed from WSL.
         crate::protos::local_working_copy::FileType::Executable => FileType::Normal {
             exec_bit: ExecBit(true),
         },
@@ -1620,7 +1620,7 @@ impl TreeState {
             FsmonitorSettings::Watchman(_) => {
                 return Err(SnapshotError::Other {
                     message: "Failed to query the filesystem monitor".to_string(),
-                    err: "Cannot query Watchman because jj was not compiled with the `watchman` \
+                    err: "Cannot query Watchman because kk was not compiled with the `watchman` \
                           feature (consider disabling `fsmonitor.backend`)"
                         .into(),
                 });
@@ -1947,7 +1947,7 @@ impl FileSnapshotter<'_> {
         if file_type.is_dir() {
             let file_states = file_states.prefixed_at(dir, name);
             // If a submodule was added in commit C, and a user decides to run
-            // `jj new <something before C>` from after C, then the submodule
+            // `kk new <something before C>` from after C, then the submodule
             // files stick around but it is no longer seen as a submodule.
             // We need to ensure that it is not tracked as if it was added to
             // the main repo.
@@ -2795,7 +2795,7 @@ impl TreeState {
             // shouldn't attempt to manage it as a tracked path.
             //
             // TODO: It might be better to add general support for paths not
-            // tracked by jj than processing submodules specially. For example,
+            // tracked by kk than processing submodules specially. For example,
             // paths excluded by .gitignore can be marked as such so that
             // newly-"unignored" paths won't be snapshotted automatically.
             if matches!(before.as_normal(), Some(TreeValue::GitSubmodule(_)))

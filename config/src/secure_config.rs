@@ -43,7 +43,7 @@ const CONFIG_ID_BYTES: usize = 10;
 const CONTENT_PREFIX: &str = r###"# DO NOT EDIT.
 # This file is for old versions of jj.
 # It will be used for jj >= v0.37.
-# Use `jj config path` or `jj config edit` to find and edit the new file
+# Use `kk config path` or `kk config edit` to find and edit the new file
 
 "###;
 const CONFIG_NOT_FOUND: &str = r###"Per-repo config not found. Generating an empty one.
@@ -308,7 +308,7 @@ impl SecureConfig {
         // In the future, we consider something a little more robust, where as
         // the non-legacy config changes, we propagate that to the legacy config.
         // However, it seems a little overkill, considering it only affects windows
-        // users who use multiple versions of jj at once, and only for a year.
+        // users who use multiple versions of kk at once, and only for a year.
         let mut new_content = CONTENT_PREFIX.as_bytes().to_vec();
         new_content.extend_from_slice(content);
         fs::write(&legacy_config, new_content).context(&legacy_config)?;
@@ -343,7 +343,7 @@ impl SecureConfig {
         Ok(LoadedSecureConfig {
             warnings: vec![format!(
                 "Your config file has been migrated from {} to {}. You can edit the new file with \
-                 `jj config edit`",
+                 `kk config edit`",
                 legacy_config.display(),
                 config_file.display(),
             )],

@@ -44,8 +44,8 @@ use crate::ui::Ui;
 /// updated. Unless `--restore-descendants` is used, descendants will be
 /// rebased on top as usual, which may result in conflicts.
 ///
-/// See `jj restore` if you want to move entire files from one revision to
-/// another. For moving changes between revisions, see `jj squash -i`.
+/// See `kk restore` if you want to move entire files from one revision to
+/// another. For moving changes between revisions, see `kk squash -i`.
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct DiffeditArgs {
     /// The revision to touch up

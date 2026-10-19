@@ -44,9 +44,9 @@ fn test_util_config_schema() {
         {
             "$schema": "http://json-schema.org/draft-04/schema",
             "$comment": "`taplo` and the corresponding VS Code plugins only support version draft-04 of JSON Schema, see <https://taplo.tamasfe.dev/configuration/developing-schemas.html>. draft-07 is mostly compatible with it, newer versions may not be.",
-            "title": "Jujutsu config",
+            "title": "kk config",
             "type": "object",
-            "description": "User configuration for Jujutsu VCS. See https://docs.jj-vcs.dev/latest/config/ for details",
+            "description": "User configuration for kk VCS. See https://docs.jj-vcs.dev/latest/config/ for details",
             "properties": {
                 [...]
             }
@@ -114,8 +114,8 @@ fn test_gc_operation_log() {
     ------- stderr -------
     Internal error: Failed to load an operation
     Caused by:
-    1: Object 2bf28acab8bf15817f17f696d4483584440e13d155280691c7dd5abfa2e7e9b67258f06022cfdd5b86295cbfcfd42e9132740b8d3a75d18c2b0718b45f69d8d9 of type operation not found
-    2: Cannot access $TEST_ENV/repo/.kk/repo/op_store/operations/2bf28acab8bf15817f17f696d4483584440e13d155280691c7dd5abfa2e7e9b67258f06022cfdd5b86295cbfcfd42e9132740b8d3a75d18c2b0718b45f69d8d9
+    1: Object bf5ae4a02ebc6d6c10931568f80889b63652eef03d857a5c8c258eaf0e53796597a321d20ec074c3657d22eefce529aa6cedf8218d4b7bb6f76d02fac76530f4 of type operation not found
+    2: Cannot access $TEST_ENV/repo/.kk/repo/op_store/operations/bf5ae4a02ebc6d6c10931568f80889b63652eef03d857a5c8c258eaf0e53796597a321d20ec074c3657d22eefce529aa6cedf8218d4b7bb6f76d02fac76530f4
     [EOF]
     [exit status: 255]
     ");

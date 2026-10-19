@@ -69,7 +69,7 @@ use crate::ui::Ui;
 
 /// Manage bookmarks [default alias: b]
 ///
-/// See [`jj help -k bookmarks`][bookmarks] for more information.
+/// See [`kk help -k bookmarks`][bookmarks] for more information.
 ///
 /// [bookmarks]: https://docs.jj-vcs.dev/latest/bookmarks
 #[derive(clap::Subcommand, Clone, Debug)]

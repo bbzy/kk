@@ -36,17 +36,19 @@ fn test_concurrent_operation_divergence() -> TestResult {
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Error: The "@" expression resolved to more than one operation
-    Hint: Try specifying one of the operations by ID: ea7c53a69ce3, 4633795cf208
+    Hint: Try specifying one of the operations by ID: d065da98a3fd, a3ab09b5da48
     [EOF]
     [exit status: 1]
     "#);
 
     // "op log --at-op" should work without merging the head operations
-    let output = work_dir.run_jj(["op", "log", "--at-op=4633795cf208"]);
+    let output = work_dir
+        .run_jj(["op", "log", "--at-op=a3ab09b5da48"])
+        .success();
     insta::assert_snapshot!(output, @"
-    @  4633795cf208 test-username@host.example.com default@ 2001-02-03 04:05:09.000 +07:00 - 2001-02-03 04:05:09.000 +07:00
+    @  a3ab09b5da48 test-username@host.example.com default@ 2001-02-03 04:05:09.000 +07:00 - 2001-02-03 04:05:09.000 +07:00
     │  describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
-    │  args: jj describe -m 'message 2' --at-op @-
+    │  args: kk describe -m 'message 2' --at-op @-
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
     │  add workspace 'default'
     ○  000000000000 root()
@@ -173,18 +175,18 @@ fn test_concurrent_snapshot_wc_reloadable() -> TestResult {
     let template = r#"id.short() ++ "\n" ++ description ++ "\n" ++ attributes"#;
     let output = work_dir.run_jj(["op", "log", "-T", template]);
     insta::assert_snapshot!(output, @"
-    @  19e98b8a85da
+    @  8d64359470d1
     │  commit c91a0909a9d3f3d8392ba9fab88f4b40fc0810ee
-    │  args: jj commit -m 'new child1'
-    ○  55121d9434d0
+    │  args: kk commit -m 'new child1'
+    ○  c1c41f9c74e4
     │  snapshot working copy
-    │  args: jj commit -m 'new child1'
-    ○  9f9c49403b99
+    │  args: kk commit -m 'new child1'
+    ○  4f70f2c3f4d6
     │  commit 9af4c151edead0304de97ce3a0b414552921a425
-    │  args: jj commit -m initial
-    ○  42ddf0a4e4f1
+    │  args: kk commit -m initial
+    ○  03b4782a7cd2
     │  snapshot working copy
-    │  args: jj commit -m initial
+    │  args: kk commit -m initial
     ○  f63ee16f9553
     │  add workspace 'default'
     ○  000000000000
@@ -195,8 +197,8 @@ fn test_concurrent_snapshot_wc_reloadable() -> TestResult {
     let output = work_dir.run_jj(["op", "log", "--no-graph", "-T", template]);
     let [op_id_after_snapshot, _, op_id_before_snapshot] =
         output.stdout.raw().lines().next_array().unwrap();
-    insta::assert_snapshot!(op_id_after_snapshot[..12], @"19e98b8a85da");
-    insta::assert_snapshot!(op_id_before_snapshot[..12], @"9f9c49403b99");
+    insta::assert_snapshot!(op_id_after_snapshot[..12], @"8d64359470d1");
+    insta::assert_snapshot!(op_id_before_snapshot[..12], @"4f70f2c3f4d6");
 
     // Simulate a concurrent operation that began from the "initial" operation
     // (before the "child1" snapshot) but finished after the "child1"

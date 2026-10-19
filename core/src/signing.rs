@@ -98,7 +98,7 @@ pub trait SigningBackend: Debug + Send + Sync {
 
     /// Create a signature for arbitrary data.
     ///
-    /// The `key` parameter is what `jj sign` receives as key argument, or what
+    /// The `key` parameter is what `kk sign` receives as key argument, or what
     /// is configured in the `signing.key` config.
     fn sign(&self, data: &[u8], key: Option<&str>) -> SignResult<Vec<u8>>;
 

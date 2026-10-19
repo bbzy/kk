@@ -155,7 +155,7 @@ fn test_tag_bad_name() {
       | ^---
       |
       = expected <identifier>, <string_literal>, or <raw_string_literal>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for how to quote symbols.
     [EOF]
     [exit status: 2]
     ");
@@ -172,7 +172,7 @@ fn test_tag_bad_name() {
       | ^^
       |
       = Expected non-empty string
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for how to quote symbols.
     [EOF]
     [exit status: 2]
     ");
@@ -189,7 +189,7 @@ fn test_tag_bad_name() {
       |    ^---
       |
       = expected <EOI>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for how to quote symbols.
     [EOF]
     [exit status: 2]
     ");

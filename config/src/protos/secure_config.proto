@@ -16,9 +16,9 @@ syntax = "proto3";
 
 package secure_config;
 
-// Metadata about the configuration files for jj
+// Metadata about the configuration files for kk
 message ConfigMetadata {
-  // The absolute path to the workspace's .jj or .jj/repo directory for
+  // The absolute path to the workspace's .kk or .kk/repo directory for
   // workspaces and repos respectively.
   // Access via file_util::path_to/from_bytes
   optional bytes path = 1;

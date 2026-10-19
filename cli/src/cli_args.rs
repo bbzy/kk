@@ -62,14 +62,14 @@ pub struct Args {
 pub struct GlobalArgs {
     /// Path to repository to operate on
     ///
-    /// By default, Jujutsu searches for the closest .kk/ directory in an
+    /// By default, kk searches for the closest .kk/ directory in an
     /// ancestor of the current working directory.
     #[arg(long, short = 'R', global = true, value_hint = clap::ValueHint::DirPath)]
     pub repository: Option<String>,
 
     /// Don't snapshot the working copy, and don't update it
     ///
-    /// By default, Jujutsu snapshots the working copy at the beginning of every
+    /// By default, kk snapshots the working copy at the beginning of every
     /// command. The working copy is also updated at the end of the command,
     /// if the command modified the working-copy commit (`@`). If you want
     /// to avoid snapshotting the working copy and instead see a possibly
@@ -89,19 +89,19 @@ pub struct GlobalArgs {
     /// will also not be updated.
     ///
     /// The command will print the resulting operation ID. You can pass that to
-    /// e.g. `jj --at-op` to inspect the resulting repo state, or you can pass
-    /// it to `jj op restore` to restore the repo to that state. You can also
-    /// pass the ID to `jj op integrate` to integrate the operation.
+    /// e.g. `kk --at-op` to inspect the resulting repo state, or you can pass
+    /// it to `kk op restore` to restore the repo to that state. You can also
+    /// pass the ID to `kk op integrate` to integrate the operation.
     ///
     /// Note that this does *not* prevent side effects outside the repo. For
-    /// example, `jj git push --no-integrate-operation` will still perform the
+    /// example, `kk git push --no-integrate-operation` will still perform the
     /// push.
     #[arg(long, global = true)]
     pub no_integrate_operation: bool,
 
     /// Allow rewriting immutable commits
     ///
-    /// By default, Jujutsu prevents rewriting commits in the configured set of
+    /// By default, kk prevents rewriting commits in the configured set of
     /// immutable commits. This option disables that check and lets you rewrite
     /// any commit but the root commit.
     ///
@@ -117,12 +117,12 @@ pub struct GlobalArgs {
     /// any.
     ///
     /// You can use `--at-op=<operation ID>` to see what the repo looked like at
-    /// an earlier operation. For example `jj --at-op=<operation ID> st` will
-    /// show you what `jj st` would have shown you when the given operation had
+    /// an earlier operation. For example `kk --at-op=<operation ID> st` will
+    /// show you what `kk st` would have shown you when the given operation had
     /// just finished. `--at-op=@` is pretty much the same as the default except
     /// that divergent operations will never be merged.
     ///
-    /// Use `jj op log` to find the operation ID you want. Any unambiguous
+    /// Use `kk op log` to find the operation ID you want. Any unambiguous
     /// prefix of the operation ID is enough.
     ///
     /// When loading the repo at an earlier operation, the working copy will be
@@ -152,7 +152,7 @@ pub struct EarlyArgs {
 
     /// Silence non-primary command output
     ///
-    /// For example, `jj file list` will still list files, but it won't tell
+    /// For example, `kk file list` will still list files, but it won't tell
     /// you if the working copy was snapshotted or if descendants were rebased.
     ///
     /// Warnings and errors will still be printed.
@@ -268,11 +268,11 @@ fn resolve_default_command(
         } else {
             writeln!(
                 ui.hint_default(),
-                "Use `jj -h` for a list of available commands."
+                "Use `kk -h` for a list of available commands."
             )?;
             writeln!(
                 ui.hint_no_heading(),
-                "Run `jj config set --user ui.default-command log` to disable this message."
+                "Run `kk config set --user ui.default-command log` to disable this message."
             )?;
 
             vec!["log".to_string()]

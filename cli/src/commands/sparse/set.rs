@@ -26,8 +26,8 @@ use crate::ui::Ui;
 /// Update the patterns that are present in the working copy
 ///
 /// For example, if all you need is the `README.md` and the `lib/`
-/// directory, use `jj sparse set --clear --add README.md --add lib`.
-/// If you no longer need the `lib` directory, use `jj sparse set --remove lib`.
+/// directory, use `kk sparse set --clear --add README.md --add lib`.
+/// If you no longer need the `lib` directory, use `kk sparse set --remove lib`.
 #[derive(clap::Args, Clone, Debug)]
 pub struct SparseSetArgs {
     /// Patterns to add to the working copy

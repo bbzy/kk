@@ -1428,7 +1428,7 @@ fn test_config_get() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: Value not found for nonexistent
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1604,7 +1604,7 @@ fn test_config_path_syntax() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: Value not found for a.'b()'.x
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1911,7 +1911,7 @@ fn test_config_show_paths() {
     Caused by: unknown variant `:builtin`, expected `never` or `auto`
 
     Hint: Check the config file: $TEST_ENV/config/config0001.toml
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1927,7 +1927,7 @@ fn test_config_author_change_warning() {
     ------- stderr -------
     Warning: This setting will only impact future commits.
     The author of the working copy will stay "Test User <test.user@example.com>".
-    To change the working copy author, use "jj metaedit --update-author".
+    To change the working copy author, use "kk metaedit --update-author".
     [EOF]
     "#);
 
@@ -1957,7 +1957,7 @@ fn test_config_author_change_warning() {
     ------- stderr -------
     Warning: This setting will only impact future commits.
     The author of the working copy will stay "Test User <Foo>".
-    To change the working copy author, use "jj metaedit --update-author".
+    To change the working copy author, use "kk metaedit --update-author".
     [EOF]
     "#);
 
@@ -2228,7 +2228,7 @@ fn test_config_file_validation() -> TestResult {
     let output = work_dir.run_jj(["config", "set", "--file", "abc/random/path.toml", "k", "v"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Configuration file '$TEST_ENV/repo/abc/random/path.toml' is not a valid jj configuration file location
+    Error: Configuration file '$TEST_ENV/repo/abc/random/path.toml' is not a valid kk configuration file location
     Hint: Valid config locations include user configs (`~/.config/jj/config.toml` or `conf.d/*.toml`), repo/workspace configs, or files loaded with the global flag `--config-file <PATH>`.
     [EOF]
     [exit status: 1]
@@ -2245,7 +2245,7 @@ fn test_config_file_validation() -> TestResult {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Configuration file '$TEST_ENV/repo/.config/jj/config.toml' is not a valid jj configuration file location
+    Error: Configuration file '$TEST_ENV/repo/.config/jj/config.toml' is not a valid kk configuration file location
     Hint: Valid config locations include user configs (`~/.config/jj/config.toml` or `conf.d/*.toml`), repo/workspace configs, or files loaded with the global flag `--config-file <PATH>`.
     [EOF]
     [exit status: 1]
@@ -2263,7 +2263,7 @@ fn test_config_file_validation() -> TestResult {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Configuration file '$TEST_ENV/config/notes.txt' is not a valid jj configuration file location
+    Error: Configuration file '$TEST_ENV/config/notes.txt' is not a valid kk configuration file location
     Hint: Valid config locations include user configs (`~/.config/jj/config.toml` or `conf.d/*.toml`), repo/workspace configs, or files loaded with the global flag `--config-file <PATH>`.
     [EOF]
     [exit status: 1]

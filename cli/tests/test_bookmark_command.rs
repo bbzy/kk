@@ -152,7 +152,7 @@ fn test_bookmark_bad_name() {
       | ^---
       |
       = expected <identifier>, <string_literal>, or <raw_string_literal>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for how to quote symbols.
     [EOF]
     [exit status: 2]
     ");
@@ -169,7 +169,7 @@ fn test_bookmark_bad_name() {
       | ^^
       |
       = Expected non-empty string
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for how to quote symbols.
     [EOF]
     [exit status: 2]
     ");
@@ -186,7 +186,7 @@ fn test_bookmark_bad_name() {
       | ^---
       |
       = expected <identifier>, <string_literal>, or <raw_string_literal>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for how to quote symbols.
     [EOF]
     [exit status: 2]
     ");
@@ -204,7 +204,7 @@ fn test_bookmark_bad_name() {
       | ^---
       |
       = expected <identifier>, <string_literal>, or <raw_string_literal>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for how to quote symbols.
     [EOF]
     [exit status: 2]
     ");
@@ -221,7 +221,7 @@ fn test_bookmark_bad_name() {
       |    ^---
       |
       = expected <EOI>
-    Hint: Looks like remote bookmark. Run `jj bookmark track foo@bar` to track it.
+    Hint: Looks like remote bookmark. Run `kk bookmark track foo@bar` to track it.
     [EOF]
     [exit status: 2]
     ");
@@ -270,7 +270,7 @@ fn test_bookmark_move() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Bookmark already exists: foo
-    Hint: Use `jj bookmark set` to update it.
+    Hint: Use `kk bookmark set` to update it.
     [EOF]
     [exit status: 1]
     ");
@@ -334,7 +334,7 @@ fn test_bookmark_move() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Tracked remote bookmarks exist for deleted bookmark: foo
-    Hint: Use `jj bookmark set` to recreate the local bookmark. Run `jj bookmark untrack foo` to disassociate them.
+    Hint: Use `kk bookmark set` to recreate the local bookmark. Run `kk bookmark untrack foo` to disassociate them.
     [EOF]
     [exit status: 1]
     ");
@@ -648,7 +648,7 @@ fn test_bookmark_rename() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Tracked remote bookmarks for bookmark bremote exist.
-    Hint: Run `jj bookmark untrack bremote` to disassociate them.
+    Hint: Run `kk bookmark untrack bremote` to disassociate them.
     [EOF]
     ");
     work_dir
@@ -671,7 +671,7 @@ fn test_bookmark_rename() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The renamed bookmark already exists on the remote 'origin', tracking state was dropped.
-    Hint: To track the existing remote bookmark, run `jj bookmark track bremote-untracked@origin`.
+    Hint: To track the existing remote bookmark, run `kk bookmark track bremote-untracked@origin`.
     Warning: Tracked remote bookmarks for bookmark bremote2 were not renamed.
     Hint: To rename the bookmark on the remote, you can `kk push --bookmark bremote2` first (to delete it on the remote), and then `kk push --bookmark bremote-untracked`. `kk push --all --deleted` would also be sufficient.
     [EOF]
@@ -900,7 +900,7 @@ fn test_bookmark_rename_overwrite() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The renamed bookmark already exists on the remote 'origin', tracking state was dropped.
-    Hint: To track the existing remote bookmark, run `jj bookmark track b-present-tracked@origin`.
+    Hint: To track the existing remote bookmark, run `kk bookmark track b-present-tracked@origin`.
     [EOF]
     ");
     let output = work_dir.run_jj([
@@ -913,7 +913,7 @@ fn test_bookmark_rename_overwrite() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The renamed bookmark already exists on the remote 'origin', tracking state was dropped.
-    Hint: To track the existing remote bookmark, run `jj bookmark track c-present-tracked@origin`.
+    Hint: To track the existing remote bookmark, run `kk bookmark track c-present-tracked@origin`.
     Warning: Tracked remote bookmarks for bookmark a-present-tracked were not renamed.
     Hint: To rename the bookmark on the remote, you can `kk push --bookmark a-present-tracked` first (to delete it on the remote), and then `kk push --bookmark c-present-tracked`. `kk push --all --deleted` would also be sufficient.
     [EOF]
@@ -928,7 +928,7 @@ fn test_bookmark_rename_overwrite() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Tracking of remote bookmark d-present-tracked@origin was dropped.
-    Hint: Use `jj bookmark track` to re-track if needed.
+    Hint: Use `kk bookmark track` to re-track if needed.
     [EOF]
     ");
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
@@ -986,7 +986,7 @@ fn test_bookmark_rename_overwrite() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The renamed bookmark already exists on the remote 'origin', tracking state was dropped.
-    Hint: To track the existing remote bookmark, run `jj bookmark track b-present-untracked@origin`.
+    Hint: To track the existing remote bookmark, run `kk bookmark track b-present-untracked@origin`.
     [EOF]
     ");
     let output = work_dir.run_jj([
@@ -999,7 +999,7 @@ fn test_bookmark_rename_overwrite() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The renamed bookmark already exists on the remote 'origin', tracking state was dropped.
-    Hint: To track the existing remote bookmark, run `jj bookmark track c-present-untracked@origin`.
+    Hint: To track the existing remote bookmark, run `kk bookmark track c-present-untracked@origin`.
     Warning: Tracked remote bookmarks for bookmark a-present-tracked were not renamed.
     Hint: To rename the bookmark on the remote, you can `kk push --bookmark a-present-tracked` first (to delete it on the remote), and then `kk push --bookmark c-present-untracked`. `kk push --all --deleted` would also be sufficient.
     [EOF]
@@ -2227,7 +2227,7 @@ fn test_bookmark_list() -> TestResult {
       @origin (ahead by 1 commits, behind by 1 commits): zsuskuln 553203ba (empty) remote-unsync
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2245,7 +2245,7 @@ fn test_bookmark_list() -> TestResult {
     remote-untrack@origin: royxmykx 149bc756 (empty) remote-untrack
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2263,7 +2263,7 @@ fn test_bookmark_list() -> TestResult {
     [38;5;5mremote-untrack@origin[39m: [1m[38;5;5mro[0m[38;5;8myxmykx[39m [1m[38;5;4m1[0m[38;5;8m49bc756[39m [38;5;2m(empty)[39m remote-untrack
     [EOF]
     ------- stderr -------
-    [1m[38;5;6mHint: [0m[39mBookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.[39m
+    [1m[38;5;6mHint: [0m[39mBookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.[39m
     [EOF]
     ");
 
@@ -2385,7 +2385,7 @@ fn test_bookmark_list() -> TestResult {
     tracking_behind_count: <Error: Not a tracked remote ref>
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2401,7 +2401,7 @@ fn test_bookmark_list() -> TestResult {
     {"name":"remote-unsync","remote":"origin","target":["553203baa52803406124962dbc0bcdc0227b20b2"],"tracking_target":["0353dd35c56156971ce5f023a1db7a6196160a8a"]}
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     "#);
     Ok(())
@@ -2481,7 +2481,7 @@ fn test_bookmark_list_filtered() -> TestResult {
       @origin (ahead by 1 commits, behind by 1 commits): royxmykx/1 331d500d (hidden) (empty) remote-rewrite
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2543,7 +2543,7 @@ fn test_bookmark_list_filtered() -> TestResult {
       @origin (ahead by 1 commits, behind by 1 commits): royxmykx/1 331d500d (hidden) (empty) remote-rewrite
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
     insta::assert_snapshot!(query(&["--remote", "'gi?'"]), @"");
@@ -2556,7 +2556,7 @@ fn test_bookmark_list_filtered() -> TestResult {
       @origin (ahead by 1 commits, behind by 1 commits): royxmykx/1 331d500d (hidden) (empty) remote-rewrite
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2566,7 +2566,7 @@ fn test_bookmark_list_filtered() -> TestResult {
       @origin: zsuskuln 0e6b7968 (empty) remote-delete
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
     insta::assert_snapshot!(query(&["-rbookmarks(remote-delete)"]), @"");
@@ -2586,7 +2586,7 @@ fn test_bookmark_list_filtered() -> TestResult {
     remote-keep: rlvkpnrz c2f2ee40 (empty) remote-keep
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2600,7 +2600,7 @@ fn test_bookmark_list_filtered() -> TestResult {
     [EOF]
     ------- stderr -------
     Warning: No matching bookmarks for names: unknown
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2630,7 +2630,7 @@ fn test_bookmark_list_filtered() -> TestResult {
       |      ^---
       |
       = expected `::`, `..`, `~`, or <primary>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for revsets syntax and how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for revsets syntax and how to quote symbols.
     [EOF]
     [exit status: 1]
     ");
@@ -2834,7 +2834,7 @@ fn test_bookmark_list_tracked() -> TestResult {
       @upstream: lylxulpl 169ba7d9 (empty) upstream-sync
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2851,7 +2851,7 @@ fn test_bookmark_list_tracked() -> TestResult {
       @upstream: lylxulpl 169ba7d9 (empty) upstream-sync
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2865,7 +2865,7 @@ fn test_bookmark_list_tracked() -> TestResult {
       @origin (ahead by 1 commits, behind by 1 commits): zsuskuln 553203ba (empty) remote-unsync
     [EOF]
     ------- stderr -------
-    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `jj bookmark forget` if you don't want that.
+    Hint: Bookmarks marked as deleted can be *deleted permanently* on the remote by running `kk push --deleted`. Use `kk bookmark forget` if you don't want that.
     [EOF]
     ");
 
@@ -2945,7 +2945,7 @@ fn test_bookmark_list_conflicted() {
       + kkmpptxz a82129fb (empty) b
     [EOF]
     ------- stderr -------
-    Hint: Some bookmarks have conflicts. Use `jj bookmark set <name> -r <rev>` to resolve.
+    Hint: Some bookmarks have conflicts. Use `kk bookmark set <name> -r <rev>` to resolve.
     [EOF]
     ");
 }
@@ -3233,8 +3233,8 @@ fn test_bad_auto_track_bookmarks() {
       | ^---
       |
       = expected <expression>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for revsets syntax and how to quote symbols.
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for revsets syntax and how to quote symbols.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -3254,8 +3254,8 @@ fn test_bad_auto_track_bookmarks() {
       |      ^---
       |
       = expected `::`, `..`, `~`, or <primary>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for revsets syntax and how to quote symbols.
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for revsets syntax and how to quote symbols.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -3272,7 +3272,7 @@ fn test_bad_auto_track_bookmarks() {
     Caused by: invalid type: sequence, expected a string
     in `auto-track-bookmarks`
 
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");

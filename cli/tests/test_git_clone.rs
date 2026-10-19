@@ -587,7 +587,7 @@ fn test_git_clone_ignore_working_copy() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: The working copy is stale (not updated since operation f63ee16f9553).
-    Hint: Run `jj workspace update-stale` to update it.
+    Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
     [exit status: 1]
@@ -660,7 +660,7 @@ fn test_git_clone_with_remote_with_slashes() {
     let output = root_dir.run_jj(["clone", "--remote=slash/origin", "source", "dest"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Git remotes with slashes are incompatible with jj: slash/origin
+    Error: Git remotes with slashes are incompatible with kk: slash/origin
     [EOF]
     [exit status: 1]
     ");
@@ -706,7 +706,7 @@ fn test_git_clone_trunk_deleted() {
     ------- stderr -------
     Warning: Failed to resolve `revset-aliases.trunk()`: Revision `main@origin` doesn't exist
     The `trunk()` alias is temporarily set to `root()`.
-    Hint: Use `jj config edit --repo` to adjust the `trunk()` alias.
+    Hint: Use `kk config edit --repo` to adjust the `trunk()` alias.
     [EOF]
     ");
 }
@@ -897,7 +897,7 @@ fn test_git_clone_invalid_immutable_heads() {
     ------- stderr -------
     Config error: Invalid `revset-aliases.immutable_heads()`
     Caused by: Revision `unknown` doesn't exist
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -930,8 +930,8 @@ fn test_git_clone_malformed() {
     let output = clone_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation db0994d8914f).
-    Hint: Run `jj workspace update-stale` to update it.
+    Error: The working copy is stale (not updated since operation 077e1ea0b7b2).
+    Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
     [exit status: 1]

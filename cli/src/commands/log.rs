@@ -51,8 +51,8 @@ use crate::ui::Ui;
 ///
 /// Renders a graphical view of the project's history, ordered with children
 /// before parents. By default, the output only includes mutable revisions,
-/// along with some additional revisions for context. Use `jj log -r ::` to see
-/// all revisions. See [`jj help -k revsets`][revsets] for information about the
+/// along with some additional revisions for context. Use `kk log -r ::` to see
+/// all revisions. See [`kk help -k revsets`][revsets] for information about the
 /// syntax.
 ///
 /// [revsets]: https://docs.jj-vcs.dev/latest/revsets/
@@ -101,13 +101,13 @@ pub(crate) struct LogArgs {
 
     /// Render each revision using the given template
     ///
-    /// Run `jj log -T` to list the built-in templates.
+    /// Run `kk log -T` to list the built-in templates.
     ///
     /// For shareable bug reports, use `jj log -T builtin_log_redacted`.
     ///
     /// All 0-argument methods of the [`Commit` type][Commit] are available as
     /// keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// If not specified, this defaults to the `templates.log` setting.
     ///

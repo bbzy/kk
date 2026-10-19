@@ -98,7 +98,7 @@ pub struct FileInfo {
 /// purposes and equality comparison.
 ///
 /// TODO: let `scm-record` accept strings instead of numbers for file modes? Or
-/// figure out some other way to represent file mode changes in a jj-compatible
+/// figure out some other way to represent file mode changes in a kk-compatible
 /// manner?
 mod mode {
     pub const ABSENT: scm_record::FileMode = scm_record::FileMode::Absent;

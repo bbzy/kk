@@ -45,10 +45,10 @@ use crate::ui::Ui;
 /// The `-r` flag combined with revset expressions can be used for filtering.
 /// For example:
 ///
-/// * `jj tag list -r 'REV::'` shows tags whose targets are descendants of REV
+/// * `kk tag list -r 'REV::'` shows tags whose targets are descendants of REV
 ///   (similar to `git tag --contains REV`).
 ///
-/// * `jj tag list -r '::REV'` shows tags whose targets are ancestors of REV
+/// * `kk tag list -r '::REV'` shows tags whose targets are ancestors of REV
 ///   (similar to `git tag --merged REV`).
 #[derive(clap::Args, Clone, Debug)]
 pub struct TagListArgs {
@@ -102,7 +102,7 @@ pub struct TagListArgs {
     ///
     /// All 0-argument methods of the [`CommitRef` type][CommitRef] are
     /// available as keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// The default template can be set by the `templates.tag_list` setting.
     ///

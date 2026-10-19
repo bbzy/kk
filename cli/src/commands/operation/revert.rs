@@ -35,7 +35,7 @@ use crate::ui::Ui;
 pub struct OperationRevertArgs {
     /// The operation to revert
     ///
-    /// Use `jj op log` to find an operation to revert.
+    /// Use `kk op log` to find an operation to revert.
     #[arg(default_value = "@")]
     #[arg(add = ArgValueCandidates::new(complete::operations))]
     operation: String,

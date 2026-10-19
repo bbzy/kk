@@ -638,7 +638,7 @@ pub async fn compute_move_commits(
 
     // If the new parents include a commit in the target set, replace it with the
     // commit's ancestors which are outside the set.
-    // e.g. `jj rebase -r A --before A`
+    // e.g. `kk rebase -r A --before A`
     let new_parent_ids: Vec<_> = loc
         .new_parent_ids
         .iter()
@@ -653,7 +653,7 @@ pub async fn compute_move_commits(
 
     // If the new children include a commit in the target set, replace it with the
     // commit's descendants which are outside the set.
-    // e.g. `jj rebase -r A --after A`
+    // e.g. `kk rebase -r A --after A`
     let new_children: Vec<_> = if loc
         .new_child_ids
         .iter()
@@ -1279,12 +1279,12 @@ pub async fn squash_commits<'repo>(
         let abandon = !keep_emptied && source.is_full_selection();
         if !abandon && source.is_empty_selection() {
             // Nothing selected from this commit. If it's abandoned (i.e. already empty), we
-            // still include it so `jj squash` can be used for abandoning an empty commit in
+            // still include it so `kk squash` can be used for abandoning an empty commit in
             // the middle of a stack.
             continue;
         }
 
-        // TODO: Do we want to optimize the case of moving to the parent commit (`jj
+        // TODO: Do we want to optimize the case of moving to the parent commit (`kk
         // squash -r`)? The source tree will be unchanged in that case.
         source_commits.push(SourceCommit {
             commit: source,

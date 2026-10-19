@@ -101,18 +101,18 @@ impl RemoteSettings {
 #[serde(rename_all = "kebab-case")]
 pub enum SignBehavior {
     /// Drop existing signatures.
-    /// This is what jj did before signing support or does now when a signing
+    /// This is what kk did before signing support or does now when a signing
     /// backend is not configured.
     Drop,
     /// Only sign commits that were authored by self and already signed,
     /// "preserving" the signature across rewrites.
-    /// This is what jj does when a signing backend is configured.
+    /// This is what kk does when a signing backend is configured.
     Keep,
     /// Sign/re-sign commits that were authored by self and drop them for
-    /// others. This is what jj does when configured to always sign.
+    /// others. This is what kk does when configured to always sign.
     Own,
     /// Always sign commits, regardless of who authored or signed them before.
-    /// This is what jj does on `jj sign -f`.
+    /// This is what kk does on `kk sign -f`.
     Force,
 }
 

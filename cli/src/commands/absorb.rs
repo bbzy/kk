@@ -48,7 +48,7 @@ use crate::ui::Ui;
 /// The source revision will be abandoned if all changes are absorbed into the
 /// destination revisions, and if the source revision has no description.
 ///
-/// The modification made by `jj absorb` can be reviewed by `jj op show -p`.
+/// The modification made by `kk absorb` can be reviewed by `kk op show -p`.
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct AbsorbArgs {
     /// Source revision to absorb from

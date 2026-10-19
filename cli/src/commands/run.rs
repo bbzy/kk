@@ -161,9 +161,9 @@ impl fmt::Display for CommandSpec {
 ///
 /// Each workspace lives at `.kk/run/default/N/` with subdirs `working_copy/`
 /// and `state/`. Its lockfile is the sibling `.kk/run/default/N.lock`.
-/// Workspaces persist between `jj run` invocations so build artifacts can be
+/// Workspaces persist between `kk run` invocations so build artifacts can be
 /// reused. Acquisition picks the first free workspace, so multiple concurrent
-/// `jj run` processes cooperatively share the pool.
+/// `kk run` processes cooperatively share the pool.
 struct WorkspacePool {
     base_path: PathBuf,
     size: NonZeroUsize,
@@ -311,7 +311,7 @@ impl WorkspacePool {
         // If we checked out a revision with a completely empty tree,
         // TreeState::check_out() deletes the working_copy directory because it
         // recursively deletes empty directories until it reaches an error. In
-        // normal workspaces, the .jj directory prevents the root directory from
+        // normal workspaces, the .kk directory prevents the root directory from
         // being deleted, but our slots don't have that. It might be better to
         // make check_out explicitly avoid deleting the root directory, but that
         // needs to be a carefully considered change.
@@ -422,7 +422,7 @@ struct RunJob {
     /// Bytes the subprocess wrote to its stderr, captured in full.
     stderr: Vec<u8>,
     /// True if the command wasn't run because the per-commit working directory
-    /// (the subdirectory `jj run` was invoked from) didn't exist in this
+    /// (the subdirectory `kk run` was invoked from) didn't exist in this
     /// commit's tree.
     skipped: bool,
     /// Exit status of the command, if it ran.
@@ -613,7 +613,7 @@ async fn rewrite_commit(
 
     let new_tree = if output.status.success() || keep_changes {
         // Keep the snapshot as-is. The command may have left (or introduced) a
-        // conflict, and jj stores conflicts in the tree, so preserve the whole
+        // conflict, and kk stores conflicts in the tree, so preserve the whole
         // `MergedTree` rather than assuming it resolved to a single tree.
         Some(workspace.tree_state.current_tree().clone())
 
@@ -652,7 +652,7 @@ async fn rewrite_commit(
 ///
 /// ```shell
 /// # Run pre-commit on your local work
-/// $ jj run -j 4 -- pre-commit run .github/pre-commit.yaml
+/// $ kk run -j 4 -- pre-commit run .github/pre-commit.yaml
 /// ```
 #[derive(clap::Args, Clone, Debug)]
 #[command(verbatim_doc_comment)]
@@ -664,7 +664,7 @@ pub struct RunArgs {
     /// Arguments to pass to the command
     ///
     /// Hint: Use a `--` separator to allow passing arguments starting with `-`.
-    /// For example `jj run --revisions=... -- cargo build --release`.
+    /// For example `kk run --revisions=... -- cargo build --release`.
     #[arg(value_name = "ARGS")]
     args: Vec<String>,
 
@@ -684,13 +684,13 @@ pub struct RunArgs {
     jobs: Option<usize>,
 
     /// Run the command from the working-copy root in each commit instead of
-    /// from the subdirectory `jj run` was invoked from.
+    /// from the subdirectory `kk run` was invoked from.
     #[arg(long)]
     root: bool,
 
     /// Delete each working copy before running the command
     ///
-    /// By default `jj run` reuses working copies between invocations so build
+    /// By default `kk run` reuses working copies between invocations so build
     /// artifacts are preserved. With `--clean`, every commit starts from a
     /// freshly checked-out tree.
     #[arg(long)]
@@ -729,7 +729,7 @@ pub struct RunArgs {
     /// at the end.
     ///
     /// If a command fails, keep its changes and continue with the remaining
-    /// revisions. `jj run` exits with an error if any command failed, unless
+    /// revisions. `kk run` exits with an error if any command failed, unless
     /// --ignore-errors is also specified.
     #[arg(long)]
     ignore_errors: bool,
@@ -743,7 +743,7 @@ pub struct RunArgs {
     keep_changes: bool,
 
     /// How to handle sparse patterns when running the command. This is
-    /// controlled per `jj run` invocation.
+    /// controlled per `kk run` invocation.
     ///
     /// If sparse patterns were inherited in a run and a subsequent run is
     /// passed `--sparse-args full`, but no `--clean`, then the command will
@@ -826,9 +826,9 @@ pub async fn cmd_run(
         ));
     }
 
-    tracing::debug!(?jobs, "starting `jj run`");
+    tracing::debug!(?jobs, "starting `kk run`");
 
-    // Run each command from the subdirectory the user invoked `jj run` from,
+    // Run each command from the subdirectory the user invoked `kk run` from,
     // unless `--root` overrides that. The subdir is relative to the workspace
     // root, which is canonical (per `CommandHelper::cwd` docs).
     let subdir = if args.root {

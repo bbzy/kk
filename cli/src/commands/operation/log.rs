@@ -46,7 +46,7 @@ use crate::ui::Ui;
 
 /// Show the operation log
 ///
-/// Like other commands, `jj op log` snapshots the current working-copy changes
+/// Like other commands, `kk op log` snapshots the current working-copy changes
 /// and reconciles divergent operations. Use `--at-op=@ --ignore-working-copy`
 /// to inspect the current state without mutation.
 #[derive(clap::Args, Clone, Debug)]
@@ -70,7 +70,7 @@ pub struct OperationLogArgs {
     ///
     /// All 0-argument methods of the [`Operation` type][Operation] are
     /// available as keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// If not specified, this defaults to the `templates.op_log` setting.
     ///

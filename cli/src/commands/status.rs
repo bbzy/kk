@@ -52,7 +52,7 @@ use crate::ui::Ui;
 ///
 /// * [Conflicted bookmarks]
 ///
-/// Note: You can use `jj diff --summary -r <rev>` to see the changed files for
+/// Note: You can use `kk diff --summary -r <rev>` to see the changed files for
 /// a specific revision.
 ///
 /// [Conflicted bookmarks]:
@@ -220,7 +220,7 @@ pub(crate) async fn cmd_status(
         }
         writeln!(
             formatter.labeled("hint").with_heading("Hint: "),
-            "Use `jj bookmark list` to see details. Use `jj bookmark set <name> -r <rev>` to \
+            "Use `kk bookmark list` to see details. Use `kk bookmark set <name> -r <rev>` to \
              resolve."
         )?;
     }
@@ -236,7 +236,7 @@ pub(crate) async fn cmd_status(
         }
         writeln!(
             formatter.labeled("hint").with_heading("Hint: "),
-            "Use `jj bookmark list` to see details. Resolve by fetching an updated bookmark from \
+            "Use `kk bookmark list` to see details. Resolve by fetching an updated bookmark from \
              the remote."
         )?;
     }

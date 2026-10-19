@@ -42,7 +42,7 @@ use crate::ui::Ui;
 /// Update the change description or other metadata [default alias: desc]
 ///
 /// Starts an editor to let you edit the description of changes. Set `ui.editor`
-/// to customize your editor. See `jj help -k config` or the [editor docs] for
+/// to customize your editor. See `kk help -k config` or the [editor docs] for
 /// more information on how the editor is chosen.
 ///
 /// [editor docs]: https://docs.jj-vcs.dev/latest/config/#editor
@@ -151,7 +151,7 @@ pub(crate) async fn cmd_describe(
     if let Some(trailer_template) = parse_trailers_template(ui, &tx)? {
         for commit_builder in &mut commit_builders {
             // The first trailer would become the first line of the description.
-            // Also, a commit with no description is treated in a special way in jujutsu: it
+            // Also, a commit with no description is treated in a special way in kk: it
             // can be discarded as soon as it's no longer the working copy. Adding a
             // trailer to an empty description would break that logic.
             if use_editor || !commit_builder.description().is_empty() {

@@ -1,12 +1,12 @@
 # Revsets
 
-Jujutsu supports a functional language for selecting a set of revisions.
+kk supports a functional language for selecting a set of revisions.
 Expressions in this language are called "revsets" (the idea comes from
 [Mercurial](https://www.mercurial-scm.org/repo/hg/help/revsets)). The language
 consists of symbols, operators, and functions.
 
-Most `jj` commands accept a revset (or multiple). Many commands, such as
-`jj edit <revset>` expect the revset to resolve to a single commit; it is an
+Most `kk` commands accept a revset (or multiple). Many commands, such as
+`kk edit <revset>` expect the revset to resolve to a single commit; it is an
 error to pass a revset that resolves to more than one commit (or zero commits)
 to such commands.
 
@@ -41,7 +41,7 @@ prefix or [a divergent change ID][divergent-change]. To refer to a
 Use [single or double quotes][string-literals] to prevent a symbol from being
 interpreted as an expression. For example, `"x-"` is the symbol `x-`, not the
 parents of symbol `x`. Taking shell quoting into account, you may need to use
-something like `jj log -r '"x-"'`.
+something like `kk log -r '"x-"'`.
 
 [divergent-change]: glossary.md#divergent-change
 [change-offset]: glossary.md#change-offset
@@ -49,7 +49,7 @@ something like `jj log -r '"x-"'`.
 
 ### Priority
 
-Jujutsu attempts to resolve a symbol in the following order:
+kk attempts to resolve a symbol in the following order:
 
 1. Tag name
 2. Bookmark name
@@ -432,7 +432,7 @@ revsets (expressions) as arguments.
 * `files(expression)`: Commits modifying paths matching the given [fileset
   expression](filesets.md).
 
-  Paths are relative to the directory `jj` was invoked from. A directory name
+  Paths are relative to the directory `kk` was invoked from. A directory name
   will match all files in that directory and its subdirectories.
 
   For example, `files(foo)` will match files `foo`, `foo/bar`, `foo/bar/baz`.
@@ -631,7 +631,7 @@ for a comprehensive list.
 
 * `trunk()`: Resolves to the head commit for the default bookmark of the default
   remote, or the remote named `upstream` or `origin`. This is set at the
-  repository level upon initialization of a Jujutsu repository.
+  repository level upon initialization of a kk repository.
 
   If the default bookmark cannot be resolved during initialization, the default
   global configuration tries the bookmarks `main`, `master`, and `trunk` on the
@@ -649,7 +649,7 @@ for a comprehensive list.
 
 * `builtin_log()`: Resolves to `present(@) |
   ancestors(immutable_heads().., 2) | trunk()`. It is used as the default value
-  for `revsets.log`, which is the set of revisions shown by `jj log` if no
+  for `revsets.log`, which is the set of revisions shown by `kk log` if no
   revisions or paths are specified.
 
 * `builtin_immutable_heads()`: Resolves to `trunk() | tags() |
@@ -664,12 +664,12 @@ for a comprehensive list.
   required. The full set of immutable commits is `::immutable_heads()` (i.e.,
   `immutable()`). See [here](config.md#set-of-immutable-commits) for details.
 
-* `immutable()`: The set of commits that `jj` treats as immutable. This is
+* `immutable()`: The set of commits that `kk` treats as immutable. This is
   equivalent to `::(immutable_heads() | root())`. It is not recommended to redefine
   this alias. Note that modifying this will *not* change whether a commit is immutable.
   To do that, edit `immutable_heads()`.
 
-* `mutable()`: The set of commits that `jj` treats as mutable. This is
+* `mutable()`: The set of commits that `kk` treats as mutable. This is
   equivalent to `~immutable()`. It is not recommended to redefine this alias.
   Note that modifying this will *not* change whether a commit is immutable.
   To do that, edit `immutable_heads()`.
@@ -688,49 +688,49 @@ for a comprehensive list.
 Show the parent(s) of the working-copy commit (like `git log -1 HEAD`):
 
 ```shell
-jj log -r @-
+kk log -r @-
 ```
 
 Show all ancestors of the working copy (like plain `git log`)
 
 ```shell
-jj log -r ::@
+kk log -r ::@
 ```
 
 Show commits not on any remote bookmark:
 
 ```shell
-jj log -r 'remote_bookmarks()..'
+kk log -r 'remote_bookmarks()..'
 ```
 
 Show commits not on `origin` (if you have other remotes like `fork`):
 
 ```shell
-jj log -r 'remote_bookmarks(remote=origin)..'
+kk log -r 'remote_bookmarks(remote=origin)..'
 ```
 
 Show the initial commits in the repo (the ones Git calls "root commits"):
 
 ```shell
-jj log -r 'root()+'
+kk log -r 'root()+'
 ```
 
 Show some important commits (like `git log --simplify-by-decoration`):
 
 ```shell
-jj log -r 'tags() | bookmarks()'
+kk log -r 'tags() | bookmarks()'
 ```
 
 Show local commits leading up to the working copy, as well as descendants of
 those commits:
 
 ```shell
-jj log -r '(remote_bookmarks()..@)::'
+kk log -r '(remote_bookmarks()..@)::'
 ```
 
 Show commits authored by "martinvonz" and containing the word "reset" in the
 description:
 
 ```shell
-jj log -r 'author(*martinvonz*) & description(*reset*)'
+kk log -r 'author(*martinvonz*) & description(*reset*)'
 ```

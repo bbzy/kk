@@ -4,7 +4,7 @@
 
 An anonymous branch is a chain of commits that doesn't necessarily have any
 [bookmarks](#bookmark) pointing to it or to any of its descendants. Unlike Git,
-Jujutsu keeps commits on anonymous branches around until they are explicitly
+kk keeps commits on anonymous branches around until they are explicitly
 abandoned. Visible anonymous branches are tracked by the [view](#view), which
 stores a list of [heads](#head) of such branches.
 
@@ -14,8 +14,8 @@ The author date of a [commit](#commit) records when the commit's changes were
 originally authored. It is set when the commit is first authored and usually
 stays the same when the commit is [rewritten](#rewrite). For a newly-created
 commit, the author date and [committer date](#committer-date) are usually the
-same, but they can differ after history-editing commands such as `jj rebase`,
-`jj describe`, or `jj squash`. When using the Git [backend](#backend), this is
+same, but they can differ after history-editing commands such as `kk rebase`,
+`kk describe`, or `kk squash`. When using the Git [backend](#backend), this is
 stored as Git's native author date field.
 
 ## Backend
@@ -42,13 +42,13 @@ commit if it gets [rewritten](#rewrite).
 
 ## Branch
 
-In the context of `jj`, the word "branch" usually refers to an [anonymous
+In the context of `kk`, the word "branch" usually refers to an [anonymous
 branch](#anonymous-branch) or, less formally, a branch of the commit "tree"
 (which is itself an informal way to refer to the commit graph, parts of which
 might resemble a tree even when it's not mathematically a tree).
 
 We also sometimes discuss Git's branches and branches on Git remotes. Locally,
-these correspond to [bookmarks](#bookmark). In upstream jj colocated workspaces, each
+these correspond to [bookmarks](#bookmark). In upstream JJ colocated workspaces, each
 local Git branch corresponds to a `jj` bookmark.
 
 ## Change
@@ -63,7 +63,7 @@ A change ID is a unique identifier for a [change](#change). They are internally
 stored as hexadecimal numbers but are displayed using the "digits" `z-k`
 ("reverse hex") instead of `0-9a-f`; this makes them necessarily distinct from
 [commit IDs](#commit-id) since they do not share the same alphabet. By default,
-`jj log` presents these with an 8-letter prefix at the beginning of a line.
+`kk log` presents these with an 8-letter prefix at the beginning of a line.
 
 The commit [backend](#backend) implementation may influence certain aspects of
 change IDs. For example, with the Git backend they are 16 bytes long (32
@@ -94,15 +94,15 @@ the pointers to the parents, the commits form a
 Note that even though commits are stored as snapshots, they are often treated
 as differences between snapshots, namely compared to their parent's snapshot. If
 they have more than one parent, then the difference is computed against the
-result of merging the parents. For example, `jj diff` will show the differences
-introduced by a commit compared to its parent(s), and `jj rebase` will apply
+result of merging the parents. For example, `kk diff` will show the differences
+introduced by a commit compared to its parent(s), and `kk rebase` will apply
 those changes onto another base commit.
 
 The word "revision" is used as a synonym for "commit".
 
 ## Commit ID
 
-A commit ID is a unique identifier for a [commit](#commit). By default, `jj log`
+A commit ID is a unique identifier for a [commit](#commit). By default, `kk log`
 presents these with an 8-letter prefix in regular hexadecimal format (`0-9a-f`)
 at the end of a line.
 
@@ -116,7 +116,7 @@ backends, try not to depend on potentially differing values such as the length.
 ## Committer date
 
 The committer date of a [commit](#commit) records when that particular commit
-object was created. It is set for a new commit and updated whenever `jj`
+object was created. It is set for a new commit and updated whenever `kk`
 [rewrites](#rewrite) the commit, such as when rebasing, describing, or squashing
 it. For a newly-created commit, the committer date and
 [author date](#author-date) are usually the same, but they can differ after the
@@ -133,7 +133,7 @@ See [repository layout](git-compatibility.md#colocated-jujutsugit-repos).
 
 Conflicts can occur in many places. The most common type is conflicts in files.
 Those are the conflicts that users coming from other VCSs are usually familiar
-with. You can see them in `jj status` and in `jj log` (the red "conflict"
+with. You can see them in `kk status` and in `kk log` (the red "conflict"
 label at the end of the line). See [here](conflicts.md) for details.
 
 Conflicts can also occur in [bookmarks](#bookmark). For example, if you moved a
@@ -179,7 +179,7 @@ The operation log is the
 [operation](#operation) objects, much in the same way that commits form a DAG,
 which is sometimes called the "commit history". When operations happen in
 sequence, they form a single line in the graph. Operations that happen
-concurrently from jj's perspective result in forks and merges in the DAG.
+concurrently from kk's perspective result in forks and merges in the DAG.
 
 ## Repository
 
@@ -191,7 +191,7 @@ and [commits](#commit).
 A remote is a reference to a copy of your repository. The most common case is
 that the remote is hosted on the internet or another network, but local remotes
 are also possible. Remotes are useful when working on a project with multiple
-collaborators. As Jujutsu is compatible with Git you can use all popular
+collaborators. As kk is compatible with Git you can use all popular
 providers that are also available for Git. For example
 [GitHub](https://github.com), [GitLab](https://gitlab.com) or
 [Codeberg](https://codeberg.org/).
@@ -202,7 +202,7 @@ A synonym for [Commit](#commit).
 
 ## Revset
 
-Jujutsu supports a functional language for selecting a set of revisions.
+kk supports a functional language for selecting a set of revisions.
 Expressions in this language are called "revsets". See [here](revsets.md) for
 details. We also often use the term "revset" for the set of revisions selected
 by a revset.
@@ -223,7 +223,7 @@ commit ID consisting of all '0's (`00000000...`) and a change ID consisting of
 all 'z's (`zzzzzzzz...`). It can be referred to in [revsets](#revset) by the
 function `root()`. Note that our definition of "root commit" is different from
 Git's; Git's "root commits" are the first commit(s) in the repository, i.e. the
-commits `jj log -r 'root()+'` will show.
+commits `kk log -r 'root()+'` will show.
 
 ## Tree
 
@@ -233,7 +233,7 @@ directories contained directly in the directory it represents.
 
 ## Tracked bookmarks and tracking bookmarks
 
-A remote bookmark can be made "tracked" with the `jj bookmark track` command. This
+A remote bookmark can be made "tracked" with the `kk bookmark track` command. This
 results in a "tracking" local bookmark that tracks the remote bookmark.
 
 See [the bookmarks documentation](bookmarks.md#terminology-summary) for a more
@@ -241,7 +241,7 @@ detailed definition of these terms.
 
 ## Visible commits
 
-Visible commits are the commits you see in `jj log -r 'all()'`. They are the
+Visible commits are the commits you see in `kk log -r 'all()'`. They are the
 commits that are reachable from an anonymous head in the [view](#view).
 Ancestors of a visible commit are implicitly visible.
 
@@ -275,10 +275,10 @@ This is what Git calls a "worktree".
 ## Working copy
 
 The working copy contains the files you're currently working on. It is
-automatically snapshot at the beginning of almost every `jj` command, thus
+automatically snapshot at the beginning of almost every `kk` command, thus
 creating a new [working-copy commit](#working-copy-commit) if any changes had
 been made in the working copy. Conversely, the working copy is automatically
-updated to the state of the working-copy commit at the end of almost every `jj`
+updated to the state of the working-copy commit at the end of almost every `kk`
 command. See [here](working-copy.md) for details.
 
 This is what Git calls a "working tree".

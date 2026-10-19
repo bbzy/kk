@@ -45,7 +45,7 @@ fn test_syntax_error() {
       |    ^---
       |
       = expected `::`, `..`, `~`, or <primary>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for revsets syntax and how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for revsets syntax and how to quote symbols.
     [EOF]
     [exit status: 1]
     ");
@@ -217,7 +217,7 @@ fn test_bad_function_call() {
       |     ^---
       |
       = expected <primary>
-    Hint: See https://docs.jj-vcs.dev/latest/filesets/ or use `jj help -k filesets` for filesets syntax and how to match file paths.
+    Hint: See https://docs.jj-vcs.dev/latest/filesets/ or use `kk help -k filesets` for filesets syntax and how to match file paths.
     [EOF]
     [exit status: 1]
     ");
@@ -240,7 +240,7 @@ fn test_bad_function_call() {
       |
       = Invalid file pattern
     3: Invalid file pattern kind `foo:`
-    Hint: See https://docs.jj-vcs.dev/latest/filesets/#file-patterns or `jj help -k filesets` for valid prefixes.
+    Hint: See https://docs.jj-vcs.dev/latest/filesets/#file-patterns or `kk help -k filesets` for valid prefixes.
     [EOF]
     [exit status: 1]
     "#);
@@ -356,7 +356,7 @@ fn test_bad_function_call() {
       |                  ^---
       |
       = expected <argument>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for revsets syntax and how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for revsets syntax and how to quote symbols.
     [EOF]
     [exit status: 1]
     ");
@@ -371,7 +371,7 @@ fn test_bad_function_call() {
       |                         ^---
       |
       = expected <expression>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for revsets syntax and how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for revsets syntax and how to quote symbols.
     [EOF]
     [exit status: 1]
     ");
@@ -662,7 +662,7 @@ fn test_alias() {
       |           ^---
       |
       = expected `::`, `..`, `~`, or <primary>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for revsets syntax and how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for revsets syntax and how to quote symbols.
     [EOF]
     [exit status: 1]
     ");
@@ -1079,7 +1079,7 @@ fn test_user_trunk_absent_or_conflicted() {
     ------- stderr -------
     Warning: Failed to resolve `revset-aliases.trunk()`: Revision `main` doesn't exist
     The `trunk()` alias is temporarily set to `root()`.
-    Hint: Use `jj config edit --repo` to adjust the `trunk()` alias.
+    Hint: Use `kk config edit --repo` to adjust the `trunk()` alias.
     Created 1 bookmarks pointing to rlvkpnrz 095dbd02 main | (empty) A
     [EOF]
     ");
@@ -1103,7 +1103,7 @@ fn test_user_trunk_absent_or_conflicted() {
     ------- stderr -------
     Warning: Failed to resolve `revset-aliases.trunk()`: Revision `main` doesn't exist
     The `trunk()` alias is temporarily set to `root()`.
-    Hint: Use `jj config edit --repo` to adjust the `trunk()` alias.
+    Hint: Use `kk config edit --repo` to adjust the `trunk()` alias.
     Created 1 bookmarks pointing to kkmpptxz e3ebbfd5 main | (empty) B
     [EOF]
     ");
@@ -1123,7 +1123,7 @@ fn test_user_trunk_absent_or_conflicted() {
     Concurrent modification detected, resolving automatically.
     Warning: Failed to resolve `revset-aliases.trunk()`: Name `main` is conflicted
     The `trunk()` alias is temporarily set to `root()`.
-    Hint: Use `jj config edit --repo` to adjust the `trunk()` alias.
+    Hint: Use `kk config edit --repo` to adjust the `trunk()` alias.
     [EOF]
     ");
 }

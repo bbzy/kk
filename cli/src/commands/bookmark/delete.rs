@@ -27,12 +27,12 @@ use crate::ui::Ui;
 /// next push
 ///
 /// Revisions referred to by the deleted bookmarks are not abandoned. To delete
-/// revisions as well as bookmarks, use `jj abandon`. For example, `jj abandon
+/// revisions as well as bookmarks, use `kk abandon`. For example, `kk abandon
 /// main..<bookmark>` will abandon revisions belonging to the `<bookmark>`
 /// branch (relative to the `main` branch.)
 ///
 /// If you don't want the deletion of the local bookmark to propagate to any
-/// tracked remote bookmarks, use `jj bookmark forget` instead.
+/// tracked remote bookmarks, use `kk bookmark forget` instead.
 #[derive(clap::Args, Clone, Debug)]
 pub struct BookmarkDeleteArgs {
     /// The bookmarks to delete

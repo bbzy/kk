@@ -45,7 +45,7 @@ pub struct OperationShowArgs {
     ///
     /// All 0-argument methods of the [`Operation` type][Operation] are
     /// available as keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// If not specified, this defaults to the `templates.op_show` setting.
     ///

@@ -42,7 +42,7 @@ use crate::ui::Ui;
 /// It is assumed that if a given revision is "bad", then all its descendants
 /// in the input range are also "bad". Pass `--find-good` to invert this
 /// assumption: if a given revision is "good", all of its descendants are
-/// assumed to be "good". `jj bisect run` will then look for the first "good"
+/// assumed to be "good". `kk bisect run` will then look for the first "good"
 /// revision.
 ///
 /// Hint: You can pass your shell as the command, then run manual tests in a
@@ -52,7 +52,7 @@ use crate::ui::Ui;
 ///
 /// Example: To run `cargo test` with the changes from revision `xyz` applied:
 /// ```shell
-/// jj bisect run --range v1.0..main -- bash -c "jj duplicate xyz -B @ &&
+/// kk bisect run --range v1.0..main -- bash -c "kk duplicate xyz -B @ &&
 /// cargo test"
 /// ```
 #[derive(clap::Args, Clone, Debug)]
@@ -92,7 +92,7 @@ pub(crate) struct BisectRunArgs {
     /// in `parents(connected(REVSETS)) ~ connected(REVSETS)`; if you are using
     /// `--find-good`, these checks are reversed. (Visit
     /// <https://docs.jj-vcs.dev/latest/revsets/>
-    /// for more information about the jj revset language.)
+    /// for more information about the kk revset language.)
     ///
     /// The target's commit ID is available to the command in the
     /// `$JJ_BISECT_TARGET` environment variable.
@@ -102,14 +102,14 @@ pub(crate) struct BisectRunArgs {
     /// Arguments to pass to the command
     ///
     /// Hint: Use a `--` separator to allow passing arguments starting with `-`.
-    /// For example: `jj bisect run --range=... -- test -f some-file`.
+    /// For example: `kk bisect run --range=... -- test -f some-file`.
     #[arg(value_name = "ARGS")]
     args: Vec<String>,
 
     /// Find the first good revision instead
     ///
-    /// Normally, `jj bisect run` looks for a revision in the provided `REVSETS`
-    /// that's bad and whose parents are good. With `--find-good`, `jj
+    /// Normally, `kk bisect run` looks for a revision in the provided `REVSETS`
+    /// that's bad and whose parents are good. With `--find-good`, `kk
     /// bisect run` instead finds a commit that's good and whose parents are bad.
     ///
     /// `COMMAND` is still expected to exit with code 0 if and only if the
@@ -119,7 +119,7 @@ pub(crate) struct BisectRunArgs {
 
     /// Skip the pre-bisection checks
     ///
-    /// By default, `COMMAND` will be run on every revision `jj bisect run`
+    /// By default, `COMMAND` will be run on every revision `kk bisect run`
     /// assumes to be good or bad before bisection actually begins, as detailed
     /// under the documentation for `COMMAND`. This flag disables these
     /// checks.
@@ -138,7 +138,7 @@ pub(crate) async fn cmd_bisect_run(
     if let Some(command) = &args.legacy_command {
         writeln!(
             ui.warning_default(),
-            "`--command` is deprecated; use positional arguments instead: `jj bisect run \
+            "`--command` is deprecated; use positional arguments instead: `kk bisect run \
              --range=... -- {command}`"
         )?;
     } else if args.command.is_none() {
@@ -243,7 +243,7 @@ pub(crate) async fn cmd_bisect_run(
                 // invert the evaluation result.
                 bisector.mark(commit.id().clone(), evaluation.invert_if(args.find_good));
 
-                // Reload the workspace because the evaluation command may run `jj` commands.
+                // Reload the workspace because the evaluation command may run `kk` commands.
                 workspace_command = command.workspace_helper(ui).await?;
             }
             jj_lib::bisect::NextStep::Done(bisection_result) => {
@@ -259,7 +259,7 @@ pub(crate) async fn cmd_bisect_run(
     )?;
     writeln!(
         formatter,
-        "  jj op restore {}",
+        "  kk op restore {}",
         short_operation_hash(initial_repo.op_id())
     )?;
 
@@ -349,7 +349,7 @@ async fn evaluate_commit(
     .await?;
 
     let jj_executable_path = std::env::current_exe().map_err(|err| {
-        internal_error_with_message("Could not get path for the jj executable", err)
+        internal_error_with_message("Could not get path for the kk executable", err)
     })?;
     tracing::info!(?cmd, "running bisection evaluation command");
     let status = cmd

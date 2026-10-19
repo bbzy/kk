@@ -322,7 +322,7 @@ impl UnresolvedConfigEnv {
         }
 
         // This should be the default config created if there's
-        // no user config and `jj config edit` is executed.
+        // no user config and `kk config edit` is executed.
         if let Some(path) = platform_config_path {
             paths.push(path);
         }
@@ -691,7 +691,7 @@ impl ConfigEnv {
 
     /// Returns the configuration file at the specified `path` for modification.
     ///
-    /// Validates that the path is a recognized Jujutsu configuration location
+    /// Validates that the path is a recognized kk configuration location
     /// (such as a loaded layer, a user config path or file in `conf.d/`,
     /// or a repo/workspace config path). If the file is already loaded in
     /// `config`, its existing [`ConfigFile`] representation is reused;
@@ -748,7 +748,7 @@ impl ConfigEnv {
         }
 
         Err(user_error(format!(
-            "Configuration file '{}' is not a valid jj configuration file location",
+            "Configuration file '{}' is not a valid kk configuration file location",
             path.display()
         ))
         .hinted(

@@ -30,7 +30,7 @@ pub struct WorkspaceListArgs {
     ///
     /// All 0-argument methods of the [`WorkspaceRef` type][WorkspaceRef] are
     /// available as keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// The default template can be set by the `templates.workspace_list`
     /// setting.

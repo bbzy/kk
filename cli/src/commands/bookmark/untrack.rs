@@ -35,7 +35,7 @@ use crate::ui::Ui;
 /// bookmark. It won't be imported as a local bookmark on future pulls.
 ///
 /// If you want to forget a local bookmark while also untracking the
-/// corresponding remote bookmarks, use `jj bookmark forget` instead.
+/// corresponding remote bookmarks, use `kk bookmark forget` instead.
 #[derive(clap::Args, Clone, Debug)]
 pub struct BookmarkUntrackArgs {
     /// Bookmark name patterns or remote bookmark symbols to untrack

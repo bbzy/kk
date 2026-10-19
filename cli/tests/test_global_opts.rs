@@ -75,8 +75,8 @@ fn test_no_subcommand() {
     let output = test_env.run_jj_in(".", [""; 0]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Hint: Use `jj -h` for a list of available commands.
-    Run `jj config set --user ui.default-command log` to disable this message.
+    Hint: Use `kk -h` for a list of available commands.
+    Run `kk config set --user ui.default-command log` to disable this message.
     Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
@@ -251,8 +251,8 @@ fn test_no_integrate_operation() {
     let output = test_env.run_jj_in(&repo_path, &["squash", "--no-integrate-operation"]);
     insta::assert_snapshot!(output.stdout, @"");
     insta::assert_snapshot!(output.stderr, @"
-    Snapshot operation left uncommitted because --no-integrate-operation was requested: 1b6e5938fe7e
-    Operation left uncommitted because --no-integrate-operation was requested: 0e885c491646
+    Snapshot operation left uncommitted because --no-integrate-operation was requested: 0d572e9c6d90
+    Operation left uncommitted because --no-integrate-operation was requested: 02f5582664d4
     [EOF]
     ");
     let stderr = output.stderr.into_raw();
@@ -277,18 +277,18 @@ fn test_no_integrate_operation() {
     ");
     let stdout = test_env.run_jj_in(&repo_path, &["op", "log", "--at-op", op_id_hex.as_str()]);
     insta::assert_snapshot!(stdout, @"
-    @  0e885c491646 test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
+    @  02f5582664d4 test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
     │  squash commits into e6fc2362ee5fdd5eb879befc0ae556a2f57b94a0
-    │  args: jj squash --no-integrate-operation
-    ○  1b6e5938fe7e test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
+    │  args: kk squash --no-integrate-operation
+    ○  0d572e9c6d90 test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
     │  snapshot working copy
-    │  args: jj squash --no-integrate-operation
-    ○  8d4c74253280 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
+    │  args: kk squash --no-integrate-operation
+    ○  e334271d25dc test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  commit 289d54a4554ed0d7df9c47d566480a6b773ee431
-    │  args: jj commit '-m=initial'
-    ○  65136c03793e test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
+    │  args: kk commit '-m=initial'
+    ○  2e5594b88b42 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  snapshot working copy
-    │  args: jj commit '-m=initial'
+    │  args: kk commit '-m=initial'
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
     │  add workspace 'default'
     ○  000000000000 root()
@@ -477,7 +477,7 @@ fn test_invalid_filesets_looking_like_filepaths() {
       |     ^---
       |
       = expected `~` or <primary>
-    Hint: See https://docs.jj-vcs.dev/latest/filesets/ or use `jj help -k filesets` for filesets syntax and how to match file paths.
+    Hint: See https://docs.jj-vcs.dev/latest/filesets/ or use `kk help -k filesets` for filesets syntax and how to match file paths.
     [EOF]
     [exit status: 1]
     ");
@@ -648,7 +648,7 @@ fn test_color_config() {
     Config error: Invalid type or value for ui.color
     Caused by: wanted string or table
 
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -696,8 +696,8 @@ fn test_color_ui_messages() {
     let output = test_env.run_jj_in(".", ["-R."]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    [1m[38;5;6mHint: [0m[39mUse `jj -h` for a list of available commands.[39m
-    [39mRun `jj config set --user ui.default-command log` to disable this message.[39m
+    [1m[38;5;6mHint: [0m[39mUse `kk -h` for a list of available commands.[39m
+    [39mRun `kk config set --user ui.default-command log` to disable this message.[39m
     [1m[38;5;1mError: [39mThere is no kk repo in "."[0m
     [EOF]
     [exit status: 1]
@@ -964,7 +964,7 @@ fn test_config_args() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: --config must be specified as NAME=VALUE
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -979,7 +979,7 @@ fn test_config_args() -> TestResult {
         Caused by:
         1: Cannot access unknown.toml
         2: <redacted>
-        For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+        For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
         [EOF]
         [exit status: 1]
         ");
@@ -1004,7 +1004,7 @@ fn test_invalid_config() {
     unexpected key or value, expected newline, `#`
 
     Hint: Check the config file: $TEST_ENV/config/config0002.toml
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1023,7 +1023,7 @@ fn test_invalid_config_value() {
     Config error: Invalid type or value for snapshot.auto-track
     Caused by: invalid type: sequence, expected a string
 
-    For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
+    For help, see https://docs.jj-vcs.dev/latest/config/ or use `kk help -k config`.
     [EOF]
     [exit status: 1]
     ");
@@ -1303,8 +1303,8 @@ fn test_default_config() -> TestResult {
     Parent commit (@-)      : <change-id> <id> (empty) (no description set)
     Warning: Name and email not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
-      jj config set --user user.name "Some One"
-      jj config set --user user.email "<user>@<host>"
+      kk config set --user user.name "Some One"
+      kk config set --user user.email "<user>@<host>"
     [EOF]
     "#);
 
@@ -1325,7 +1325,7 @@ fn test_default_config() -> TestResult {
         insta::assert_snapshot!(output, @"
         @  <id> <user>@<host> default@ <date-time>
         │  new empty commit
-        │  args: jj new
+        │  args: kk new
         ○  <id> <user>@<host> <date-time>
         │  add workspace 'default'
         ○  <id> root()
@@ -1352,7 +1352,7 @@ fn test_no_user_configured() {
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Name not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
-      jj config set --user user.name "Some One"
+      kk config set --user user.name "Some One"
     [EOF]
     "#);
     let output = work_dir.run_jj_with(|cmd| {
@@ -1365,7 +1365,7 @@ fn test_no_user_configured() {
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Email not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
-      jj config set --user user.email "someone@example.com"
+      kk config set --user user.email "someone@example.com"
     [EOF]
     "#);
     let output = work_dir.run_jj_with(|cmd| {
@@ -1379,8 +1379,8 @@ fn test_no_user_configured() {
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Name and email not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
-      jj config set --user user.name "Some One"
-      jj config set --user user.email "someone@example.com"
+      kk config set --user user.name "Some One"
+      kk config set --user user.email "someone@example.com"
     [EOF]
     "#);
 }

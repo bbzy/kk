@@ -31,7 +31,7 @@ use crate::ui::Ui;
 
 /// Parallelize revisions by making them siblings
 ///
-/// Running `jj parallelize 1::2` will transform the history like this:
+/// Running `kk parallelize 1::2` will transform the history like this:
 /// ```text
 /// 3
 /// |             3
@@ -51,7 +51,7 @@ use crate::ui::Ui;
 /// in the set will remain descendants of it. For example, revision 3 above
 /// remains a descendant of both 1 and 2.
 ///
-/// Therefore, `jj parallelize '1 | 3'` is a no-op. That's because 2, which is
+/// Therefore, `kk parallelize '1 | 3'` is a no-op. That's because 2, which is
 /// not in the target set, was a descendant of 1 before, so it remains a
 /// descendant, and it was an ancestor of 3 before, so it remains an ancestor.
 #[derive(clap::Args, Clone, Debug)]

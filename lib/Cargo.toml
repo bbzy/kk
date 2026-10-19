@@ -1,6 +1,6 @@
 [package]
 name = "jj-lib"
-description = "Library for Jujutsu - an experimental version control system"
+description = "Library for kk - an experimental version control system"
 autotests = false
 
 version.workspace = true

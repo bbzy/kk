@@ -74,7 +74,7 @@ pub async fn cmd_workspace_forget(
     // undo correctly restores all of them at once.
     let mut tx = workspace_command.start_transaction();
 
-    // The recorded path is intentionally left in the workspace store. `jj undo`
+    // The recorded path is intentionally left in the workspace store. `kk undo`
     // restores the workspace to the repo view, and it can only be pointed back
     // at its directory if the path outlived the forget. A stale entry is
     // harmless: it is ignored for workspaces that aren't in the view, and

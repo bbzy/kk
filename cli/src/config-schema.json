@@ -1,9 +1,9 @@
 {
     "$schema": "http://json-schema.org/draft-04/schema",
     "$comment": "`taplo` and the corresponding VS Code plugins only support version draft-04 of JSON Schema, see <https://taplo.tamasfe.dev/configuration/developing-schemas.html>. draft-07 is mostly compatible with it, newer versions may not be.",
-    "title": "Jujutsu config",
+    "title": "kk config",
     "type": "object",
-    "description": "User configuration for Jujutsu VCS. See https://docs.jj-vcs.dev/latest/config/ for details",
+    "description": "User configuration for kk VCS. See https://docs.jj-vcs.dev/latest/config/ for details",
     "properties": {
         "user": {
             "type": "object",
@@ -22,7 +22,7 @@
         },
         "operation": {
             "type": "object",
-            "description": "Metadata to be attached to jj operations (shown in jj op log)",
+            "description": "Metadata to be attached to kk operations (shown in kk op log)",
             "properties": {
                 "hostname": {
                     "type": "string",
@@ -161,7 +161,7 @@
                 },
                 "graph": {
                     "type": "object",
-                    "description": "Options for rendering revision graphs from jj log etc",
+                    "description": "Options for rendering revision graphs from kk log etc",
                     "properties": {
                         "style": {
                             "description": "Style of connectors/markings used to render the graph. See https://docs.jj-vcs.dev/latest/config/#graph-style",
@@ -252,7 +252,7 @@
                 },
                 "bookmark-list-sort-keys": {
                     "type": "array",
-                    "description": "Specifies the sort keys for the bookmarks list. See the `jj bookmark list --help` for the `--sort` option",
+                    "description": "Specifies the sort keys for the bookmarks list. See the `kk bookmark list --help` for the `--sort` option",
                     "items": {
                         "type": "string",
                         "enum": [
@@ -275,7 +275,7 @@
                 },
                 "tag-list-sort-keys": {
                     "type": "array",
-                    "description": "Specifies the sort keys for the tags list. See the `jj tag list --help` for the `--sort` option",
+                    "description": "Specifies the sort keys for the tags list. See the `kk tag list --help` for the `--sort` option",
                     "items": {
                         "type": "string",
                         "enum": [
@@ -325,7 +325,7 @@
         },
         "colors": {
             "type": "object",
-            "description": "Mapping from jj formatter labels to colors",
+            "description": "Mapping from kk formatter labels to colors",
             "definitions": {
                 "colorNames": {
                     "type": "string",
@@ -497,7 +497,7 @@
             "properties": {
                 "abandon-unreachable-commits": {
                     "type": "boolean",
-                    "description": "Whether jj should abandon commits that became unreachable in Git.",
+                    "description": "Whether kk should abandon commits that became unreachable in Git.",
                     "default": true
                 },
                 "fetch": {
@@ -580,7 +580,7 @@
                     },
                     "auto-track-created-bookmarks": {
                         "type": "string",
-                        "description": "A string pattern describing the locally-created bookmarks which should track this remote automatically. It will be applied to new bookmarks created with `jj bookmark create` or `jj bookmark set`. See https://docs.jj-vcs.dev/latest/config/#automatic-tracking-of-bookmarks",
+                        "description": "A string pattern describing the locally-created bookmarks which should track this remote automatically. It will be applied to new bookmarks created with `kk bookmark create` or `kk bookmark set`. See https://docs.jj-vcs.dev/latest/config/#automatic-tracking-of-bookmarks",
                         "default": "~*"
                     },
                     "fetch-bookmarks": {
@@ -608,7 +608,7 @@
                 },
                 "review-url": {
                     "type": "string",
-                    "description": "Generate Link trailers with this URL instead of Change-Id trailers in `jj gerrit upload`"
+                    "description": "Generate Link trailers with this URL instead of Change-Id trailers in `kk gerrit upload`"
                 }
             }
         },
@@ -681,7 +681,7 @@
                         }
                     },
                     "edit-invocation-mode": {
-                        "description": "Invoke the tool with directories or individual files when editing diffs (e.g. jj diffedit, jj split).",
+                        "description": "Invoke the tool with directories or individual files when editing diffs (e.g. kk diffedit, kk split).",
                         "enum": [
                             "dir",
                             "file-by-file"
@@ -719,12 +719,12 @@
             "properties": {
                 "arrange": {
                     "type": "string",
-                    "description": "Default set of revisions to open in the TUI when no explicit revset is given for jj arrange",
+                    "description": "Default set of revisions to open in the TUI when no explicit revset is given for kk arrange",
                     "default": "reachable(@, mutable())"
                 },
                 "fix": {
                     "type": "string",
-                    "description": "Default set of revisions to fix when no explicit revset is given for jj fix",
+                    "description": "Default set of revisions to fix when no explicit revset is given for kk fix",
                     "default": "reachable(@, mutable())"
                 },
                 "git-push": {
@@ -739,7 +739,7 @@
                 },
                 "log": {
                     "type": "string",
-                    "description": "Default set of revisions to show when no explicit revset is given for jj log and similar commands",
+                    "description": "Default set of revisions to show when no explicit revset is given for kk log and similar commands",
                     "default": "builtin_log()"
                 },
                 "short-prefixes": {
@@ -749,32 +749,32 @@
                 },
                 "run": {
                     "type": "string",
-                    "description": "Default set of revisions to run a command on when no explicit revset is given for jj run",
+                    "description": "Default set of revisions to run a command on when no explicit revset is given for kk run",
                     "default": "reachable(@, mutable())"
                 },
                 "simplify-parents": {
                     "type": "string",
-                    "description": "Default set of revisions to simplify when no explicit revset is given for jj simplify-parents",
+                    "description": "Default set of revisions to simplify when no explicit revset is given for kk simplify-parents",
                     "default": "reachable(@, mutable())"
                 },
                 "sign": {
                     "type": "string",
-                    "description": "Default set of revisions to sign when no explicit revset is given for jj sign",
+                    "description": "Default set of revisions to sign when no explicit revset is given for kk sign",
                     "default": "reachable(@, mutable())"
                 },
                 "log-graph-prioritize": {
                     "type": "string",
-                    "description": "Set of revisions to prioritize when rendering the graph for jj log",
+                    "description": "Set of revisions to prioritize when rendering the graph for kk log",
                     "default": "present(@)"
                 },
                 "bookmark-advance-to": {
                     "type": "string",
-                    "description": "Default revision to advance bookmarks to when no explicit revision is given to jj advance `--to`",
+                    "description": "Default revision to advance bookmarks to when no explicit revision is given to kk advance `--to`",
                     "default": "@"
                 },
                 "bookmark-advance-from": {
                     "type": "string",
-                    "description": "Default set of revisions to advance bookmarks from for jj advance (has access to `to`, the advance destination)",
+                    "description": "Default set of revisions to advance bookmarks from for kk advance (has access to `to`, the advance destination)",
                     "default": "heads(::to & bookmarks())"
                 },
                 "workspace-add": {
@@ -846,7 +846,7 @@
         },
         "aliases": {
             "type": "object",
-            "description": "Custom subcommand aliases to be supported by the jj command",
+            "description": "Custom subcommand aliases to be supported by the kk command",
             "additionalProperties": {
                 "oneOf": [
                     {
@@ -879,12 +879,12 @@
         },
         "run": {
             "type": "object",
-            "description": "Settings for the `jj run` command, which runs a shell command across a set of revisions.",
+            "description": "Settings for the `kk run` command, which runs a shell command across a set of revisions.",
             "properties": {
                 "jobs": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Maximum number of working copies (and parallel jobs) `jj run` uses. Defaults to 1. Overridden by `--jobs`."
+                    "description": "Maximum number of working copies (and parallel jobs) `kk run` uses. Defaults to 1. Overridden by `--jobs`."
                 }
             }
         },
@@ -949,7 +949,7 @@
                 },
                 "key": {
                     "type": "string",
-                    "description": "The key the configured signing backend will use to to sign commits. Overridden by `jj sign` parameter or by the global `--sign-with` option"
+                    "description": "The key the configured signing backend will use to to sign commits. Overridden by `kk sign` parameter or by the global `--sign-with` option"
                 },
                 "behavior": {
                     "type": "string",
@@ -1020,7 +1020,7 @@
         },
         "fix": {
             "type": "object",
-            "description": "Settings for jj fix",
+            "description": "Settings for kk fix",
             "properties": {
                 "tools": {
                     "type": "object",
@@ -1065,13 +1065,13 @@
                             }
                         }
                     },
-                    "description": "Settings for tools run by jj fix"
+                    "description": "Settings for tools run by kk fix"
                 }
             }
         },
         "split": {
             "type": "object",
-            "description": "Settings for jj split",
+            "description": "Settings for kk split",
             "properties": {
                 "legacy-bookmark-behavior": {
                     "type": "boolean",
@@ -1082,22 +1082,22 @@
         },
         "hints": {
             "type": "object",
-            "description": "Various hints in jj's UI that can be disabled",
+            "description": "Various hints in kk's UI that can be disabled",
             "additionalProperties": {
                 "type": "boolean"
             }
         },
         "templates": {
             "type": "object",
-            "description": "Definitions for the templates that various jj commands use",
+            "description": "Definitions for the templates that various kk commands use",
             "properties": {
                 "arrange": {
                     "type": "string",
-                    "description": "`jj arrange``'s template for commits in the main view"
+                    "description": "`kk arrange``'s template for commits in the main view"
                 },
                 "bookmark_list": {
                     "type": "string",
-                    "description": "`jj bookmark list`'s output"
+                    "description": "`kk bookmark list`'s output"
                 },
                 "commit_summary": {
                     "type": "string",
@@ -1109,11 +1109,11 @@
                 },
                 "file_annotate": {
                     "type": "string",
-                    "description": "`jj file annotate`'s output"
+                    "description": "`kk file annotate`'s output"
                 },
                 "config_list": {
                     "type": "string",
-                    "description": "`jj config list`'s output"
+                    "description": "`kk config list`'s output"
                 },
                 "draft_commit_description": {
                     "type": "string",
@@ -1121,15 +1121,15 @@
                 },
                 "evolog": {
                     "type": "string",
-                    "description": "`jj evolog`'s output"
+                    "description": "`kk evolog`'s output"
                 },
                 "file_list": {
                     "type": "string",
-                    "description": "`jj file list`'s output"
+                    "description": "`kk file list`'s output"
                 },
                 "file_show": {
                     "type": "string",
-                    "description": "`jj file show`'s output"
+                    "description": "`kk file show`'s output"
                 },
                 "git_push_bookmark": {
                     "type": "string",
@@ -1137,15 +1137,15 @@
                 },
                 "log": {
                     "type": "string",
-                    "description": "`jj log`'s output"
+                    "description": "`kk log`'s output"
                 },
                 "op_log": {
                     "type": "string",
-                    "description": "`jj op log`'s output"
+                    "description": "`kk op log`'s output"
                 },
                 "op_show": {
                     "type": "string",
-                    "description": "`jj op show`'s output"
+                    "description": "`kk op show`'s output"
                 },
                 "op_summary": {
                     "type": "string",
@@ -1153,19 +1153,19 @@
                 },
                 "show": {
                     "type": "string",
-                    "description": "`jj show`'s output"
+                    "description": "`kk show`'s output"
                 },
                 "revert_description": {
                     "type": "string",
-                    "description": "The description of commits reverted by `jj revert`"
+                    "description": "The description of commits reverted by `kk revert`"
                 },
                 "tag_list": {
                     "type": "string",
-                    "description": "`jj tag list`'s output"
+                    "description": "`kk tag list`'s output"
                 },
                 "workspace_list": {
                     "type": "string",
-                    "description": "`jj workspace list`'s output"
+                    "description": "`kk workspace list`'s output"
                 }
             },
             "additionalProperties": {

@@ -480,7 +480,7 @@ fn test_diffedit_external_tool_conflict_marker_style() -> TestResult {
     let output = work_dir.run_jj(["diffedit"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: mzvwutvl a2e4617e (conflict) (empty) (no description set)
+    Working copy  (@) now at: mzvwutvl b6acfe47 (conflict) (empty) (no description set)
     Parent commit (@-)      : rlvkpnrz 74e448a1 side-a
     Parent commit (@-)      : zsuskuln 6982bce7 side-b
     Added 0 files, modified 1 files, removed 0 files
@@ -561,7 +561,7 @@ fn test_diffedit_external_tool_conflict_marker_style() -> TestResult {
     let output = work_dir.run_jj(["st"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
-    Working copy  (@) : mzvwutvl a2e4617e (conflict) (empty) (no description set)
+    Working copy  (@) : mzvwutvl b6acfe47 (conflict) (empty) (no description set)
     Parent commit (@-): rlvkpnrz 74e448a1 side-a
     Parent commit (@-): zsuskuln 6982bce7 side-b
     Warning: There are unresolved conflicts at these paths:
@@ -723,8 +723,8 @@ fn test_diffedit_merge() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 1 descendant commits.
-    Working copy  (@) now at: yqosqzyt 9fc53f3e (conflict) (empty) (no description set)
-    Parent commit (@-)      : royxmykx 70ca98fe (conflict) merge
+    Working copy  (@) now at: yqosqzyt debde93c (conflict) (empty) (no description set)
+    Parent commit (@-)      : royxmykx 870dad62 (conflict) merge
     Added 0 files, modified 0 files, removed 1 files
     Warning: There are unresolved conflicts at these paths:
     file2    2-sided conflict

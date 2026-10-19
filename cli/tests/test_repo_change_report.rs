@@ -31,20 +31,20 @@ fn test_report_conflicts() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 3 commits to destination.
-    Working copy  (@) now at: zsuskuln 0e8936d7 (conflict) (empty) (no description set)
-    Parent commit (@-)      : kkmpptxz 435d6ea3 (conflict) C
+    Working copy  (@) now at: zsuskuln b6db8e1d (conflict) (empty) (no description set)
+    Parent commit (@-)      : kkmpptxz 78535f57 (conflict) C
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict including 1 deletion
     New conflicts appeared in 2 commits:
-      kkmpptxz 435d6ea3 (conflict) C
-      rlvkpnrz d7d0e1b4 (conflict) B
+      kkmpptxz 78535f57 (conflict) C
+      rlvkpnrz 3d8cef11 (conflict) B
     Hint: To resolve the conflicts, start by creating a commit on top of
     the first conflicted commit:
-      jj new rlvkpnrz
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new rlvkpnrz
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
 
@@ -65,21 +65,21 @@ fn test_report_conflicts() {
     ------- stderr -------
     Rebased 1 commits to destination.
     Rebased 2 descendant commits.
-    Working copy  (@) now at: zsuskuln da4348d9 (conflict) (empty) (no description set)
-    Parent commit (@-)      : kkmpptxz 79a1eb93 (conflict) C
+    Working copy  (@) now at: zsuskuln 42fdd3d5 (conflict) (empty) (no description set)
+    Parent commit (@-)      : kkmpptxz db380e2e (conflict) C
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 2 commits:
-      kkmpptxz 79a1eb93 (conflict) C
-      rlvkpnrz 894d709e (conflict) B
+      kkmpptxz db380e2e (conflict) C
+      rlvkpnrz 0d68bc07 (conflict) B
     Hint: To resolve the conflicts, start by creating a commit on top of
     one of the first conflicted commits:
-      jj new kkmpptxz
-      jj new rlvkpnrz
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new kkmpptxz
+      kk new rlvkpnrz
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
 
@@ -87,8 +87,8 @@ fn test_report_conflicts() {
     let output = work_dir.run_jj(["new", "rlvkpnrzqnoo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: vruxwmqv 94208127 (conflict) (empty) (no description set)
-    Parent commit (@-)      : rlvkpnrz 894d709e (conflict) B
+    Working copy  (@) now at: vruxwmqv 92c58e32 (conflict) (empty) (no description set)
+    Parent commit (@-)      : rlvkpnrz 0d68bc07 (conflict) B
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict including 1 deletion
@@ -127,21 +127,21 @@ fn test_report_conflicts_with_divergent_commits() {
     ------- stderr -------
     Concurrent modification detected, resolving automatically.
     Rebased 3 commits to destination.
-    Working copy  (@) now at: zsuskuln/1 f3e2e0a2 (divergent) (conflict) C2
-    Parent commit (@-)      : kkmpptxz c6237d2f (conflict) B
+    Working copy  (@) now at: zsuskuln/1 0f1b0376 (divergent) (conflict) C2
+    Parent commit (@-)      : kkmpptxz d861b162 (conflict) B
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict including 1 deletion
     New conflicts appeared in 3 commits:
-      zsuskuln/0 9432879f (divergent) (conflict) C3
-      zsuskuln/1 f3e2e0a2 (divergent) (conflict) C2
-      kkmpptxz c6237d2f (conflict) B
+      zsuskuln/0 e70cd74c (divergent) (conflict) C3
+      zsuskuln/1 0f1b0376 (divergent) (conflict) C2
+      kkmpptxz d861b162 (conflict) B
     Hint: To resolve the conflicts, start by creating a commit on top of
     the first conflicted commit:
-      jj new kkmpptxz
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new kkmpptxz
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
 
@@ -161,19 +161,19 @@ fn test_report_conflicts_with_divergent_commits() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 1 commits to destination.
-    Working copy  (@) now at: zsuskuln/0 aa95f2b1 (divergent) (conflict) C2
+    Working copy  (@) now at: zsuskuln/0 a62a911a (divergent) (conflict) C2
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict including 1 deletion
     New conflicts appeared in 1 commits:
-      zsuskuln/0 aa95f2b1 (divergent) (conflict) C2
+      zsuskuln/0 a62a911a (divergent) (conflict) C2
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new zsuskuln/0
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new zsuskuln/0
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
 
@@ -182,13 +182,13 @@ fn test_report_conflicts_with_divergent_commits() {
     ------- stderr -------
     Rebased 1 commits to destination.
     New conflicts appeared in 1 commits:
-      zsuskuln/0 733a79ca (divergent) (conflict) C3
+      zsuskuln/0 f8cc52d3 (divergent) (conflict) C3
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new zsuskuln/0
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new zsuskuln/0
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
 
@@ -234,14 +234,14 @@ fn test_report_conflicts_with_resolving_conflicts_hint_disabled() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 3 commits to destination.
-    Working copy  (@) now at: zsuskuln 0e8936d7 (conflict) (empty) (no description set)
-    Parent commit (@-)      : kkmpptxz 435d6ea3 (conflict) C
+    Working copy  (@) now at: zsuskuln b6db8e1d (conflict) (empty) (no description set)
+    Parent commit (@-)      : kkmpptxz 78535f57 (conflict) C
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict including 1 deletion
     New conflicts appeared in 2 commits:
-      kkmpptxz 435d6ea3 (conflict) C
-      rlvkpnrz d7d0e1b4 (conflict) B
+      kkmpptxz 78535f57 (conflict) C
+      rlvkpnrz 3d8cef11 (conflict) B
     [EOF]
     ");
 }

@@ -76,7 +76,7 @@ pub struct WorkspaceAddArgs {
     ///
     /// If any revisions are specified, the new workspace will be created, and
     /// the new working-copy commit will be created with all these revisions as
-    /// parents, i.e. the working-copy commit will exist as if you had run `jj
+    /// parents, i.e. the working-copy commit will exist as if you had run `kk
     /// new r1 r2 r3 ...`.
     #[arg(long = "revision", short, value_name = "REVSETS", alias = "revisions")]
     revisions: Vec<RevisionArg>,
@@ -183,7 +183,7 @@ pub async fn cmd_workspace_add(
     if !args.destination.contains(std::path::is_separator) {
         writeln!(
             ui.warning_default(),
-            r#"Workspace created inside current directory. If this was unintentional, delete the "{}" directory and run `jj workspace forget {name}` to remove it."#,
+            r#"Workspace created inside current directory. If this was unintentional, delete the "{}" directory and run `kk workspace forget {name}` to remove it."#,
             args.destination,
             name = workspace_name.as_symbol()
         )?;
@@ -237,7 +237,7 @@ pub async fn cmd_workspace_add(
     let mut description = join_message_paragraphs(&args.message_paragraphs);
     if !description.is_empty() {
         // The first trailer would become the first line of the description.
-        // Also, a commit with no description is treated in a special way in jujutsu: it
+        // Also, a commit with no description is treated in a special way in kk: it
         // can be discarded as soon as it's no longer the working copy. Adding a
         // trailer to an empty description would break that logic.
         commit_builder.set_description(description);

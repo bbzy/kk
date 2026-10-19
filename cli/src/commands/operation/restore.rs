@@ -31,7 +31,7 @@ use crate::ui::Ui;
 pub struct OperationRestoreArgs {
     /// The operation to restore to
     ///
-    /// Use `jj op log` to find an operation to restore to. Use e.g. `jj
+    /// Use `kk op log` to find an operation to restore to. Use e.g. `kk
     /// --at-op=<operation ID> log` before restoring to an operation to see the
     /// state of the repo at that operation.
     #[arg(add = ArgValueCandidates::new(complete::operations))]

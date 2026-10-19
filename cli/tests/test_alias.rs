@@ -555,7 +555,7 @@ fn test_aliases_overriding_friendly_errors() {
     [1m[31merror:[0m unrecognized subcommand '[33mamend[0m'
 
     For more information, try '[1m[32m--help[0m'.
-    [1m[38;5;6mHint: [0m[39mYou probably want `jj squash`. You can configure `aliases.amend = ["squash"]` if you want `jj amend` to work.[39m
+    [1m[38;5;6mHint: [0m[39mYou probably want `kk squash`. You can configure `aliases.amend = ["squash"]` if you want `kk amend` to work.[39m
     [EOF]
     [exit status: 2]
     "#);
@@ -565,7 +565,7 @@ fn test_aliases_overriding_friendly_errors() {
     error: unrecognized subcommand 'amend'
 
     For more information, try '--help'.
-    Hint: You probably want `jj squash`. You can configure `aliases.amend = ["squash"]` if you want `jj amend` to work.
+    Hint: You probably want `kk squash`. You can configure `aliases.amend = ["squash"]` if you want `kk amend` to work.
     [EOF]
     [exit status: 2]
     "#);

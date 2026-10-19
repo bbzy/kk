@@ -49,8 +49,8 @@ use crate::ui::Ui;
 ///
 /// Example:
 ///
-/// `jj bookmark advance --to x` - Does the equivalent of
-/// `jj bookmark move --from 'heads(::x & bookmarks())' --to x`.
+/// `kk bookmark advance --to x` - Does the equivalent of
+/// `kk bookmark move --from 'heads(::x & bookmarks())' --to x`.
 #[derive(clap::Args, Clone, Debug)]
 pub struct BookmarkAdvanceArgs {
     /// Move bookmarks matching the given name patterns

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Jujutsu version control system.
+//! kk version control system.
 
 #![warn(missing_docs)]
 #![deny(unused_must_use)]

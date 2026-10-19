@@ -78,7 +78,7 @@ pub(crate) struct EvologArgs {
     /// All 0-argument methods of the
     /// [`CommitEvolutionEntry` type][CommitEvolutionEntry] are available as
     /// keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// If not specified, this defaults to the `templates.evolog` setting.
     ///

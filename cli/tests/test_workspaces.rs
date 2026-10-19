@@ -727,7 +727,7 @@ fn test_workspaces_add_workspace_in_current_workspace() {
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
     Created workspace in "secondary"
-    Warning: Workspace created inside current directory. If this was unintentional, delete the "secondary" directory and run `jj workspace forget secondary` to remove it.
+    Warning: Workspace created inside current directory. If this was unintentional, delete the "secondary" directory and run `kk workspace forget secondary` to remove it.
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: pmmvwywv 337ba39f (empty) (no description set)
@@ -803,7 +803,7 @@ fn test_workspace_add_override_path_in_store() {
     let output = main_dir.run_jj(["operation", "restore", "@--"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Restored to operation: 7d5981d12f2a (2001-02-03 08:05:08) commit 006bd1130b84e90ab082adeabd7409270d5a86da
+    Restored to operation: 0328fbe77cd5 (2001-02-03 08:05:08) commit 006bd1130b84e90ab082adeabd7409270d5a86da
     [EOF]
     ");
 
@@ -894,7 +894,7 @@ fn test_workspaces_conflicting_edits() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: The working copy is stale (not updated since operation 834aa7056a28).
-    Hint: Run `jj workspace update-stale` to update it.
+    Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
     [exit status: 1]
@@ -904,7 +904,7 @@ fn test_workspaces_conflicting_edits() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: The working copy is stale (not updated since operation 834aa7056a28).
-    Hint: Run `jj workspace update-stale` to update it.
+    Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
     [exit status: 1]
@@ -926,7 +926,7 @@ fn test_workspaces_conflicting_edits() {
     insta::assert_snapshot!(get_log_output(&secondary_dir),
     @"
     @  90f3d42e0bff secondary@ (divergent)
-    │ ×  8823f4273170 (divergent)
+    │ ×  9751b541dca3 (divergent)
     ├─╯
     │ ○  3a9b690d6e67 default@
     ├─╯
@@ -937,7 +937,7 @@ fn test_workspaces_conflicting_edits() {
     // The stale working copy should have been resolved by the previous command
     insta::assert_snapshot!(get_log_output(&secondary_dir), @"
     @  90f3d42e0bff secondary@ (divergent)
-    │ ×  8823f4273170 (divergent)
+    │ ×  9751b541dca3 (divergent)
     ├─╯
     │ ○  3a9b690d6e67 default@
     ├─╯
@@ -995,7 +995,7 @@ fn test_workspaces_updated_by_other() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: The working copy is stale (not updated since operation 834aa7056a28).
-    Hint: Run `jj workspace update-stale` to update it.
+    Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
     [exit status: 1]
@@ -1185,7 +1185,7 @@ fn test_workspaces_updated_by_other_with_changes_in_working_copy_automatic() {
     insta::assert_snapshot!(get_log_output(&secondary_dir),
     @r#"
     @  c38323e3e6f3 secondary@ (divergent) "modified"
-    │ ×  48a90f069c8c (divergent)
+    │ ×  d6e505388cb5 (divergent)
     ├─╯
     │ ○  3a9b690d6e67 default@
     ├─╯
@@ -1282,7 +1282,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         C {modified => added}
         D deleted
         M modified
-        Working copy  (@) : kmkuslsw 18851b39 RECOVERY COMMIT FROM `jj workspace update-stale`
+        Working copy  (@) : kmkuslsw 121bc839 RECOVERY COMMIT FROM `kk workspace update-stale`
         Parent commit (@-): rzvqmyuk 891f0006 (empty) (no description set)
         [EOF]
         ------- stderr -------
@@ -1295,7 +1295,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         insta::assert_snapshot!(output, @"
         ------- stderr -------
         Error: Could not read working copy's operation.
-        Hint: Run `jj workspace update-stale` to recover.
+        Hint: Run `kk workspace update-stale` to recover.
         See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
         [EOF]
         [exit status: 1]
@@ -1313,7 +1313,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
     insta::allow_duplicates! {
         insta::assert_snapshot!(get_log_output(&main_dir), @r#"
         @  320bc89effc9 default@
-        │ ○  18851b397d09 secondary@ "RECOVERY COMMIT FROM `jj workspace update-stale`"
+        │ ○  121bc8396e66 secondary@ "RECOVERY COMMIT FROM `kk workspace update-stale`"
         │ ○  891f00062e10
         ├─╯
         ○  367415be5b44
@@ -1339,7 +1339,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         C {modified => added}
         D deleted
         M modified
-        Working copy  (@) : kmkuslsw 18851b39 RECOVERY COMMIT FROM `jj workspace update-stale`
+        Working copy  (@) : kmkuslsw 121bc839 RECOVERY COMMIT FROM `kk workspace update-stale`
         Parent commit (@-): rzvqmyuk 891f0006 (empty) (no description set)
         [EOF]
         ");
@@ -1354,20 +1354,20 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
     if automatic {
         insta::assert_snapshot!(output, @"
         @  kmkuslsw test.user@example.com 2001-02-03 08:05:18 secondary@ 18851b39
-        │  RECOVERY COMMIT FROM `jj workspace update-stale`
+        │  RECOVERY COMMIT FROM `kk workspace update-stale`
         │  -- operation 0c043bf08fbb snapshot working copy
         ○  kmkuslsw/1 test.user@example.com 2001-02-03 08:05:18 866928d1 (hidden)
-           (empty) RECOVERY COMMIT FROM `jj workspace update-stale`
+           (empty) RECOVERY COMMIT FROM `kk workspace update-stale`
            -- operation 2617bcd8cc4a recovery commit
         [EOF]
         ");
     } else {
         insta::assert_snapshot!(output, @"
         @  kmkuslsw test.user@example.com 2001-02-03 08:05:18 secondary@ 18851b39
-        │  RECOVERY COMMIT FROM `jj workspace update-stale`
+        │  RECOVERY COMMIT FROM `kk workspace update-stale`
         │  -- operation c320b2ce39e2 snapshot working copy
         ○  kmkuslsw/1 test.user@example.com 2001-02-03 08:05:18 866928d1 (hidden)
-           (empty) RECOVERY COMMIT FROM `jj workspace update-stale`
+           (empty) RECOVERY COMMIT FROM `kk workspace update-stale`
            -- operation 2617bcd8cc4a recovery commit
         [EOF]
         ");
@@ -1426,8 +1426,8 @@ fn test_workspaces_unpublished_operation_same_tree() {
     let output = main_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Internal error: The repo was loaded at operation eb46e46959f1, which seems to be a sibling of the working copy's operation 2a68fa5a5771
-    Hint: Run `jj op integrate 2a68fa5a5771` to add the working copy's operation to the operation log.
+    Internal error: The repo was loaded at operation 14ad6c201bdb, which seems to be a sibling of the working copy's operation cbc6792cb38c
+    Hint: Run `kk op integrate cbc6792cb38c` to add the working copy's operation to the operation log.
     [EOF]
     [exit status: 255]
     ");
@@ -1499,7 +1499,7 @@ fn test_workspaces_forget() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The current workspace 'default' no longer exists after this operation. The working copy was left untouched.
-    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `jj undo` to undo the operation.
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `kk undo` to undo the operation.
     [EOF]
     ");
 
@@ -1588,7 +1588,7 @@ fn test_workspaces_forget_from_before_workspace_store() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: The current workspace 'default' no longer exists after this operation. The working copy was left untouched.
-    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `jj undo` to undo the operation.
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `kk undo` to undo the operation.
     [EOF]
     ");
 
@@ -1648,7 +1648,7 @@ fn test_workspaces_forget_multi_transaction() {
     insta::assert_snapshot!(output, @"
     @  2c8cd84d933f test-username@host.example.com default@ 2001-02-03 04:05:12.000 +07:00 - 2001-02-03 04:05:12.000 +07:00
     │  forget workspaces second, third
-    │  args: jj workspace forget second third fourth
+    │  args: kk workspace forget second third fourth
     [EOF]
     ");
 
@@ -1917,7 +1917,7 @@ fn test_workspaces_remove_requires_writable_working_copy() {
     ------- stderr -------
     Error: This command must be able to update the working copy.
     Hint: Don't use --ignore-working-copy.
-    Hint: Use `jj workspace forget` to stop tracking a workspace without deleting files.
+    Hint: Use `kk workspace forget` to stop tracking a workspace without deleting files.
     [EOF]
     [exit status: 1]
     ");
@@ -1933,7 +1933,7 @@ fn test_workspaces_remove_requires_writable_working_copy() {
     ------- stderr -------
     Error: This command must be able to update the working copy.
     Hint: Don't use --at-op.
-    Hint: Use `jj workspace forget` to stop tracking a workspace without deleting files.
+    Hint: Use `kk workspace forget` to stop tracking a workspace without deleting files.
     [EOF]
     [exit status: 1]
     ");
@@ -1954,7 +1954,7 @@ fn test_workspaces_remove_requires_writable_working_copy() {
     ------- stderr -------
     Error: This command must be able to update the working copy.
     Hint: Don't use --no-integrate-operation.
-    Hint: Use `jj workspace forget` to stop tracking a workspace without deleting files.
+    Hint: Use `kk workspace forget` to stop tracking a workspace without deleting files.
     [EOF]
     [exit status: 1]
     ");
@@ -2002,7 +2002,7 @@ fn test_workspaces_remove_refuses_foreign_repository() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: Cannot remove workspace 'secondary' because it belongs to another repository
-    Hint: Use `jj workspace forget` to stop tracking a workspace without deleting files.
+    Hint: Use `kk workspace forget` to stop tracking a workspace without deleting files.
     [EOF]
     [exit status: 1]
     ");
@@ -2022,7 +2022,7 @@ fn test_workspaces_remove_current_workspace() {
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
     Warning: The current workspace 'secondary' no longer exists after this operation. The working copy was left untouched.
-    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `jj undo` to undo the operation.
+    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `kk undo` to undo the operation.
     Removed workspace directory "$TEST_ENV/secondary".
     [EOF]
     "#);
@@ -2290,7 +2290,7 @@ fn test_debug_snapshot() {
     insta::assert_snapshot!(output, @"
     @  62b5d8dfab94 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  snapshot working copy
-    │  args: jj util snapshot
+    │  args: kk util snapshot
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
     │  add workspace 'default'
     ○  000000000000 root()
@@ -2301,10 +2301,10 @@ fn test_debug_snapshot() {
     insta::assert_snapshot!(output, @"
     @  d90fc7eaed20 test-username@host.example.com default@ 2001-02-03 04:05:10.000 +07:00 - 2001-02-03 04:05:10.000 +07:00
     │  describe commit 006bd1130b84e90ab082adeabd7409270d5a86da
-    │  args: jj describe -m initial
+    │  args: kk describe -m initial
     ○  62b5d8dfab94 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  snapshot working copy
-    │  args: jj util snapshot
+    │  args: kk util snapshot
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
     │  add workspace 'default'
     ○  000000000000 root()
@@ -2365,7 +2365,7 @@ fn test_workspaces_remove_undo_readd() {
     insta::assert_snapshot!(output.normalize_backslash(), @"
     ------- stderr -------
     Warning: Undoing a workspace removal restores the workspace, but does not restore the workspace directory.
-    Hint: Run `jj workspace forget` then `jj workspace add` to recreate the directory.
+    Hint: Run `kk workspace forget` then `kk workspace add` to recreate the directory.
     Undid operation: 658813fd1183 (2001-02-03 08:05:10) remove workspace secondary
     Restored to operation: 7854baeee5c6 (2001-02-03 08:05:09) create initial working-copy commit in workspace secondary
     [EOF]

@@ -73,8 +73,8 @@ fn test_duplicate() {
     let output = work_dir.run_jj(["undo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Undid operation: 894889750512 (2001-02-03 08:05:17) duplicate 1 commit(s)
-    Restored to operation: 29e5b8953f22 (2001-02-03 08:05:13) create bookmark c pointing to commit 387b928721d9f2efff819ccce81868f32537d71f
+    Undid operation: d28ce40fb1d2 (2001-02-03 08:05:17) duplicate 1 commit(s)
+    Restored to operation: d76024ea2e33 (2001-02-03 08:05:13) create bookmark c pointing to commit 387b928721d9f2efff819ccce81868f32537d71f
     [EOF]
     ");
     let output = work_dir.run_jj(["duplicate" /* duplicates `c` */]);
@@ -2348,8 +2348,8 @@ fn test_undo_after_duplicate() {
     let output = work_dir.run_jj(["undo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Undid operation: 034b58b0d7cb (2001-02-03 08:05:11) duplicate 1 commit(s)
-    Restored to operation: 6edf1ea72afe (2001-02-03 08:05:09) create bookmark a pointing to commit 7d980be7a1d499e4d316ab4c01242885032f7eaf
+    Undid operation: 5df566afe608 (2001-02-03 08:05:11) duplicate 1 commit(s)
+    Restored to operation: 324889eeab17 (2001-02-03 08:05:09) create bookmark a pointing to commit 7d980be7a1d499e4d316ab4c01242885032f7eaf
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"

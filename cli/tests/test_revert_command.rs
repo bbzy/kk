@@ -386,19 +386,19 @@ fn test_revert_with_conflict() {
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Reverted 1 commits as follows:
-      yostqsxw eadfde9a (conflict) Revert "b"
+      yostqsxw 60fb3923 (conflict) Revert "b"
     New conflicts appeared in 1 commits:
-      yostqsxw eadfde9a (conflict) Revert "b"
+      yostqsxw 60fb3923 (conflict) Revert "b"
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new yostqsxw
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new yostqsxw
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     "#);
     insta::assert_snapshot!(get_log_output(&work_dir), @r#"
-    ×  eadfde9a48f3 Revert "b"
+    ×  60fb39230a5a Revert "b"
     │
     │  This reverts commit f93a910dbdf0f841e6cf2bc0ab0ba4c336d6f436.
     @  48b910edc43e c

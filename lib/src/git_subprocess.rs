@@ -68,7 +68,7 @@ pub enum GitSubprocessError {
     #[error("Failed to wait for the git process")]
     Wait(std::io::Error),
     #[error(
-        "Git does not recognize required option: {0} (note: Jujutsu requires git >= \
+        "Git does not recognize required option: {0} (note: kk requires git >= \
          {MINIMUM_GIT_VERSION})"
     )]
     UnsupportedGitOption(String),
@@ -113,7 +113,7 @@ impl GitSubprocessContext {
             // can cause strange behavior with certain subprocess operations.
             // For example: https://github.com/jj-vcs/jj/issues/6440.
             //
-            // Nothing we're doing in `jj` interacts with this daemon, so we force the
+            // Nothing we're doing in `kk` interacts with this daemon, so we force the
             // config to be false for subprocess operations in order to avoid these
             // interactions.
             //
@@ -268,7 +268,7 @@ impl GitSubprocessContext {
             ))
             .arg("-c")
             .arg(format!("remote.{}.fetch=^refs/*", remote_name.as_str()));
-        // Currently jj does not support commit hooks, so we prevent git from running
+        // Currently kk does not support commit hooks, so we prevent git from running
         // them
         //
         // https://github.com/jj-vcs/jj/issues/3577 and https://github.com/jj-vcs/jj/issues/405
@@ -379,7 +379,7 @@ fn parse_object_format_mismatch(stderr: &[u8]) -> bool {
 ///
 /// This returns true if the error was detected
 ///
-/// if a branch is asked for but is not present, jj will detect it post-hoc
+/// if a branch is asked for but is not present, kk will detect it post-hoc
 /// so, we want to ignore these particular errors with git
 ///
 /// The first line is of the form:
@@ -750,7 +750,7 @@ fn wait_with_output(child: Child) -> Result<Output, GitSubprocessError> {
 /// For instance, these messages can provide URLs to create Pull Requests
 /// e.g.:
 /// ```ignore
-/// $ jj git push -c @
+/// $ kk push -c @
 /// [...]
 /// remote:
 /// remote: Create a pull request for 'branch' on GitHub by visiting:

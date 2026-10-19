@@ -656,7 +656,7 @@ fn extract_root_tree_from_commit(commit: &gix::objs::CommitRef) -> Result<Merge<
     }
     // It is invalid to use `jj:trees` with a non-conflicted tree. If this were
     // allowed, it would be possible to construct a commit which appears to have
-    // different contents depending on whether it is viewed using `jj` or `git`.
+    // different contents depending on whether it is viewed using `kk` or `git`.
     if tree_ids.len() == 1 || tree_ids.len() % 2 == 0 {
         return Err(());
     }
@@ -859,7 +859,7 @@ fn to_no_gc_ref_update(id: &CommitId) -> gix::refs::transaction::RefEdit {
     gix::refs::transaction::RefEdit {
         change: gix::refs::transaction::Change::Update {
             log: gix::refs::transaction::LogChange {
-                message: "used by jj".into(),
+                message: "used by kk".into(),
                 ..Default::default()
             },
             expected,
@@ -1399,12 +1399,12 @@ impl Backend for GitBackend {
                     // For example, this can happen when rebasing duplicate
                     // commits, https://github.com/jj-vcs/jj/issues/694.
                     //
-                    // `jj` resets the committer timestamp to the current
+                    // `kk` resets the committer timestamp to the current
                     // timestamp whenever it rewrites a commit. So, it's
                     // unlikely for the timestamp to be 0 even if the original
                     // commit had its timestamp set to 0. Moreover, we test that
                     // a commit with a negative timestamp can still be written
-                    // and read back by `jj`.
+                    // and read back by `kk`.
                     committer.time.seconds -= 1;
                 }
                 _ => break CommitId::from_bytes(git_id.as_bytes()),
@@ -1573,16 +1573,16 @@ fn write_tree_conflict(
     .collect_vec();
     let readme_id = repo
         .write_blob(
-            r#"This commit was made by jj, https://jj-vcs.dev/.
+            r#"This commit was made by kk, a fork of Jujutsu (https://jj-vcs.dev/).
 The commit contains file conflicts, and therefore looks wrong when used with
-plain Git or other tools that are unfamiliar with jj.
+plain Git or other tools that are unfamiliar with kk.
 
 The .jjconflict-* directories represent the different inputs to the conflict.
 For details, see
 https://docs.jj-vcs.dev/latest/git-compatibility/#format-mapping-details
 
 If you see this file in your working copy, it probably means that you used a
-regular `git` command to check out a conflicted commit. Use `jj abandon` to
+regular `git` command to check out a conflicted commit. Use `kk abandon` to
 recover.
 "#,
         )

@@ -585,8 +585,8 @@ fn test_bad_complete_env() {
     let output = test_env.run_jj_in(".", [""; 0]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Hint: Use `jj -h` for a list of available commands.
-    Run `jj config set --user ui.default-command log` to disable this message.
+    Hint: Use `kk -h` for a list of available commands.
+    Run `kk config set --user ui.default-command log` to disable this message.
     Error: There is no kk repo in "."
     [EOF]
     [exit status: 1]
@@ -804,7 +804,7 @@ fn test_command_completion_short_name() {
     // Short command names should be omitted
     let output = test_env.complete_fish(["config", ""]);
     insta::assert_snapshot!(output, @"
-    edit	Start an editor on a jj config file
+    edit	Start an editor on a kk config file
     gc	Find and optionally delete repo and workspace config directories whose paths no longer exist
     get	Get the value of a given config option.
     list	List variables set in config files, along with their values
@@ -829,7 +829,7 @@ fn test_command_completion_short_name() {
     // Long command name should be suggested
     let output = test_env.complete_fish(["config", "e"]);
     insta::assert_snapshot!(output, @"
-    edit	Start an editor on a jj config file
+    edit	Start an editor on a kk config file
     [EOF]
     ");
 
@@ -1437,24 +1437,24 @@ fn test_operations() {
 
     let output = work_dir.complete_fish(["op", "show", ""]).success();
     insta::assert_snapshot!(output.take_stdout_n_lines(num_ops + 2), @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
-    5bdb507f19ba	(2001-02-03 08:05:15) describe commit 37df8a6c1874ff45621dee0f2b7a77169b65d257
-    8a4a92e5ecff	(2001-02-03 08:05:14) describe commit c3588cff852e44b68297f51705d6e61888806ddd
-    aac41ddc75bf	(2001-02-03 08:05:13) describe commit aa0b3230e3787076f232a08c8b1c7f54948a2d7a
-    c915cd6b4c8d	(2001-02-03 08:05:12) describe commit 96157804fd41363cb2ff8ff957ff1df1a2a1109a
-    26d5ef64718f	(2001-02-03 08:05:11) describe commit 3725536d0ae06d69e46911258cee591dbdb66478
-    1c97a622e394	(2001-02-03 08:05:10) describe commit dd7390802e3ca4467ffa43f2e0c0374463d056f3
-    3ff36c586388	(2001-02-03 08:05:09) describe commit 3ae22e7f50a15d393e412cca72d09a61165d0c84
-    7749eb4df93f	(2001-02-03 08:05:08) describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    32da9a8c0e3d	(2001-02-03 08:05:15) describe commit 37df8a6c1874ff45621dee0f2b7a77169b65d257
+    415181270cd5	(2001-02-03 08:05:14) describe commit c3588cff852e44b68297f51705d6e61888806ddd
+    bdfa29963e1c	(2001-02-03 08:05:13) describe commit aa0b3230e3787076f232a08c8b1c7f54948a2d7a
+    d7b6e5ba08a9	(2001-02-03 08:05:12) describe commit 96157804fd41363cb2ff8ff957ff1df1a2a1109a
+    e0f4b190015b	(2001-02-03 08:05:11) describe commit 3725536d0ae06d69e46911258cee591dbdb66478
+    9a2468232b67	(2001-02-03 08:05:10) describe commit dd7390802e3ca4467ffa43f2e0c0374463d056f3
+    ed48237ea698	(2001-02-03 08:05:09) describe commit 3ae22e7f50a15d393e412cca72d09a61165d0c84
+    f260d7d1c6b1	(2001-02-03 08:05:08) describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
     f63ee16f9553	(2001-02-03 08:05:07) add workspace 'default'
     000000000000	(1970-01-01 11:00:00)
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["op", "show", "c"]);
+    let output = work_dir.complete_fish(["op", "show", "e"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
-    c915cd6b4c8d	(2001-02-03 08:05:12) describe commit 96157804fd41363cb2ff8ff957ff1df1a2a1109a
+    e0f4b190015b	(2001-02-03 08:05:11) describe commit 3725536d0ae06d69e46911258cee591dbdb66478
+    ed48237ea698	(2001-02-03 08:05:09) describe commit 3ae22e7f50a15d393e412cca72d09a61165d0c84
     [EOF]
     ");
     // make sure global --at-op flag is respected (should not include later
@@ -1465,43 +1465,43 @@ fn test_operations() {
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["--at-op", "c5"]);
+    let output = work_dir.complete_fish(["--at-op", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["op", "abandon", "c5"]);
+    let output = work_dir.complete_fish(["op", "abandon", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["op", "diff", "--op", "c5"]);
+    let output = work_dir.complete_fish(["op", "diff", "--op", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
-    let output = work_dir.complete_fish(["op", "diff", "--from", "c5"]);
+    let output = work_dir.complete_fish(["op", "diff", "--from", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
-    let output = work_dir.complete_fish(["op", "diff", "--to", "c5"]);
+    let output = work_dir.complete_fish(["op", "diff", "--to", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
-    [EOF]
-    ");
-
-    let output = work_dir.complete_fish(["op", "restore", "c5"]);
-    insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
 
-    let output = work_dir.complete_fish(["op", "revert", "c5"]);
+    let output = work_dir.complete_fish(["op", "restore", "56"]);
     insta::assert_snapshot!(output, @"
-    c5fcd0d80cb7	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
+    [EOF]
+    ");
+
+    let output = work_dir.complete_fish(["op", "revert", "56"]);
+    insta::assert_snapshot!(output, @"
+    56f8280a8aa2	(2001-02-03 08:05:16) describe commit e0e6c0a964c024a49605805925672044dfae4181
     [EOF]
     ");
 }
@@ -1952,7 +1952,7 @@ fn test_files() {
     │  M f_modified
     │  M f_not_yet_copied
     │  R {f_not_yet_renamed => f_renamed}
-    │ ×  royxmykx test.user@example.com 2001-02-03 08:05:14 conflicted 26ca82ca (conflict)
+    │ ×  royxmykx test.user@example.com 2001-02-03 08:05:14 conflicted 7bdcdff2 (conflict)
     ├─╯  conflicted
     │    A f_added_2
     │    A f_dir/dir_file_1

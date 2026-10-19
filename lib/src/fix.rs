@@ -465,7 +465,7 @@ pub fn compute_file_line_count(text: &[u8]) -> usize {
 ///   are not in `commits`. They may include ancestors of other base commits.
 ///
 /// The current commit will diff against the base commit(s) to determine the
-/// modified files that need to be `jj fix`ed. We also use these base commits to
+/// modified files that need to be `kk fix`ed. We also use these base commits to
 /// compute modified lines by diffing the file content in the current commit
 /// against the file content in the base commit(s).
 ///

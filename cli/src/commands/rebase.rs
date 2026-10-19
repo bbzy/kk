@@ -78,7 +78,7 @@ use crate::ui::Ui;
 /// ### Specifying which revisions to rebase
 ///
 /// With `--source/-s`, the command rebases the specified revision and its
-/// descendants to the destination. For example, `jj rebase -s M -o O` would
+/// descendants to the destination. For example, `kk rebase -s M -o O` would
 /// transform your history like this (letters followed by an apostrophe are
 /// post-rebase versions):
 ///
@@ -97,7 +97,7 @@ use crate::ui::Ui;
 /// ```
 ///
 /// Each revision passed to `-s` will become a direct child of the destination,
-/// so if you instead run `jj rebase -s M -s N -o O` (or `jj rebase -s 'M|N' -o
+/// so if you instead run `kk rebase -s M -s N -o O` (or `kk rebase -s 'M|N' -o
 /// O`) in the example above, then N' would instead be a direct child of O.
 ///
 /// With `--branch/-b`, the command rebases the whole "branch" containing the
@@ -107,9 +107,9 @@ use crate::ui::Ui;
 ///   destination
 /// * all descendants of those revisions
 ///
-/// In other words, `jj rebase -b X -o Y` rebases revisions in the revset
-/// `(Y..X)::` (which is equivalent to `jj rebase -s 'roots(Y..X)' -o Y` for a
-/// single root). For example, either `jj rebase -b L -o O` or `jj rebase -b M
+/// In other words, `kk rebase -b X -o Y` rebases revisions in the revset
+/// `(Y..X)::` (which is equivalent to `kk rebase -s 'roots(Y..X)' -o Y` for a
+/// single root). For example, either `kk rebase -b L -o O` or `kk rebase -b M
 /// -o O` would transform your history like this (because `L` and `M` are on the
 /// same "branch", relative to the destination):
 ///
@@ -130,7 +130,7 @@ use crate::ui::Ui;
 /// With `--revisions/-r`, the command rebases only the specified revisions to
 /// the destination. Any "hole" left behind will be filled by rebasing
 /// descendants onto the specified revisions' parent(s). For example,
-/// `jj rebase -r K -o M` would transform your history like this:
+/// `kk rebase -r K -o M` would transform your history like this:
 ///
 /// ```text
 /// M          K'
@@ -143,7 +143,7 @@ use crate::ui::Ui;
 /// ```
 ///
 /// Multiple revisions can be specified, and any dependencies (graph edges)
-/// within the set will be preserved. For example, `jj rebase -r 'K|N' -o O`
+/// within the set will be preserved. For example, `kk rebase -r 'K|N' -o O`
 /// would transform your history like this:
 ///
 /// ```text
@@ -160,15 +160,15 @@ use crate::ui::Ui;
 /// J           J
 /// ```
 ///
-/// `jj rebase -s X` is similar to `jj rebase -r X::` and will behave the same
+/// `kk rebase -s X` is similar to `kk rebase -r X::` and will behave the same
 /// if X is a single revision. However, if X is a set of multiple revisions,
-/// or if you passed multiple `-s` arguments, then `jj rebase -s` will make each
+/// or if you passed multiple `-s` arguments, then `kk rebase -s` will make each
 /// of the specified revisions an immediate child of the destination, while
-/// `jj rebase -r` will preserve dependencies within the set.
+/// `kk rebase -r` will preserve dependencies within the set.
 ///
 /// Note that you can create a merge revision by repeating the `-o` argument.
 /// For example, if you realize that revision L actually depends on revision M
-/// in order to work (in addition to its current parent K), you can run `jj
+/// in order to work (in addition to its current parent K), you can run `kk
 /// rebase -s L -o K -o M`:
 ///
 /// ```text
@@ -191,7 +191,7 @@ use crate::ui::Ui;
 /// targets. This is similar to `-o`, but if the targets have any existing
 /// descendants, then those will be rebased onto the rebased selected revisions.
 ///
-/// For example, `jj rebase -r K -A L` will rewrite history like this:
+/// For example, `kk rebase -r K -A L` will rewrite history like this:
 /// ```text
 /// N           N'
 /// |           |
@@ -205,7 +205,7 @@ use crate::ui::Ui;
 /// ```
 ///
 /// The `-A` (and `-B`) argument can also be used for reordering revisions. For
-/// example, `jj rebase -r M -A J` will rewrite history like this:
+/// example, `kk rebase -r M -A J` will rewrite history like this:
 /// ```text
 /// M          L'
 /// |          |
@@ -221,7 +221,7 @@ use crate::ui::Ui;
 /// target revisions' parents, and then rebasing the target revisions and their
 /// descendants onto the rebased revisions.
 ///
-/// For example, `jj rebase -r K -B L` will rewrite history like this:
+/// For example, `kk rebase -r K -B L` will rewrite history like this:
 /// ```text
 /// N           N'
 /// |           |
@@ -235,8 +235,8 @@ use crate::ui::Ui;
 /// ```
 ///
 /// The `-A` and `-B` arguments can also be combined, which can be useful around
-/// merges. For example, you can use `jj rebase -r K -A J -B M` to create a new
-/// merge (but `jj rebase -r M -o L -o K` might be simpler in this particular
+/// merges. For example, you can use `kk rebase -r K -A J -B M` to create a new
+/// merge (but `kk rebase -r M -o L -o K` might be simpler in this particular
 /// case):
 /// ```text
 /// M           M'
@@ -248,7 +248,7 @@ use crate::ui::Ui;
 /// J           J
 /// ```
 ///
-/// To insert a commit inside an existing merge with `jj rebase -r O -A K -B M`:
+/// To insert a commit inside an existing merge with `kk rebase -r O -A K -B M`:
 /// ```text
 /// O           N'
 /// |           |\
@@ -269,7 +269,7 @@ pub(crate) struct RebaseArgs {
     /// Rebase the whole branch relative to destination's ancestors (can be
     /// repeated)
     ///
-    /// `jj rebase -b=br -o=dst` is equivalent to `jj rebase '-s=roots(dst..br)'
+    /// `kk rebase -b=br -o=dst` is equivalent to `kk rebase '-s=roots(dst..br)'
     /// -o=dst`.
     ///
     /// If none of `-b`, `-s`, or `-r` is provided, then the default is `-b @`.
@@ -292,7 +292,7 @@ pub(crate) struct RebaseArgs {
     /// Rebase the given revisions, rebasing descendants onto this revision's
     /// parent(s)
     ///
-    /// Unlike `-s` or `-b`, you may `jj rebase -r` a revision `A` onto a
+    /// Unlike `-s` or `-b`, you may `kk rebase -r` a revision `A` onto a
     /// descendant of `A`.
     ///
     /// If none of `-b`, `-s`, or `-r` is provided, then the default is `-b @`.
@@ -318,7 +318,7 @@ pub(crate) struct RebaseArgs {
     #[arg(long)]
     keep_divergent: bool,
 
-    /// Simplify parents of rebased commits, like `jj simplify-parents`, while
+    /// Simplify parents of rebased commits, like `kk simplify-parents`, while
     /// rebasing them. Any parents that are ancestors of other parents will be
     /// removed.
     #[arg(long)]

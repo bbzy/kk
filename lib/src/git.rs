@@ -165,7 +165,7 @@ pub enum GitRemoteNameError {
         name = LEGACY_LOCAL_GIT_REMOTE_NAME.as_symbol()
     )]
     ReservedName,
-    #[error("Git remotes with slashes are incompatible with jj: {}", .0.as_symbol())]
+    #[error("Git remotes with slashes are incompatible with kk: {}", .0.as_symbol())]
     WithSlash(RemoteNameBuf),
     /// The name is not a valid Git remote name.
     #[error("Invalid Git remote name")]
@@ -342,8 +342,8 @@ impl<'a> RefToPush<'a> {
     }
 }
 
-/// Translates Git ref name to jj's `name@remote` symbol. Returns `None` if the
-/// ref cannot be represented in jj.
+/// Translates Git ref name to kk's `name@remote` symbol. Returns `None` if the
+/// ref cannot be represented in kk.
 pub fn parse_git_ref(full_name: &GitRefName) -> Option<(GitRefKind, RemoteRefSymbol<'_>)> {
     let remote_and_name = full_name
         .as_str()
@@ -633,7 +633,7 @@ async fn import_refs_inner(
     // of table merging and ref updates.
     //
     // changed_git_refs aren't respected because changed_remote_bookmarks/tags
-    // should include all heads that will become reachable in jj.
+    // should include all heads that will become reachable in kk.
     let index = mut_repo.index();
     let missing_head_ids: Vec<&CommitId> = stream::iter(&new_referenced_heads)
         .map(async move |id| (id, index.has_id(id).await))
@@ -1328,7 +1328,7 @@ fn find_git_tag_oid_to_copy(
             let git_ref_name = to_remote_tag_ref_name(symbol);
             git_repo.find_reference(git_ref_name.as_str()).ok()
         })
-        // This usually holds because remote tags are managed by jj, but jj's
+        // This usually holds because remote tags are managed by kk, but kk's
         // view may be updated independently by undo/redo commands.
         .filter(|git_ref| {
             resolve_git_ref_to_commit_id(git_ref, Some(commit_oid)).as_deref() == Some(commit_oid)
@@ -1413,7 +1413,7 @@ fn create_git_ref(
     else {
         return Err(FailedRefExportReason::FailedToSet(set_err));
     };
-    // The ref was added in jj and in git. We're good if and only if git
+    // The ref was added in kk and in git. We're good if and only if git
     // pointed it to our desired target.
     if resolve_git_ref_to_commit_id(&git_ref, None) == Some(new_commit_oid) {
         Ok(())
@@ -1440,7 +1440,7 @@ fn move_git_ref(
         .try_find_reference(name)
         .map_err(FailedRefExportReason::FailedToSet)?
     else {
-        // The reference was deleted in git and moved in jj
+        // The reference was deleted in git and moved in kk
         return Err(FailedRefExportReason::ModifiedInJjDeletedInGit);
     };
     // We still consider this a success if it was updated to our desired target
@@ -2410,7 +2410,7 @@ impl<'a> GitFetch<'a> {
     /// remote-tracking branches in the git repo.
     ///
     /// Keeps track of the {branch_names, remote_name} pair the refs can be
-    /// subsequently imported into the `jj` repo by calling `import_refs()`.
+    /// subsequently imported into the `kk` repo by calling `import_refs()`.
     #[tracing::instrument(skip(self, callback))]
     pub fn fetch(
         &mut self,
@@ -2610,7 +2610,7 @@ impl<'a> GitFetch<'a> {
     }
 
     /// Import the previously fetched remote-tracking branches and tags into the
-    /// jj repo and update jj's local bookmarks and tags.
+    /// kk repo and update kk's local bookmarks and tags.
     ///
     /// Clears all yet-to-be-imported {branch/tag_names, remote_name} pairs
     /// after the import. If `fetch()` has not been called since the last time

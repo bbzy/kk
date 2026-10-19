@@ -221,7 +221,7 @@ fn test_new_merge_conflicts() {
     let output = work_dir.run_jj(["new", "2|3"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: vruxwmqv 4665f78e (conflict) (empty) (no description set)
+    Working copy  (@) now at: vruxwmqv 77122b0a (conflict) (empty) (no description set)
     Parent commit (@-)      : royxmykx 1b282e07 3 | 3
     Parent commit (@-)      : zsuskuln 7ac709e5 2 | 2
     Added 0 files, modified 1 files, removed 0 files
@@ -293,7 +293,7 @@ fn test_new_merge_same_change() {
     let output = work_dir.run_jj(["new", "2|3", "--config=merge.same-change=keep"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: znkkpsqq 7be86433 (conflict) (empty) (no description set)
+    Working copy  (@) now at: znkkpsqq 23e28090 (conflict) (empty) (no description set)
     Parent commit (@-)      : royxmykx 1b9fe696 3 | 3
     Parent commit (@-)      : zsuskuln 829e1e90 2 | 2
     Added 1 files, modified 0 files, removed 0 files
@@ -916,7 +916,7 @@ fn test_new_conflicting_bookmarks() {
     Error: Name `foo` is conflicted
     Hint: Use commit ID to select single revision from: 96948328bc42, 401ea16fc3fe
     Hint: Use `bookmarks(foo)` to select all revisions
-    Hint: To set which revision the bookmark points to, run `jj bookmark set foo -r <REVISION>`
+    Hint: To set which revision the bookmark points to, run `kk bookmark set foo -r <REVISION>`
     [EOF]
     [exit status: 1]
     ");
@@ -942,7 +942,7 @@ fn test_new_conflicting_change_ids() {
     Error: Change ID `qpvuntsm` is divergent
     Hint: Use change offset to select single revision: qpvuntsm/0, qpvuntsm/1
     Hint: Use `change_id(qpvuntsm)` to select all revisions
-    Hint: To abandon unneeded revisions, run `jj abandon <commit_id>`
+    Hint: To abandon unneeded revisions, run `kk abandon <commit_id>`
     [EOF]
     [exit status: 1]
     ");

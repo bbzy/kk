@@ -595,7 +595,7 @@ impl<W: Write> Write for ColorFormatter<W> {
          * Some tools (like `less -R`) add an extra newline if the final
            character is not a newline (e.g. if there's a color reset after
            it), which led to an annoying blank line after the diff summary in
-           e.g. `jj status`.
+           e.g. `kk status`.
 
          * Since each line is styled independently, you get all the necessary
            escapes even when grepping through the output.

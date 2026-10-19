@@ -61,7 +61,7 @@ use crate::ui::Ui;
 ///
 /// With the `--from` and/or `--into` options, moves changes from/to the given
 /// revisions. If either is left out, it defaults to the working-copy commit.
-/// For example, `jj squash --into @--` moves changes from the working-copy
+/// For example, `kk squash --into @--` moves changes from the working-copy
 /// commit to the grandparent.
 ///
 /// If, after moving changes out, the source revision is empty compared to its

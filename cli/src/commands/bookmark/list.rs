@@ -43,7 +43,7 @@ use crate::ui::Ui;
 /// revisions are preceded by a "-" and new target revisions are preceded by a
 /// "+".
 ///
-/// See [`jj help -k bookmarks`][bookmarks] for more information.
+/// See [`kk help -k bookmarks`][bookmarks] for more information.
 ///
 /// [bookmarks]: https://docs.jj-vcs.dev/latest/bookmarks
 #[derive(clap::Args, Clone, Debug)]
@@ -98,7 +98,7 @@ pub struct BookmarkListArgs {
     ///
     /// All 0-argument methods of the [`CommitRef` type][CommitRef] are
     /// available as keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// The default template can be set by the `templates.bookmark_list`
     /// setting.
@@ -205,7 +205,7 @@ pub async fn cmd_bookmark_list(
     {
         writeln!(
             ui.hint_default(),
-            "Some bookmarks have conflicts. Use `jj bookmark set <name> -r <rev>` to resolve."
+            "Some bookmarks have conflicts. Use `kk bookmark set <name> -r <rev>` to resolve."
         )?;
     }
 
@@ -222,8 +222,7 @@ pub async fn cmd_bookmark_list(
             writeln!(
                 ui.hint_default(),
                 "Bookmarks marked as deleted can be *deleted permanently* on the remote by \
-                 running `kk push --deleted`. Use `jj bookmark forget` if you don't want \
-                 that."
+                 running `kk push --deleted`. Use `kk bookmark forget` if you don't want that."
             )?;
         }
     }

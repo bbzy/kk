@@ -692,7 +692,7 @@ fn test_git_remote_with_preset_config() {
     ------- stderr -------
     Warning: Failed to resolve `revset-aliases.trunk()`: Revision `main@custom-remote` doesn't exist
     The `trunk()` alias is temporarily set to `root()`.
-    Hint: Use `jj config edit --repo` to adjust the `trunk()` alias.
+    Hint: Use `kk config edit --repo` to adjust the `trunk()` alias.
     [EOF]
     ");
     insta::assert_snapshot!(list_remotes_config(), @r#"
@@ -712,7 +712,7 @@ fn test_git_remote_with_preset_config() {
     ------- stderr -------
     Warning: Failed to resolve `revset-aliases.trunk()`: Revision `main@custom-remote` doesn't exist
     The `trunk()` alias is temporarily set to `root()`.
-    Hint: Use `jj config edit --repo` to adjust the `trunk()` alias.
+    Hint: Use `kk config edit --repo` to adjust the `trunk()` alias.
     [EOF]
     ");
     insta::assert_snapshot!(list_remotes_config(), @r#"

@@ -58,7 +58,7 @@ pub(crate) struct MetaeditArgs {
     ///
     /// This updates the change description, without opening the editor.
     ///
-    /// Use `jj describe` if you want to use an editor.
+    /// Use `kk describe` if you want to use an editor.
     #[arg(long = "message", short, value_name = "MESSAGE")]
     message_paragraphs: Option<Vec<String>>,
 
@@ -78,7 +78,7 @@ pub(crate) struct MetaeditArgs {
     /// You can use it in combination with the JJ_USER and JJ_EMAIL
     /// environment variables to set a different author:
     ///
-    /// $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com jj metaedit --update-author
+    /// $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com kk metaedit --update-author
     #[arg(long)]
     update_author: bool,
 
@@ -88,7 +88,7 @@ pub(crate) struct MetaeditArgs {
     /// timestamp for non-discardable commits.
     ///
     /// ```shell
-    /// $ jj metaedit --author "Foo Bar <foo@bar.com>"
+    /// $ kk metaedit --author "Foo Bar <foo@bar.com>"
     /// ```
     #[arg(
         long,
@@ -126,7 +126,7 @@ pub(crate) struct MetaeditArgs {
     /// You can use it in combination with the `JJ_USER` and `JJ_EMAIL`
     /// environment variables to set a different committer:
     ///
-    /// $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com jj metaedit --force-rewrite
+    /// $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com kk metaedit --force-rewrite
     #[arg(long)]
     force_rewrite: bool,
 }

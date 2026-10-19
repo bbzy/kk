@@ -51,7 +51,7 @@ pub(crate) struct FileAnnotateArgs {
     ///
     /// All 0-argument methods of the [`AnnotationLine` type][AnnotationLine]
     /// are available as keywords in the template expression. See
-    /// [`jj help -k templates`][templates] for more information.
+    /// [`kk help -k templates`][templates] for more information.
     ///
     /// If not specified, this defaults to the `templates.file_annotate`
     /// setting.
@@ -124,7 +124,7 @@ async fn render_file_annotation(
     let mut hunk_number = 0;
     // At least in cases where the repository was jj-initialized shallowly,
     // then unshallow'd with git, some changes will not have a commit id
-    // because jj does not import the unshallow'd commits. So we default
+    // because kk does not import the unshallow'd commits. So we default
     // to the root commit for now.
     let default_line_origin = LineOrigin {
         commit: repo.store().root_commit().await,

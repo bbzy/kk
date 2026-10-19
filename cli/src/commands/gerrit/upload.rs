@@ -63,14 +63,14 @@ use crate::ui::Ui;
 /// change to match.
 ///
 /// Note: Any commit in the given revset that does not have a `Change-Id`
-/// trailer will have one generated based on the Jujutsu change ID. This trailer
+/// trailer will have one generated based on the kk change ID. This trailer
 /// is only added to the uploaded commit, which means the resulting commit ID
 /// uploaded to Gerrit may not match your local commit ID. As a result, you may
 /// encounter divergence when you fetch a merged change into your local repo. To
 /// address this, you can abandon your local change or rebase it on top of trunk
-/// with `jj rebase --skip-emptied ...`, which will resolve the divergence.
-/// Alternatively, you can add the following to your Jujutsu config to add
-/// `Change-Id` trailers to your local commits automatically before `jj gerrit
+/// with `kk rebase --skip-emptied ...`, which will resolve the divergence.
+/// Alternatively, you can add the following to your kk config to add
+/// `Change-Id` trailers to your local commits automatically before `kk gerrit
 /// upload` does:
 /// ```toml
 /// [templates]
@@ -82,16 +82,16 @@ use crate::ui::Ui;
 /// '''
 /// ```
 ///
-/// Also see the [Jujutsu docs on Gerrit].
+/// Also see the [upstream Gerrit documentation].
 ///
-/// [Jujutsu docs on Gerrit]: https://docs.jj-vcs.dev/latest/gerrit
+/// [upstream Gerrit documentation]: https://docs.jj-vcs.dev/latest/gerrit
 #[derive(clap::Args, Clone, Debug, Default)]
 #[command(verbatim_doc_comment)]
 pub struct UploadArgs {
     /// The revisions to upload to Gerrit
     ///
     /// All mutable ancestors of specified revisions will also be pushed. This
-    /// means that `jj gerrit upload -r foo` is equivalent to `jj gerrit upload
+    /// means that `kk gerrit upload -r foo` is equivalent to `kk gerrit upload
     /// -r 'mutable()::foo'`.
     ///
     /// If this is not provided, `@` will be uploaded if it has a description,
@@ -495,7 +495,7 @@ pub async fn cmd_gerrit_upload(
         args.remote.as_deref(),
     )?;
 
-    // If you have the changes main -> A -> B, then `jj gerrit upload -r B`
+    // If you have the changes main -> A -> B, then `kk gerrit upload -r B`
     // uploads both A and B. Thus, we need to ensure that A also has a
     // `Change-Id` trailer. Commits that are already on the remote don't need
     // one.
@@ -541,7 +541,7 @@ pub async fn cmd_gerrit_upload(
     // `Change-Id` trailer is never part of the commit description in the user's
     // local repo. This avoids scenarios where you have many commits with the
     // same `Change-Id` or a single commit with many `Change-Id`s (e.g., after
-    // running `jj split` / `jj squash` respectively).
+    // running `kk split` / `kk squash` respectively).
     let mut tx = workspace_command.start_transaction();
     let base_repo = tx.base_repo();
     let store = base_repo.store().clone();
@@ -594,7 +594,7 @@ pub async fn cmd_gerrit_upload(
         }
 
         // The user can choose to explicitly set their own `Change-Id` to
-        // override the generated one based on the jj change ID.
+        // override the generated one based on the kk change ID.
         let new_description = if let Some(trailer) = change_id_trailers.first() {
             // Check the `Change-Id` format is correct. Intentionally do not
             // modify the invalid ones.
@@ -619,7 +619,7 @@ pub async fn cmd_gerrit_upload(
 
             original_commit.description().to_owned()
         } else {
-            // Gerrit `Change-Id` is 40 chars, jj change ID is 32, so we need
+            // Gerrit `Change-Id` is 40 chars, kk change ID is 32, so we need
             // padding. To be consistent with `format_gerrit_change_id_trailer`,
             // we pad with 6a6a6964 (hex of "jjid") at the end.
             let gerrit_change_id = format!("I{}6a6a6964", original_commit.change_id().hex());
@@ -667,7 +667,7 @@ pub async fn cmd_gerrit_upload(
             .set_description(new_description)
             .set_parents(new_parents)
             // Set the timestamp back to the timestamp of the original commit.
-            // Otherwise, `jj gerrit upload @ && jj gerrit upload @` will upload
+            // Otherwise, `kk gerrit upload @ && kk gerrit upload @` will upload
             // two patch sets with the only difference being the timestamp.
             .set_committer(original_commit.committer().clone())
             .set_author(original_commit.author().clone());

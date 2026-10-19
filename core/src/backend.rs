@@ -793,7 +793,7 @@ pub fn make_root_commit(root_change_id: ChangeId, empty_tree_id: TreeId) -> Comm
 #[async_trait]
 pub trait Backend: Any + Send + Sync + Debug {
     /// A unique name that identifies this backend. Written to
-    /// `.jj/repo/store/type` when the repo is created.
+    /// `.kk/repo/store/type` when the repo is created.
     fn name(&self) -> &str;
 
     /// The length of commit IDs in bytes.

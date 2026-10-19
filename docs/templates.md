@@ -1,10 +1,10 @@
 # Templates
 
-Jujutsu supports a functional language to customize output of commands.
+kk supports a functional language to customize output of commands.
 The language consists of literals, keywords, operators, functions, and
 methods.
 
-A couple of `jj` commands accept a template via `-T`/`--template` option.
+A couple of `kk` commands accept a template via `-T`/`--template` option.
 
 ## Keywords
 
@@ -16,11 +16,11 @@ documented on each command's `--template` help).
 In any template, all 0-argument methods of that top-level `self` type are
 available as keywords. For example:
 
-* In `jj log`, `self` is [the `Commit` type](#commit-type), so `commit_id` is
+* In `kk log`, `self` is [the `Commit` type](#commit-type), so `commit_id` is
   equivalent to `self.commit_id()`.
-* In `jj op log`, `self` is [the `Operation` type](#operation-type), so
+* In `kk op log`, `self` is [the `Operation` type](#operation-type), so
   `current_operation` is equivalent to `self.current_operation()`.
-* In `jj file list`, `self` is [the `TreeEntry` type](#treeentry-type), so
+* In `kk file list`, `self` is [the `TreeEntry` type](#treeentry-type), so
   `path` is equivalent to `self.path()`.
 
 ## Operators
@@ -332,7 +332,7 @@ This type cannot be printed. The following methods are defined.
 * `.predecessors() -> List<Commit>`: Predecessor commits of this entry.
 * `.inter_diff([files: StringLiteral]) -> TreeDiff`: Changes between this commit and its
   predecessor version(s), rebased onto the parents of this commit to avoid unrelated
-  changes (similar to `jj evolog -p`).
+  changes (similar to `kk evolog -p`).
 
 ### `CommitId` type
 
@@ -597,7 +597,7 @@ An expression that can be serialized in machine-readable format such as JSON.
 !!! note
 
     Field names and value types in the serialized output are usually stable
-    across jj versions, but the backward compatibility isn't guaranteed. If the
+    across kk versions, but the backward compatibility isn't guaranteed. If the
     underlying data model is updated, the serialized output may change.
 
 ### `ShortestIdPrefix` type
@@ -865,7 +865,7 @@ The following methods are defined.
 * `.root() -> Option<FsPath>`: Returns the workspace root path, if the root path
   is recorded.
 
-  This is optional because workspaces created before jj 0.38.0 did not record
+  This is optional because workspaces created before kk 0.38.0 did not record
   workspace root paths.
 
 ## Redacted log output for bug reports
@@ -890,7 +890,7 @@ hashed labels, and operation attributes are replaced with `(redacted)`.
 
 ## Color labels
 
-You can [customize the output colors][config-colors] by using color labels. `jj`
+You can [customize the output colors][config-colors] by using color labels. `kk`
 adds some labels automatically; they can also be added manually.
 
 Template fragments are usually **automatically** labeled with the command name,
@@ -898,7 +898,7 @@ the context (or the top-level object), and the method names. For example, the
 following template is labeled as `op_log operation id short` automatically:
 
 ```sh
-jj op log -T 'self.id().short()'
+kk op log -T 'self.id().short()'
 ```
 
 The exact names of such labels are often straightforward, but are not currently
@@ -906,7 +906,7 @@ documented. You can discover the actual label names used with the
 `--color=debug` option:
 
 ```sh
-jj op log -T 'self.id().short()' --color=debug
+kk op log -T 'self.id().short()' --color=debug
 ```
 
 This can be useful if you are trying to figure out whether or not a label is
@@ -925,7 +925,7 @@ Additionally, you can **manually** insert arbitrary labels using the
 `label(label, content)` function. For example,
 
 ```sh
-jj op log -T '"ID: " ++ self.id().short().substr(0, 1) ++ label("id short", "<redacted>")'
+kk op log -T '"ID: " ++ self.id().short().substr(0, 1) ++ label("id short", "<redacted>")'
 ```
 
 will print "ID:" in the default style, and the string `<redacted>` in the same
@@ -940,14 +940,14 @@ To see all the default colors and what customizations apply from your own
 config, run:
 
 ```sh
-jj config list --include-defaults --include-overridden colors
+kk config list --include-defaults --include-overridden colors
 ```
 
 The default colors can be found in [`colors.toml`][colors.toml], and the default
 explicitly added labels (such as `mutable` or `divergent`) can be found in
 [`templates.toml`][templates.toml]. Labels that appear in `colors.toml` but that
 are not explicitly present in `templates.toml` will have been automatically
-added by `jj` (such as `author` or `change_id`).
+added by `kk` (such as `author` or `change_id`).
 
 [config-colors]: config.md#custom-colors-and-styles
 [colors.toml]: https://github.com/jj-vcs/jj/blob/main/cli/src/config/colors.toml
@@ -1006,29 +1006,29 @@ sh.doc = 'Short commit ID'
 Print the object IDs on both sides of a diff:
 
 ```sh
-jj diff -T 'path ++ " " ++ self.source().normal_value() ++ " -> " ++ self.target().normal_value() ++ "\n"'
+kk diff -T 'path ++ " " ++ self.source().normal_value() ++ " -> " ++ self.target().normal_value() ++ "\n"'
 ```
 
 Get short commit IDs of the working-copy parents:
 
 ```sh
-jj log -G -r @ -T 'parents.map(|c| c.commit_id().short()).join(",")'
+kk log -G -r @ -T 'parents.map(|c| c.commit_id().short()).join(",")'
 ```
 
 Show machine-readable list of full commit and change IDs:
 
 ```sh
-jj log -G -T 'commit_id ++ " " ++ change_id ++ "\n"'
+kk log -G -T 'commit_id ++ " " ++ change_id ++ "\n"'
 ```
 
 Print the description of the current commit, defaulting to `(no description set)`:
 
 ```sh
-jj log -G -r @ -T 'coalesce(description, "(no description set)\n")'
+kk log -G -r @ -T 'coalesce(description, "(no description set)\n")'
 ```
 
 For each revision, print the name of its first bookmark or change ID:
 
 ```sh
-jj log -T 'try(bookmarks.first().name(), change_id.shortest(8)) ++ "\n"'
+kk log -T 'try(bookmarks.first().name(), change_id.shortest(8)) ++ "\n"'
 ```

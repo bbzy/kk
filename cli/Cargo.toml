@@ -1,6 +1,6 @@
 [package]
 name = "jj-cli"
-description = "Jujutsu - an experimental version control system"
+description = "kk - an experimental version control system"
 default-run = "kk"
 autotests = false
 

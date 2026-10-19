@@ -26,7 +26,7 @@ use crate::ui::Ui;
 
 /// Sets the specified revision as the working-copy revision
 ///
-/// Note: it is [generally recommended] to instead use `jj new` and `jj
+/// Note: it is [generally recommended] to instead use `kk new` and `kk
 /// squash`.
 ///
 /// [generally recommended]:

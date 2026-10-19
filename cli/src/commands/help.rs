@@ -146,7 +146,7 @@ const KEYWORDS: &[Keyword] = &[
     },
     Keyword {
         name: "tutorial",
-        description: "Show a tutorial to get started with jj",
+        description: "Show a tutorial to get started with kk",
         content: include_str!(concat!("../../", env!("JJ_DOCS_DIR"), "tutorial.md")),
     },
 ];
@@ -160,8 +160,8 @@ pub fn show_keyword_hint_after_help() -> StyledStr {
     writeln!(
         ret,
         "{} lists available keywords. Use {} to show help for one of these keywords.",
-        "'jj help --help'".bold(),
-        "'jj help -k'".bold(),
+        "'kk help --help'".bold(),
+        "'kk help -k'".bold(),
     )
     .unwrap();
     ret
