@@ -189,33 +189,6 @@ impl Cache {
     }
 }
 
-/// Shared attribute and LFS cache state for one working-copy operation.
-pub struct WorkingCopyConversion {
-    pub cache: Cache,
-    pub attributes: crate::git_attributes::GitAttributes,
-}
-
-impl WorkingCopyConversion {
-    pub async fn new(
-        store: &Store,
-        root: &Path,
-        tree: &MergedTree,
-        source: Source,
-    ) -> io::Result<Option<Self>> {
-        let Some(attributes) =
-            crate::git_attributes::GitAttributes::new(store, root, tree, source).await?
-        else {
-            return Ok(None);
-        };
-        let cache = Cache::from_backend(store.backend_impl::<GitBackend>().expect("Git attributes require a Git backend"))?;
-        Ok(Some(Self { cache, attributes }))
-    }
-
-    pub fn matches(&self, path: &RepoPath) -> io::Result<bool> {
-        Ok(self.attributes.at_path(path)?.lfs)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

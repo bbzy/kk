@@ -1444,6 +1444,7 @@ List files in a revision
    [TreeEntry]: https://docs.jj-vcs.dev/latest/templates/#treeentry-type
 
    [templates]: https://docs.jj-vcs.dev/latest/templates/
+* `--eol` — Show recorded and working-copy line endings, conversion policies, and rule sources without snapshotting or modifying the repository
 
 
 

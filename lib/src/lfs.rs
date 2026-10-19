@@ -42,7 +42,7 @@ use crate::merged_tree_builder::MergedTreeBuilder;
 use futures::StreamExt as _;
 
 pub use jj_git_backend::lfs::{Cache, Pointer};
-use jj_git_backend::lfs::WorkingCopyConversion;
+use jj_local_working_copy::lfs::WorkingCopyConversion;
 const POINTER_LIMIT: u64 = 1024;
 
 /// An LFS pointer recorded at a path in a revision.

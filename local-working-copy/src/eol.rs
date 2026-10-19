@@ -12,15 +12,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! Working-copy EOL policies and read-only diagnostics, independent of storage.
+
+use std::path::Path;
+
 use bstr::ByteSlice as _;
 use futures::AsyncRead;
 use futures::AsyncReadExt as _;
 use futures::io::Cursor;
+use gix_filter::eol;
+
 use jj_config::config::ConfigGetError;
+use crate::eol_attributes::AttributeSource;
+use crate::eol_attributes::EolAttributes;
+use crate::eol_attributes::PathAttributes;
+use jj_core::merged_tree::MergedTree;
+use jj_core::repo_path::RepoPath;
 use jj_config::settings::UserSettings;
 
+mod inspect;
+pub use inspect::EolInspection;
+pub use inspect::EolInspector;
+
 fn is_binary(bytes: &[u8]) -> bool {
-    // Preserve the inherited binary probe for explicit legacy modes. Git mode
+    // Preserve the inherited binary probe for explicit legacy modes. Attribute mode
     // uses this only to find definitive binary prefixes, then checks full stats.
     let mut bytes = bytes.iter().peekable();
     while let Some(byte) = bytes.next() {
@@ -38,16 +53,17 @@ fn is_binary(bytes: &[u8]) -> bool {
 #[derive(Clone)]
 pub(crate) struct TargetEolStrategy {
     eol_conversion_mode: EolConversionMode,
+    checkout_eol: CheckoutEol,
 }
 
 impl TargetEolStrategy {
-    pub(crate) fn new(eol_conversion_mode: EolConversionMode) -> Self {
+    pub(crate) fn new(eol_conversion_mode: EolConversionMode, checkout_eol: CheckoutEol) -> Self {
         Self {
             eol_conversion_mode,
+            checkout_eol,
         }
     }
 
-    #[cfg(feature = "git")]
     pub(crate) fn mode(&self) -> EolConversionMode {
         self.eol_conversion_mode
     }
@@ -57,7 +73,8 @@ impl TargetEolStrategy {
             EolConversionMode::None => 1,
             EolConversionMode::Input => 2,
             EolConversionMode::InputOutput => 3,
-            EolConversionMode::Git => 4,
+            EolConversionMode::Attributes => 4,
+            EolConversionMode::Auto => 5,
         }
     }
 
@@ -97,7 +114,9 @@ impl TargetEolStrategy {
         mut contents: impl AsyncRead + Send + Unpin + 'a,
     ) -> Result<Box<dyn AsyncRead + Send + Unpin + 'a>, std::io::Error> {
         match self.eol_conversion_mode {
-            EolConversionMode::None | EolConversionMode::Git => Ok(Box::new(contents)),
+            EolConversionMode::None | EolConversionMode::Attributes | EolConversionMode::Auto => {
+                Ok(Box::new(contents))
+            }
             EolConversionMode::Input | EolConversionMode::InputOutput => {
                 let mut peek = vec![];
                 let target_eol = if Self::probe_for_binary(&mut contents, &mut peek).await? {
@@ -117,9 +136,10 @@ impl TargetEolStrategy {
         mut contents: impl AsyncRead + Send + Unpin + 'a,
     ) -> Result<Box<dyn AsyncRead + Send + Unpin + 'a>, std::io::Error> {
         match self.eol_conversion_mode {
-            EolConversionMode::None | EolConversionMode::Git | EolConversionMode::Input => {
-                Ok(Box::new(contents))
-            }
+            EolConversionMode::None
+            | EolConversionMode::Attributes
+            | EolConversionMode::Auto
+            | EolConversionMode::Input => Ok(Box::new(contents)),
             EolConversionMode::InputOutput => {
                 let mut peek = vec![];
                 let target_eol = if Self::probe_for_binary(&mut contents, &mut peek).await? {
@@ -137,13 +157,16 @@ impl TargetEolStrategy {
 
 /// Configuring auto-converting CRLF line endings into LF when you add a file to
 /// the backend, and vice versa when it checks out code onto your filesystem.
-#[derive(Debug, PartialEq, Eq, Copy, Clone, serde::Deserialize)]
+#[derive(Debug, PartialEq, Eq, Copy, Clone, Hash, serde::Deserialize)]
 #[serde(rename_all(deserialize = "kebab-case"))]
 pub enum EolConversionMode {
     /// Do not perform EOL conversion.
     None,
-    /// Follow Git configuration and per-path text/eol attributes.
-    Git,
+    /// Follow repository text/eol attributes and kk checkout settings.
+    #[serde(alias = "git")]
+    Attributes,
+    /// Automatically detect text unless repository attributes override it.
+    Auto,
     /// Only perform the CRLF to LF EOL conversion when writing to the backend
     /// store from the file system.
     Input,
@@ -161,19 +184,124 @@ impl EolConversionMode {
     }
 }
 
-#[cfg(feature = "git")]
-#[derive(Clone, Copy)]
-pub(crate) struct GitEolPolicy {
-    digest: gix::filter::plumbing::eol::AttributesDigest,
-    config: gix::filter::plumbing::eol::Configuration,
+/// Default endings for text written to the working copy.
+#[derive(Debug, PartialEq, Eq, Copy, Clone, Hash, Default, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckoutEol {
+    /// Use the platform's native line endings.
+    #[default]
+    Native,
+    /// Use LF endings.
+    Lf,
+    /// Use CRLF endings.
+    Crlf,
 }
 
-#[cfg(feature = "git")]
-impl GitEolPolicy {
-    pub(crate) fn new(
-        attributes: jj_git_backend::git_attributes::PathAttributes,
-        config: gix::filter::plumbing::eol::Configuration,
-    ) -> Self {
+impl CheckoutEol {
+    fn resolve(self) -> eol::Mode {
+        match self {
+            Self::Native => eol::Mode::default(),
+            Self::Lf => eol::Mode::Lf,
+            Self::Crlf => eol::Mode::CrLf,
+        }
+    }
+}
+
+/// kk-owned settings for EOL conversions.
+#[derive(Debug, Clone, Copy, Hash)]
+pub struct EolSettings {
+    /// Which files participate in conversion.
+    pub conversion: EolConversionMode,
+    /// Default checkout endings for attribute and automatic modes.
+    pub checkout: CheckoutEol,
+}
+
+impl EolSettings {
+    /// Read the same resolved settings used by config queries.
+    pub fn from_settings(settings: &UserSettings) -> Result<Self, ConfigGetError> {
+        Ok(Self {
+            conversion: EolConversionMode::try_from_settings(settings)?,
+            checkout: settings.get("working-copy.checkout-eol")?,
+        })
+    }
+
+    fn configuration(self) -> eol::Configuration {
+        let mode = self.checkout.resolve();
+        let auto_crlf = match (self.conversion, mode) {
+            (EolConversionMode::Auto, eol::Mode::Lf) => eol::AutoCrlf::Input,
+            (EolConversionMode::Auto, eol::Mode::CrLf) => eol::AutoCrlf::Enabled,
+            _ => eol::AutoCrlf::Disabled,
+        };
+        eol::Configuration {
+            auto_crlf,
+            eol: Some(mode),
+        }
+    }
+}
+
+impl TargetEolStrategy {
+    pub(crate) async fn rules(
+        &self,
+        root: &Path,
+        tree: &MergedTree,
+        source: AttributeSource,
+    ) -> std::io::Result<Option<EolRules>> {
+        if matches!(
+            self.mode(),
+            EolConversionMode::Attributes | EolConversionMode::Auto
+        ) {
+            let settings = EolSettings {
+                conversion: self.mode(),
+                checkout: self.checkout_eol,
+            };
+            Ok(Some(EolRules::load(root, tree, source, settings).await?))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+pub(crate) struct EolRules {
+    pub attributes: EolAttributes,
+    config: eol::Configuration,
+    pub fingerprint: u64,
+}
+
+impl EolRules {
+    async fn load(
+        root: &Path,
+        tree: &MergedTree,
+        source: AttributeSource,
+        settings: EolSettings,
+    ) -> std::io::Result<Self> {
+        use std::hash::Hash as _;
+        use std::hash::Hasher as _;
+        let attributes = EolAttributes::load(root, tree, source).await?;
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        settings.hash(&mut hash);
+        attributes.fingerprint.hash(&mut hash);
+        // Include resolved native endings when a workspace moves between platforms.
+        (settings.checkout.resolve() == eol::Mode::CrLf).hash(&mut hash);
+        Ok(Self {
+            attributes,
+            config: settings.configuration(),
+            fingerprint: hash.finish(),
+        })
+    }
+
+    pub(crate) fn policy(&self, path: &RepoPath) -> std::io::Result<EolPolicy> {
+        Ok(EolPolicy::new(self.attributes.at_path(path)?, self.config))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EolPolicy {
+    pub(crate) digest: gix_filter::eol::AttributesDigest,
+    pub(crate) config: gix_filter::eol::Configuration,
+}
+
+impl EolPolicy {
+    pub(crate) fn new(attributes: PathAttributes, config: gix_filter::eol::Configuration) -> Self {
         Self {
             digest: attributes.digest(config),
             config,
@@ -181,8 +309,8 @@ impl GitEolPolicy {
     }
 
     pub(crate) fn cache_key(self) -> u32 {
-        use gix::filter::plumbing::eol::AttributesDigest as Digest;
-        use gix::filter::plumbing::eol::Mode;
+        use gix_filter::eol::AttributesDigest as Digest;
+        use gix_filter::eol::Mode;
         let digest = match self.digest {
             Digest::Binary => 0,
             Digest::Text => 1,
@@ -202,7 +330,6 @@ impl GitEolPolicy {
         tree: &jj_core::merged_tree::MergedTree,
         path: &jj_core::repo_path::RepoPath,
     ) -> Result<Box<dyn AsyncRead + Send + Unpin + 'a>, std::io::Error> {
-        use gix::filter::plumbing::eol;
         if self.digest == eol::AttributesDigest::Binary {
             return Ok(Box::new(input));
         }
@@ -222,41 +349,30 @@ impl GitEolPolicy {
         }
 
         let mut previous = None;
-        if self.digest.is_auto_text() {
+        if self.digest.is_auto_text() && !eol::Stats::from_bytes(&contents).is_binary() {
             let value = tree.path_value(path).await.map_err(std::io::Error::other)?;
             let value = value.as_normal().or_else(|| value.adds().flatten().next());
             if let Some(jj_core::backend::TreeValue::File { id, .. }) = value {
-                use jj_core::object_id::ObjectId as _;
-                previous = Some(
-                    gix::ObjectId::from_hex(id.hex().as_bytes()).map_err(std::io::Error::other)?,
-                );
+                let mut bytes = Vec::new();
+                tree.store()
+                    .read_file(path, id)
+                    .await
+                    .map_err(std::io::Error::other)?
+                    .read_to_end(&mut bytes)
+                    .await?;
+                if bytes.find_byte(b'\r').is_some() {
+                    previous = Some(bytes);
+                }
             }
         }
-        let repo = tree.store().backend_impl::<jj_git_backend::git_backend::GitBackend>()
-            .ok_or_else(|| std::io::Error::other("Git line-ending conversion requires a Git backend"))?
-            .git_repo();
         let mut output = Vec::new();
         let mut index_object = |buf: &mut Vec<u8>| {
-            let Some(id) = previous else {
-                return Ok(None);
-            };
-            // Gitoxide invokes this only after classifying the input as text.
-            let mut blob = repo
-                .find_blob(id)
-                .map_err(|err| gix::error::Exn::new(err).erased())?;
-            if blob.data.find_byte(b'\r').is_none() {
-                // LF-only blobs never prevent normalization. Release the old
-                // buffer before allocating the normalized result, instead of
-                // returning it to Gitoxide's reuse pool on Blob::drop().
-                drop(blob.take_data());
-                return Ok(None);
+            if let Some(bytes) = previous.take() {
+                *buf = bytes;
+                Ok(Some(()))
+            } else {
+                Ok(None)
             }
-            *buf = blob.take_data();
-            // Avoid geometric growth when the new text is slightly larger
-            // than the old blob and Gitoxide reuses this buffer for output.
-            buf.try_reserve_exact(contents.len().saturating_sub(buf.len()))
-                .map_err(|err| gix::error::Exn::new(err).erased())?;
-            Ok(Some(()))
         };
         let changed = eol::convert_to_git(
             &contents,
@@ -280,7 +396,6 @@ impl GitEolPolicy {
         self,
         mut input: impl AsyncRead + Send + Unpin + 'a,
     ) -> Result<Box<dyn AsyncRead + Send + Unpin + 'a>, std::io::Error> {
-        use gix::filter::plumbing::eol;
         if self.digest.to_eol(self.config) != Some(eol::Mode::CrLf) {
             return Ok(Box::new(input));
         }
@@ -450,27 +565,35 @@ mod tests {
 
     #[tokio::main(flavor = "current_thread")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::None,
       }, b"\r\n", b"\r\n"; "none settings")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::Input,
       }, b"\r\n", b"\n"; "input settings text input")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::InputOutput,
       }, b"\r\n", b"\n"; "input output settings text input")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::Input,
       }, b"\0\r\n", b"\0\r\n"; "input settings binary input")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::InputOutput,
       }, b"\0\r\n", b"\0\r\n"; "input output settings binary input with NUL")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::InputOutput,
       }, b"\r\r\n", b"\r\r\n"; "input output settings binary input with lone CR")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::Input,
       }, &[0; 20 << 10], &[0; 20 << 10]; "input settings long binary input")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::Input,
       }, &test_probe_limit_input_crlf(), &test_probe_limit_input_lf(); "input settings with CRLF on probe boundary")]
     async fn test_eol_strategy_convert_eol_for_snapshot(
@@ -491,18 +614,23 @@ mod tests {
 
     #[tokio::main(flavor = "current_thread")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::None,
       }, b"\n", b"\n"; "none settings")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::Input,
       }, b"\n", b"\n"; "input settings")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::InputOutput,
       }, b"\n", b"\r\n"; "input output settings text input")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::InputOutput,
       }, b"\0\n", b"\0\n"; "input output settings binary input")]
     #[test_case(TargetEolStrategy {
+          checkout_eol: CheckoutEol::Native,
           eol_conversion_mode: EolConversionMode::Input,
       }, &[0; 20 << 10], &[0; 20 << 10]; "input output settings long binary input")]
     async fn test_eol_strategy_convert_eol_for_update(

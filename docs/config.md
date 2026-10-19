@@ -2334,55 +2334,95 @@ documentation](working-copy.md#stale-working-copy).
 
 ### EOL conversion setting
 
-By default, kk follows Git's `core.autocrlf` and `core.eol` configuration,
-including `text`, `-text`, `text=auto`, and `eol=lf`/`eol=crlf` attributes.
-Rules follow Git precedence, including nested `.gitattributes`, attribute macros,
-global/system attributes, and the backing Git repository's `info/attributes`.
-`core.eol` only selects checkout endings for files treated as text; it does not
-make every file text. `core.autocrlf=true` or `input` overrides `core.eol`, while
-per-path attributes can select different endings.
+EOL policy belongs to kk and works independently of the storage backend.
+`working-copy.eol-conversion` selects which files are converted;
+`working-copy.checkout-eol` selects the default working-file endings for text.
 
 ```toml
 [working-copy]
-eol-conversion = "git" # Default: use Git rules.
+eol-conversion = "attributes"
+checkout-eol = "native"
 ```
 
-Explicit legacy modes override Git EOL configuration and attributes:
+The default `attributes` mode preserves unmarked files. Repository
+`.gitattributes` rules such as `text`, `-text`, `text=auto`, `eol=lf`, and
+`eol=crlf` decide which files are text. Nested rules and root attribute macros
+are supported. Use `eol-conversion = "auto"` to detect text automatically for
+unmarked files too; explicit attributes still take precedence. Both modes
+normalize participating text to LF on snapshot. On checkout, `checkout-eol`
+accepts `native` (CRLF on Windows, LF elsewhere), `lf`, or `crlf`. A per-file
+`eol` attribute overrides this default. Changing the default alone does not
+make an unmarked file text in `attributes` mode.
+
+kk does not read Git `core.autocrlf`, `core.eol`, global/system attributes, or
+`info/attributes` for EOL policy. Clone and migration do not import these
+settings. The old `eol-conversion = "git"` spelling remains an alias for
+`attributes`; it no longer enables Git configuration inheritance.
+This does not change Git remote settings, ignore rules, or LFS attribute sources.
+
+Explicit legacy modes retain their behavior and override EOL attributes and
+`checkout-eol`:
 
 ```toml
 [working-copy]
-eol-conversion = "none"         # Preserve bytes.
-# eol-conversion = "input"      # Normalize CRLF to LF on snapshot only.
+eol-conversion = "none"          # Preserve bytes.
+# eol-conversion = "input"       # Normalize CRLF to LF on snapshot only.
 # eol-conversion = "input-output" # Normalize on snapshot; checkout CRLF.
 ```
 
-Git mode uses Gitoxide's binary detection and preserves existing CRLF blobs
-under automatic conversion, like ordinary `git add`. Explicit `text` can force
-normalization. Changes to rules re-evaluate affected tracked files at the next
-snapshot, even if their contents and timestamps have not changed. Snapshots do
-not rewrite working files or existing history. Checkout uses attributes from
-the destination revision; sparse snapshots fall back to recorded attributes.
-Missing working attribute files use Git's recorded-tree fallback. When a tracked
-`.gitattributes` file is deleted, its fallback disappears after the deletion is
-snapshotted; the following snapshot re-evaluates affected files.
+Automatic text conversion preserves existing recorded CRLF text, like ordinary
+`git add`. Explicit `text` forces normalization. Changes to kk settings or
+repository attributes re-evaluate affected tracked files at the next snapshot,
+even if contents and timestamps have not changed. Snapshots do not rewrite
+working files or existing history. Checkout uses attributes from the destination
+revision. Missing working attribute files (including sparse exclusions) fall
+back to the working copy's recorded attributes. When a tracked `.gitattributes`
+file is deleted, the fallback disappears after the deletion is snapshotted;
+the following snapshot re-evaluates affected files. Conflicted recorded attribute
+files use the first added side as fallback.
 Native LFS payloads retain their exact bytes under every EOL mode.
-
 `core.safecrlf`, `working-tree-encoding`, and additional Git filters are not
-implemented. The legacy modes retain their existing [binary heuristic](#binary-file-detection).
+implemented.
 
-[git-autocrlf]: https://git-scm.com/docs/git-config#Documentation/git-config.txt-coreautocrlf
+#### Inspecting effective EOL policy
+
+```shell
+kk config get working-copy.eol-conversion
+kk config get working-copy.checkout-eol
+kk file list --eol
+kk file list --eol -r @- src/
+```
+
+`file list --eol` reports resolved kk settings and their sources, then each
+selected file's recorded and working endings, snapshot/checkout actions, and
+matching attribute locations. Endings are `lf`, `crlf`, `mixed`, `none` (no line
+ending), or `binary`; absent files and unresolved conflicts are identified
+separately. Symlinks and submodules are not applicable. LFS pointers are labelled
+as pointers; working content is inspected without downloading or populating the
+LFS cache.
+
+Snapshot policy uses current working attributes with the actual working copy's
+recorded-tree fallback. Checkout policy uses the selected revision's attributes.
+Thus `-r` can show different sources for the two actions. Only paths recorded in
+the selected revision are listed; new untracked paths are not included.
+
+Inspection never snapshots, checks out files, updates a stale workspace, or
+reconciles concurrent operation heads. With concurrent heads, select one using
+the existing `--at-operation` option. `--eol` cannot be combined with an explicit
+`--template`. Missing maintenance locks or missing/corrupt index caches are
+reported without creating or rebuilding them. Ordinary `file list` output is unchanged.
 
 #### Binary file detection
 
-Git mode uses Gitoxide's full-content binary detection, including NUL bytes,
-lone carriage returns, and the proportion of non-printable bytes. A definitive
-binary prefix avoids buffering the rest of the file for EOL conversion.
-Explicit `text` forces conversion; `-text` preserves bytes.
+`attributes` and `auto` use Gitoxide's full-content detection for automatic text,
+including NUL bytes, lone carriage returns, and the proportion of non-printable
+bytes. A definitive binary prefix avoids buffering the rest of a binary file
+for conversion. Explicit `text` forces conversion; `-text` preserves bytes.
 
-Legacy `input` and `input-output` modes retain the inherited probe of the first
+Legacy `input` and `input-output` retain their inherited probe of the first
 8 KiB for NUL bytes and lone carriage returns. Files with binary data beyond
-that prefix can be misclassified. These modes intentionally preserve their
-existing behavior; select `git` to use Git-compatible detection and attributes.
+that prefix can be misclassified. Use `attributes` or `auto` for full-content
+detection and repository attributes.
 
 ### Respect or ignore executable bit permission changes
 

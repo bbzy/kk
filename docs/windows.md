@@ -5,22 +5,23 @@ users should be aware of.
 
 ## Line endings conversion
 
-kk follows Git's `core.autocrlf`, `core.eol`, and per-file `text`/`eol`
-attributes by default. On Windows, `core.autocrlf=true` checks out detected text
-with CRLF and snapshots it as LF; `core.autocrlf=input` normalizes only on
-snapshot. Per-file `eol=lf` and `eol=crlf` rules take precedence.
+kk uses its own [EOL settings](config.md#eol-conversion-setting).
+The default `working-copy.eol-conversion = "attributes"` converts only files
+selected by repository `.gitattributes`; `auto` also detects unmarked text.
+Participating text is stored with LF. `working-copy.checkout-eol = "native"`
+uses CRLF on Windows; set it to `lf` to prefer LF. Per-file `eol=lf` and
+`eol=crlf` rules take precedence. Git `core.autocrlf`, `core.eol`, and external
+attributes do not configure kk's EOL policy.
 
-The [`working-copy.eol-conversion`](config.md#eol-conversion-setting) default is
-`git`. An explicitly configured `none`, `input`, or `input-output` overrides
-Git EOL rules. Remove such an override or set it to `git` to use Git rules.
-Use `-text` for files whose bytes must be preserved; Git mode also applies
-Gitoxide's binary detection. LFS payload bytes are always preserved.
+Legacy `none`, `input`, and `input-output` modes override EOL attributes and
+`checkout-eol`. The old `git` spelling is an alias for `attributes`.
+Use `-text` to preserve bytes. Native LFS payload bytes are always preserved.
 
-Changes to EOL rules take effect at the next snapshot without rewriting files
-on disk. New checkout writes use the destination revision's attributes. Existing
-CRLF blobs are preserved under automatic detection, as in ordinary Git adds;
-explicit `text` rules can normalize them. `core.safecrlf` and encoding conversion
-are not implemented.
+Changes to rules take effect at the next snapshot without rewriting files on
+disk. New checkout writes use the destination revision's attributes. Existing
+CRLF blobs are preserved under automatic detection; explicit `text` can normalize
+them. Use `kk file list --eol` to inspect actual endings and rule sources without
+snapshotting. `core.safecrlf` and encoding conversion are not implemented.
 
 ## Pagination
 

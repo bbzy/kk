@@ -17,6 +17,8 @@ use std::fs;
 use jj_lib::backend::TreeValue;
 use jj_lib::config::ConfigLayer;
 use jj_lib::config::ConfigSource;
+use jj_lib::eol::EolInspector;
+use jj_lib::eol::EolSettings;
 use jj_lib::fsmonitor::FsmonitorSettings;
 use jj_lib::git::get_git_backend;
 use jj_lib::local_working_copy::TreeState;
@@ -50,7 +52,7 @@ fn reload(work: &mut TestWorkspace, settings: &UserSettings) -> TestResult {
     Ok(())
 }
 
-fn configure(work: &mut TestWorkspace, config: &str) -> TestResult {
+fn configure_git(work: &mut TestWorkspace, config: &str) -> TestResult {
     let path = get_git_backend(work.repo.store())?
         .git_repo_path()
         .join("config");
@@ -61,55 +63,66 @@ fn configure(work: &mut TestWorkspace, config: &str) -> TestResult {
     reload(work, &settings)
 }
 
-#[test_case("false", "lf", "", b"a\r\n", b"a\r\n"; "disabled unmarked")]
-#[test_case("true", "lf", "", b"a\n", b"a\r\n"; "autocrlf beats core eol")]
-#[test_case("input", "crlf", "", b"a\n", b"a\n"; "input beats core eol")]
-#[test_case("false", "crlf", "text", b"a\n", b"a\r\n"; "text uses core eol")]
-#[test_case("true", "crlf", "text eol=lf", b"a\n", b"a\n"; "attribute forces lf")]
-#[test_case("input", "lf", "eol=crlf", b"a\n", b"a\r\n"; "eol implies text")]
-#[test_case("true", "crlf", "-text eol=lf", b"a\r\n", b"a\r\n"; "binary overrides eol")]
-#[test_case("false", "crlf", "text=auto", b"a\n", b"a\r\n"; "auto uses core eol")]
-#[test_case("true", "crlf", "text=auto eol=lf", b"a\n", b"a\n"; "auto attribute forces lf")]
-#[test_case("false", "lf", "crlf=input", b"a\n", b"a\n"; "legacy git crlf attribute")]
+fn configure(work: &mut TestWorkspace, mode: &str, eol: &str) -> TestResult {
+    let mut config = testutils::base_user_config();
+    config.add_layer(ConfigLayer::parse(
+        ConfigSource::Repo,
+        &format!("[working-copy]\neol-conversion = {mode:?}\ncheckout-eol = {eol:?}\n"),
+    )?);
+    reload(work, &UserSettings::from_config_and_home_dir(config, None)?)
+}
+
+#[test_case("git", "crlf", "", b"a\r\n", b"a\r\n"; "git alias preserves unmarked")]
+#[test_case("attributes", "native", "text", b"a\n", if cfg!(windows) { b"a\r\n" } else { b"a\n" }; "native checkout")]
+#[test_case("attributes", "lf", "", b"a\r\n", b"a\r\n"; "disabled unmarked")]
+#[test_case("auto", "crlf", "", b"a\n", b"a\r\n"; "automatic crlf")]
+#[test_case("auto", "lf", "", b"a\n", b"a\n"; "automatic lf")]
+#[test_case("attributes", "crlf", "text", b"a\n", b"a\r\n"; "text uses checkout setting")]
+#[test_case("auto", "crlf", "text eol=lf", b"a\n", b"a\n"; "attribute forces lf")]
+#[test_case("auto", "lf", "eol=crlf", b"a\n", b"a\r\n"; "eol implies text")]
+#[test_case("auto", "crlf", "-text eol=lf", b"a\r\n", b"a\r\n"; "binary overrides eol")]
+#[test_case("attributes", "crlf", "text=auto", b"a\n", b"a\r\n"; "auto uses checkout setting")]
+#[test_case("auto", "crlf", "text=auto eol=lf", b"a\n", b"a\n"; "auto attribute forces lf")]
+#[test_case("attributes", "lf", "crlf=input", b"a\n", b"a\n"; "legacy git crlf attribute")]
 fn test_git_eol_roundtrip(
-    autocrlf: &str,
+    mode: &str,
     eol: &str,
     attributes: &str,
     stored: &[u8],
     checked_out: &[u8],
 ) -> TestResult {
-    let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
-    configure(
-        &mut work,
-        &format!("\n[core]\nautocrlf={autocrlf}\neol={eol}\n"),
-    )?;
-    let root = work.workspace.workspace_root().to_owned();
-    fs::write(root.join(".gitattributes"), format!("file {attributes}\n"))?;
-    fs::write(root.join("file"), b"a\r\n")?;
-    let tree = work.snapshot()?;
-    assert_eq!(read_blob(&tree, "file"), stored);
-    let commit = commit_with_tree(work.repo.store(), tree.clone());
-    let empty = commit_with_tree(work.repo.store(), work.repo.store().empty_merged_tree());
-    work.workspace
-        .check_out(work.repo.op_id().clone(), None, &empty)
-        .block_on()?;
-    work.workspace
-        .check_out(work.repo.op_id().clone(), None, &commit)
-        .block_on()?;
-    assert_eq!(fs::read(root.join("file"))?, checked_out);
-    assert_tree_eq!(tree, work.snapshot()?);
+    for backend in [TestRepoBackend::Git, TestRepoBackend::Simple] {
+        let mut work = TestWorkspace::init_with_backend(backend);
+        configure(&mut work, mode, eol)?;
+        let root = work.workspace.workspace_root().to_owned();
+        fs::write(root.join(".gitattributes"), format!("file {attributes}\n"))?;
+        fs::write(root.join("file"), b"a\r\n")?;
+        let tree = work.snapshot()?;
+        assert_eq!(read_blob(&tree, "file"), stored);
+        let commit = commit_with_tree(work.repo.store(), tree.clone());
+        let empty = commit_with_tree(work.repo.store(), work.repo.store().empty_merged_tree());
+        work.workspace
+            .check_out(work.repo.op_id().clone(), None, &empty)
+            .block_on()?;
+        work.workspace
+            .check_out(work.repo.op_id().clone(), None, &commit)
+            .block_on()?;
+        assert_eq!(fs::read(root.join("file"))?, checked_out);
+        assert_tree_eq!(tree, work.snapshot()?);
+    }
     Ok(())
 }
 
-#[test]
-fn test_git_eol_rules_change_without_content_changes() -> TestResult {
-    let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+#[test_case(TestRepoBackend::Git; "git") ]
+#[test_case(TestRepoBackend::Simple; "simple") ]
+fn test_git_eol_rules_change_without_content_changes(backend: TestRepoBackend) -> TestResult {
+    let mut work = TestWorkspace::init_with_backend(backend);
     let root = work.workspace.workspace_root().to_owned();
     fs::write(root.join("file"), b"a\r\n")?;
     let tree = work.snapshot()?;
     assert_eq!(read_blob(&tree, "file"), b"a\r\n");
     // Automatic conversion preserves existing CRLF blobs, like ordinary git add.
-    configure(&mut work, "\n[core]\nautocrlf=true\n")?;
+    configure(&mut work, "auto", "crlf")?;
     assert_eq!(read_blob(&work.snapshot()?, "file"), b"a\r\n");
     fs::write(root.join(".gitattributes"), "file text\n")?;
     let normalized = work.snapshot()?;
@@ -126,7 +139,7 @@ fn test_git_eol_local_nested_global_macros_and_unspecified() -> TestResult {
     fs::create_dir(root.join("nested"))?;
     let global = work.env.root().join("attributes");
     fs::write(&global, "* -text\n")?;
-    configure(
+    configure_git(
         &mut work,
         &format!(
             "\n[core]\nautocrlf=input\nattributesFile={}\n",
@@ -150,19 +163,19 @@ fn test_git_eol_local_nested_global_macros_and_unspecified() -> TestResult {
     assert_eq!(read_blob(&tree, "plain"), b"a\r\n");
     assert_eq!(read_blob(&tree, "root.txt"), b"a\n");
     assert_eq!(read_blob(&tree, "nested/plain.txt"), b"a\r\n");
-    assert_eq!(read_blob(&tree, "nested/local.txt"), b"a\n");
-    // Changes to external attributes must also bypass the clean-file cache.
+    assert_eq!(read_blob(&tree, "nested/local.txt"), b"a\r\n");
+    // External EOL attributes never affect conversion, including after changes.
     fs::write(
         info.join("attributes"),
         "nested/plain.txt text\nplain !text\n",
     )?;
     let changed = work.snapshot()?;
-    assert_eq!(read_blob(&changed, "nested/plain.txt"), b"a\n");
+    assert_eq!(read_blob(&changed, "nested/plain.txt"), b"a\r\n");
     assert_eq!(read_blob(&changed, "plain"), b"a\r\n");
     fs::write(&global, "* text\n")?;
     assert_eq!(read_blob(&work.snapshot()?, "plain"), b"a\r\n");
     fs::write(info.join("attributes"), "")?;
-    assert_eq!(read_blob(&work.snapshot()?, "plain"), b"a\n");
+    assert_eq!(read_blob(&work.snapshot()?, "plain"), b"a\r\n");
     Ok(())
 }
 
@@ -174,16 +187,17 @@ fn test_git_eol_local_nested_global_macros_and_unspecified() -> TestResult {
 #[test_case(b"\x01\r\n", b"\x01\r\n"; "non printable binary")]
 fn test_git_eol_auto_detection(input: &[u8], stored: &[u8]) -> TestResult {
     let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
-    configure(&mut work, "\n[core]\nautocrlf=true\n")?;
+    configure(&mut work, "auto", "crlf")?;
     fs::write(work.workspace.workspace_root().join("file"), input)?;
     assert_eq!(read_blob(&work.snapshot()?, "file"), stored);
     Ok(())
 }
 
-#[test]
-fn test_git_eol_binary_beyond_probe_limit() -> TestResult {
-    let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
-    configure(&mut work, "\n[core]\nautocrlf=true\n")?;
+#[test_case(TestRepoBackend::Git; "git") ]
+#[test_case(TestRepoBackend::Simple; "simple") ]
+fn test_git_eol_binary_beyond_probe_limit(backend: TestRepoBackend) -> TestResult {
+    let mut work = TestWorkspace::init_with_backend(backend);
+    configure(&mut work, "auto", "crlf")?;
     let mut contents = b"text\r\n".repeat(3000);
     contents.push(0);
     fs::write(work.workspace.workspace_root().join("file"), &contents)?;
@@ -202,7 +216,7 @@ fn test_git_eol_legacy_override(mode: &str, stored: &[u8]) -> TestResult {
     )?);
     let settings = UserSettings::from_config_and_home_dir(config, None)?;
     let mut work = TestWorkspace::init_with_backend_and_settings(TestRepoBackend::Git, &settings);
-    configure(&mut work, "\n[core]\nautocrlf=invalid\neol=invalid\n")?;
+    configure_git(&mut work, "\n[core]\nautocrlf=invalid\neol=invalid\n")?;
     fs::write(
         work.workspace.workspace_root().join(".gitattributes"),
         "file -text\n",
@@ -213,12 +227,11 @@ fn test_git_eol_legacy_override(mode: &str, stored: &[u8]) -> TestResult {
 }
 
 #[test]
-fn test_git_eol_invalid_config() -> TestResult {
+fn test_git_eol_invalid_config_is_ignored() -> TestResult {
     let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
-    configure(&mut work, "\n[core]\nautocrlf=invalid\n")?;
+    configure_git(&mut work, "\n[core]\nautocrlf=invalid\n")?;
     fs::write(work.workspace.workspace_root().join("file"), b"a\r\n")?;
-    let error = work.snapshot().unwrap_err();
-    assert!(format!("{error:?}").contains("autocrlf"));
+    assert_eq!(read_blob(&work.snapshot()?, "file"), b"a\r\n");
     assert_eq!(
         fs::read(work.workspace.workspace_root().join("file"))?,
         b"a\r\n"
@@ -279,7 +292,7 @@ fn test_git_eol_fsmonitor_invalidates_effective_policies() -> TestResult {
         .snapshot(&testutils::empty_snapshot_options())
         .block_on()?;
     state.save()?;
-    assert_eq!(read_blob(state.current_tree(), "file"), b"a\n");
+    assert_eq!(read_blob(state.current_tree(), "file"), b"a\r\n");
 
     fs::write(info.join("attributes"), "file -text\n")?;
     state = TreeState::load(
@@ -335,9 +348,10 @@ fn test_git_eol_fsmonitor_invalidates_effective_policies() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn test_git_eol_sparse_recorded_attributes() -> TestResult {
-    let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+#[test_case(TestRepoBackend::Git; "git") ]
+#[test_case(TestRepoBackend::Simple; "simple") ]
+fn test_git_eol_sparse_recorded_attributes(backend: TestRepoBackend) -> TestResult {
+    let mut work = TestWorkspace::init_with_backend(backend);
     let root = work.workspace.workspace_root().to_owned();
     fs::write(root.join(".gitattributes"), "file text eol=crlf\n")?;
     fs::write(root.join("file"), b"a\r\n")?;
@@ -355,9 +369,10 @@ fn test_git_eol_sparse_recorded_attributes() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn test_git_eol_conflict_materialization_and_resolution() -> TestResult {
-    let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+#[test_case(TestRepoBackend::Git; "git") ]
+#[test_case(TestRepoBackend::Simple; "simple") ]
+fn test_git_eol_conflict_materialization_and_resolution(backend: TestRepoBackend) -> TestResult {
+    let mut work = TestWorkspace::init_with_backend(backend);
     let root = work.workspace.workspace_root().to_owned();
     let root_id = work.repo.store().root_commit_id().clone();
     let mut tx = work.repo.start_transaction();
@@ -397,9 +412,98 @@ fn test_git_eol_conflict_materialization_and_resolution() -> TestResult {
         }
     }
     assert_tree_eq!(tree, work.snapshot()?);
+    let inspector = EolInspector::load(
+        &root,
+        &tree,
+        &tree,
+        EolSettings::from_settings(work.repo.settings())?,
+    )
+    .block_on()?;
+    let inspection = inspector.inspect(repo_path("file.txt")).block_on()?;
+    assert_eq!(inspection.recorded, "conflict");
+    assert_eq!(inspection.checkout, "unavailable(conflict)");
+    assert_eq!(inspection.working, "crlf");
     fs::write(root.join("file.txt"), b"resolved\r\n")?;
     let resolved = work.snapshot()?;
     assert_eq!(read_blob(&resolved, "file.txt"), b"resolved\n");
     assert_tree_eq!(resolved, work.snapshot()?);
+    Ok(())
+}
+
+#[test_case(TestRepoBackend::Git; "git")]
+#[test_case(TestRepoBackend::Simple; "simple")]
+fn test_eol_inspection_uses_actual_working_tree_for_auto_protection(
+    backend: TestRepoBackend,
+) -> TestResult {
+    let mut work = TestWorkspace::init_with_backend(backend);
+    let root = work.workspace.workspace_root().to_owned();
+    fs::write(root.join("file"), b"a\r\n")?;
+    let current = work.snapshot()?;
+    let selected = testutils::create_tree(&work.repo, &[(repo_path("file"), "other\n")]);
+    configure(&mut work, "auto", "lf")?;
+    let inspector = EolInspector::load(
+        &root,
+        &selected,
+        &current,
+        EolSettings::from_settings(work.repo.settings())?,
+    )
+    .block_on()?;
+    let inspection = inspector.inspect(repo_path("file")).block_on()?;
+    assert_eq!(inspection.recorded, "lf");
+    assert_eq!(inspection.working, "crlf");
+    assert_eq!(inspection.snapshot, "preserve(recorded-crlf)");
+    assert_eq!(read_blob(&work.snapshot()?, "file"), b"a\r\n");
+    Ok(())
+}
+
+#[test]
+fn test_eol_lfs_external_override_remains_separate() -> TestResult {
+    let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = work.workspace.workspace_root().to_owned();
+    fs::write(root.join(".gitattributes"), "file filter=lfs text eol=lf\n")?;
+    let info = get_git_backend(work.repo.store())?
+        .git_repo_path()
+        .join("info");
+    fs::create_dir_all(&info)?;
+    fs::write(info.join("attributes"), "file -filter -text\n")?;
+    fs::write(root.join("file"), b"a\r\n")?;
+    // The external filter disables LFS, but its -text cannot disable native EOL.
+    assert_eq!(read_blob(&work.snapshot()?, "file"), b"a\n");
+    fs::write(info.join("attributes"), "file filter=lfs text\n")?;
+    let tree = work.snapshot()?;
+    assert!(jj_lib::lfs::Pointer::parse(&read_blob(&tree, "file")).is_some());
+    assert_eq!(fs::read(root.join("file"))?, b"a\r\n");
+    Ok(())
+}
+
+#[test]
+fn test_eol_inspection_submodules_are_not_applicable() -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = work.workspace.workspace_root();
+    let mut builder =
+        jj_lib::merged_tree_builder::MergedTreeBuilder::new(work.repo.store().empty_merged_tree());
+    builder.set_or_remove(
+        repo_path("child").to_owned(),
+        jj_lib::merge::Merge::normal(TreeValue::GitSubmodule(
+            work.repo.store().root_commit_id().clone(),
+        )),
+    );
+    let tree = builder.write_tree().block_on()?;
+    let inspector = EolInspector::load(
+        root,
+        &tree,
+        &tree,
+        EolSettings::from_settings(work.repo.settings())?,
+    )
+    .block_on()?;
+    for loaded in [false, true] {
+        if loaded {
+            fs::create_dir(root.join("child"))?;
+        }
+        let inspection = inspector.inspect(repo_path("child")).block_on()?;
+        assert_eq!(inspection.recorded, "submodule");
+        assert_eq!(inspection.snapshot, "not-applicable");
+        assert_eq!(inspection.checkout, "not-applicable");
+    }
     Ok(())
 }

@@ -123,8 +123,10 @@ use thiserror::Error;
 use tracing::instrument;
 use tracing::trace_span;
 
+use crate::eol::CheckoutEol;
 pub use crate::eol::EolConversionMode;
 use crate::eol::TargetEolStrategy;
+use crate::eol_attributes::AttributeSource;
 use crate::fsmonitor::FsmonitorSettings;
 #[cfg(feature = "watchman")]
 use crate::fsmonitor::WatchmanConfig;
@@ -1002,6 +1004,8 @@ pub struct TreeStateSettings {
     /// file to the backend, and vice versa when it checks out code onto your
     /// filesystem.
     pub eol_conversion_mode: EolConversionMode,
+    /// Default checkout endings for attribute-based conversion.
+    pub checkout_eol: CheckoutEol,
     /// Whether to ignore changes to the executable bit for files on Unix.
     pub exec_change_setting: ExecChangeSetting,
     /// The fsmonitor (e.g. Watchman) to use, if any.
@@ -1014,6 +1018,7 @@ impl TreeStateSettings {
         Ok(Self {
             conflict_marker_style: user_settings.get("ui.conflict-marker-style")?,
             eol_conversion_mode: EolConversionMode::try_from_settings(user_settings)?,
+            checkout_eol: user_settings.get("working-copy.checkout-eol")?,
             exec_change_setting: user_settings.get("working-copy.exec-bit-change")?,
             fsmonitor_settings: FsmonitorSettings::from_settings(user_settings)?,
         })
@@ -1142,18 +1147,21 @@ impl TreeState {
         TreeStateSettings {
             conflict_marker_style,
             eol_conversion_mode,
+            checkout_eol,
             exec_change_setting,
             fsmonitor_settings,
         }: &TreeStateSettings,
     ) -> Self {
         let exec_policy = ExecChangePolicy::new(*exec_change_setting, &state_path);
-        let target_eol_strategy = TargetEolStrategy::new(*eol_conversion_mode);
-        #[cfg(feature = "git")]
-        let conversion_fingerprint = store.backend_impl::<jj_git_backend::git_backend::GitBackend>()
-            .is_none()
-            .then_some(u64::from(target_eol_strategy.legacy_policy()));
-        #[cfg(not(feature = "git"))]
-        let conversion_fingerprint = Some(u64::from(target_eol_strategy.legacy_policy()));
+        let target_eol_strategy = TargetEolStrategy::new(*eol_conversion_mode, *checkout_eol);
+        let conversion_fingerprint = if matches!(
+            eol_conversion_mode,
+            EolConversionMode::Attributes | EolConversionMode::Auto
+        ) {
+            None
+        } else {
+            Some(u64::from(target_eol_strategy.legacy_policy()))
+        };
         Self {
             store: store.clone(),
             working_copy_path,
@@ -1387,7 +1395,7 @@ impl TreeState {
 
         let mut is_dirty = false;
         #[cfg(feature = "git")]
-        let lfs = jj_git_backend::lfs::WorkingCopyConversion::new(
+        let lfs = crate::lfs::WorkingCopyConversion::new(
             &self.store,
             &self.working_copy_path,
             &self.tree,
@@ -1399,30 +1407,32 @@ impl TreeState {
             err: err.into(),
         })?;
 
-        #[cfg(feature = "git")]
-        let git_eol_config = if self.target_eol_strategy.mode() == EolConversionMode::Git {
-            lfs.as_ref()
-                .map(|conversion| conversion.attributes.eol_config())
-                .transpose()
-                .map_err(|err| SnapshotError::Other {
-                    message: "Failed to read Git EOL configuration".to_owned(),
-                    err: err.into(),
-                })?
-        } else {
-            None
-        };
-        #[cfg(feature = "git")]
-        let fingerprint = lfs
-            .as_ref()
-            .map(|conversion| conversion.attributes.external_fingerprint)
-            .unwrap_or(0)
+        let eol = self
+            .target_eol_strategy
+            .rules(
+                &self.working_copy_path,
+                &self.tree,
+                AttributeSource::Worktree,
+            )
+            .await
+            .map_err(|err| SnapshotError::Other {
+                message: "Failed to read EOL rules".to_owned(),
+                err: err.into(),
+            })?;
+        let fingerprint = eol.as_ref().map_or(0, |rules| rules.fingerprint)
             ^ u64::from(self.target_eol_strategy.legacy_policy());
-        #[cfg(not(feature = "git"))]
-        let fingerprint = u64::from(self.target_eol_strategy.legacy_policy());
+        #[cfg(feature = "git")]
+        let fingerprint = fingerprint
+            ^ lfs
+                .as_ref()
+                .map_or(0, |conversion| conversion.attributes.external_fingerprint);
         let policies_changed = self.conversion_fingerprint != Some(fingerprint);
         if policies_changed {
+            // Initializing the policy cache alone does not dirty an empty tree.
+            // The first file-state update will persist it with the snapshot.
+            is_dirty |= self.conversion_fingerprint.is_some()
+                || self.file_states.all().paths().next().is_some();
             self.conversion_fingerprint = Some(fingerprint);
-            is_dirty = true;
         }
 
         let FsmonitorMatcher {
@@ -1444,7 +1454,6 @@ impl TreeState {
                 fsmonitor_matcher
             };
 
-        #[cfg(feature = "git")]
         let fsmonitor_matcher = if self.fsmonitor_settings != FsmonitorSettings::None
             && self.file_states.all().paths().any(|path| {
                 let mut directory = path.parent();
@@ -1505,8 +1514,7 @@ impl TreeState {
                 max_new_file_size: *max_new_file_size,
                 #[cfg(feature = "git")]
                 lfs: lfs.as_ref(),
-                #[cfg(feature = "git")]
-                git_eol_config,
+                eol: eol.as_ref(),
             };
             let directory_to_visit = DirectoryToVisit {
                 dir: RepoPathBuf::root(),
@@ -1711,9 +1719,8 @@ struct FileSnapshotter<'a> {
     progress: Option<&'a SnapshotProgress<'a>>,
     max_new_file_size: u64,
     #[cfg(feature = "git")]
-    lfs: Option<&'a jj_git_backend::lfs::WorkingCopyConversion>,
-    #[cfg(feature = "git")]
-    git_eol_config: Option<gix::filter::plumbing::eol::Configuration>,
+    lfs: Option<&'a crate::lfs::WorkingCopyConversion>,
+    eol: Option<&'a crate::eol::EolRules>,
 }
 
 impl FileSnapshotter<'_> {
@@ -1738,13 +1745,12 @@ impl FileSnapshotter<'_> {
         path: &RepoPath,
         contents: impl AsyncRead + Send + Unpin + 'a,
     ) -> io::Result<Box<dyn AsyncRead + Send + Unpin + 'a>> {
-        #[cfg(feature = "git")]
-        if let (Some(conversion), Some(config)) = (self.lfs, self.git_eol_config) {
-            let policy =
-                crate::eol::GitEolPolicy::new(conversion.attributes.at_path(path)?, config);
-            return policy.clean(contents, self.current_tree, path).await;
+        if let Some(rules) = self.eol {
+            return rules
+                .policy(path)?
+                .clean(contents, self.current_tree, path)
+                .await;
         }
-        let _ = path;
         self.tree_state
             .target_eol_strategy
             .convert_eol_for_snapshot(contents)
@@ -2087,25 +2093,19 @@ impl FileSnapshotter<'_> {
         mut new_file_state: FileState,
     ) -> Result<(), SnapshotError> {
         if matches!(new_file_state.file_type, FileType::Normal { .. }) {
-            new_file_state.conversion_policy = self.tree_state.target_eol_strategy.legacy_policy();
-            #[cfg(feature = "git")]
-            if let Some(conversion) = self.lfs {
-                let attributes =
-                    conversion
-                        .attributes
-                        .at_path(&path)
-                        .map_err(|err| SnapshotError::Other {
-                            message: format!("Failed to read Git attributes for {path:?}"),
-                            err: err.into(),
-                        })?;
-                new_file_state.conversion_policy = if attributes.lfs {
-                    9
-                } else if let Some(config) = self.git_eol_config {
-                    crate::eol::GitEolPolicy::new(attributes, config).cache_key()
-                } else {
-                    self.tree_state.target_eol_strategy.legacy_policy()
-                };
-            }
+            new_file_state.conversion_policy = if self.is_lfs(&path)? {
+                9
+            } else if let Some(rules) = self.eol {
+                rules
+                    .policy(&path)
+                    .map_err(|err| SnapshotError::Other {
+                        message: format!("Failed to read EOL rules for {path:?}"),
+                        err: err.into(),
+                    })?
+                    .cache_key()
+            } else {
+                self.tree_state.target_eol_strategy.legacy_policy()
+            };
         }
 
         let update = self
@@ -2598,7 +2598,7 @@ impl TreeState {
         if matcher.visit(RepoPath::root()).is_nothing() {
             return Ok(CheckoutStats::default());
         }
-        let lfs = jj_git_backend::lfs::WorkingCopyConversion::new(
+        let lfs = crate::lfs::WorkingCopyConversion::new(
             &self.store,
             &self.working_copy_path,
             &self.tree,
@@ -2637,7 +2637,7 @@ impl TreeState {
                     message: "Failed to read an LFS pointer".to_owned(),
                     err: err.into(),
                 })?;
-            let Some(pointer) = jj_git_backend::lfs::Pointer::parse(&bytes) else {
+            let Some(pointer) = crate::lfs::Pointer::parse(&bytes) else {
                 continue;
             };
             let disk_path = path.to_fs_path(&self.working_copy_path)?;
@@ -2753,7 +2753,7 @@ impl TreeState {
         let mut prev_created_path: RepoPathBuf = RepoPathBuf::root();
 
         #[cfg(feature = "git")]
-        let lfs = jj_git_backend::lfs::WorkingCopyConversion::new(
+        let lfs = crate::lfs::WorkingCopyConversion::new(
             &self.store,
             &self.working_copy_path,
             new_tree,
@@ -2765,18 +2765,14 @@ impl TreeState {
             err: err.into(),
         })?;
 
-        #[cfg(feature = "git")]
-        let git_eol_config = if self.target_eol_strategy.mode() == EolConversionMode::Git {
-            lfs.as_ref()
-                .map(|conversion| conversion.attributes.eol_config())
-                .transpose()
-                .map_err(|err| CheckoutError::Other {
-                    message: "Failed to read Git EOL configuration".to_owned(),
-                    err: err.into(),
-                })?
-        } else {
-            None
-        };
+        let eol = self
+            .target_eol_strategy
+            .rules(&self.working_copy_path, new_tree, AttributeSource::Revision)
+            .await
+            .map_err(|err| CheckoutError::Other {
+                message: "Failed to read EOL rules".to_owned(),
+                err: err.into(),
+            })?;
 
         let mut process_diff_entry = async |path: RepoPathBuf,
                                             before: MergedTreeValue,
@@ -2912,21 +2908,12 @@ impl TreeState {
                     return Ok(());
                 }
                 MaterializedTreeValue::File(file) => {
-                    #[cfg_attr(not(feature = "git"), expect(unused_mut))]
                     let mut file = file;
-                    #[cfg(feature = "git")]
-                    if apply_eol_conversion
-                        && let (Some(conversion), Some(config)) = (&lfs, git_eol_config)
-                    {
-                        let policy = crate::eol::GitEolPolicy::new(
-                            conversion.attributes.at_path(&path).map_err(|err| {
-                                CheckoutError::Other {
-                                    message: format!("Failed to read Git attributes for {path:?}"),
-                                    err: err.into(),
-                                }
-                            })?,
-                            config,
-                        );
+                    if apply_eol_conversion && let Some(rules) = &eol {
+                        let policy = rules.policy(&path).map_err(|err| CheckoutError::Other {
+                            message: format!("Failed to read EOL rules for {path:?}"),
+                            err: err.into(),
+                        })?;
                         file.reader =
                             Box::pin(policy.smudge(file.reader).await.map_err(|err| {
                                 CheckoutError::Other {
@@ -2980,34 +2967,41 @@ impl TreeState {
                     );
                     let contents =
                         materialize_merge_result_to_bytes(&file.contents, &file.labels, &options);
+                    let is_lfs = false;
                     #[cfg(feature = "git")]
-                    let contents = if let (Some(conversion), Some(config)) = (&lfs, git_eol_config)
-                    {
-                        let attributes = conversion.attributes.at_path(&path).map_err(|err| {
-                            CheckoutError::Other {
-                                message: format!("Failed to read Git attributes for {path:?}"),
-                                err: err.into(),
-                            }
-                        })?;
-                        if !attributes.lfs {
-                            let mut reader = crate::eol::GitEolPolicy::new(attributes, config)
-                                .smudge(contents.as_slice())
-                                .await
+                    let is_lfs = match &lfs {
+                        Some(conversion) => {
+                            conversion
+                                .matches(&path)
                                 .map_err(|err| CheckoutError::Other {
-                                    message: format!("Failed to convert conflict EOL at {path:?}"),
+                                    message: format!("Failed to read LFS attributes for {path:?}"),
                                     err: err.into(),
-                                })?;
-                            let mut converted = Vec::new();
-                            reader.read_to_end(&mut converted).await.map_err(|err| {
-                                CheckoutError::Other {
-                                    message: "Failed to read converted conflict".to_owned(),
-                                    err: err.into(),
-                                }
-                            })?;
-                            bstr::BString::from(converted)
-                        } else {
-                            contents
+                                })?
                         }
+                        None => is_lfs,
+                    };
+                    let contents = if let Some(rules) = &eol
+                        && !is_lfs
+                    {
+                        let policy = rules.policy(&path).map_err(|err| CheckoutError::Other {
+                            message: format!("Failed to read EOL rules for {path:?}"),
+                            err: err.into(),
+                        })?;
+                        let mut converted = Vec::new();
+                        policy
+                            .smudge(contents.as_slice())
+                            .await
+                            .map_err(|err| CheckoutError::Other {
+                                message: format!("Failed to convert conflict EOL at {path:?}"),
+                                err: err.into(),
+                            })?
+                            .read_to_end(&mut converted)
+                            .await
+                            .map_err(|err| CheckoutError::Other {
+                                message: "Failed to read converted conflict".to_owned(),
+                                err: err.into(),
+                            })?;
+                        bstr::BString::from(converted)
                     } else {
                         contents
                     };
@@ -3027,24 +3021,27 @@ impl TreeState {
                         .await?
                 }
             };
-            file_state.conversion_policy = self.target_eol_strategy.legacy_policy();
+            file_state.conversion_policy = if let Some(rules) = &eol {
+                rules
+                    .policy(&path)
+                    .map_err(|err| CheckoutError::Other {
+                        message: format!("Failed to read EOL rules for {path:?}"),
+                        err: err.into(),
+                    })?
+                    .cache_key()
+            } else {
+                self.target_eol_strategy.legacy_policy()
+            };
             #[cfg(feature = "git")]
-            if let Some(conversion) = &lfs {
-                let attributes =
-                    conversion
-                        .attributes
-                        .at_path(&path)
-                        .map_err(|err| CheckoutError::Other {
-                            message: format!("Failed to read Git attributes for {path:?}"),
-                            err: err.into(),
-                        })?;
-                file_state.conversion_policy = if attributes.lfs {
-                    9
-                } else if let Some(config) = git_eol_config {
-                    crate::eol::GitEolPolicy::new(attributes, config).cache_key()
-                } else {
-                    self.target_eol_strategy.legacy_policy()
-                };
+            if let Some(conversion) = &lfs
+                && conversion
+                    .matches(&path)
+                    .map_err(|err| CheckoutError::Other {
+                        message: format!("Failed to read LFS attributes for {path:?}"),
+                        err: err.into(),
+                    })?
+            {
+                file_state.conversion_policy = 9;
             }
             changed_file_states.push((path, file_state));
             Ok(())

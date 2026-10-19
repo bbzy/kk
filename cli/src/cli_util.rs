@@ -339,15 +339,28 @@ impl CommandHelper {
     // Hold the lock for the whole command, including snapshot and transaction
     // publication. Multiple workspaces in one command share the same lock.
     fn lock_repository(&self, path: &Path) -> Result<(), CommandError> {
+        self.lock_repository_impl(path, false)
+    }
+
+    fn lock_repository_impl(&self, path: &Path, read_only: bool) -> Result<(), CommandError> {
         let path = dunce::canonicalize(path)?;
         let mut locks = self.data.repository_locks.borrow_mut();
         if !locks.contains_key(&path) {
             let lock = std::fs::OpenOptions::new()
                 .read(true)
-                .write(true)
-                .create(true)
+                .write(!read_only)
+                .create(!read_only)
                 .truncate(false)
-                .open(path.join("maintenance.lock"))?;
+                .open(path.join("maintenance.lock"))
+                .map_err(|err| {
+                    if read_only && err.kind() == io::ErrorKind::NotFound {
+                        user_error("Repository maintenance lock is missing.").hinted(
+                            "Run a regular repository command before read-only EOL inspection.",
+                        )
+                    } else {
+                        err.into()
+                    }
+                })?;
             let workspace_maintenance = self
                 .data
                 .matches
@@ -588,6 +601,32 @@ impl CommandHelper {
         self.load_from_workspace(ui, workspace, env).await
     }
 
+    /// Loads an explicitly selected or unique operation without reconciling
+    /// concurrent operations, snapshotting, or updating a stale workspace.
+    pub async fn workspace_helper_readonly(
+        &self,
+        ui: &Ui,
+    ) -> Result<WorkspaceCommandHelper, CommandError> {
+        let workspace = self.load_workspace_impl(true)?;
+        let env = self.workspace_environment(ui, &workspace)?;
+        let loader = workspace.repo_loader();
+        let operation = if let Some(op_str) = &self.data.global_args.at_operation {
+            op_walk::resolve_op_for_load(loader, op_str).await?
+        } else {
+            let heads = loader.op_heads_store().get_op_heads().await?;
+            let [head] = heads.as_slice() else {
+                return Err(
+                    user_error("EOL inspection requires a single operation head.").hinted(
+                        "Use --at-operation <operation> to select an operation without merging.",
+                    ),
+                );
+            };
+            loader.load_operation(head).await?
+        };
+        let repo = loader.load_at_readonly(&operation).await?;
+        WorkspaceCommandHelper::new(ui, workspace, repo, env, false)
+    }
+
     async fn load_from_workspace(
         &self,
         ui: &Ui,
@@ -654,8 +693,12 @@ impl CommandHelper {
     /// Loads workspace for the current command.
     #[instrument(skip_all)]
     pub fn load_workspace(&self) -> Result<Workspace, CommandError> {
+        self.load_workspace_impl(false)
+    }
+
+    fn load_workspace_impl(&self, read_only: bool) -> Result<Workspace, CommandError> {
         let loader = self.workspace_loader()?;
-        self.lock_repository(loader.repo_path())?;
+        self.lock_repository_impl(loader.repo_path(), read_only)?;
         loader
             .load(
                 &self.data.settings,

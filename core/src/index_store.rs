@@ -56,6 +56,18 @@ pub trait IndexStore: Any + Send + Sync + Debug {
         store: &Arc<Store>,
     ) -> IndexStoreResult<Box<dyn ReadonlyIndex>>;
 
+    /// Loads an existing index without rebuilding or writing cache files.
+    /// Backends must opt in to guarantee side-effect-free inspection.
+    async fn get_index_at_op_readonly(
+        &self,
+        _op: &Operation,
+        _store: &Arc<Store>,
+    ) -> IndexStoreResult<Box<dyn ReadonlyIndex>> {
+        Err(IndexStoreError::Read(
+            "This index backend does not support read-only loading".into(),
+        ))
+    }
+
     /// Writes `index` to the index store and returns a read-only version of the
     /// index.
     fn write_index(

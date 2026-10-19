@@ -16,7 +16,12 @@
 #![forbid(unsafe_code)]
 #![deny(unused_must_use)]
 
-mod eol;
+pub mod eol;
+mod eol_attributes;
+#[cfg(feature = "git")]
+mod git_attributes;
+#[cfg(feature = "git")]
+pub mod lfs;
 pub mod fsmonitor;
 pub mod local_working_copy;
 pub mod protos;

@@ -416,6 +416,19 @@ impl RepoLoader {
         self.finish_load(op.clone(), view).await
     }
 
+    /// Loads an operation without rebuilding missing or corrupt index caches.
+    pub async fn load_at_readonly(
+        &self,
+        op: &Operation,
+    ) -> Result<Arc<ReadonlyRepo>, RepoLoaderError> {
+        let view = op.view().await?;
+        let index = self
+            .index_store
+            .get_index_at_op_readonly(op, &self.store)
+            .await?;
+        Ok(self.create_from(op.clone(), view, index))
+    }
+
     /// Creates a repo at the given operation from an already-loaded view and
     /// index.
     pub fn create_from(

@@ -50,7 +50,8 @@ email = ""
 name = ""
 
 [working-copy]
-eol-conversion = "git"
+eol-conversion = "attributes"
+checkout-eol = "native"
 exec-bit-change = "auto"
 
 [experimental]

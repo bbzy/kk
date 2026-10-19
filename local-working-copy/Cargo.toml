@@ -19,6 +19,9 @@ include = [
 ]
 
 [dependencies]
+gix-attributes = { workspace = true }
+gix-filter = { workspace = true }
+gix-glob = { workspace = true }
 gix = { workspace = true, optional = true }
 jj-git-backend = { workspace = true, optional = true }
 async-trait = { workspace = true }

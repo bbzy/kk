@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Shared Git attribute resolution for native working-copy conversions.
+//! Git attribute resolution for native LFS conversion. EOL rules are separate.
 
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -24,12 +24,12 @@ use std::sync::Mutex;
 
 use bstr::BStr;
 use bstr::BString;
-use gix::attrs::StateRef;
-use gix::filter::plumbing::eol;
 use gix::worktree::stack::state::attributes::Source;
 
 use jj_core::backend::TreeValue;
-use crate::git_backend::GitBackend;
+use crate::eol_attributes::PathAttributes;
+use crate::eol_attributes::ResolvedAttributes;
+use jj_git_backend::git_backend::GitBackend;
 use futures::StreamExt as _;
 use jj_core::matchers::EverythingMatcher;
 use jj_core::merged_tree::MergedTree;
@@ -37,58 +37,7 @@ use jj_core::object_id::ObjectId as _;
 use jj_core::repo_path::RepoPath;
 use jj_core::store::Store;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PathAttributes {
-    pub lfs: bool,
-    text: Option<eol::AttributesDigest>,
-    crlf: Option<eol::AttributesDigest>,
-    eol: Option<eol::Mode>,
-}
-
-impl PathAttributes {
-    fn apply(&mut self, name: &str, state: StateRef<'_>) {
-        let text = || match state {
-            StateRef::Set => Some(eol::AttributesDigest::Text),
-            StateRef::Unset => Some(eol::AttributesDigest::Binary),
-            StateRef::Value(value) if value.as_bstr() == "auto" => {
-                Some(eol::AttributesDigest::TextAuto)
-            }
-            StateRef::Value(value) if value.as_bstr() == "input" => {
-                Some(eol::AttributesDigest::TextInput)
-            }
-            _ => None,
-        };
-        match name {
-            "filter" => self.lfs = state.as_bstr().is_some_and(|value| value == "lfs"),
-            "text" => self.text = text(),
-            "crlf" => self.crlf = text(),
-            "eol" => {
-                self.eol = match state.as_bstr() {
-                    Some(value) if value == "lf" => Some(eol::Mode::Lf),
-                    Some(value) if value == "crlf" => Some(eol::Mode::CrLf),
-                    _ => None,
-                };
-            }
-            _ => {}
-        }
-    }
-
-    pub fn digest(self, config: eol::Configuration) -> eol::AttributesDigest {
-        use eol::AttributesDigest as Digest;
-        let digest = self.text.or(self.crlf);
-        match (digest, self.eol) {
-            (Some(Digest::Binary), _) => Digest::Binary,
-            (Some(Digest::TextAuto), Some(eol::Mode::Lf)) => Digest::TextAutoInput,
-            (Some(Digest::TextAuto), Some(eol::Mode::CrLf)) => Digest::TextAutoCrlf,
-            (_, Some(mode)) => mode.into(),
-            (Some(Digest::Text), None) => config.to_eol().into(),
-            (Some(digest), None) => digest,
-            (None, None) => config.auto_crlf.into(),
-        }
-    }
-}
-
-pub struct GitAttributes {
+pub(crate) struct GitAttributes {
     repo: gix::ThreadSafeRepository,
     stack: Mutex<gix::worktree::Stack>,
     local: gix::attrs::Search,
@@ -137,9 +86,6 @@ impl GitAttributes {
         let mut hash = DefaultHasher::new();
         globals.hash(&mut hash);
         (case == gix::worktree::glob::pattern::Case::Fold).hash(&mut hash);
-        for key in ["core.autocrlf", "core.eol"] {
-            repo.config_snapshot().string(key).hash(&mut hash);
-        }
 
         let local_path = repo.common_dir().join("info/attributes");
         let local_bytes = match fs::read(&local_path) {
@@ -186,7 +132,7 @@ impl GitAttributes {
         let _ = stack.at_path(".gitattributes", None, &repo.objects)?;
         let mut local_collection = stack.attributes_collection().clone();
         let mut local = gix::attrs::Search::default();
-        local.add_patterns_buffer(&local_bytes, local_path, None, &mut local_collection, true).map_err(io::Error::other)?;
+        local.add_patterns_buffer(&local_bytes, local_path, None, &mut local_collection, true);
         Ok(Some(Self {
             repo: repo.into_sync(),
             stack: Mutex::new(stack),
@@ -197,24 +143,15 @@ impl GitAttributes {
         }))
     }
 
-    pub fn eol_config(&self) -> io::Result<eol::Configuration> {
-        let repo = self.repo.to_thread_local();
-        let config = repo.config_snapshot();
-        let auto_crlf = config
-            .string("core.autocrlf")
-            .map(|value| gix::config::tree::Core::AUTO_CRLF.try_into_autocrlf(value))
-            .transpose()
-            .map_err(io::Error::other)?
-            .unwrap_or_default();
-        let eol = config
-            .string("core.eol")
-            .map(|value| gix::config::tree::Core::EOL.try_into_eol(value))
-            .transpose()
-            .map_err(io::Error::other)?;
-        Ok(eol::Configuration { auto_crlf, eol })
+    pub fn at_path(&self, path: &RepoPath) -> io::Result<PathAttributes> {
+        Ok(self.resolve(path, false)?.values)
     }
 
-    pub fn at_path(&self, path: &RepoPath) -> io::Result<PathAttributes> {
+    pub fn resolve(
+        &self,
+        path: &RepoPath,
+        include_sources: bool,
+    ) -> io::Result<ResolvedAttributes> {
         let repo = self.repo.to_thread_local();
         let mut stack = self
             .stack
@@ -224,13 +161,6 @@ impl GitAttributes {
         stack
             .at_path(path.as_internal_file_string(), None, &repo.objects)?
             .matching_attributes(&mut outcome);
-        let mut result = PathAttributes::default();
-        for attribute in outcome.iter() {
-            result.apply(
-                attribute.assignment.name.as_str(),
-                attribute.assignment.state,
-            );
-        }
         // gix places info/attributes at the root level. Apply it last so nested
         // .gitattributes cannot override it; parse it only once per operation.
         let mut local = gix::attrs::search::Outcome::default();
@@ -241,12 +171,23 @@ impl GitAttributes {
             Some(false),
             &mut local,
         );
-        for attribute in local.iter() {
-            result.apply(
-                attribute.assignment.name.as_str(),
-                attribute.assignment.state,
-            );
+        let mut values = PathAttributes::default();
+        let mut sources = Vec::new();
+        for attribute in outcome.iter().chain(local.iter()) {
+            let name = attribute.assignment.name.as_str();
+            values.apply(name, attribute.assignment.state);
+            if include_sources && name == "filter" {
+                sources.clear();
+                if let Some(source) = attribute.location.source {
+                    sources.push(format!(
+                        "{}:{} {}",
+                        source.display(),
+                        attribute.location.sequence_number,
+                        attribute.assignment,
+                    ));
+                }
+            }
         }
-        Ok(result)
+        Ok(ResolvedAttributes { values, sources })
     }
 }

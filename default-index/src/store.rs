@@ -561,6 +561,21 @@ impl IndexStore for DefaultIndexStore {
         Ok(Box::new(index))
     }
 
+    async fn get_index_at_op_readonly(
+        &self,
+        op: &Operation,
+        store: &Arc<Store>,
+    ) -> IndexStoreResult<Box<dyn ReadonlyIndex>> {
+        let field_lengths = FieldLengths {
+            commit_id: store.commit_id_length(),
+            change_id: store.change_id_length(),
+        };
+        let index = self
+            .load_index_at_operation(op.id(), field_lengths)
+            .map_err(|err| IndexStoreError::Read(err.into()))?;
+        Ok(Box::new(index))
+    }
+
     fn write_index(
         &self,
         index: Box<dyn MutableIndex>,

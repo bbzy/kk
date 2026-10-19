@@ -1178,14 +1178,22 @@
             "properties": {
                 "eol-conversion": {
                     "type": "string",
-                    "description": "Follow Git configuration and text/eol attributes by default. Explicit legacy modes override Git EOL rules.",
+                    "description": "Follow repository text/eol attributes and kk settings. Git configuration is not used. Explicit legacy modes override attributes.",
                     "enum": [
+                        "attributes",
+                        "auto",
                         "git",
                         "input",
                         "input-output",
                         "none"
                     ],
-                    "default": "git"
+                    "default": "attributes"
+                },
+                "checkout-eol": {
+                    "type": "string",
+                    "description": "Default checkout endings for text in attributes/auto mode. Per-path eol attributes take precedence.",
+                    "enum": ["native", "lf", "crlf"],
+                    "default": "native"
                 },
                 "exec-bit-change": {
                     "type": "string",

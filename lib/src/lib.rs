@@ -39,6 +39,7 @@ pub use jj_core::diff;
 pub mod diff_presentation;
 pub use jj_dsl::dsl_util;
 pub use jj_dsl::template_parser;
+pub use jj_local_working_copy::eol;
 pub mod evolution;
 pub mod extensions_map;
 pub use jj_core::files;
