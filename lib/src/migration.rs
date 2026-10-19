@@ -318,12 +318,16 @@ fn sanitize_view(view: &mut View) {
     }
 }
 
-fn check_git_state(git: &gix::Repository, name: &WorkspaceNameBuf, view: &View) -> Result<()> {
+fn check_git_state(git: &gix::Repository) -> Result<()> {
     check_git_locks(git.git_dir())?;
     if git.state().is_some() {
         return fail("Finish the Git merge/rebase operation before running kk migrate.");
     }
 
+    Ok(())
+}
+
+fn check_git_head(git: &gix::Repository, name: &WorkspaceNameBuf, view: &View) -> Result<()> {
     let head = git.head().map_err(wrap)?;
     let actual = if head.is_unborn() {
         None
@@ -548,10 +552,7 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
     }
 
     let git = gix::open(&source).map_err(wrap)?;
-    check_git_locks(&source)?;
-    if git.state().is_some() {
-        return fail("Finish the Git merge/rebase operation before running kk migrate.");
-    }
+    check_git_state(&git)?;
     if !colocated && !git.is_bare() {
         return fail("The internal Git repository must be bare.");
     }
@@ -717,8 +718,13 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
 
         // Older JJ workspaces may have a .git file pointing directly to the
         // owner's repository. That is a shared HEAD, not a per-workspace HEAD.
-        if (root == owner && colocated) || canonical(work_git.git_dir())? != source {
-            check_git_state(&work_git, name, &view)?;
+        // Disconnected worktrees no longer synchronize HEAD. Cleanup below
+        // verifies that their HEAD and index remain retained by JJ history.
+        check_git_state(&work_git)?;
+        if git_path == dot_git
+            && ((root == owner && colocated) || canonical(work_git.git_dir())? != source)
+        {
+            check_git_head(&work_git, name, &view)?;
         }
         has_colocated_workspace = true;
         if dot_git.is_file() {
@@ -2114,12 +2120,15 @@ mod tests {
     #[test_case("pointer")]
     #[test_case("backlink")]
     #[test_case("head")]
+    #[test_case("active-head")]
     #[test_case("lock")]
+    #[test_case("merge")]
     #[test_case("common-directory")]
     fn inconsistent_relocated_worktrees_fail_without_changes(problem: &str) {
         let fixture = Fixture::new();
         fixture.colocate();
         fixture.add_child(true);
+        let unretained = fixture.write_commit("Git-only commit", &[]);
         fixture.relocate_git();
         let registration = fixture.repo.join("store/git/worktrees/child");
         match problem {
@@ -2136,12 +2145,27 @@ mod tests {
                 fs::write(registration.join("gitdir"), path_to_bytes(&path).unwrap()).unwrap();
             }
             "head" => {
+                fs::write(registration.join("HEAD"), format!("{}\n", unretained.hex())).unwrap();
+            }
+            "active-head" => {
                 let id =
                     fixture.view().wc_commit_ids[crate::ref_name::WorkspaceName::DEFAULT].clone();
                 fs::write(registration.join("HEAD"), format!("{}\n", id.hex())).unwrap();
+                fs::write(
+                    fixture.child.join(".git"),
+                    format!("gitdir: {}\n", registration.display()),
+                )
+                .unwrap();
             }
             "lock" => {
                 fs::write(registration.join("index.lock"), "busy").unwrap();
+            }
+            "merge" => {
+                fs::write(
+                    registration.join("MERGE_HEAD"),
+                    format!("{}\n", unretained.hex()),
+                )
+                .unwrap();
             }
             "common-directory" => {
                 let unrelated = fixture._directory.path().join("unrelated.git");
@@ -2155,10 +2179,97 @@ mod tests {
             _ => unreachable!(),
         }
         let before = state(fixture._directory.path());
+        let error = migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap_err();
+        if problem == "head" {
+            assert!(
+                error.to_string().contains("commit not retained by kk"),
+                "{error}"
+            );
+        } else if problem == "active-head" {
+            assert!(
+                error.to_string().contains("no JJ synchronization record"),
+                "{error}"
+            );
+        }
+        assert_eq!(state(fixture._directory.path()), before);
+    }
+
+    #[test_case(gix::hash::Kind::Sha1, false)]
+    #[test_case(gix::hash::Kind::Sha1, true)]
+    #[test_case(gix::hash::Kind::Sha256, false)]
+    #[test_case(gix::hash::Kind::Sha256, true)]
+    fn disconnected_worktree_head_in_retained_history_is_migrated(
+        object_hash: gix::hash::Kind,
+        recorded: bool,
+    ) {
+        let mut fixture = Fixture::with_hash(object_hash);
+        fixture.colocate();
+        fixture.add_child(true);
+        let old_head = fixture.write_commit("old worktree head", &[]);
+        let mut view = fixture.view();
+        view.head_ids.insert(old_head.clone());
+        fixture.update_view(&view);
+        let retained_operation = fixture.operation();
+        view.head_ids.remove(&old_head);
+        if recorded {
+            let current = view.wc_commit_ids[crate::ref_name::WorkspaceName::DEFAULT].clone();
+            view.git_heads
+                .insert("child".into(), RefTarget::normal(current));
+        }
+        fixture.update_view(&view);
+        fs::write(
+            fixture.owner.join(".git/worktrees/child/HEAD"),
+            format!("{}\n", old_head.hex()),
+        )
+        .unwrap();
+        fixture.relocate_git();
+        fixture.use_legacy_metadata();
+        fs::write(fixture.child.join("pending"), b"unsnapshotted bytes\r\n").unwrap();
+        let baseline = state(&fixture.child.join(".jj/working_copy"));
+        migrate(&fixture.settings, &fixture.child)
+            .block_on()
+            .unwrap();
+        fixture.repo = fixture.owner.join(".kk/repo");
+        assert_eq!(fixture.view().wc_commit_ids, view.wc_commit_ids);
+        assert_eq!(state(&fixture.child.join(".kk/working_copy")), baseline);
+        assert_eq!(
+            fs::read(fixture.child.join("pending")).unwrap(),
+            b"unsnapshotted bytes\r\n"
+        );
+        assert!(!fixture.child.join(".git").exists());
+        assert!(!fixture.repo.join("store/git/worktrees").exists());
+        assert_eq!(
+            fs::read_to_string(
+                fixture
+                    .repo
+                    .join(format!("store/git/refs/jj/keep/{}", old_head.hex()))
+            )
+            .unwrap(),
+            format!("{}\n", old_head.hex())
+        );
+        let store = fixture.op_store();
+        let operation = store
+            .read_operation(&retained_operation)
+            .block_on()
+            .unwrap();
         assert!(
-            migrate(&fixture.settings, &fixture.owner)
+            store
+                .read_view(&operation.view_id)
                 .block_on()
-                .is_err()
+                .unwrap()
+                .head_ids
+                .contains(&old_head)
+        );
+        fixture.load(&fixture.owner);
+        fixture.load(&fixture.child);
+        let before = state(fixture._directory.path());
+        assert!(
+            !migrate(&fixture.settings, &fixture.child)
+                .block_on()
+                .unwrap()
+                .changed
         );
         assert_eq!(state(fixture._directory.path()), before);
     }

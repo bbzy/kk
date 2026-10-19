@@ -300,14 +300,20 @@ migrations. A clean repository succeeds without another operation.
 If Git storage was already moved into the internal repository, migration also
 recognizes linked-worktree pointers that still name its former `.git` location.
 The matching registration must point back to that workspace; its Git HEAD,
-index, and locks are checked at the new location before cleanup.
+index, and locks are checked at the new location before cleanup. These
+disconnected worktrees no longer synchronize HEAD with JJ, so their old HEAD
+need not match the current workspace revision or Git synchronization record.
+Migration removes the stale pointer and registration only after verifying that
+the HEAD commit and staged content remain reachable through retained JJ
+operation history. Git-only commits or staged content still stop migration.
 
 Stop concurrent Git/JJ writers before migrating. All affected workspaces must
 be accessible and their paths known. If Git branches, tags, or HEAD changed
 since JJ last imported them, synchronize those changes through JJ first.
-If a workspace has no recorded Git HEAD, migration verifies that its actual HEAD
-matches the first parent of its current working-copy commit (or is unborn when
-that parent is the virtual root). Existing HEAD records must still match exactly.
+For an active Git worktree with no recorded Git HEAD, migration verifies that
+its actual HEAD matches the first parent of its current working-copy commit (or
+is unborn when that parent is the virtual root). Existing HEAD records for
+active Git worktrees must still match exactly.
 Preflight failures leave the repository unchanged. Filesystem failures before
 commit are rolled back; interrupted migrations are recovered by rerunning
 `kk migrate`. Ordinary KK commands refuse an incomplete migration, and recovery
