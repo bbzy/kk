@@ -604,13 +604,18 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
                 if error.kind() == std::io::ErrorKind::NotFound)
         {
             let target = gix::discover::path::from_gitdir_file(&dot_git).map_err(wrap)?;
-            let old_registration = owner
-                .join(".git")
-                .join(registration.strip_prefix(&source).map_err(wrap)?);
+            let old_suffix =
+                Path::new(".git").join(registration.strip_prefix(&source).map_err(wrap)?);
+            let target_owner = target.ancestors().nth(old_suffix.components().count());
             // The common directory may already have moved while the worktree's
             // pointer still names its old location. The registration's backlink
             // was checked above; inspect its HEAD and index at the new location.
-            if normalize_path(&target) == old_registration {
+            // Resolve the existing workspace prefix, which may be a symlink;
+            // the obsolete .git suffix itself can no longer be canonicalized.
+            if let Some(target_owner) = target_owner
+                && target_owner.join(&old_suffix) == target
+                && canonical(target_owner)? == owner
+            {
                 git_path.clone_from(registration);
             }
         }
@@ -1646,6 +1651,96 @@ mod tests {
                 .changed
         );
         assert_eq!(state(fixture._directory.path()), before);
+    }
+
+    #[cfg(unix)]
+    #[test_case("owner", false, false; "owner alias")]
+    #[test_case("child", false, false; "child alias")]
+    #[test_case("owner", true, false; "owner alias with relocated Git")]
+    #[test_case("child", true, false; "child alias with relocated Git")]
+    #[test_case("child", false, true; "recover through child alias")]
+    #[test_case("child", true, true; "recover relocated Git through child alias")]
+    fn workspace_directory_symlinks_are_preserved(
+        workspace: &str,
+        relocated: bool,
+        interrupted: bool,
+    ) {
+        use crate::workspace_store::WorkspaceStore as _;
+
+        let mut fixture = Fixture::new();
+        fixture.colocate();
+        fixture.add_child(true);
+        fixture.use_legacy_metadata();
+        let links = fixture._directory.path().join("links");
+        fs::create_dir(&links).unwrap();
+        let owner_link = links.join("owner");
+        let child_link = links.join("child");
+        std::os::unix::fs::symlink("../owner", &owner_link).unwrap();
+        std::os::unix::fs::symlink("../child", &child_link).unwrap();
+        crate::simple_workspace_store::SimpleWorkspaceStore::load(
+            &fixture.repo.join("workspace_store"),
+        )
+        .unwrap()
+        .add(crate::ref_name::WorkspaceName::new("child"), &child_link)
+        .unwrap();
+        fs::write(
+            fixture.child.join(".jj/repo"),
+            path_to_bytes(&owner_link.join(".jj/repo")).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            fixture.owner.join(".git/worktrees/child/gitdir"),
+            format!("{}\n", child_link.join(".git").display()),
+        )
+        .unwrap();
+        fs::write(
+            fixture.child.join(".git"),
+            format!(
+                "gitdir: {}\n",
+                owner_link.join(".git/worktrees/child").display()
+            ),
+        )
+        .unwrap();
+        if relocated {
+            fixture.relocate_git();
+        }
+        let owner_state = state(&fixture.owner.join(".jj/working_copy"));
+        let child_state = state(&fixture.child.join(".jj/working_copy"));
+        let revisions = fixture.view().wc_commit_ids;
+        let selected = links.join(workspace).join("nested");
+        fs::create_dir(&selected).unwrap();
+        if interrupted {
+            let mut renamed = 0;
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                migrate_with_hook(&fixture.settings, &selected, |step| {
+                    if step == Step::RenamedMetadata {
+                        renamed += 1;
+                        assert_ne!(renamed, 2, "injected interruption");
+                    }
+                    Ok(())
+                })
+                .block_on()
+            }));
+            assert!(result.is_err());
+        }
+        let summary = migrate(&fixture.settings, &selected).block_on().unwrap();
+        assert_eq!(
+            summary.workspaces,
+            [fixture.child.clone(), fixture.owner.clone()]
+        );
+        fixture.repo = fixture.owner.join(".kk/repo");
+        assert_eq!(fs::read_link(&owner_link).unwrap(), Path::new("../owner"));
+        assert_eq!(fs::read_link(&child_link).unwrap(), Path::new("../child"));
+        assert_eq!(state(&fixture.owner.join(".kk/working_copy")), owner_state);
+        assert_eq!(state(&fixture.child.join(".kk/working_copy")), child_state);
+        assert_eq!(fixture.view().wc_commit_ids, revisions);
+        for root in [&owner_link, &child_link] {
+            assert!(!root.join(".jj").exists());
+            assert!(!root.join(".git").exists());
+            assert_eq!(workspace_repo(root).unwrap(), fixture.repo);
+            fixture.load(root);
+            assert!(!migrate(&fixture.settings, root).block_on().unwrap().changed);
+        }
     }
 
     #[test_case(Step::Committed, 1, false)]

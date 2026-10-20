@@ -299,6 +299,12 @@ Migration does not collect objects; run `kk util gc` afterward to reclaim
 unreachable objects. Rerunning `kk migrate` also completes this cleanup for older
 migrations. A clean repository succeeds without another operation.
 
+Workspace directories may be reached through symlinks, including registered
+workspace paths and Git pointers. Migration resolves their actual directories,
+preserves the symlink entries, and repairs shared repository pointers relative
+to the actual workspace locations. The same entries can resume an interrupted
+migration.
+
 If Git storage was already moved into the internal repository, migration also
 recognizes linked-worktree pointers that still name its former `.git` location.
 The matching registration must point back to that workspace; its Git HEAD,
