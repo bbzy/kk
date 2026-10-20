@@ -1154,14 +1154,6 @@ impl TreeState {
     ) -> Self {
         let exec_policy = ExecChangePolicy::new(*exec_change_setting, &state_path);
         let target_eol_strategy = TargetEolStrategy::new(*eol_conversion_mode, *checkout_eol);
-        let conversion_fingerprint = if matches!(
-            eol_conversion_mode,
-            EolConversionMode::Attributes | EolConversionMode::Auto
-        ) {
-            None
-        } else {
-            Some(u64::from(target_eol_strategy.legacy_policy()))
-        };
         Self {
             store: store.clone(),
             working_copy_path,
@@ -1176,7 +1168,7 @@ impl TreeState {
             exec_policy,
             fsmonitor_settings: fsmonitor_settings.clone(),
             target_eol_strategy,
-            conversion_fingerprint,
+            conversion_fingerprint: None,
         }
     }
 
@@ -1215,6 +1207,25 @@ impl TreeState {
         } else {
             self.own_mtime = MillisSinceEpoch(0);
         }
+    }
+
+    async fn set_tree(&mut self, new_tree: &MergedTree) -> Result<(), BackendError> {
+        // Missing working-copy attributes fall back to the recorded tree, including
+        // attributes outside sparse paths. Recheck policies after that fallback changes.
+        if let Some(entry) = self
+            .tree
+            .diff_stream(
+                new_tree,
+                &crate::eol_attributes::AttributesMatcher(&EverythingMatcher),
+            )
+            .next()
+            .await
+        {
+            entry.values?;
+            self.conversion_fingerprint = None;
+        }
+        self.tree = new_tree.clone();
+        Ok(())
     }
 
     fn read(&mut self, tree_state_path: &Path, mut file: File) -> Result<(), TreeStateError> {
@@ -1395,37 +1406,18 @@ impl TreeState {
 
         let mut is_dirty = false;
         #[cfg(feature = "git")]
-        let lfs = crate::lfs::WorkingCopyConversion::new(
-            &self.store,
-            &self.working_copy_path,
-            &self.tree,
-            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
-        )
-        .await
-        .map_err(|err| SnapshotError::Other {
-            message: "Failed to read Git attributes".to_owned(),
-            err: err.into(),
-        })?;
-
-        let eol = self
-            .target_eol_strategy
-            .rules(
-                &self.working_copy_path,
-                &self.tree,
-                AttributeSource::Worktree,
-            )
-            .await
-            .map_err(|err| SnapshotError::Other {
-                message: "Failed to read EOL rules".to_owned(),
+        let attribute_inputs =
+            crate::git_attributes::GitAttributeInputs::load(&self.store, &self.working_copy_path)
+                .map_err(|err| SnapshotError::Other {
+                message: "Failed to read Git attributes".to_owned(),
                 err: err.into(),
             })?;
-        let fingerprint = eol.as_ref().map_or(0, |rules| rules.fingerprint)
-            ^ u64::from(self.target_eol_strategy.legacy_policy());
+        let fingerprint = self.target_eol_strategy.fingerprint();
         #[cfg(feature = "git")]
         let fingerprint = fingerprint
-            ^ lfs
+            ^ attribute_inputs
                 .as_ref()
-                .map_or(0, |conversion| conversion.attributes.external_fingerprint);
+                .map_or(0, |inputs| inputs.fingerprint);
         let policies_changed = self.conversion_fingerprint != Some(fingerprint);
         if policies_changed {
             // Initializing the policy cache alone does not dirty an empty tree.
@@ -1454,28 +1446,6 @@ impl TreeState {
                 fsmonitor_matcher
             };
 
-        let fsmonitor_matcher = if self.fsmonitor_settings != FsmonitorSettings::None
-            && self.file_states.all().paths().any(|path| {
-                let mut directory = path.parent();
-                while let Some(parent) = directory {
-                    let attributes = parent.join(
-                        jj_core::repo_path::RepoPathComponent::new(".gitattributes")
-                            .expect("literal component is valid"),
-                    );
-                    if fsmonitor_matcher.matches(&attributes) {
-                        return true;
-                    }
-
-                    directory = parent.parent();
-                }
-
-                false
-            }) {
-            &EverythingMatcher as &dyn Matcher
-        } else {
-            fsmonitor_matcher
-        };
-
         let matcher = IntersectionMatcher::new(
             sparse_matcher.as_ref(),
             UnionMatcher::new(fsmonitor_matcher, force_tracking_matcher),
@@ -1488,6 +1458,36 @@ impl TreeState {
             }
             return Ok((is_dirty, SnapshotStats::default()));
         }
+
+        #[cfg(feature = "git")]
+        let lfs = attribute_inputs
+            .map(|inputs| {
+                let attributes = inputs.into_attributes(
+                    &self.working_copy_path,
+                    &self.tree,
+                    gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+                    &matcher,
+                )?;
+                crate::lfs::WorkingCopyConversion::from_attributes(&self.store, attributes)
+            })
+            .transpose()
+            .map_err(|err: io::Error| SnapshotError::Other {
+                message: "Failed to read Git attributes".to_owned(),
+                err: err.into(),
+            })?;
+        let eol = self
+            .target_eol_strategy
+            .rules(
+                &self.working_copy_path,
+                &self.tree,
+                AttributeSource::Worktree,
+                &matcher,
+            )
+            .await
+            .map_err(|err| SnapshotError::Other {
+                message: "Failed to read EOL rules".to_owned(),
+                err: err.into(),
+            })?;
 
         let (tree_entries_tx, tree_entries_rx) = channel();
         let (file_states_tx, file_states_rx) = channel();
@@ -1575,7 +1575,7 @@ impl TreeState {
             .in_scope(async || -> Result<(), BackendError> {
                 let new_tree = tree_builder.write_tree().await?;
                 is_dirty |= new_tree.tree_ids_and_labels() != self.tree.tree_ids_and_labels();
-                self.tree = new_tree.clone();
+                self.set_tree(&new_tree).await?;
                 Ok(())
             })
             .await?;
@@ -1644,31 +1644,34 @@ impl TreeState {
         let matcher: Option<Box<dyn Matcher>> = match changed_files {
             None => None,
             Some(changed_files) => {
-                let (repo_paths, gitignore_prefixes) = trace_span!("processing fsmonitor paths")
+                let (repo_paths, rule_prefixes) = trace_span!("processing fsmonitor paths")
                     .in_scope(|| {
                         let repo_paths = changed_files
                             .iter()
                             .filter_map(|path| RepoPathBuf::from_relative_path(path).ok())
                             .collect_vec();
-                        // .gitignore changes require rescanning parent directories to pick up newly
-                        // unignored files.
-                        let gitignore_prefixes = repo_paths
+                        // Rule changes affect files throughout their parent directories,
+                        // even if those files have unchanged contents and metadata.
+                        let rule_prefixes = repo_paths
                             .iter()
                             .filter_map(|repo_path| {
                                 let (parent, basename) = repo_path.split()?;
-                                (basename.as_internal_str() == ".gitignore")
-                                    .then(|| parent.to_owned())
+                                matches!(
+                                    basename.as_internal_str(),
+                                    ".gitignore" | ".gitattributes"
+                                )
+                                .then(|| parent.to_owned())
                             })
                             .collect_vec();
-                        (repo_paths, gitignore_prefixes)
+                        (repo_paths, rule_prefixes)
                     });
 
-                let matcher: Box<dyn Matcher> = if gitignore_prefixes.is_empty() {
+                let matcher: Box<dyn Matcher> = if rule_prefixes.is_empty() {
                     Box::new(FilesMatcher::new(repo_paths))
                 } else {
                     Box::new(UnionMatcher::new(
                         FilesMatcher::new(repo_paths),
-                        PrefixMatcher::new(gitignore_prefixes),
+                        PrefixMatcher::new(rule_prefixes),
                     ))
                 };
 
@@ -2583,7 +2586,7 @@ impl TreeState {
         let stats = self
             .update(&old_tree, new_tree, self.sparse_matcher().as_ref())
             .await?;
-        self.tree = new_tree.clone();
+        self.set_tree(new_tree).await?;
         Ok(stats)
     }
 
@@ -2767,7 +2770,12 @@ impl TreeState {
 
         let eol = self
             .target_eol_strategy
-            .rules(&self.working_copy_path, new_tree, AttributeSource::Revision)
+            .rules(
+                &self.working_copy_path,
+                new_tree,
+                AttributeSource::Revision,
+                matcher,
+            )
             .await
             .map_err(|err| CheckoutError::Other {
                 message: "Failed to read EOL rules".to_owned(),
@@ -3187,7 +3195,7 @@ impl TreeState {
         }
         self.file_states
             .merge_in(changed_file_states, &deleted_files);
-        self.tree = new_tree.clone();
+        self.set_tree(new_tree).await?;
         Ok(())
     }
 
@@ -3195,6 +3203,7 @@ impl TreeState {
     /// that all files will be rechecked on the next snapshot.
     pub async fn recover(&mut self, new_tree: &MergedTree) -> Result<(), ResetError> {
         self.file_states.clear();
+        self.conversion_fingerprint = None;
         self.tree = self.store.empty_merged_tree();
         self.reset(new_tree).await
     }

@@ -40,8 +40,12 @@ impl WorkingCopyConversion {
         else {
             return Ok(None);
         };
-        let cache = Cache::from_backend(store.backend_impl::<GitBackend>().expect("Git attributes require a Git backend"))?;
-        Ok(Some(Self { cache, attributes }))
+        Ok(Some(Self::from_attributes(store, attributes)?))
+    }
+
+    pub(crate) fn from_attributes(store: &Store, attributes: crate::git_attributes::GitAttributes) -> io::Result<Self> {
+        let backend = store.backend_impl::<GitBackend>().ok_or_else(|| io::Error::other("LFS attributes require the Git backend"))?;
+        Ok(Self { cache: Cache::from_backend(backend)?, attributes })
     }
 
     pub fn matches(&self, path: &RepoPath) -> io::Result<bool> {

@@ -13,14 +13,17 @@
 // limitations under the License.
 
 use std::fs;
+use std::path::Path;
 
 use jj_lib::backend::TreeValue;
 use jj_lib::config::ConfigLayer;
 use jj_lib::config::ConfigSource;
+use jj_lib::eol::EolConversionMode;
 use jj_lib::eol::EolInspector;
 use jj_lib::eol::EolSettings;
 use jj_lib::fsmonitor::FsmonitorSettings;
 use jj_lib::git::get_git_backend;
+use jj_lib::lfs::Pointer;
 use jj_lib::local_working_copy::TreeState;
 use jj_lib::local_working_copy::TreeStateSettings;
 use jj_lib::merged_tree::MergedTree;
@@ -70,6 +73,212 @@ fn configure(work: &mut TestWorkspace, mode: &str, eol: &str) -> TestResult {
         &format!("[working-copy]\neol-conversion = {mode:?}\ncheckout-eol = {eol:?}\n"),
     )?);
     reload(work, &UserSettings::from_config_and_home_dir(config, None)?)
+}
+
+fn monitored_snapshot(
+    work: &TestWorkspace,
+    state_path: &Path,
+    settings: &TreeStateSettings,
+    changed_files: &[&str],
+) -> TestResult<TreeState> {
+    let settings = TreeStateSettings {
+        fsmonitor_settings: FsmonitorSettings::Test {
+            changed_files: changed_files.iter().map(Into::into).collect(),
+        },
+        ..settings.clone()
+    };
+    let mut state = TreeState::load(
+        work.repo.store().clone(),
+        work.workspace.workspace_root().to_owned(),
+        state_path.to_owned(),
+        &settings,
+    )?;
+    state
+        .snapshot(&testutils::empty_snapshot_options())
+        .block_on()?;
+    state.save()?;
+    Ok(state)
+}
+
+#[test_case(TestRepoBackend::Git; "git")]
+#[test_case(TestRepoBackend::Simple; "simple")]
+fn test_fsmonitor_attribute_changes_rescan_affected_directory(
+    backend: TestRepoBackend,
+) -> TestResult {
+    let work = TestWorkspace::init_with_backend(backend);
+    let root = work.workspace.workspace_root();
+    let state_path = work.env.root().join("attribute-state");
+    fs::create_dir(&state_path)?;
+    fs::create_dir(root.join("nested"))?;
+    fs::write(root.join("nested/.gitattributes"), "* -text\n")?;
+    fs::write(root.join("nested/file"), b"a\r\n")?;
+    fs::write(root.join("other"), b"unchanged\r\n")?;
+    let settings = TreeStateSettings::try_from_user_settings(work.repo.settings())?;
+    monitored_snapshot(
+        &work,
+        &state_path,
+        &settings,
+        &["nested/.gitattributes", "nested/file", "other"],
+    )?;
+    // Settle the recorded-attribute fallback before testing incremental events.
+    monitored_snapshot(&work, &state_path, &settings, &[])?;
+    fs::write(root.join("other"), "not reported by the monitor\n")?;
+    fs::write(root.join("nested/.gitattributes"), "* text\n")?;
+    let state = monitored_snapshot(&work, &state_path, &settings, &["nested/.gitattributes"])?;
+    assert_eq!(read_blob(state.current_tree(), "nested/file"), b"a\n");
+    assert_eq!(read_blob(state.current_tree(), "other"), b"unchanged\r\n");
+    Ok(())
+}
+
+#[test_case(TestRepoBackend::Git, false; "git eol")]
+#[test_case(TestRepoBackend::Simple, false; "simple eol")]
+#[test_case(TestRepoBackend::Git, true; "git lfs")]
+fn test_fsmonitor_file_edit_uses_sparse_ancestor_attributes(
+    backend: TestRepoBackend,
+    lfs: bool,
+) -> TestResult {
+    let work = TestWorkspace::init_with_backend(backend);
+    let state_path = work.env.root().join("attribute-state");
+    fs::create_dir(&state_path)?;
+    let settings = TreeStateSettings::try_from_user_settings(work.repo.settings())?;
+    let mut state = monitored_snapshot(&work, &state_path, &settings, &[])?;
+    state.set_sparse_patterns(vec![repo_path("nested/file").to_owned()])?;
+    let root_attributes = if lfs {
+        "[attr]convert filter=lfs\n"
+    } else {
+        "[attr]convert text\n"
+    };
+    let tree = testutils::create_tree(
+        &work.repo,
+        &[
+            (repo_path(".gitattributes"), root_attributes),
+            (repo_path("nested/.gitattributes"), "file convert\n"),
+            (repo_path("nested/file"), "before\n"),
+        ],
+    );
+    state.check_out(&tree)?;
+    state.save()?;
+    monitored_snapshot(&work, &state_path, &settings, &[])?;
+    let root = work.workspace.workspace_root();
+    assert!(!root.join(".gitattributes").exists());
+    assert!(!root.join("nested/.gitattributes").exists());
+    fs::write(root.join("nested/file"), b"after\r\n")?;
+    let state = monitored_snapshot(&work, &state_path, &settings, &["nested/file"])?;
+    let contents = read_blob(state.current_tree(), "nested/file");
+    if lfs {
+        assert_eq!(Pointer::parse(&contents).unwrap().size, 7);
+    } else {
+        assert_eq!(contents, b"after\n");
+    }
+    Ok(())
+}
+
+#[test_case(TestRepoBackend::Git; "git")]
+#[test_case(TestRepoBackend::Simple; "simple")]
+fn test_fsmonitor_eol_setting_changes_without_events(backend: TestRepoBackend) -> TestResult {
+    let work = TestWorkspace::init_with_backend(backend);
+    let root = work.workspace.workspace_root();
+    let state_path = work.env.root().join("attribute-state");
+    fs::create_dir(&state_path)?;
+    fs::write(root.join("file"), b"a\r\n")?;
+    let mut settings = TreeStateSettings::try_from_user_settings(work.repo.settings())?;
+    monitored_snapshot(&work, &state_path, &settings, &["file"])?;
+    for (mode, expected) in [
+        (EolConversionMode::Input, b"a\n".as_slice()),
+        (EolConversionMode::None, b"a\r\n".as_slice()),
+    ] {
+        settings.eol_conversion_mode = mode;
+        let state = monitored_snapshot(&work, &state_path, &settings, &[])?;
+        assert_eq!(read_blob(state.current_tree(), "file"), expected);
+    }
+    let mut state = monitored_snapshot(&work, &state_path, &settings, &[])?;
+    let (dirty, _) = state
+        .snapshot(&testutils::empty_snapshot_options())
+        .block_on()?;
+    assert!(!dirty);
+    Ok(())
+}
+
+#[test_case(false; "info attributes")]
+#[test_case(true; "global attributes")]
+fn test_fsmonitor_external_lfs_changes_without_events(global: bool) -> TestResult {
+    let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let attributes = if global {
+        let path = work.env.root().join("global-attributes");
+        configure_git(
+            &mut work,
+            &format!("\n[core]\nattributesFile={}\n", path.display()),
+        )?;
+        path
+    } else {
+        let info = get_git_backend(work.repo.store())?
+            .git_repo_path()
+            .join("info");
+        fs::create_dir_all(&info)?;
+        info.join("attributes")
+    };
+    let root = work.workspace.workspace_root();
+    let state_path = work.env.root().join("attribute-state");
+    fs::create_dir(&state_path)?;
+    let payload = b"payload\r\n";
+    fs::write(root.join("file"), payload)?;
+    let settings = TreeStateSettings::try_from_user_settings(work.repo.settings())?;
+    monitored_snapshot(&work, &state_path, &settings, &["file"])?;
+
+    fs::write(&attributes, "file filter=lfs\n")?;
+    let state = monitored_snapshot(&work, &state_path, &settings, &[])?;
+    let pointer = Pointer::parse(&read_blob(state.current_tree(), "file")).unwrap();
+    assert_eq!(pointer.size, payload.len() as u64);
+    fs::remove_file(&attributes)?;
+    let state = monitored_snapshot(&work, &state_path, &settings, &[])?;
+    assert_eq!(read_blob(state.current_tree(), "file"), payload);
+    Ok(())
+}
+
+#[test_case(TestRepoBackend::Git, false; "git checkout")]
+#[test_case(TestRepoBackend::Simple, false; "simple checkout")]
+#[test_case(TestRepoBackend::Git, true; "git reset")]
+#[test_case(TestRepoBackend::Simple, true; "simple reset")]
+fn test_fsmonitor_sparse_recorded_attribute_changes(
+    backend: TestRepoBackend,
+    reset: bool,
+) -> TestResult {
+    let work = TestWorkspace::init_with_backend(backend);
+    let state_path = work.env.root().join("attribute-state");
+    fs::create_dir(&state_path)?;
+    let settings = TreeStateSettings::try_from_user_settings(work.repo.settings())?;
+    let mut state = monitored_snapshot(&work, &state_path, &settings, &[])?;
+    state.set_sparse_patterns(vec![repo_path("file").to_owned()])?;
+    let make_tree = |attributes| {
+        testutils::create_tree(
+            &work.repo,
+            &[
+                (repo_path(".gitattributes"), attributes),
+                (repo_path("file"), "a\r\n"),
+            ],
+        )
+    };
+    state.check_out(&make_tree("file -text\n"))?;
+    state.save()?;
+    let mut state = monitored_snapshot(&work, &state_path, &settings, &[])?;
+    assert_eq!(read_blob(state.current_tree(), "file"), b"a\r\n");
+    let new_tree = make_tree("file text\n");
+    if reset {
+        state.reset(&new_tree).block_on()?;
+    } else {
+        state.check_out(&new_tree)?;
+    }
+    state.save()?;
+    assert!(
+        !work
+            .workspace
+            .workspace_root()
+            .join(".gitattributes")
+            .exists()
+    );
+    let state = monitored_snapshot(&work, &state_path, &settings, &[])?;
+    assert_eq!(read_blob(state.current_tree(), "file"), b"a\n");
+    Ok(())
 }
 
 #[test_case("git", "crlf", "", b"a\r\n", b"a\r\n"; "git alias preserves unmarked")]

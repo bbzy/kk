@@ -26,6 +26,7 @@ use jj_config::config::ConfigGetError;
 use crate::eol_attributes::AttributeSource;
 use crate::eol_attributes::EolAttributes;
 use crate::eol_attributes::PathAttributes;
+use jj_core::matchers::Matcher;
 use jj_core::merged_tree::MergedTree;
 use jj_core::repo_path::RepoPath;
 use jj_config::settings::UserSettings;
@@ -76,6 +77,19 @@ impl TargetEolStrategy {
             EolConversionMode::Attributes => 4,
             EolConversionMode::Auto => 5,
         }
+    }
+
+    pub(crate) fn fingerprint(&self) -> u64 {
+        use std::hash::Hash as _;
+        use std::hash::Hasher as _;
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        // Recorded attributes are invalidated when TreeState changes its tree.
+        // Keep this distinct from the older fingerprint that included that tree.
+        "conversion-settings".hash(&mut hash);
+        self.eol_conversion_mode.hash(&mut hash);
+        self.checkout_eol.hash(&mut hash);
+        (self.checkout_eol.resolve() == eol::Mode::CrLf).hash(&mut hash);
+        hash.finish()
     }
 
     /// The limit to probe for whether the file is binary is 8KB.
@@ -245,6 +259,7 @@ impl TargetEolStrategy {
         root: &Path,
         tree: &MergedTree,
         source: AttributeSource,
+        scope: &dyn Matcher,
     ) -> std::io::Result<Option<EolRules>> {
         if matches!(
             self.mode(),
@@ -254,7 +269,9 @@ impl TargetEolStrategy {
                 conversion: self.mode(),
                 checkout: self.checkout_eol,
             };
-            Ok(Some(EolRules::load(root, tree, source, settings).await?))
+            Ok(Some(
+                EolRules::load(root, tree, source, settings, scope).await?,
+            ))
         } else {
             Ok(None)
         }
@@ -264,7 +281,6 @@ impl TargetEolStrategy {
 pub(crate) struct EolRules {
     pub attributes: EolAttributes,
     config: eol::Configuration,
-    pub fingerprint: u64,
 }
 
 impl EolRules {
@@ -273,19 +289,12 @@ impl EolRules {
         tree: &MergedTree,
         source: AttributeSource,
         settings: EolSettings,
+        scope: &dyn Matcher,
     ) -> std::io::Result<Self> {
-        use std::hash::Hash as _;
-        use std::hash::Hasher as _;
-        let attributes = EolAttributes::load(root, tree, source).await?;
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        settings.hash(&mut hash);
-        attributes.fingerprint.hash(&mut hash);
-        // Include resolved native endings when a workspace moves between platforms.
-        (settings.checkout.resolve() == eol::Mode::CrLf).hash(&mut hash);
+        let attributes = EolAttributes::load(root, tree, source, scope).await?;
         Ok(Self {
             attributes,
             config: settings.configuration(),
-            fingerprint: hash.finish(),
         })
     }
 
