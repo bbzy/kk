@@ -310,12 +310,12 @@ the HEAD commit and staged content remain reachable through retained JJ
 operation history. Git-only commits or staged content still stop migration.
 
 Stop concurrent Git/JJ writers before migrating. All affected workspaces must
-be accessible and their paths known. If Git branches, tags, or HEAD changed
-since JJ last imported them, synchronize those changes through JJ first.
-For an active Git worktree with no recorded Git HEAD, migration verifies that
-its actual HEAD matches the first parent of its current working-copy commit (or
-is unborn when that parent is the virtual root). Existing HEAD records for
-active Git worktrees must still match exactly.
+be accessible and their paths known. JJ defines the migrated workspace revisions,
+bookmarks, and tags. Git HEAD and local refs do not need to match JJ's current
+state or synchronization records, including in active Git worktrees. Migration
+does not import Git state or switch JJ workspaces to Git HEAD. Before removing
+Git metadata, it verifies that the commits, staged content, and reference names
+and targets being removed are retained by JJ history, as described above.
 Preflight failures leave the repository unchanged. Filesystem failures before
 commit are rolled back; interrupted migrations are recovered by rerunning
 `kk migrate`. Ordinary KK commands refuse an incomplete migration, and recovery

@@ -36,7 +36,8 @@ use crate::ui::Ui;
 /// before changing files so the Git-only information can be preserved first.
 ///
 /// Stop concurrent Git/JJ writers first. Every affected workspace must be
-/// accessible. Synchronize changed Git branches or HEAD through JJ first.
+/// accessible. JJ defines the migrated workspace revisions, bookmarks, and tags;
+/// Git HEAD and local refs do not need to match JJ's synchronization records.
 /// External backing, Git-only worktrees, per-worktree Git configuration, and
 /// Git submodule storage, explicit core.worktree, and conditional Git includes
 /// are unsupported. Rerunning also cleans leftover metadata in already migrated

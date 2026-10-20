@@ -327,60 +327,6 @@ fn check_git_state(git: &gix::Repository) -> Result<()> {
     Ok(())
 }
 
-fn check_git_head(git: &gix::Repository, name: &WorkspaceNameBuf, view: &View) -> Result<()> {
-    let head = git.head().map_err(wrap)?;
-    let actual = if head.is_unborn() {
-        None
-    } else {
-        Some(CommitId::from_bytes(
-            git.head_id().map_err(wrap)?.as_bytes(),
-        ))
-    };
-    if let Some(recorded) = view.git_heads.get(name) {
-        if recorded.as_resolved() != Some(&actual) {
-            return fail(format!(
-                "Git HEAD changed in workspace '{}'; synchronize it with JJ before running kk \
-                 migrate.",
-                name.as_symbol()
-            ));
-        }
-    } else {
-        // A missing per-workspace record does not prove that HEAD moved. JJ
-        // normally exports the first parent of the working-copy commit as HEAD.
-        let wc_id = view.wc_commit_ids.get(name).ok_or_else(|| {
-            wrap(format!(
-                "Cannot verify Git HEAD in workspace '{}': no working-copy commit is recorded.",
-                name.as_symbol()
-            ))
-        })?;
-        let wc_id = gix::ObjectId::from_hex(wc_id.hex().as_bytes()).map_err(wrap)?;
-        let commit = git.find_commit(wc_id).map_err(wrap)?;
-        let is_shallow = git
-            .shallow_commits()
-            .map_err(wrap)?
-            .is_some_and(|ids| ids.contains(&wc_id));
-        let first_parent = if is_shallow {
-            None
-        } else {
-            commit
-                .decode()
-                .map_err(wrap)?
-                .parents()
-                .next()
-                .map(|id| CommitId::from_bytes(id.as_bytes()))
-        };
-        if actual != first_parent {
-            return fail(format!(
-                "Git HEAD in workspace '{}' has no JJ synchronization record and does not match \
-                 the working-copy first parent; synchronize it with JJ before running kk migrate.",
-                name.as_symbol()
-            ));
-        }
-    }
-
-    Ok(())
-}
-
 fn check_git_locks(directory: &Path) -> Result<()> {
     for name in [
         "HEAD.lock",
@@ -396,37 +342,6 @@ fn check_git_locks(directory: &Path) -> Result<()> {
                 directory.join(name).display()
             ));
         }
-    }
-
-    Ok(())
-}
-
-fn check_git_refs(git: &gix::Repository, view: &View) -> Result<()> {
-    let mut actual = BTreeMap::new();
-    let references = git.references().map_err(wrap)?;
-    for reference in references.all().map_err(wrap)? {
-        let reference = reference.map_err(wrap)?;
-        let name = String::from_utf8(reference.name().as_bstr().to_vec()).map_err(wrap)?;
-        if !is_local_ref(&name) {
-            continue;
-        }
-
-        let id = reference.into_fully_peeled_id().map_err(wrap)?;
-        actual.insert(name, CommitId::from_bytes(id.as_bytes()));
-    }
-
-    let recorded: BTreeMap<_, _> = view
-        .git_refs
-        .iter()
-        .filter(|(name, _)| is_local_ref(name.as_str()))
-        .filter_map(|(name, target)| {
-            target
-                .as_normal()
-                .map(|id| (name.as_str().to_owned(), id.clone()))
-        })
-        .collect();
-    if actual != recorded {
-        return fail("Git branches or tags changed; run jj git import before running kk migrate.");
     }
 
     Ok(())
@@ -666,7 +581,7 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
 
     let mut files = Vec::new();
     let mut has_colocated_workspace = false;
-    for (name, root) in &workspaces {
+    for root in workspaces.values() {
         // Initialized Git submodules retain their own Git worktree pointers.
         // Relocating their parent storage would invalidate those pointers.
         let dot_git = root.join(".git");
@@ -716,16 +631,9 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
             ));
         }
 
-        // Older JJ workspaces may have a .git file pointing directly to the
-        // owner's repository. That is a shared HEAD, not a per-workspace HEAD.
-        // Disconnected worktrees no longer synchronize HEAD. Cleanup below
-        // verifies that their HEAD and index remain retained by JJ history.
+        // JJ defines the migrated workspace state. Cleanup below verifies that
+        // Git HEAD, refs, and staged content remain retained by JJ history.
         check_git_state(&work_git)?;
-        if git_path == dot_git
-            && ((root == owner && colocated) || canonical(work_git.git_dir())? != source)
-        {
-            check_git_head(&work_git, name, &view)?;
-        }
         has_colocated_workspace = true;
         if dot_git.is_file() {
             files.push(FileChange {
@@ -739,10 +647,6 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
                 root.display()
             ));
         }
-    }
-
-    if has_colocated_workspace || has_git_bookkeeping(&view) {
-        check_git_refs(&git, &view)?;
     }
 
     let mut metadata_roots = Vec::new();
@@ -1931,8 +1835,8 @@ mod tests {
     #[test_case("unborn")]
     #[test_case("recorded-mismatch")]
     #[test_case("recorded-conflict")]
-    fn inconsistent_git_head_fails_without_changes(problem: &str) {
-        let fixture = Fixture::new();
+    fn retained_git_head_does_not_need_synchronization(problem: &str) {
+        let mut fixture = Fixture::new();
         fixture.colocate();
         fixture.add_child(true);
         let ancestor =
@@ -1973,12 +1877,79 @@ mod tests {
             )
             .unwrap();
         }
-        let before = state(fixture._directory.path());
-        let error = migrate(&fixture.settings, &fixture.owner)
+        fixture.use_legacy_metadata();
+        fs::write(fixture.child.join("pending"), b"unsnapshotted bytes\r\n").unwrap();
+        let baseline = state(&fixture.child.join(".jj/working_copy"));
+        migrate(&fixture.settings, &fixture.owner)
             .block_on()
-            .unwrap_err();
-        assert!(error.to_string().contains("workspace 'child'"), "{error}");
-        assert_eq!(state(fixture._directory.path()), before);
+            .unwrap();
+        fixture.repo = fixture.owner.join(".kk/repo");
+        assert_eq!(fixture.view().wc_commit_ids, view.wc_commit_ids);
+        assert_eq!(state(&fixture.child.join(".kk/working_copy")), baseline);
+        assert_eq!(
+            fs::read(fixture.child.join("pending")).unwrap(),
+            b"unsnapshotted bytes\r\n"
+        );
+        assert!(!has_git_bookkeeping(&fixture.view()));
+        fixture.load(&fixture.owner);
+        fixture.load(&fixture.child);
+    }
+
+    #[test_case("refs/heads/main", true; "stale branch")]
+    #[test_case("refs/tags/release", true; "stale tag")]
+    #[test_case("refs/heads/main", false; "missing branch")]
+    #[test_case("refs/tags/release", false; "missing tag")]
+    fn retained_git_refs_do_not_need_synchronization(reference: &str, present: bool) {
+        let mut fixture = Fixture::new();
+        fixture.colocate();
+        let old = fixture.write_commit("old reference target", &[]);
+        let mut view = fixture.view();
+        view.git_refs
+            .insert(reference.into(), RefTarget::normal(old.clone()));
+        fixture.update_view(&view);
+        let retained_operation = fixture.operation();
+        let current = view.wc_commit_ids[crate::ref_name::WorkspaceName::DEFAULT].clone();
+        let target = RefTarget::normal(current);
+        if present {
+            view.git_refs
+                .remove(crate::ref_name::GitRefName::new(reference));
+        } else {
+            view.git_refs.insert(reference.into(), target.clone());
+        }
+        view.local_bookmarks.insert("main".into(), target.clone());
+        view.local_tags.insert("release".into(), target);
+        fixture.update_view(&view);
+        if present {
+            let path = fixture.owner.join(".git").join(reference);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("{}\n", old.hex())).unwrap();
+        }
+
+        fixture.use_legacy_metadata();
+        migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap();
+        fixture.repo = fixture.owner.join(".kk/repo");
+        let after = fixture.view();
+        assert_eq!(after.wc_commit_ids, view.wc_commit_ids);
+        assert_eq!(after.local_bookmarks, view.local_bookmarks);
+        assert_eq!(after.local_tags, view.local_tags);
+        assert!(!has_git_bookkeeping(&after));
+        assert!(!fixture.repo.join("store/git").join(reference).exists());
+        if present {
+            assert!(
+                fixture
+                    .repo
+                    .join(format!("store/git/refs/jj/keep/{}", old.hex()))
+                    .exists()
+            );
+        }
+        fixture
+            .op_store()
+            .read_operation(&retained_operation)
+            .block_on()
+            .unwrap();
+        fixture.load(&fixture.owner);
     }
 
     #[test]
@@ -2148,9 +2119,7 @@ mod tests {
                 fs::write(registration.join("HEAD"), format!("{}\n", unretained.hex())).unwrap();
             }
             "active-head" => {
-                let id =
-                    fixture.view().wc_commit_ids[crate::ref_name::WorkspaceName::DEFAULT].clone();
-                fs::write(registration.join("HEAD"), format!("{}\n", id.hex())).unwrap();
+                fs::write(registration.join("HEAD"), format!("{}\n", unretained.hex())).unwrap();
                 fs::write(
                     fixture.child.join(".git"),
                     format!("gitdir: {}\n", registration.display()),
@@ -2182,27 +2151,27 @@ mod tests {
         let error = migrate(&fixture.settings, &fixture.owner)
             .block_on()
             .unwrap_err();
-        if problem == "head" {
+        if matches!(problem, "head" | "active-head") {
             assert!(
                 error.to_string().contains("commit not retained by kk"),
-                "{error}"
-            );
-        } else if problem == "active-head" {
-            assert!(
-                error.to_string().contains("no JJ synchronization record"),
                 "{error}"
             );
         }
         assert_eq!(state(fixture._directory.path()), before);
     }
 
-    #[test_case(gix::hash::Kind::Sha1, false)]
-    #[test_case(gix::hash::Kind::Sha1, true)]
-    #[test_case(gix::hash::Kind::Sha256, false)]
-    #[test_case(gix::hash::Kind::Sha256, true)]
-    fn disconnected_worktree_head_in_retained_history_is_migrated(
+    #[test_case(gix::hash::Kind::Sha1, false, false)]
+    #[test_case(gix::hash::Kind::Sha1, true, false)]
+    #[test_case(gix::hash::Kind::Sha256, false, false)]
+    #[test_case(gix::hash::Kind::Sha256, true, false)]
+    #[test_case(gix::hash::Kind::Sha1, false, true)]
+    #[test_case(gix::hash::Kind::Sha1, true, true)]
+    #[test_case(gix::hash::Kind::Sha256, false, true)]
+    #[test_case(gix::hash::Kind::Sha256, true, true)]
+    fn worktree_head_in_retained_history_is_migrated(
         object_hash: gix::hash::Kind,
         recorded: bool,
+        relocated: bool,
     ) {
         let mut fixture = Fixture::with_hash(object_hash);
         fixture.colocate();
@@ -2224,7 +2193,9 @@ mod tests {
             format!("{}\n", old_head.hex()),
         )
         .unwrap();
-        fixture.relocate_git();
+        if relocated {
+            fixture.relocate_git();
+        }
         fixture.use_legacy_metadata();
         fs::write(fixture.child.join("pending"), b"unsnapshotted bytes\r\n").unwrap();
         let baseline = state(&fixture.child.join(".jj/working_copy"));
@@ -2381,13 +2352,7 @@ mod tests {
                     .unwrap();
             }
             "head" => {
-                let id = fixture
-                    .view()
-                    .wc_commit_ids
-                    .values()
-                    .next()
-                    .unwrap()
-                    .clone();
+                let id = fixture.write_commit("Git-only commit", &[]);
                 fs::write(fixture.owner.join(".git/HEAD"), format!("{}\n", id.hex())).unwrap();
             }
             "external" => {
