@@ -15,6 +15,7 @@
 //! In-place migration of a colocated repository and its shared workspaces.
 
 mod git_cleanup;
+mod journal_bytes;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -70,7 +71,9 @@ pub struct MigrationSummary {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct FileChange {
     path: PathBuf,
+    #[serde(default, with = "journal_bytes")]
     before: Option<Vec<u8>>,
+    #[serde(default, with = "journal_bytes")]
     after: Option<Vec<u8>>,
 }
 
@@ -347,11 +350,7 @@ fn check_git_locks(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn collect_worktrees(
-    source: &Path,
-    destination: &Path,
-    files: &mut Vec<FileChange>,
-) -> Result<BTreeMap<PathBuf, PathBuf>> {
+fn collect_worktrees(source: &Path) -> Result<BTreeMap<PathBuf, PathBuf>> {
     let directory = source.join("worktrees");
     if !directory.exists() {
         return Ok(BTreeMap::new());
@@ -391,7 +390,6 @@ fn collect_worktrees(
                 root.display()
             ));
         }
-        collect_registration_files(&entry.path(), source, destination, files)?;
     }
 
     Ok(roots)
@@ -399,6 +397,7 @@ fn collect_worktrees(
 
 fn collect_registration_files(
     directory: &Path,
+    registration: &Path,
     source: &Path,
     destination: &Path,
     files: &mut Vec<FileChange>,
@@ -406,11 +405,22 @@ fn collect_registration_files(
     for entry in fs::read_dir(directory).map_err(wrap)? {
         let entry = entry.map_err(wrap)?;
         if entry.file_type().map_err(wrap)?.is_dir() {
-            collect_registration_files(&entry.path(), source, destination, files)?;
+            collect_registration_files(&entry.path(), registration, source, destination, files)?;
         } else if entry.file_type().map_err(wrap)?.is_file() {
+            let path = entry.path();
+            let relative = path.strip_prefix(registration).map_err(wrap)?;
+            if relative != Path::new("gitdir")
+                && relative != Path::new("commondir")
+                && !git_cleanup::is_metadata_path(relative)
+            {
+                return fail(format!(
+                    "Unsupported Git worktree metadata path: {}",
+                    path.display()
+                ));
+            }
             files.push(FileChange {
-                path: destination.join(entry.path().strip_prefix(source).map_err(wrap)?),
-                before: Some(read(&entry.path())?),
+                path: destination.join(path.strip_prefix(source).map_err(wrap)?),
+                before: Some(read(&path)?),
                 after: None,
             });
         } else {
@@ -543,8 +553,7 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
     let mut workspaces = BTreeMap::new();
     add_workspace(&mut workspaces, owner, repo, None)?;
     add_workspace(&mut workspaces, selected, repo, None)?;
-    let mut registrations = Vec::new();
-    let worktrees = collect_worktrees(&source, &destination, &mut registrations)?;
+    let worktrees = collect_worktrees(&source)?;
     for root in worktrees.keys() {
         add_workspace(&mut workspaces, root, repo, None)?;
     }
@@ -569,7 +578,7 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
         }
     }
 
-    check_git_submodules(&workspaces, &source, colocated)?;
+    check_git_submodules(&workspaces, &source, &worktrees, colocated)?;
 
     let mut files = Vec::new();
     let mut has_colocated_workspace = false;
@@ -664,7 +673,15 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
         return fail("Only colocated JJ repositories can be migrated to kk.");
     }
 
-    files.extend(registrations);
+    for registration in worktrees.values() {
+        collect_registration_files(
+            registration,
+            registration,
+            &source,
+            &destination,
+            &mut files,
+        )?;
+    }
     files.extend(
         git_cleanup::collect(settings, &git, &destination, &op_store, &old_operation).await?,
     );
@@ -709,6 +726,7 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
 fn check_git_submodules(
     workspaces: &BTreeMap<WorkspaceNameBuf, PathBuf>,
     source: &Path,
+    worktrees: &BTreeMap<PathBuf, PathBuf>,
     colocated: bool,
 ) -> Result<()> {
     // Submodules need their Git storage to deinitialize. Report every affected
@@ -739,12 +757,35 @@ fn check_git_submodules(
         ));
     }
 
-    let storage = source.join("modules");
-    if colocated && storage.is_dir() && fs::read_dir(&storage).map_err(wrap)?.next().is_some() {
+    let mut remaining = Vec::new();
+    for directory in std::iter::once(source).chain(worktrees.values().map(PathBuf::as_path)) {
+        let storage = directory.join("modules");
+        let metadata = match fs::symlink_metadata(&storage) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(wrap(error)),
+        };
+        if !metadata.is_dir() {
+            return fail(format!(
+                "Unsupported Git submodule storage path: {}",
+                storage.display()
+            ));
+        }
+        if fs::read_dir(&storage)
+            .map_err(wrap)?
+            .next()
+            .transpose()
+            .map_err(wrap)?
+            .is_some()
+        {
+            remaining.push(format!("  {}", storage.display()));
+        }
+    }
+    if !remaining.is_empty() {
         return fail(format!(
-            "Git submodule storage remains at {}. Preserve any needed data, then move or remove \
-             this directory before running kk migrate.",
-            storage.display()
+            "Git submodule storage remains:\n{}\nPreserve any needed data, then move or remove \
+             these directories before running kk migrate.",
+            remaining.join("\n")
         ));
     }
 
@@ -865,7 +906,7 @@ async fn recover(repo: &Path) -> Result<()> {
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| wrap("Invalid repository path"))?;
-    if !matches!(journal.version, 2 | 3)
+    if !matches!(journal.version, 2..=4)
         || journal.metadata_path(&journal.repository)? != repo
         || journal.destination != journal.repository.join("store/git")
         || (journal.source != journal.destination && journal.source != owner.join(".git"))
@@ -1091,6 +1132,7 @@ async fn migrate_with_hook(
             "Repository state changed during preflight; retry kk migrate when writers are stopped.",
         );
     }
+    drop(current);
 
     let changed = inspection.changed();
     let roots: Vec<_> = inspection.workspaces.into_values().collect();
@@ -1122,7 +1164,7 @@ async fn migrate_with_hook(
     sync_directory(&repo.join("op_store/views"))?;
     sync_directory(&repo.join("op_store/operations"))?;
     let mut journal = Journal {
-        version: 3,
+        version: 4,
         repository: repo.clone(),
         source: inspection.source,
         destination: inspection.destination,
@@ -2325,6 +2367,11 @@ mod tests {
         fixture.add_child(child_colocated);
         let storage = fixture.owner.join(".git/modules");
         fs::create_dir_all(storage.join("example")).unwrap();
+        let child_storage = fixture.owner.join(".git/worktrees/child/modules");
+        if child_colocated {
+            fs::create_dir_all(child_storage.join("example/objects")).unwrap();
+            fs::write(child_storage.join("example/objects/retained"), b"payload").unwrap();
+        }
         for root in [&fixture.owner, &fixture.child] {
             fs::write(
                 root.join(".gitmodules"),
@@ -2379,14 +2426,97 @@ mod tests {
             .to_string();
         assert!(error.contains("Git submodule storage remains"), "{error}");
         assert!(error.contains(&storage.display().to_string()));
+        if child_colocated {
+            assert!(error.contains(&child_storage.display().to_string()));
+        }
         assert!(!error.contains("Initialized Git submodules"));
         assert_eq!(before, state(fixture._directory.path()));
 
         // An empty storage directory does not block migration.
         fs::remove_dir(storage.join("example")).unwrap();
+        if child_colocated {
+            fs::remove_dir_all(child_storage.join("example")).unwrap();
+        }
         migrate(&fixture.settings, &fixture.owner)
             .block_on()
             .unwrap();
+    }
+
+    #[test_case("modules/example/objects/data", false; "colocated submodule storage")]
+    #[test_case("modules/example/objects/data", true; "relocated submodule storage")]
+    #[test_case("objects/pack/backup.pack", false; "unknown worktree directory")]
+    #[test_case("backup.bin", false; "unknown worktree file")]
+    fn worktree_data_is_rejected_before_cleanup(relative: &str, relocated: bool) {
+        let fixture = Fixture::new();
+        fixture.colocate();
+        fixture.add_child(true);
+        if relocated {
+            fixture.relocate_git();
+        }
+        let source = if relocated {
+            fixture.repo.join("store/git")
+        } else {
+            fixture.owner.join(".git")
+        };
+        let path = source.join("worktrees/child").join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"repository content that must survive migration").unwrap();
+        let before = state(fixture._directory.path());
+        let error = migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap_err()
+            .to_string();
+        if relative.starts_with("modules/") {
+            assert!(error.contains("Git submodule storage remains"), "{error}");
+            assert!(error.contains(&source.join("worktrees/child/modules").display().to_string()));
+        } else {
+            assert!(
+                error.contains("Unsupported Git worktree metadata"),
+                "{error}"
+            );
+            assert!(error.contains(&path.display().to_string()));
+        }
+        assert_eq!(state(fixture._directory.path()), before);
+        assert!(!journal_path(&fixture.repo).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn submodule_checks_do_not_read_worktree_storage() {
+        let fixture = Fixture::new();
+        fixture.colocate();
+        fixture.add_child(true);
+        fs::write(
+            fixture.child.join(".gitmodules"),
+            "[submodule \"example\"]\npath = example\nurl = ../example\n",
+        )
+        .unwrap();
+        let child_module = fixture.child.join("example");
+        fs::create_dir(&child_module).unwrap();
+        fs::write(child_module.join(".git"), "gitdir: unused\n").unwrap();
+        let storage = fixture.owner.join(".git/worktrees/child/modules");
+        fs::create_dir(&storage).unwrap();
+        let unreadable = storage.join("unreadable");
+        std::os::unix::fs::symlink("missing-object", &unreadable).unwrap();
+
+        let error = migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Initialized Git submodules"), "{error}");
+        assert!(error.contains(&child_module.display().to_string()));
+        fs::remove_file(child_module.join(".git")).unwrap();
+        let error = migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Git submodule storage remains"), "{error}");
+        assert!(error.contains(&storage.display().to_string()));
+        assert_eq!(
+            fs::read_link(unreadable).unwrap(),
+            Path::new("missing-object")
+        );
+        assert!(!journal_path(&fixture.repo).exists());
     }
 
     #[test_case("missing"; "missing workspace")]
@@ -2628,6 +2758,53 @@ mod tests {
         fixture.load(&fixture.owner);
         fixture.load(&fixture.child);
         fixture.assert_git_metadata_cleaned();
+    }
+
+    #[test_case(2)]
+    #[test_case(3)]
+    fn legacy_journal_byte_arrays_can_still_be_recovered(version: i64) {
+        let mut fixture = Fixture::new();
+        fixture.colocate();
+        fixture.add_child(true);
+        fixture.add_obsolete_git_metadata();
+        fixture.use_legacy_metadata();
+        let original_operation = fixture.operation();
+        let original_git = state(&fixture.owner.join(".git"));
+        let original_pointer = fs::read(fixture.child.join(".jj/repo")).unwrap();
+        let interrupted = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            migrate_with_hook(&fixture.settings, &fixture.owner, |step| {
+                assert_ne!(step, Step::UpdatedFiles, "injected interruption");
+                Ok(())
+            })
+            .block_on()
+        }));
+        assert!(interrupted.is_err());
+
+        let path = journal_path(&fixture.repo);
+        let mut journal: toml_edit::DocumentMut =
+            fs::read_to_string(&path).unwrap().parse().unwrap();
+        journal["version"] = toml_edit::value(version);
+        for section in ["files", "pointers"] {
+            for value in journal[section].as_array_mut().unwrap().iter_mut() {
+                let change = value.as_inline_table_mut().unwrap();
+                for field in ["before", "after"] {
+                    if let Some(encoded) = change.get(field).and_then(|value| value.as_str()) {
+                        let bytes = crate::hex_util::decode_hex(encoded).unwrap();
+                        let array: toml_edit::Array = bytes.into_iter().map(i64::from).collect();
+                        change.insert(field, array.into());
+                    }
+                }
+            }
+        }
+        fs::write(&path, journal.to_string()).unwrap();
+        recover(&fixture.repo).block_on().unwrap();
+        assert_eq!(fixture.operation(), original_operation);
+        assert_eq!(state(&fixture.owner.join(".git")), original_git);
+        assert_eq!(
+            fs::read(fixture.child.join(".jj/repo")).unwrap(),
+            original_pointer
+        );
+        assert!(!is_incomplete(&fixture.repo));
     }
 
     #[test]

@@ -327,8 +327,13 @@ Migration first lists initialized Git submodule paths and their workspaces.
 Preserve local submodule changes, then run `git submodule deinit` for those paths
 in each affected workspace while their Git storage is still available. Once no
 initialized submodules remain, migration reports the path of any remaining
-nonempty Git submodule storage directory. Preserve any needed data before moving
-or removing that storage and rerunning `kk migrate`.
+nonempty Git submodule storage directory, including `modules` inside each Git
+worktree registration. These checks finish before cleanup reads file contents;
+submodule repositories and LFS payloads are never treated as worktree metadata.
+Preserve any needed data before moving or removing that storage and rerunning
+`kk migrate`. Unknown worktree metadata files also stop migration before changes.
+Migration journals encode binary metadata compactly; interrupted migrations
+using the earlier integer-array encoding remain recoverable.
 
 External backing, Git-only worktrees, locked Git worktrees, Git submodule
 storage, per-worktree Git configuration, explicit `core.worktree`, and
