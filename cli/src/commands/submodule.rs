@@ -311,9 +311,12 @@ async fn create_child(
         Workspace::init_internal_git_at_repository(&settings, path, &repository, kind).await?;
     let mut tx = repo.start_transaction();
     git::add_remote(tx.repo_mut(), RemoteName::new("origin"), url, None)?;
-    tx.commit("initialize submodule origin").await?;
+    let repo = tx.commit("initialize submodule origin").await?;
     drop(workspace);
-    Ok((parent.child_workspace_helper(ui, path).await?, false))
+    // Refresh Git remote configuration without reverting to the working-copy operation.
+    let workspace = command.load_workspace_at(path, &settings)?;
+    let repo = workspace.repo_loader().load_at(repo.operation()).await?;
+    Ok((command.for_workable_repo(ui, workspace, repo)?, false))
 }
 
 async fn fetch(

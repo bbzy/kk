@@ -828,6 +828,46 @@ fn test_load_preserves_repository_after_remote_history_is_rewritten() {
 }
 
 #[test]
+fn test_recursive_load_keeps_single_operation_head() {
+    let (env, url, leaf) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+
+    // Inspect heads before running any command that could reconcile divergence.
+    for directory in ["parent/child", "parent/child/nested"] {
+        let repository = stored_repository(&env, directory);
+        assert_eq!(
+            repository
+                .join("op_heads/heads")
+                .read_dir()
+                .unwrap()
+                .count(),
+            1,
+            "{directory}"
+        );
+        let output = env
+            .work_dir(directory)
+            .run_jj([
+                "--ignore-working-copy",
+                "--at-op=@",
+                "log",
+                "--no-graph",
+                "-r",
+                "@",
+                "-T",
+                "commit_id",
+            ])
+            .success();
+        if directory == "parent/child/nested" {
+            assert_eq!(output.stdout.raw().trim(), leaf);
+        }
+    }
+}
+
+#[test]
 fn test_load_and_list_leave_child_files_and_operation_history_untouched() {
     let (env, url, id) = fixture();
     let parent = env.work_dir("parent");
