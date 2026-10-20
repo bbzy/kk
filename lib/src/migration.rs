@@ -569,26 +569,12 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
         }
     }
 
-    if colocated
-        && source.join("modules").is_dir()
-        && fs::read_dir(source.join("modules"))
-            .map_err(wrap)?
-            .next()
-            .is_some()
-    {
-        return fail("Git submodule storage is unsupported by kk migrate.");
-    }
+    check_git_submodules(&workspaces, &source, colocated)?;
 
     let mut files = Vec::new();
     let mut has_colocated_workspace = false;
     for root in workspaces.values() {
-        // Initialized Git submodules retain their own Git worktree pointers.
-        // Relocating their parent storage would invalidate those pointers.
         let dot_git = root.join(".git");
-        if colocated || fs::symlink_metadata(&dot_git).is_ok() {
-            reject_initialized_submodules(root)?;
-        }
-
         let metadata = match fs::symlink_metadata(&dot_git) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -720,16 +706,46 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
     })
 }
 
-fn reject_initialized_submodules(directory: &Path) -> Result<()> {
-    let declarations = crate::submodule::ModulesFile::load(directory).map_err(wrap)?;
-    for module in declarations.modules().map_err(wrap)? {
-        let path = module.path.to_fs_path(directory).map_err(wrap)?;
-        if fs::symlink_metadata(path.join(".git")).is_ok() {
-            return fail(format!(
-                "Initialized Git submodule {} is unsupported by kk migrate.",
-                path.display()
-            ));
+fn check_git_submodules(
+    workspaces: &BTreeMap<WorkspaceNameBuf, PathBuf>,
+    source: &Path,
+    colocated: bool,
+) -> Result<()> {
+    // Submodules need their Git storage to deinitialize. Report every affected
+    // workspace before suggesting removal of the shared storage.
+    let mut initialized = Vec::new();
+    for (name, root) in workspaces {
+        if !colocated && fs::symlink_metadata(root.join(".git")).is_err() {
+            continue;
         }
+        let declarations = crate::submodule::ModulesFile::load(root).map_err(wrap)?;
+        for module in declarations.modules().map_err(wrap)? {
+            let path = module.path.to_fs_path(root).map_err(wrap)?;
+            if fs::symlink_metadata(path.join(".git")).is_ok() {
+                initialized.push(format!(
+                    "  {} (workspace '{}')",
+                    path.display(),
+                    name.as_symbol()
+                ));
+            }
+        }
+    }
+    if !initialized.is_empty() {
+        return fail(format!(
+            "Initialized Git submodules must be deinitialized before running kk \
+             migrate:\n{}\nPreserve local changes and run git submodule deinit for these paths in \
+             their workspaces before moving or removing Git submodule storage.",
+            initialized.join("\n")
+        ));
+    }
+
+    let storage = source.join("modules");
+    if colocated && storage.is_dir() && fs::read_dir(&storage).map_err(wrap)?.next().is_some() {
+        return fail(format!(
+            "Git submodule storage remains at {}. Preserve any needed data, then move or remove \
+             this directory before running kk migrate.",
+            storage.display()
+        ));
     }
 
     Ok(())
@@ -2299,6 +2315,78 @@ mod tests {
         );
         assert!(after.head_ids.contains(&id));
         fixture.load(&fixture.owner);
+    }
+
+    #[test_case(true; "linked Git worktree")]
+    #[test_case(false; "JJ workspace without Git pointer")]
+    fn initialized_submodules_are_reported_before_storage(child_colocated: bool) {
+        let fixture = Fixture::new();
+        fixture.colocate();
+        fixture.add_child(child_colocated);
+        let storage = fixture.owner.join(".git/modules");
+        fs::create_dir_all(storage.join("example")).unwrap();
+        for root in [&fixture.owner, &fixture.child] {
+            fs::write(
+                root.join(".gitmodules"),
+                "[submodule \"example\"]\npath = example\nurl = ../example\n[submodule \
+                 \"unloaded\"]\npath = unloaded\nurl = ../unloaded\n",
+            )
+            .unwrap();
+            fs::create_dir(root.join("example")).unwrap();
+        }
+        let owner_module = fixture.owner.join("example");
+        let child_module = fixture.child.join("example");
+        fs::write(
+            owner_module.join(".git"),
+            "gitdir: ../.git/modules/example\n",
+        )
+        .unwrap();
+        fs::create_dir(child_module.join(".git")).unwrap();
+
+        let before = state(fixture._directory.path());
+        let error = migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Initialized Git submodules"), "{error}");
+        assert!(error.contains(&format!("{} (workspace 'default')", owner_module.display())));
+        assert!(error.contains(&format!("{} (workspace 'child')", child_module.display())));
+        assert!(error.contains("git submodule deinit"));
+        assert!(!error.contains("unloaded"));
+        assert!(!error.contains("Git submodule storage remains"));
+        assert_eq!(before, state(fixture._directory.path()));
+
+        // Other workspaces must be handled before the shared storage is removed.
+        fs::remove_file(owner_module.join(".git")).unwrap();
+        let before = state(fixture._directory.path());
+        let error = migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&child_module.display().to_string()),
+            "{error}"
+        );
+        assert!(!error.contains(&owner_module.display().to_string()));
+        assert!(!error.contains("Git submodule storage remains"));
+        assert_eq!(before, state(fixture._directory.path()));
+
+        fs::remove_dir(child_module.join(".git")).unwrap();
+        let before = state(fixture._directory.path());
+        let error = migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Git submodule storage remains"), "{error}");
+        assert!(error.contains(&storage.display().to_string()));
+        assert!(!error.contains("Initialized Git submodules"));
+        assert_eq!(before, state(fixture._directory.path()));
+
+        // An empty storage directory does not block migration.
+        fs::remove_dir(storage.join("example")).unwrap();
+        migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap();
     }
 
     #[test_case("missing"; "missing workspace")]

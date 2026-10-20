@@ -323,6 +323,13 @@ refuses unexpected changes to the files or operation history it would restore.
 Once the migration operation is committed, rerunning finishes any remaining
 metadata renames and pointer updates.
 
+Migration first lists initialized Git submodule paths and their workspaces.
+Preserve local submodule changes, then run `git submodule deinit` for those paths
+in each affected workspace while their Git storage is still available. Once no
+initialized submodules remain, migration reports the path of any remaining
+nonempty Git submodule storage directory. Preserve any needed data before moving
+or removing that storage and rerunning `kk migrate`.
+
 External backing, Git-only worktrees, locked Git worktrees, Git submodule
 storage, per-worktree Git configuration, explicit `core.worktree`, and
 conditional Git configuration includes are unsupported by migration. Regular
