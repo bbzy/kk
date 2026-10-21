@@ -18,7 +18,11 @@ members = [
     "local-working-copy",
     "simple-stores",
     "working-copy",
+    "vendor/gix-path",
 ]
+
+[patch.crates-io]
+gix-path = { path = "vendor/gix-path" }
 
 [workspace.package]
 version = "0.48.0"
