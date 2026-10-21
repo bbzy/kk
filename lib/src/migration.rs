@@ -1097,6 +1097,11 @@ async fn migrate_with_hook(
     if repo.join("shallow-journal").exists() {
         return fail("Interrupted shallow maintenance; run `kk shallow` to resume.");
     }
+    if repo.join("unshallow-journal").exists() {
+        return fail(
+            "Interrupted history restoration; rerun the original `kk fetch --unshallow` command.",
+        );
+    }
     if !is_incomplete(&repo) {
         let inspection = inspect(settings, &repo, selected).await?;
         if !inspection.changed() {
@@ -1121,6 +1126,11 @@ async fn migrate_with_hook(
     let _migration_lock = MigrationLock(migration_lock);
     if repo.join("shallow-journal").exists() {
         return fail("Interrupted shallow maintenance; run `kk shallow` to resume.");
+    }
+    if repo.join("unshallow-journal").exists() {
+        return fail(
+            "Interrupted history restoration; rerun the original `kk fetch --unshallow` command.",
+        );
     }
     recover(&repo).await?;
     let repo = workspace_repo(selected)?;

@@ -31,8 +31,9 @@ use crate::ui::Ui;
 /// Remove published immutable history older than seven days
 ///
 /// Keeps complete boundary snapshots and all mutable or unpublished commits.
-/// Resets old operation history and protects subsequent fetches from restoring
-/// the discarded commits. Does not remove LFS payloads or submodule repositories.
+/// Resets old operation history and protects ordinary fetches from restoring
+/// the discarded commits. Use `kk fetch --unshallow` to restore available remote
+/// history explicitly. Does not remove LFS payloads or submodule repositories.
 #[derive(clap::Args, Clone, Debug)]
 pub struct ShallowArgs {
     /// Show what would be removed without changing history

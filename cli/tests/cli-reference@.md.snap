@@ -1296,6 +1296,9 @@ If a working-copy commit gets abandoned, it will be given a new, empty commit. T
 
    [string pattern syntax]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
 * `--all-remotes` — Fetch from all remotes
+* `--unshallow` — Restore the history available on the remote
+
+   Also restores history removed by `kk shallow`. Without this option, fetch preserves existing shallow boundaries and discarded-history protection. If the remote is shallow, some history may remain unavailable. An already complete repository is fetched normally.
 
 
 
@@ -3183,7 +3186,7 @@ $ kk run -j 4 -- pre-commit run .github/pre-commit.yaml
 
 Remove published immutable history older than seven days
 
-Keeps complete boundary snapshots and all mutable or unpublished commits. Resets old operation history and protects subsequent fetches from restoring the discarded commits. Does not remove LFS payloads or submodule repositories.
+Keeps complete boundary snapshots and all mutable or unpublished commits. Resets old operation history and protects ordinary fetches from restoring the discarded commits. Use `kk fetch --unshallow` to restore available remote history explicitly. Does not remove LFS payloads or submodule repositories.
 
 **Usage:** `kk shallow [OPTIONS]`
 

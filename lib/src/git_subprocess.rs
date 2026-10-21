@@ -15,7 +15,6 @@
 use std::io;
 use std::io::BufReader;
 use std::io::Read;
-use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::Child;
 use std::process::Command;
@@ -34,6 +33,7 @@ use jj_git_backend::git_backend::GitBackend;
 use jj_local_util::subprocess_util::suppress_console_window;
 use thiserror::Error;
 
+use crate::git::GitFetchDepth;
 use crate::git::GitPushOptions;
 use crate::git::GitPushStats;
 use crate::git::GitSubprocessOptions;
@@ -172,7 +172,7 @@ impl GitSubprocessContext {
         refspecs: &[RefSpec],
         negative_refspecs: &[NegativeRefSpec],
         callback: &mut dyn GitSubprocessCallback,
-        depth: Option<NonZeroU32>,
+        depth: Option<GitFetchDepth>,
     ) -> Result<GitFetchStatus, GitSubprocessError> {
         if refspecs.is_empty() {
             return Ok(GitFetchStatus::Updates(GitRefUpdates::default()));
@@ -185,8 +185,14 @@ impl GitSubprocessContext {
         if callback.needs_progress() {
             command.arg("--progress");
         }
-        if let Some(d) = depth {
-            command.arg(format!("--depth={d}"));
+        match depth {
+            Some(GitFetchDepth::Depth(depth)) => {
+                command.arg(format!("--depth={depth}"));
+            }
+            Some(GitFetchDepth::Unshallow) if self.git_dir.join("shallow").is_file() => {
+                command.arg("--unshallow");
+            }
+            _ => {}
         }
         // Only the refspecs arguments should be respected
         command.arg("--refmap=");

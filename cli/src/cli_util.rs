@@ -344,6 +344,11 @@ impl CommandHelper {
 
     fn lock_repository_impl(&self, path: &Path, read_only: bool) -> Result<(), CommandError> {
         let path = dunce::canonicalize(path)?;
+        let unshallow = self
+            .data
+            .matches
+            .subcommand_matches("fetch")
+            .is_some_and(|matches| matches.get_flag("unshallow"));
         let mut locks = self.data.repository_locks.borrow_mut();
         if !locks.contains_key(&path) {
             let lock = std::fs::OpenOptions::new()
@@ -370,6 +375,7 @@ impl CommandHelper {
                 });
             let result = if self.data.matches.subcommand_name() == Some("shallow")
                 || workspace_maintenance
+                || unshallow
             {
                 lock.try_lock()
             } else {
@@ -385,6 +391,12 @@ impl CommandHelper {
         {
             return Err(user_error(
                 "Interrupted shallow maintenance; run `kk shallow` to resume",
+            ));
+        }
+        if path.join("unshallow-journal").exists() && !unshallow {
+            return Err(user_error(
+                "Interrupted history restoration; rerun the original `kk fetch --unshallow` \
+                 command",
             ));
         }
         Ok(())

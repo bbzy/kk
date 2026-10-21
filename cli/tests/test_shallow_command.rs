@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
+use itertools::Itertools as _;
 use jj_lib::simple_workspace_store::SimpleWorkspaceStore;
 use jj_lib::workspace_store::WorkspaceStore as _;
 use test_case::test_case;
@@ -420,6 +421,9 @@ fn test_shallow_lock_excludes_maintenance_but_allows_normal_commands() {
     let result = work.run_jj(["shallow"]);
     assert!(!result.status.success(), "{result}");
     assert!(!work.root().join(".kk/repo/shallow-journal").exists());
+    let result = work.run_jj(["fetch", "--unshallow"]);
+    assert!(!result.status.success(), "{result}");
+    assert!(!work.root().join(".kk/repo/unshallow-journal").exists());
     lock.unlock().unwrap();
     lock.lock().unwrap();
     let result = work.run_jj(["--ignore-working-copy", "log"]);
@@ -646,4 +650,414 @@ fn test_fetch_ordinary_shallow_clone_accepts_new_history() {
     // must still use the normal fetch path until kk shallow discards history.
     work.run_jj(["fetch"]).success();
     assert_eq!(target(&work, "master@origin"), update.commit_id.to_string());
+}
+
+#[test_case("sha1")]
+#[test_case("sha256")]
+fn test_fetch_unshallow_restores_unchanged_merge_history(object_hash: &str) {
+    let env = TestEnvironment::default();
+    let remote_path = env.env_root().join("remote");
+    let output = std::process::Command::new("git")
+        .args(["init", "--bare", &format!("--object-format={object_hash}")])
+        .arg(&remote_path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let remote = git::open(&remote_path);
+    let old = git::add_commit(&remote, "refs/heads/master", "file", b"old", "old", &[]);
+    let left = git::add_commit(
+        &remote,
+        "refs/heads/master",
+        "file",
+        b"left",
+        "left",
+        &[old.commit_id],
+    );
+    let right = git::add_commit(
+        &remote,
+        "refs/heads/side",
+        "file",
+        b"right",
+        "right",
+        &[old.commit_id],
+    );
+    let tip = git::write_commit(
+        &remote,
+        "refs/heads/master",
+        left.tree_id,
+        "merge",
+        &[left.commit_id, right.commit_id],
+    );
+    env.run_jj_in(
+        ".",
+        [
+            "clone",
+            "--object-hash",
+            object_hash,
+            "--depth",
+            "1",
+            "--branch",
+            "master",
+            "remote",
+            "repo",
+        ],
+    )
+    .success();
+    let work = env.work_dir("repo");
+    work.write_file("file", "local edit");
+    work.run_jj(["status"]).success();
+    work.run_jj(["workspace", "add", "../other"]).success();
+    let other = env.work_dir("other");
+    let before = current(&work);
+    let other_before = current(&other);
+    let other_file_before = fs::read(other.root().join("file")).unwrap();
+    let old_op = work
+        .run_jj(["op", "log", "--no-graph", "-n", "1", "-T", "id"])
+        .success()
+        .stdout
+        .raw()
+        .trim()
+        .to_owned();
+    let ancestors = || {
+        work.run_jj([
+            "log",
+            "--no-graph",
+            "-r",
+            "::master@origin ~ root()",
+            "-T",
+            "description ++ '\n'",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned()
+    };
+    assert_eq!(ancestors(), "merge\n");
+
+    work.run_jj(["fetch", "--unshallow", "--tracked"]).success();
+    assert!(!work.git_dir().join("shallow").exists());
+    assert_eq!(target(&work, "master@origin"), tip.to_string());
+    let history = ancestors();
+    assert_eq!(history.lines().count(), 4, "{history}");
+    for id in [old.commit_id, left.commit_id, right.commit_id] {
+        assert_eq!(target(&work, &id.to_string()), id.to_string());
+    }
+    assert_eq!(
+        work.run_jj(["file", "show", "-r", &old.commit_id.to_string(), "file"])
+            .success()
+            .stdout
+            .raw(),
+        "old"
+    );
+    assert_eq!(current(&work), before);
+    assert_eq!(current(&other), other_before);
+    assert_eq!(fs::read(work.root().join("file")).unwrap(), b"local edit");
+    assert_eq!(
+        fs::read(other.root().join("file")).unwrap(),
+        other_file_before
+    );
+    work.run_jj(["--at-op", &old_op, "log", "-r", &old.commit_id.to_string()])
+        .success();
+    work.run_jj(["fetch", "--unshallow", "--tracked"]).success();
+    assert_eq!(ancestors(), history);
+}
+
+#[test]
+fn test_fetch_unshallow_restores_collected_history_and_removes_protection() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    let before = current(&work);
+    work.write_file("file", "unsnapshotted edit");
+    work.run_jj([
+        "--ignore-working-copy",
+        "fetch",
+        "--unshallow",
+        "--branch",
+        "master",
+    ])
+    .success();
+    assert_eq!(current(&work), before);
+    assert_eq!(
+        fs::read(work.root().join("file")).unwrap(),
+        b"unsnapshotted edit"
+    );
+    assert_eq!(
+        target(&work, &fixture.discarded.to_string()),
+        fixture.discarded.to_string()
+    );
+    assert!(git::open(work.git_dir()).find_blob(fixture.blob).is_ok());
+    let state = jj_lib::shallow::ShallowState::load(&work.root().join(".kk/repo")).unwrap();
+    assert!(state.discarded.is_empty());
+    assert!(!work.root().join(".kk/repo/unshallow-journal").exists());
+
+    set_ref(&fixture.remote, "refs/heads/restored", fixture.discarded);
+    work.run_jj(["fetch"]).success();
+    assert_eq!(
+        target(&work, "restored@origin"),
+        fixture.discarded.to_string()
+    );
+}
+
+#[test]
+fn test_fetch_unshallow_tracks_selected_tags_and_multiple_remotes() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    env.run_jj_in(".", ["clone", "--depth", "1", "remote", "shallow-clone"])
+        .success();
+    let work = env.work_dir("shallow-clone");
+    set_ref(&fixture.remote, "refs/heads/unselected", fixture.discarded);
+    set_ref(&fixture.remote, "refs/tags/old", fixture.discarded);
+    work.run_jj(["remote", "add", "second", "../remote"])
+        .success();
+    work.run_jj([
+        "fetch",
+        "--unshallow",
+        "--all-remotes",
+        "--branch",
+        "master",
+        "--tag",
+        "old",
+    ])
+    .success();
+    assert_eq!(target(&work, "master@second"), fixture.tip.to_string());
+    let tags = work.run_jj(["tag", "list", "--all-remotes"]).success();
+    assert!(tags.stdout.raw().contains("old"), "{tags}");
+    let bookmarks = work.run_jj(["bookmark", "list", "--all-remotes"]).success();
+    assert!(
+        !bookmarks.stdout.raw().contains("unselected"),
+        "{bookmarks}"
+    );
+    assert_eq!(
+        target(&work, &fixture.discarded.to_string()),
+        fixture.discarded.to_string()
+    );
+}
+
+#[test]
+fn test_fetch_unshallow_preserves_protection_for_unrestored_history() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    let old = git::add_commit(
+        &fixture.remote,
+        "refs/heads/side",
+        "side",
+        b"old side",
+        "old side",
+        &[],
+    );
+    let mut tip = old.commit_id;
+    for _ in 0..3 {
+        tip = git::write_commit(
+            &fixture.remote,
+            "refs/heads/side",
+            old.tree_id,
+            "side",
+            &[tip],
+        );
+    }
+    work.run_jj(["fetch", "--branch", "side"]).success();
+    work.run_jj(["shallow"]).success();
+    // The source can restore master but is itself shallow on the side branch.
+    // Git may deepen all known boundaries even with a single selected ref.
+    let master_boundary = fixture.boundary.to_string();
+    let side_boundaries = fs::read_to_string(work.git_dir().join("shallow"))
+        .unwrap()
+        .lines()
+        .filter(|id| *id != master_boundary)
+        .join("\n");
+    assert!(!side_boundaries.is_empty());
+    fs::write(
+        fixture.remote.path().join("shallow"),
+        format!("{side_boundaries}\n"),
+    )
+    .unwrap();
+    work.run_jj(["fetch", "--unshallow", "--branch", "master"])
+        .success();
+    let state = jj_lib::shallow::ShallowState::load(&work.root().join(".kk/repo")).unwrap();
+    assert!(
+        state
+            .discarded
+            .contains(&jj_lib::backend::CommitId::from_bytes(
+                old.commit_id.as_bytes()
+            ))
+    );
+    assert!(
+        !state
+            .discarded
+            .contains(&jj_lib::backend::CommitId::from_bytes(
+                fixture.discarded.as_bytes()
+            ))
+    );
+    set_ref(&fixture.remote, "refs/heads/still-discarded", old.commit_id);
+    let result = work.run_jj(["fetch"]).success();
+    assert!(
+        result.stderr.raw().contains("depends on discarded history"),
+        "{result}"
+    );
+    assert!(
+        git::open(work.git_dir())
+            .find_object(old.commit_id)
+            .is_err()
+    );
+}
+
+#[test]
+fn test_fetch_unshallow_from_shallow_remote() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    // Keep the source shallow at the boundary; the destination starts at its tip.
+    fs::write(
+        fixture.remote.path().join("shallow"),
+        format!("{}\n", fixture.boundary),
+    )
+    .unwrap();
+    env.run_jj_in(".", ["clone", "--depth", "1", "remote", "shallow-clone"])
+        .success();
+    let work = env.work_dir("shallow-clone");
+    let result = work.run_jj(["fetch", "--unshallow"]).success();
+    assert!(
+        result.stderr.raw().contains("Some history remains shallow"),
+        "{result}"
+    );
+    assert_eq!(
+        target(&work, "master@origin-"),
+        fixture.boundary.to_string()
+    );
+    let history = work
+        .run_jj([
+            "log",
+            "--no-graph",
+            "-r",
+            "::master@origin ~ root()",
+            "-T",
+            "description ++ '\n'",
+        ])
+        .success();
+    assert_eq!(history.stdout.raw(), "tip\nboundary\n");
+    assert!(!work.root().join(".kk/repo/unshallow-journal").exists());
+}
+
+#[test]
+fn test_fetch_unshallow_failure_before_boundary_change_does_not_block_repo() {
+    let env = TestEnvironment::default();
+    setup(&env);
+    env.run_jj_in(".", ["clone", "--depth", "1", "remote", "shallow-clone"])
+        .success();
+    let work = env.work_dir("shallow-clone");
+    let before = fs::read(work.git_dir().join("shallow")).unwrap();
+    let result = work.run_jj([
+        "--config=git.executable-path='missing-git-binary'",
+        "fetch",
+        "--unshallow",
+    ]);
+    assert!(!result.status.success(), "{result}");
+    assert_eq!(fs::read(work.git_dir().join("shallow")).unwrap(), before);
+    assert!(!work.root().join(".kk/repo/unshallow-journal").exists());
+    work.run_jj(["status"]).success();
+    work.run_jj(["fetch", "--unshallow"]).success();
+}
+
+#[test]
+fn test_fetch_unshallow_resumes_after_later_remote_fails() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    env.run_jj_in(".", ["clone", "--depth", "1", "remote", "shallow-clone"])
+        .success();
+    let work = env.work_dir("shallow-clone");
+    work.run_jj(["remote", "add", "zz-later", "../later"])
+        .success();
+    let failed = work.run_jj(["fetch", "--unshallow", "--all-remotes"]);
+    assert!(!failed.status.success(), "{failed}");
+    assert!(!work.git_dir().join("shallow").exists());
+    assert!(work.root().join(".kk/repo/unshallow-journal").is_file());
+    assert!(!work.run_jj(["log"]).status.success());
+
+    let later = git::init_bare(env.env_root().join("later"));
+    let new = git::add_commit(&later, "refs/heads/master", "other", b"other", "other", &[]);
+    work.run_jj(["fetch", "--unshallow", "--all-remotes"])
+        .success();
+    assert_eq!(target(&work, "master@zz-later"), new.commit_id.to_string());
+    assert_eq!(
+        target(&work, &fixture.discarded.to_string()),
+        fixture.discarded.to_string()
+    );
+    assert!(!work.root().join(".kk/repo/unshallow-journal").exists());
+}
+
+#[test]
+fn test_fetch_unshallow_recovers_changed_boundaries_and_failed_reindex() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    let repo_path = work.root().join(".kk/repo");
+    // Simulate interruption after Git published history, before kk rebuilt its index.
+    let output = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(work.git_dir())
+        .args(["fetch", "--unshallow", "--no-write-fetch-head", "origin"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    fs::write(
+        repo_path.join("unshallow-journal"),
+        serde_json::to_vec(&serde_json::json!({
+            "branches": null, "tags": null, "tracked": false,
+            "remotes": null, "all_remotes": false, "unshallow": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let blocked = work.run_jj(["log"]);
+    assert!(!blocked.status.success(), "{blocked}");
+    assert!(
+        blocked
+            .stderr
+            .raw()
+            .contains("Interrupted history restoration"),
+        "{blocked}"
+    );
+    let blocked = work.run_jj(["migrate"]);
+    assert!(!blocked.status.success(), "{blocked}");
+    assert!(
+        blocked
+            .stderr
+            .raw()
+            .contains("Interrupted history restoration"),
+        "{blocked}"
+    );
+    let mismatched = work.run_jj(["fetch", "--unshallow", "--branch", "master"]);
+    assert!(!mismatched.status.success(), "{mismatched}");
+    assert!(
+        mismatched
+            .stderr
+            .raw()
+            .contains("repeat the original fetch selection"),
+        "{mismatched}"
+    );
+
+    let segments = repo_path.join("index/segments");
+    let saved = repo_path.join("saved-segments");
+    fs::rename(&segments, &saved).unwrap();
+    fs::write(&segments, "block index recreation").unwrap();
+    let failed = work.run_jj(["fetch", "--unshallow"]);
+    assert!(!failed.status.success(), "{failed}");
+    assert!(repo_path.join("unshallow-journal").is_file());
+    fs::remove_file(&segments).unwrap();
+    fs::rename(&saved, &segments).unwrap();
+    work.run_jj(["fetch", "--unshallow"]).success();
+    assert_eq!(
+        target(&work, &fixture.discarded.to_string()),
+        fixture.discarded.to_string()
+    );
+    assert!(
+        jj_lib::shallow::ShallowState::load(&repo_path)
+            .unwrap()
+            .discarded
+            .is_empty()
+    );
+    assert!(!repo_path.join("unshallow-journal").exists());
 }

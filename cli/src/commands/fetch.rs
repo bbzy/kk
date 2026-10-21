@@ -12,13 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fs;
 use std::io;
+use std::path::Path;
+use std::path::PathBuf;
 
 use clap_complete::ArgValueCandidates;
 use itertools::Itertools as _;
 use jj_lib::config::ConfigGetResultExt as _;
+use jj_lib::default_index::DefaultIndexStore;
 use jj_lib::git;
 use jj_lib::git::GitFetch;
+use jj_lib::git::GitFetchDepth;
 use jj_lib::git::GitFetchRefExpression;
 use jj_lib::git::GitSettings;
 use jj_lib::git::IgnoredRefspec;
@@ -28,6 +33,8 @@ use jj_lib::git::load_default_fetch_bookmarks;
 use jj_lib::ref_name::RefName;
 use jj_lib::ref_name::RemoteName;
 use jj_lib::repo::Repo as _;
+use jj_lib::shallow;
+use jj_lib::shallow::ShallowState;
 use jj_lib::str_util::StringExpression;
 
 use crate::cli_util::CommandHelper;
@@ -63,7 +70,8 @@ use crate::ui::Ui;
 ///
 /// If a working-copy commit gets abandoned, it will be given a new, empty
 /// commit. This is true in general; it is not specific to this command.
-#[derive(clap::Args, Clone, Debug)]
+#[derive(clap::Args, Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 #[command(group(clap::ArgGroup::new("specific").multiple(true)))]
 pub struct FetchArgs {
     /// Name of the branch to fetch (can be repeated)
@@ -124,6 +132,15 @@ pub struct FetchArgs {
     /// Fetch from all remotes
     #[arg(long, conflicts_with = "remotes")]
     all_remotes: bool,
+
+    /// Restore the history available on the remote
+    ///
+    /// Also restores history removed by `kk shallow`. Without this option,
+    /// fetch preserves existing shallow boundaries and discarded-history
+    /// protection. If the remote is shallow, some history may remain unavailable.
+    /// An already complete repository is fetched normally.
+    #[arg(long)]
+    unshallow: bool,
 }
 
 #[tracing::instrument(skip_all)]
@@ -132,6 +149,16 @@ pub async fn cmd_fetch(
     command: &CommandHelper,
     args: &FetchArgs,
 ) -> Result<(), CommandError> {
+    if args.unshallow && command.global_args().no_integrate_operation {
+        // TODO: Remove this restriction by fetching remote refs in memory or
+        // into a temporary namespace.
+        return Err(cli_error("--no-integrate-operation is not respected"));
+    }
+    let journal_path = if args.unshallow {
+        Some(prepare_unshallow(command, args)?)
+    } else {
+        None
+    };
     let mut workspace_command = command.workspace_helper(ui).await?;
     let remote_expr = if args.all_remotes {
         StringExpression::all()
@@ -225,6 +252,16 @@ pub async fn cmd_fetch(
 
     let git_settings = GitSettings::from_settings(tx.settings())?;
     let import_options = load_git_import_options(ui, &git_settings, &remote_settings)?;
+    let shallow_path = get_git_backend(tx.repo().store())?
+        .git_repo_path()
+        .join("shallow");
+    let old_boundaries = if let Some(path) = &journal_path {
+        let boundaries = read_boundaries(&shallow_path)?;
+        shallow::atomic_write(path, &serde_json::to_vec(args).map_err(user_error)?)?;
+        Some(boundaries)
+    } else {
+        None
+    };
     let mut git_fetch = GitFetch::new(
         tx.repo_mut(),
         git_settings.to_subprocess_options(),
@@ -239,10 +276,47 @@ pub async fn cmd_fetch(
 
     for (remote, ref_expr) in &remote_ref_exprs {
         let mut callback = GitSubprocessUi::new(ui);
-        git_fetch.fetch(remote, ref_expr, &mut callback, None)?;
+        let depth = args.unshallow.then_some(GitFetchDepth::Unshallow);
+        if let Err(err) = git_fetch.fetch(remote, ref_expr, &mut callback, depth) {
+            // Git may have published a new shallow boundary before a later
+            // remote or reference failed. Keep recovery required in that case.
+            if let (Some(path), Some(before)) = (&journal_path, &old_boundaries)
+                && *before == read_boundaries(&shallow_path)?
+            {
+                fs::remove_file(path)?;
+            }
+            return Err(err.into());
+        }
     }
 
-    let import_stats = git_fetch.import_refs().await?;
+    let import_stats = if let Some(before) = old_boundaries {
+        let mut pending_import = git_fetch.into_import();
+        drop(tx);
+        let after = read_boundaries(&shallow_path)?;
+        if before != after {
+            reindex_unshallow(command)?;
+        }
+        // Reopen even when no boundary changed: a previous interrupted attempt
+        // may already have restored the objects and updated the shallow file.
+        workspace_command = command.workspace_helper_no_snapshot(ui).await?;
+        let backend = get_git_backend(workspace_command.repo().store())?;
+        let mut state = ShallowState::load(workspace_command.repo_path())?;
+        if state.reconcile_restored(backend)? {
+            state.save(workspace_command.repo_path())?;
+        }
+        if !after.is_empty() {
+            writeln!(
+                ui.warning_default(),
+                "Some history remains shallow; the selected remotes did not provide all ancestors."
+            )?;
+        }
+        tx = workspace_command.start_transaction();
+        pending_import
+            .import_refs(tx.repo_mut(), &import_options)
+            .await?
+    } else {
+        git_fetch.import_refs().await?
+    };
     print_git_import_stats(ui, &tx, &import_stats)?;
 
     if let Some(bookmark_expr) = &common_bookmark_expr {
@@ -251,6 +325,59 @@ pub async fn cmd_fetch(
     // TODO: warn_if_tags_not_found()
     tx.finish(ui, format!("fetch from git remote(s) {remote_names}"))
         .await?;
+    if let Some(path) = journal_path {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn read_boundaries(path: &Path) -> io::Result<Vec<u8>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err),
+    }
+}
+
+fn prepare_unshallow(command: &CommandHelper, args: &FetchArgs) -> Result<PathBuf, CommandError> {
+    let workspace = command.load_workspace()?;
+    // Check support before fetching or publishing a recovery record.
+    workspace
+        .repo_loader()
+        .index_store()
+        .downcast_ref::<DefaultIndexStore>()
+        .ok_or_else(|| user_error("Unshallow requires the default index store"))?;
+    let path = workspace.repo_path().join("unshallow-journal");
+    match fs::read(&path) {
+        Ok(bytes) => {
+            let interrupted: FetchArgs = serde_json::from_slice(&bytes).map_err(user_error)?;
+            if interrupted != *args {
+                return Err(user_error(
+                    "Interrupted history restoration; repeat the original fetch selection",
+                )
+                .hinted(
+                    "Use the same remote, branch, tag, and --tracked options with --unshallow.",
+                ));
+            }
+            // A killed subprocess can leave new boundaries with old indices.
+            // Invalidate them before loading any operation or snapshotting files.
+            reindex_unshallow(command)?;
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    Ok(path)
+}
+
+fn reindex_unshallow(command: &CommandHelper) -> Result<(), CommandError> {
+    let workspace = command.load_workspace()?;
+    workspace
+        .repo_loader()
+        .index_store()
+        .downcast_ref::<DefaultIndexStore>()
+        .ok_or_else(|| user_error("Unshallow requires the default index store"))?
+        .reinit()
+        .map_err(user_error)?;
     Ok(())
 }
 

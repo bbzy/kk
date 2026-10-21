@@ -63,6 +63,9 @@ Changes that have not been released yet are described in the
 
 ### New features
 
+* `kk fetch --unshallow` restores available remote history after a shallow clone
+  or `kk shallow`, refreshing the commit graph even when remote refs do not move.
+
 * Added `AnnotationLine.hunk_index()` template method for `jj file annotate`.
 
 * `jj gerrit upload` now uses `revsets.git-sign-on-push` to sign final upload

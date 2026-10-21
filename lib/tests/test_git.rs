@@ -4192,6 +4192,13 @@ fn test_shallow_commits_lack_parents() -> TestResult {
             writeln!(buf, "{commit}").unwrap();
         }
         fs::write(shallow_file.unwrap(), buf).unwrap();
+        // Changing parent links invalidates existing index segments, even when
+        // none of the imported refs move. This is also required by unshallow.
+        repo.index_store()
+            .downcast_ref::<jj_lib::default_index::DefaultIndexStore>()
+            .unwrap()
+            .reinit()
+            .unwrap();
         // Reload the repo to invalidate mtime-based in-memory cache
         test_env.load_repo_at_head(&settings, test_repo.repo_path())
     };
@@ -4249,8 +4256,7 @@ fn test_shallow_commits_lack_parents() -> TestResult {
         vec![jj_id(a)],
         "unshallowed commits have correct parents"
     );
-    // FIXME: new ancestors should be indexed
-    assert!(!repo.index().has_id(&jj_id(a)).block_on()?);
+    assert!(repo.index().has_id(&jj_id(a)).block_on()?);
     Ok(())
 }
 

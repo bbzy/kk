@@ -16,6 +16,8 @@ use serde::Serialize;
 
 use crate::backend::BackendResult;
 use crate::backend::CommitId;
+use crate::git_backend::GitBackend;
+use crate::object_id::ObjectId as _;
 use crate::op_store::OperationId;
 use crate::repo::ReadonlyRepo;
 use crate::repo::Repo as _;
@@ -170,6 +172,28 @@ impl ShallowState {
     /// Atomically persists the record before any corresponding objects are deleted.
     pub fn save(&self, repo_path: &Path) -> io::Result<()> {
         atomic_write(&repo_path.join("shallow-state"), &serde_json::to_vec(self)?)
+    }
+
+    /// Stops protecting commits whose complete snapshots have been restored.
+    pub fn reconcile_restored(&mut self, backend: &GitBackend) -> BackendResult<bool> {
+        let git_repo = backend.git_repo();
+        let mut restored = BTreeSet::new();
+        for id in &self.discarded {
+            let oid = gix::ObjectId::from_bytes_or_panic(id.as_bytes());
+            if git_repo
+                .try_find_object(oid)
+                .map_err(|err| crate::backend::BackendError::Other(err.into()))?
+                .is_some()
+            {
+                restored.insert(id.clone());
+            }
+        }
+        if restored.is_empty() {
+            return Ok(false);
+        }
+        backend.validate_snapshots(&restored)?;
+        self.discarded.retain(|id| !restored.contains(id));
+        Ok(true)
     }
 }
 

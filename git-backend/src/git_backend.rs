@@ -678,9 +678,8 @@ fn commit_from_git_without_root_parent(
     let change_id = extract_change_id_from_commit(&commit)
         .unwrap_or_else(|| synthetic_change_id_from_git_commit_id(id));
 
-    // shallow commits don't have parents their parents actually fetched, so we
-    // discard them here
-    // TODO: This causes issues when a shallow repository is deepened/unshallowed
+    // Shallow commits have unavailable parents. Callers changing the shallow
+    // boundaries must reopen the store and rebuild indices with the new graph.
     let parents = if is_shallow {
         vec![]
     } else {

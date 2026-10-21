@@ -65,9 +65,15 @@ a comparison with Git, including how workflows are different, see the
 * **Submodules: Yes.** Use `kk submodule` to manage Git-compatible gitlinks
   with kk child repositories. See [Submodules](#submodules).
 * **Partial clones: No.**
-* **Shallow clones: Kind of.** Shallow commits all have the virtual root commit
-  as their parent. However, deepening or fully unshallowing a repository is
-  currently not yet supported and will cause issues.
+* **Shallow clones: Yes.** Use `kk clone --depth N` to limit initial history and
+  `kk fetch --unshallow` to restore the history available on the selected remote.
+  This also restores commits removed by `kk shallow`, but not its discarded
+  operation history. Ordinary fetch keeps the existing shallow boundaries and
+  discarded-history protection. If the source is shallow, some history remains
+  unavailable. Existing complete repositories are fetched normally.
+  Interrupted restoration can be resumed by repeating the same fetch selection
+  with `--unshallow`. Shallow boundary commits have the virtual root as parent
+  until their ancestors are restored.
 * **git-worktree: No.** However, there's native support for multiple working
   copies backed by a single repo. See the `jj workspace` family of commands.
 * **Sparse checkouts: No.** However, there's native support for sparse
