@@ -232,13 +232,13 @@ fn test_file_edit_conflict() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 1 descendant commits.
-    Working copy  (@) now at: znkkpsqq 86aca66b (conflict) (empty) (no description set)
-    Parent commit (@-)      : vruxwmqv a29f899d conflict | (conflict) conflict
+    Working copy  (@) now at: znkkpsqq 86307429 (conflict) (empty) (no description set)
+    Parent commit (@-)      : vruxwmqv f204d7f7 conflict | (conflict) conflict
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv a29f899d conflict | (conflict) conflict
+      vruxwmqv f204d7f7 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv

@@ -69,8 +69,8 @@ fn test_split_by_paths() -> TestResult {
 
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
-        JJ: describe ************ -------
+        KK: describe ************ -------
+        KK: describe ************ -------
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
     let output = work_dir.run_jj([
@@ -89,33 +89,33 @@ fn test_split_by_paths() -> TestResult {
     // Trailers should be added to the editor template
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 75d98a03733d -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe 75d98a03733d -------
+    KK: Enter a description for the selected changes.
 
 
     Trailer: value
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: describe 12afeee3a9cc -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: describe 12afeee3a9cc -------
+    KK: Enter a description for the remaining changes.
 
 
     Trailer: value
 
-    JJ: Change ID: zsuskuln
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file3
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: zsuskuln
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:     A file3
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -237,9 +237,9 @@ fn test_split_with_non_empty_description() -> TestResult {
     work_dir.run_jj(["describe", "-m", "test"]).success();
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         part 1
-        JJ: describe ************ -------
+        KK: describe ************ -------
         part 2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -255,28 +255,28 @@ fn test_split_with_non_empty_description() -> TestResult {
 
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 2671a19fa813 -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe 2671a19fa813 -------
+    KK: Enter a description for the selected changes.
     test
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 6a758f874bda -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe 6a758f874bda -------
+    KK: Enter a description for the remaining changes.
     test
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: kkmpptxz
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false part 2
@@ -314,32 +314,32 @@ fn test_split_with_default_description() -> TestResult {
     // the default value we set.
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe c664a51bff8c -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe c664a51bff8c -------
+    KK: Enter a description for the selected changes.
 
 
     TESTED=TODO
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 7e5d65b1755b -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe 7e5d65b1755b -------
+    KK: Enter a description for the remaining changes.
 
 
     TESTED=TODO
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: rlvkpnrz
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  rlvkpnrzqnoo false TESTED=TODO
@@ -381,9 +381,9 @@ fn test_split_with_descendants() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         Add file1
-        JJ: describe ************ -------
+        KK: describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -410,28 +410,28 @@ fn test_split_with_descendants() -> TestResult {
     // prompted to enter a description for each of the commits.
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 96d63cfea6ac -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe 96d63cfea6ac -------
+    KK: Enter a description for the selected changes.
     Add file1 & file2
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 564fe2e7f813 -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe 564fe2e7f813 -------
+    KK: Enter a description for the remaining changes.
     Add file1 & file2
 
-    JJ: Change ID: royxmykx
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: royxmykx
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // Check the evolog for the first commit. It shows four entries:
@@ -505,9 +505,9 @@ fn test_split_with_merge_child() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         Add file1
-        JJ: describe ************ -------
+        KK: describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, [edit_instr].join("\0"))?;
@@ -578,32 +578,32 @@ fn test_split_parallel_no_descendants() -> TestResult {
     // the default value we set.
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 94b062264b80 -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe 94b062264b80 -------
+    KK: Enter a description for the selected changes.
 
 
     TESTED=TODO
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 431886f6d6ce -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe 431886f6d6ce -------
+    KK: Enter a description for the remaining changes.
 
 
     TESTED=TODO
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: kkmpptxz
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // Check the evolog for the first commit. It shows three entries:
@@ -677,9 +677,9 @@ fn test_split_parallel_with_descendants() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         Add file1
-        JJ: describe ************ -------
+        KK: describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -709,28 +709,28 @@ fn test_split_parallel_with_descendants() -> TestResult {
     // prompted to enter a description for each of the sibling commits.
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe a364ede727a0 -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe a364ede727a0 -------
+    KK: Enter a description for the selected changes.
     Add file1 & file2
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 2d2750c8c3f7 -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe 2d2750c8c3f7 -------
+    KK: Enter a description for the remaining changes.
     Add file1 & file2
 
-    JJ: Change ID: vruxwmqv
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: vruxwmqv
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     Ok(())
 }
@@ -763,9 +763,9 @@ fn test_split_parallel_with_merge_child() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         Add file1
-        JJ: describe ************ -------
+        KK: describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, [edit_instr].join("\0"))?;
@@ -826,14 +826,14 @@ fn test_split_parallel_with_conflict() -> TestResult {
     ------- stderr -------
     Rebased 1 descendant commits.
     Selected changes : rlvkpnrz abe15fea (no description set)
-    Remaining changes: royxmykx ec8ad092 (conflict) (no description set)
-    Working copy  (@) now at: royxmykx ec8ad092 (conflict) (no description set)
+    Remaining changes: royxmykx fd6457a6 (conflict) (no description set)
+    Working copy  (@) now at: royxmykx fd6457a6 (conflict) (no description set)
     Parent commit (@-)      : qpvuntsm ee8e9376 (no description set)
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      royxmykx ec8ad092 (conflict) (no description set)
+      royxmykx fd6457a6 (conflict) (no description set)
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new royxmykx
@@ -955,7 +955,7 @@ fn test_split_interactive() -> TestResult {
     work_dir.write_file("file2", "bar\n");
     std::fs::write(edit_script, ["dump editor"].join("\0"))?;
 
-    let diff_script = ["rm file2", "dump JJ-INSTRUCTIONS instrs"].join("\0");
+    let diff_script = ["rm file2", "dump KK-INSTRUCTIONS instrs"].join("\0");
     std::fs::write(diff_editor, diff_script)?;
 
     // Split the working commit interactively and select only file1
@@ -982,28 +982,28 @@ fn test_split_interactive() -> TestResult {
 
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe c664a51bff8c -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe c664a51bff8c -------
+    KK: Enter a description for the selected changes.
 
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 7e5d65b1755b -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe 7e5d65b1755b -------
+    KK: Enter a description for the remaining changes.
 
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: rlvkpnrz
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     let output = work_dir.run_jj(["log", "--summary"]);
@@ -1043,7 +1043,7 @@ fn test_split_interactive_with_paths() -> TestResult {
     // in the filesets passed to `jj split`.
     let diff_script = [
         "files-before file2",
-        "files-after JJ-INSTRUCTIONS file1 file2",
+        "files-after KK-INSTRUCTIONS file1 file2",
         "reset file2",
     ]
     .join("\0");
@@ -1063,29 +1063,29 @@ fn test_split_interactive_with_paths() -> TestResult {
 
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe cdc9960af442 -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe cdc9960af442 -------
+    KK: Enter a description for the selected changes.
 
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 7255f07037e1 -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: rlvkpnrz
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe 7255f07037e1 -------
+    KK: Enter a description for the remaining changes.
 
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     M file2
-    JJ:     M file3
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: kkmpptxz
+    KK: This commit contains the following changes:
+    KK:     M file2
+    KK:     M file3
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     let output = work_dir.run_jj(["log", "--summary"]);
@@ -1144,9 +1144,9 @@ fn test_split_with_multiple_workspaces_same_working_copy() -> TestResult {
     // Do the split in the default workspace.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         first-commit
-        JJ: describe ************ -------
+        KK: describe ************ -------
         second-commit
     "};
     std::fs::write(&edit_script, [edit_instr].join("\0"))?;
@@ -1204,9 +1204,9 @@ fn test_split_with_multiple_workspaces_different_working_copy() -> TestResult {
     // Do the split in the default workspace.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         first-commit
-        JJ: describe ************ -------
+        KK: describe ************ -------
         second-commit
     "};
     std::fs::write(&edit_script, [edit_instr].join("\0"))?;
@@ -1250,9 +1250,9 @@ fn test_split_with_non_empty_description_and_trailers() -> TestResult {
     work_dir.run_jj(["describe", "-m", "test"]).success();
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         part 1
-        JJ: describe ************ -------
+        KK: describe ************ -------
         part 2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1273,32 +1273,32 @@ fn test_split_with_non_empty_description_and_trailers() -> TestResult {
 
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 4f1d1ad5ab54 -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe 4f1d1ad5ab54 -------
+    KK: Enter a description for the selected changes.
     test
 
     Signed-off-by: test.user@example.com
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 02820ad72233 -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe 02820ad72233 -------
+    KK: Enter a description for the remaining changes.
     test
 
     Signed-off-by: test.user@example.com
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: kkmpptxz
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false part 2
@@ -1672,9 +1672,9 @@ fn test_split_with_bookmarks(bookmark_behavior: BookmarkBehavior) -> TestResult 
     // Do the split.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         first-commit
-        JJ: describe ************ -------
+        KK: describe ************ -------
         second-commit
     "};
     std::fs::write(&edit_script, [edit_instr].join("\0"))?;
@@ -1768,9 +1768,9 @@ fn test_split_with_editor_and_message_args() -> TestResult {
 
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         edited message 1
-        JJ: describe ************ -------
+        KK: describe ************ -------
         edited message 2
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1789,28 +1789,28 @@ fn test_split_with_editor_and_message_args() -> TestResult {
     // - the second commit with the original description
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 80efb1f15c2d -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe 80efb1f15c2d -------
+    KK: Enter a description for the selected changes.
     message from command line
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe d89f256f76ff -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe d89f256f76ff -------
+    KK: Enter a description for the remaining changes.
     original description
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: kkmpptxz
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false edited message 2
@@ -1838,9 +1838,9 @@ fn test_split_with_editor_and_empty_message() -> TestResult {
     // the editor will be opened.
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         first commit
-        JJ: describe ************ -------
+        KK: describe ************ -------
         second commit
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1861,32 +1861,32 @@ fn test_split_with_editor_and_empty_message() -> TestResult {
     // - the second commit with the original description
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe fbbee0833887 -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe fbbee0833887 -------
+    KK: Enter a description for the selected changes.
 
 
     Trailer: value
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe e35b501c1340 -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe e35b501c1340 -------
+    KK: Enter a description for the remaining changes.
     original description
 
     Trailer: value
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: kkmpptxz
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false second commit
@@ -1913,9 +1913,9 @@ fn test_split_with_editor_without_message() -> TestResult {
     // --editor without -m should behave the same as without --editor (normal flow)
     let edit_instr = indoc! {"
         update-describe
-        JJ: describe ************ -------
+        KK: describe ************ -------
         from editor1
-        JJ: describe ************ -------
+        KK: describe ************ -------
         from editor2
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1924,28 +1924,28 @@ fn test_split_with_editor_without_message() -> TestResult {
     // Verify editor was opened
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe da8f283497e2 -------
-    JJ: Enter a description for the selected changes.
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe da8f283497e2 -------
+    KK: Enter a description for the selected changes.
     original description
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: describe 0e6f9c32af0f -------
-    JJ: Enter a description for the remaining changes.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: describe 0e6f9c32af0f -------
+    KK: Enter a description for the remaining changes.
     original description
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: kkmpptxz
+    KK: This commit contains the following changes:
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false from editor2

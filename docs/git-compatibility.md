@@ -274,8 +274,8 @@ your choice by adding `--remote <remote name>` to the `kk clone` command.
 ## <a name="colocated-jujutsugit-repos"></a>Repository layout and Git interoperability
 
 kk supports internal bare Git storage only. Use `kk migrate` to convert a
-colocated JJ repository in place, including all its shared workspaces. Run it
-from any workspace, or select one with `kk -R <workspace> migrate`. No JJ
+colocated Jujutsu repository in place, including all its shared workspaces. Run it
+from any workspace, or select one with `kk -R <workspace> migrate`. No Jujutsu
 executable is needed for migration itself. Migration renames every workspace's
 `.jj` directory to `.kk` and updates shared repository pointers. Ordinary kk
 commands continue to recognize only `.kk`; they do not open `.jj` repositories.
@@ -309,19 +309,19 @@ If Git storage was already moved into the internal repository, migration also
 recognizes linked-worktree pointers that still name its former `.git` location.
 The matching registration must point back to that workspace; its Git HEAD,
 index, and locks are checked at the new location before cleanup. These
-disconnected worktrees no longer synchronize HEAD with JJ, so their old HEAD
+disconnected worktrees no longer synchronize HEAD with Jujutsu, so their old HEAD
 need not match the current workspace revision or Git synchronization record.
 Migration removes the stale pointer and registration only after verifying that
-the HEAD commit and staged content remain reachable through retained JJ
+the HEAD commit and staged content remain reachable through retained Jujutsu
 operation history. Git-only commits or staged content still stop migration.
 
-Stop concurrent Git/JJ writers before migrating. All affected workspaces must
-be accessible and their paths known. JJ defines the migrated workspace revisions,
-bookmarks, and tags. Git HEAD and local refs do not need to match JJ's current
+Stop concurrent Git/Jujutsu writers before migrating. All affected workspaces must
+be accessible and their paths known. Jujutsu defines the migrated workspace revisions,
+bookmarks, and tags. Git HEAD and local refs do not need to match Jujutsu's current
 state or synchronization records, including in active Git worktrees. Migration
-does not import Git state or switch JJ workspaces to Git HEAD. Before removing
+does not import Git state or switch Jujutsu workspaces to Git HEAD. Before removing
 Git metadata, it verifies that the commits, staged content, and reference names
-and targets being removed are retained by JJ history, as described above.
+and targets being removed are retained by Jujutsu history, as described above.
 Preflight failures leave the repository unchanged. Filesystem failures before
 commit are rolled back; interrupted migrations are recovered by rerunning
 `kk migrate`. Ordinary KK commands refuse an incomplete migration, and recovery
@@ -344,9 +344,9 @@ using the earlier integer-array encoding remain recoverable.
 External backing, Git-only worktrees, locked Git worktrees, Git submodule
 storage, per-worktree Git configuration, explicit `core.worktree`, and
 conditional Git configuration includes are unsupported by migration. Regular
-KK commands continue rejecting colocated and external-backed layouts. Use JJ
+KK commands continue rejecting colocated and external-backed layouts. Use Jujutsu
 to access unsupported repositories or clone their Git history into a new KK
-workspace; cloning does not retain JJ's full operation or workspace state.
+workspace; cloning does not retain Jujutsu's full operation or workspace state.
 
 Ordinary kk commands do not synchronize a Git working copy, Git index, or
 Git HEAD. `kk clone`, `kk fetch`, and `kk push` exchange data with Git

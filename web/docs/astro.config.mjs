@@ -137,7 +137,7 @@ export default defineConfig({
 					items: [
 						{ label: 'git-submodules', slug: 'design/git-submodules' },
 						{ label: 'git-submodule-storage', slug: 'design/git-submodule-storage' },
-						{ label: 'JJ run', slug: 'design/run' },
+						{ label: 'kk run', slug: 'design/run' },
 						{ label: 'Sparse patterns v2', slug: 'design/sparse-v2' },
 						{ label: 'Tracking branches', slug: 'design/tracking-branches' },
 						{ label: 'Copy tracking and tracing', slug: 'design/copy-tracking' },

@@ -152,8 +152,8 @@ fn append_blank_line(text: &mut String) {
         text.push('\n');
     }
     let last_line = text.lines().next_back();
-    if last_line.is_some_and(|line| line.starts_with("JJ:")) {
-        text.push_str("JJ:\n");
+    if last_line.is_some_and(|line| line.starts_with("KK:")) {
+        text.push_str("KK:\n");
     } else {
         text.push('\n');
     }
@@ -170,9 +170,9 @@ where
         .into_iter()
         .fold_while(String::new(), |acc, line| {
             let line = line.as_ref();
-            if line.strip_prefix("JJ: ignore-rest").is_some() {
+            if line.strip_prefix("KK: ignore-rest").is_some() {
                 FoldWhile::Done(acc)
-            } else if line.starts_with("JJ:") {
+            } else if line.starts_with("KK:") {
                 FoldWhile::Continue(acc)
             } else {
                 FoldWhile::Continue(acc + line + "\n")
@@ -185,7 +185,7 @@ where
 fn skip_leading_comment_lines(text: &str) -> LineNumber {
     let n = text
         .lines()
-        .take_while(|line| line.starts_with("JJ:"))
+        .take_while(|line| line.starts_with("KK:"))
         .count();
     LineNumber::new(u32::try_from(n).unwrap() + 1).unwrap()
 }
@@ -193,7 +193,7 @@ fn skip_leading_comment_lines(text: &str) -> LineNumber {
 pub fn edit_description(editor: &TextEditor, description: &str) -> Result<String, CommandError> {
     let mut description = description.to_owned();
     append_blank_line(&mut description);
-    description.push_str("JJ: Lines starting with \"JJ:\" (like this one) will be removed.\n");
+    description.push_str("KK: Lines starting with \"KK:\" (like this one) will be removed.\n");
     let line_number = skip_leading_comment_lines(&description);
 
     let description = editor
@@ -214,15 +214,15 @@ pub fn edit_multiple_descriptions(
     let mut bulk_message = String::new();
 
     bulk_message.push_str(indoc! {r#"
-        JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-        JJ: Warning:
-        JJ: - The text you enter will be lost on a syntax error.
-        JJ: - The syntax of the separator lines may change in the future.
-        JJ:
+        KK: Enter or edit commit descriptions after the `KK: describe` lines.
+        KK: Warning:
+        KK: - The text you enter will be lost on a syntax error.
+        KK: - The syntax of the separator lines may change in the future.
+        KK:
     "#});
     for (commit_id, intro, temp_commit) in commits {
         let commit_hash = short_commit_hash(commit_id);
-        bulk_message.push_str("JJ: describe ");
+        bulk_message.push_str("KK: describe ");
         bulk_message.push_str(&commit_hash);
         bulk_message.push_str(" -------\n");
         commits_map.insert(commit_hash, *commit_id);
@@ -230,7 +230,7 @@ pub fn edit_multiple_descriptions(
         bulk_message.push_str(&template);
         append_blank_line(&mut bulk_message);
     }
-    bulk_message.push_str("JJ: Lines starting with \"JJ:\" (like this one) will be removed.\n");
+    bulk_message.push_str("KK: Lines starting with \"KK:\" (like this one) will be removed.\n");
     let line_number = skip_leading_comment_lines(&bulk_message);
 
     let bulk_message = editor
@@ -307,7 +307,7 @@ where
 
     let mut messages: Vec<(&str, Vec<&str>)> = vec![];
     for line in message.lines() {
-        if let Some(commit_id_prefix) = line.strip_prefix("JJ: describe ") {
+        if let Some(commit_id_prefix) = line.strip_prefix("KK: describe ") {
             let commit_id_prefix =
                 commit_id_prefix.trim_end_matches(|c: char| c.is_ascii_whitespace() || c == '-');
             messages.push((commit_id_prefix, vec![]));
@@ -315,7 +315,7 @@ where
             lines.push(line);
         }
         // Do not allow lines without a commit header, except for empty lines or comments.
-        else if !line.trim().is_empty() && !line.starts_with("JJ:") {
+        else if !line.trim().is_empty() && !line.starts_with("KK:") {
             return Err(ParseBulkEditMessageError::LineWithoutCommitHeader(
                 line.to_owned(),
             ));
@@ -367,7 +367,7 @@ pub fn try_combine_messages(sources: &[Commit], destination: &Commit) -> Option<
     }
 }
 
-/// Produces a combined description with "JJ: " comment lines.
+/// Produces a combined description with "KK: " comment lines.
 ///
 /// This includes empty descriptions too, so the user doesn't have to wonder why
 /// they only see 2 descriptions when they combined 3 commits.
@@ -380,11 +380,11 @@ pub async fn combine_messages_for_editing(
 ) -> Result<String, CommandError> {
     let mut combined = String::new();
     if let Some(destination) = destination {
-        combined.push_str("JJ: Description from the destination commit:\n");
+        combined.push_str("KK: Description from the destination commit:\n");
         combined.push_str(destination.description());
     }
     for commit in sources {
-        combined.push_str("\nJJ: Description from source commit:\n");
+        combined.push_str("\nKK: Description from source commit:\n");
         combined.push_str(commit.description());
     }
 
@@ -406,7 +406,7 @@ pub async fn combine_messages_for_editing(
             .filter(|&t| !old_trailers.contains(t))
             .peekable();
         if trailers.peek().is_some() {
-            combined.push_str("\nJJ: Trailers not found in the squashed commits:\n");
+            combined.push_str("\nKK: Trailers not found in the squashed commits:\n");
             combined.extend(trailers.flat_map(|t| [&t.key, ": ", &t.value, "\n"]));
         }
     }
@@ -497,14 +497,14 @@ pub fn description_template(
     intro: &str,
     commit: &Commit,
 ) -> Result<String, CommandError> {
-    // Named as "draft" because the output can contain "JJ:" comment lines.
+    // Named as "draft" because the output can contain "KK:" comment lines.
     let template_key = "templates.draft_commit_description";
     let template_text = tx.settings().get_string(template_key)?;
     let template = tx.parse_commit_template(ui, &template_text)?;
 
     let mut output = Vec::new();
     if !intro.is_empty() {
-        writeln!(output, "JJ: {intro}").unwrap();
+        writeln!(output, "KK: {intro}").unwrap();
     }
     template
         .format(commit, &mut PlainTextFormatter::new(&mut output))
@@ -526,13 +526,13 @@ mod tests {
     fn test_parse_complete_bulk_edit_message() {
         let result = parse_bulk_edit_message(
             indoc! {"
-                JJ: describe 1 -------
+                KK: describe 1 -------
                 Description 1
 
-                JJ: describe 2
+                KK: describe 2
                 Description 2
 
-                JJ: describe 3 --
+                KK: describe 3 --
                 Description 3
             "},
             &indexmap! {
@@ -559,7 +559,7 @@ mod tests {
     fn test_parse_bulk_edit_message_with_missing_descriptions() {
         let result = parse_bulk_edit_message(
             indoc! {"
-                JJ: describe 1 -------
+                KK: describe 1 -------
                 Description 1
             "},
             &indexmap! {
@@ -583,10 +583,10 @@ mod tests {
     fn test_parse_bulk_edit_message_with_duplicate_descriptions() {
         let result = parse_bulk_edit_message(
             indoc! {"
-                JJ: describe 1 -------
+                KK: describe 1 -------
                 Description 1
 
-                JJ: describe 1 -------
+                KK: describe 1 -------
                 Description 1 (repeated)
             "},
             &indexmap! {
@@ -609,10 +609,10 @@ mod tests {
     fn test_parse_bulk_edit_message_with_unexpected_descriptions() {
         let result = parse_bulk_edit_message(
             indoc! {"
-                JJ: describe 1 -------
+                KK: describe 1 -------
                 Description 1
 
-                JJ: describe 3 -------
+                KK: describe 3 -------
                 Description 3 (unexpected)
             "},
             &indexmap! {
@@ -651,10 +651,10 @@ mod tests {
     fn test_parse_bulk_edit_message_with_comment_before_header() {
         let result = parse_bulk_edit_message(
             indoc! {"
-                JJ: Custom comment and empty lines below should be accepted
+                KK: Custom comment and empty lines below should be accepted
 
 
-                JJ: describe 1 -------
+                KK: describe 1 -------
                 Description 1
             "},
             &indexmap! {
@@ -677,19 +677,19 @@ mod tests {
     fn test_parse_bulk_edit_message_with_ignored_content() {
         let result = parse_bulk_edit_message(
             indoc! {"
-                JJ: describe 1 -------
+                KK: describe 1 -------
                 Description 1
-                JJ: directive ignored
-                JJ: foo bar baz
-                JJ: describe 2
+                KK: directive ignored
+                KK: foo bar baz
+                KK: describe 2
                 Description 2
 
-                JJ: ignore-rest
+                KK: ignore-rest
                 ignored content
 
-                JJ: describe 3 --
+                KK: describe 3 --
                 Description 3
-                JJ: ignore-rest still-ignored
+                KK: ignore-rest still-ignored
                 additional ignored content
             "},
             &indexmap! {

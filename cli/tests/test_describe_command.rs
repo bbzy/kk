@@ -68,9 +68,9 @@ fn test_describe() -> TestResult {
         std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r#"
     description from CLI
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // Set a description in editor
@@ -83,10 +83,10 @@ fn test_describe() -> TestResult {
     [EOF]
     ");
 
-    // Lines in editor starting with "JJ: " are ignored
+    // Lines in editor starting with "KK: " are ignored
     std::fs::write(
         &edit_script,
-        "write\nJJ: ignored\ndescription among comment\nJJ: ignored",
+        "write\nKK: ignored\ndescription among comment\nKK: ignored",
     )?;
     let output = work_dir.run_jj(["describe"]);
     insta::assert_snapshot!(output, @"
@@ -183,9 +183,9 @@ fn test_describe() -> TestResult {
             description from editor
 
             content of message from editor
-            JJ: ignore-rest
+            KK: ignore-rest
             content after ignore line should not be included
-            JJ: ignore-rest
+            KK: ignore-rest
             ignore everything until EOF or next description
         "},
     )?;
@@ -259,10 +259,10 @@ fn test_describe_editor_env() {
     [exit status: 1]
     ");
 
-    // `$JJ_EDITOR` overrides `ui.editor` config
+    // `$KK_EDITOR` overrides `ui.editor` config
     let output = work_dir.run_jj_with(|cmd| {
         cmd.arg("describe")
-            .env("JJ_EDITOR", "bad-jj-editor-from-jj-editor-env")
+            .env("KK_EDITOR", "bad-jj-editor-from-jj-editor-env")
     });
     insta::assert_snapshot!(
         output.normalize_stderr_with(|s| s.split_inclusive('\n').take(3).collect()), @"
@@ -344,22 +344,22 @@ fn test_describe_multiple_commits() -> TestResult {
     ");
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r#"
-    JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
-    JJ: Warning:
-    JJ: - The text you enter will be lost on a syntax error.
-    JJ: - The syntax of the separator lines may change in the future.
-    JJ:
-    JJ: describe 650ac8f249be -------
+    KK: Enter or edit commit descriptions after the `KK: describe` lines.
+    KK: Warning:
+    KK: - The text you enter will be lost on a syntax error.
+    KK: - The syntax of the separator lines may change in the future.
+    KK:
+    KK: describe 650ac8f249be -------
 
 
-    JJ: Change ID: rlvkpnrz
-    JJ:
-    JJ: describe 4c3ccb9d4fb2 -------
+    KK: Change ID: rlvkpnrz
+    KK:
+    KK: describe 4c3ccb9d4fb2 -------
     description from CLI
 
-    JJ: Change ID: kkmpptxz
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: kkmpptxz
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // Set the description of multiple commits in the editor
@@ -367,21 +367,21 @@ fn test_describe_multiple_commits() -> TestResult {
         &edit_script,
         indoc! {"
             update-describe
-            JJ: Enter or edit commit descriptions after the `JJ: describe` lines.
+            KK: Enter or edit commit descriptions after the `KK: describe` lines.
 
-            JJ: More header tests. Library tests verify parsing in other situations.
+            KK: More header tests. Library tests verify parsing in other situations.
 
-            JJ: describe ************ -------
+            KK: describe ************ -------
             description from editor of @-
 
             further commit message of @-
 
-            JJ: describe ************ -------
+            KK: describe ************ -------
             description from editor of @
 
             further commit message of @
 
-            JJ: Lines starting with \"JJ: \" (like this one) will be removed.
+            KK: Lines starting with \"KK: \" (like this one) will be removed.
         "},
     )?;
     let output = work_dir.run_jj(["describe", "@", "@-"]);
@@ -409,22 +409,22 @@ fn test_describe_multiple_commits() -> TestResult {
         &edit_script,
         indoc! {"
             write
-            JJ: describe 9b9041eb2f04 -------
+            KK: describe 9b9041eb2f04 -------
             first description from editor of @-
 
             further commit message of @-
 
-            JJ: describe 9b9041eb2f04 -------
+            KK: describe 9b9041eb2f04 -------
             second description from editor of @-
 
             further commit message of @-
 
-            JJ: describe 87c0f3c75a22 -------
+            KK: describe 87c0f3c75a22 -------
             updated description from editor of @
 
             further commit message of @
 
-            JJ: Lines starting with \"JJ: \" (like this one) will be removed.
+            KK: Lines starting with \"KK: \" (like this one) will be removed.
         "},
     )?;
     let output = work_dir.run_jj(["describe", "@", "@-"]);
@@ -440,20 +440,20 @@ fn test_describe_multiple_commits() -> TestResult {
         &edit_script,
         indoc! {"
             write
-            JJ: describe 000000000000 -------
+            KK: describe 000000000000 -------
             unexpected commit ID
 
-            JJ: describe 9b9041eb2f04 -------
+            KK: describe 9b9041eb2f04 -------
             description from editor of @-
 
             further commit message of @-
 
-            JJ: describe 87c0f3c75a22 -------
+            KK: describe 87c0f3c75a22 -------
             description from editor of @
 
             further commit message of @
 
-            JJ: Lines starting with \"JJ: \" (like this one) will be removed.
+            KK: Lines starting with \"KK: \" (like this one) will be removed.
         "},
     )?;
     let output = work_dir.run_jj(["describe", "@", "@-"]);
@@ -469,12 +469,12 @@ fn test_describe_multiple_commits() -> TestResult {
         &edit_script,
         indoc! {"
             write
-            JJ: describe 87c0f3c75a22 -------
+            KK: describe 87c0f3c75a22 -------
             description from editor of @
 
             further commit message of @
 
-            JJ: Lines starting with \"JJ: \" (like this one) will be removed.
+            KK: Lines starting with \"KK: \" (like this one) will be removed.
         "},
     )?;
     let output = work_dir.run_jj(["describe", "@", "@-"]);
@@ -486,17 +486,17 @@ fn test_describe_multiple_commits() -> TestResult {
     ");
 
     // Fails if the edited message has a line which does not have any preceding
-    // `JJ: describe` headers
+    // `KK: describe` headers
     std::fs::write(
         &edit_script,
         indoc! {"
             update-describe
             description from editor of @-
 
-            JJ: describe ************ -------
+            KK: describe ************ -------
             description from editor of @
 
-            JJ: Lines starting with \"JJ: \" (like this one) will be removed.
+            KK: Lines starting with \"KK: \" (like this one) will be removed.
         "},
     )?;
     let output = work_dir.run_jj(["describe", "@", "@-"]);
@@ -532,16 +532,16 @@ fn test_describe_multiple_commits() -> TestResult {
         &edit_script,
         indoc! {"
             update-describe
-            JJ: describe ************ -------
+            KK: describe ************ -------
             description from editor for @--
 
-            JJ: ignore-rest
+            KK: ignore-rest
             content after ignore-rest should not be included
 
-            JJ: describe ************ -------
+            KK: describe ************ -------
             description from editor for @-
 
-            JJ: ignore-rest
+            KK: ignore-rest
             each commit should skip their own ignore-rest
         "},
     )?;
@@ -597,11 +597,11 @@ fn test_describe_with_draft_template() {
         std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r#"
     second
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     M a.txt
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: rlvkpnrz
+    KK: This commit contains the following changes:
+    KK:     M a.txt
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // Builtin template with diff content
@@ -619,11 +619,11 @@ fn test_describe_with_draft_template() {
         std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r#"
     second
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     M a.txt
+    KK: Change ID: rlvkpnrz
+    KK: This commit contains the following changes:
+    KK:     M a.txt
 
-    JJ: ignore-rest
+    KK: ignore-rest
     diff --git a/a.txt b/a.txt
     index edd13ee535..12e5763da1 100644
     --- a/a.txt
@@ -635,7 +635,7 @@ fn test_describe_with_draft_template() {
     +dddd
     +�
 
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // Newline auto-inserted when template produces content without newline
@@ -654,7 +654,7 @@ fn test_describe_with_draft_template() {
         std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r#"
     rlvkpnrzqnoowoytxnquwvuryrwnrmlp
 
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // Newline auto-inserted when template produces empty string
@@ -673,7 +673,7 @@ fn test_describe_with_draft_template() {
     insta::assert_snapshot!(format!("-----\n{editor0}-----\n"), @r#"
     -----
 
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Lines starting with "KK:" (like this one) will be removed.
     -----
     "#);
 }
@@ -825,12 +825,12 @@ fn test_describe_default_description() -> TestResult {
 
     TESTED=TODO
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     Ok(())
@@ -873,9 +873,9 @@ fn test_describe_with_editor_and_message_args_opens_editor() -> TestResult {
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
     message from command line
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     Ok(())
 }
@@ -904,9 +904,9 @@ fn test_describe_change_with_existing_message_with_editor_and_message_args_opens
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
     new message
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     Ok(())
 }
@@ -1098,9 +1098,9 @@ fn test_add_trailer_committer() -> TestResult {
     Signed-off-by: foo@bar.org
     Signed-off-by: foo@bar.net
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     let output = work_dir.run_jj(["log", "--no-graph", "-r@", "-Tdescription"]);
@@ -1132,9 +1132,9 @@ fn test_add_trailer_committer() -> TestResult {
 
     Signed-off-by: test.user@example.com
 
-    JJ: Change ID: vruxwmqv
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: vruxwmqv
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     -----
     "#);
     Ok(())

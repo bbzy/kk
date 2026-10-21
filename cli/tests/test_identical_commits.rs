@@ -18,8 +18,8 @@ use crate::common::TestWorkDir;
 
 fn create_test_environment() -> TestEnvironment {
     let mut test_env = TestEnvironment::default();
-    test_env.add_env_var("JJ_RANDOMNESS_SEED", "0");
-    test_env.add_env_var("JJ_TIMESTAMP", "2001-01-01T00:00:00+00:00");
+    test_env.add_env_var("KK_RANDOMNESS_SEED", "0");
+    test_env.add_env_var("KK_TIMESTAMP", "2001-01-01T00:00:00+00:00");
     test_env.add_config("experimental.record-predecessors-in-commit = false");
     test_env
 }

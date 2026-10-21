@@ -389,7 +389,7 @@ impl ConfigEnv {
         let env = UnresolvedConfigEnv {
             user_config_dir,
             home_dir: home_dir.clone(),
-            jj_config: env::var("JJ_CONFIG").ok(),
+            jj_config: env::var("KK_CONFIG").ok(),
             system_config_dir,
         };
         let environment = env::vars_os()
@@ -416,7 +416,7 @@ impl ConfigEnv {
             // We would ideally use JjRng, but that requires the seed from the
             // config, which requires the config to be loaded.
             rng: Arc::new(Mutex::new(
-                if let Ok(Ok(value)) = env::var("JJ_RANDOMNESS_SEED").map(|s| s.parse::<u64>()) {
+                if let Ok(Ok(value)) = env::var("KK_RANDOMNESS_SEED").map(|s| s.parse::<u64>()) {
                     ChaCha20Rng::seed_from_u64(value)
                 } else {
                     rand::make_rng()
@@ -706,7 +706,7 @@ impl ConfigEnv {
         let matches_path = |p: &Path| p == path || Some(p) == canonical_path.as_deref();
 
         // 1. Check if it matches an already loaded layer (user, system, repo,
-        //    workspace, --config-file, JJ_CONFIG, etc.)
+        //    workspace, --config-file, KK_CONFIG, etc.)
         for layer in config.as_ref().layers() {
             if let Some(layer_path) = layer.path.as_ref()
                 && matches_path(layer_path)
@@ -899,31 +899,31 @@ pub fn default_config_layers() -> Vec<ConfigLayer> {
 /// Environment variables that override config values
 fn env_overrides_layer() -> ConfigLayer {
     let mut layer = ConfigLayer::empty(ConfigSource::EnvOverrides);
-    if let Ok(value) = env::var("JJ_USER") {
+    if let Ok(value) = env::var("KK_USER") {
         layer.set_value("user.name", value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_EMAIL") {
+    if let Ok(value) = env::var("KK_EMAIL") {
         layer.set_value("user.email", value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_TIMESTAMP") {
+    if let Ok(value) = env::var("KK_TIMESTAMP") {
         layer.set_value("debug.commit-timestamp", value).unwrap();
     }
-    if let Ok(Ok(value)) = env::var("JJ_RANDOMNESS_SEED").map(|s| s.parse::<i64>()) {
+    if let Ok(Ok(value)) = env::var("KK_RANDOMNESS_SEED").map(|s| s.parse::<i64>()) {
         layer.set_value("debug.randomness-seed", value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_OP_TIMESTAMP") {
+    if let Ok(value) = env::var("KK_OP_TIMESTAMP") {
         layer.set_value("debug.operation-timestamp", value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_OP_HOSTNAME") {
+    if let Ok(value) = env::var("KK_OP_HOSTNAME") {
         layer.set_value(OP_HOSTNAME, value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_OP_USERNAME") {
+    if let Ok(value) = env::var("KK_OP_USERNAME") {
         layer.set_value(OP_USERNAME, value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_EDITOR") {
+    if let Ok(value) = env::var("KK_EDITOR") {
         layer.set_value("ui.editor", value).unwrap();
     }
-    if let Ok(value) = env::var("JJ_PAGER") {
+    if let Ok(value) = env::var("KK_PAGER") {
         layer.set_value("ui.pager", value).unwrap();
     }
     layer

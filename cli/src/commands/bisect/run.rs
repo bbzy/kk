@@ -95,7 +95,7 @@ pub(crate) struct BisectRunArgs {
     /// for more information about the kk revset language.)
     ///
     /// The target's commit ID is available to the command in the
-    /// `$JJ_BISECT_TARGET` environment variable.
+    /// `$KK_BISECT_TARGET` environment variable.
     #[arg(value_name = "COMMAND")]
     command: Option<String>,
 
@@ -353,8 +353,8 @@ async fn evaluate_commit(
     })?;
     tracing::info!(?cmd, "running bisection evaluation command");
     let status = cmd
-        .env("JJ_EXECUTABLE_PATH", jj_executable_path)
-        .env("JJ_BISECT_TARGET", &commit_id_hex)
+        .env("KK_EXECUTABLE_PATH", jj_executable_path)
+        .env("KK_BISECT_TARGET", &commit_id_hex)
         .status()
         .map_err(|err| user_error_with_message("Failed to run evaluation command", err))?;
     let evaluation = if status.success() {

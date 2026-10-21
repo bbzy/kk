@@ -710,9 +710,9 @@ to adjust the `site_url` to something like `https://jjfan.github.io/jj`.
 
 ## Logging
 
-You can print internal jj logs using `JJ_LOG`. It acts like the `RUST_LOG`
+You can print internal kk logs using `KK_LOG`. It acts like the `RUST_LOG`
 environment variable, frequent in Rust codebases, and accepts one or more
-[directives]. You can also run `JJ_LOG=debug jj` to get `debug` level logs
+[directives]. You can also run `KK_LOG=debug kk` to get `debug` level logs
 enabled for all targets. You can also use the `--debug` global option, which
 turns on `debug` log level for `jj-lib` and `jj-cli` only.
 
@@ -735,21 +735,21 @@ jj provides two main approaches to profiling:
 
 jj uses the `tracing` crate with Chrome Trace Format output.
 
-Set the `JJ_TRACE` environment variable to generate a trace file:
+Set the `KK_TRACE` environment variable to generate a trace file:
 
 ```shell
 # Generate trace with auto-generated filename (jj-trace-{timestamp}.json)
-JJ_TRACE= jj status
+KK_TRACE= kk status
 
 # Generate trace with specific filename
-JJ_TRACE=/tmp/trace.json jj status
+KK_TRACE=/tmp/trace.json kk status
 ```
 
 To include function argument values in the trace (useful for detailed
 debugging):
 
 ```shell
-JJ_TRACE_INCLUDE_ARGS=1 JJ_TRACE=/tmp/trace.json jj log -r 'ancestors(@, 10)'
+KK_TRACE_INCLUDE_ARGS=1 KK_TRACE=/tmp/trace.json kk log -r 'ancestors(@, 10)'
 ```
 
 The produced profiles can be imported into chrome://tracing (on Google Chrome)

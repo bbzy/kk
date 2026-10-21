@@ -12,9 +12,9 @@ The executable is `kk`. Git data is stored internally in a bare repository at
 `.kk/repo/store/git`; colocation and external backing repositories are
 unsupported. Only `.kk` metadata is opened; `.jj` is foreign VCS metadata and
 remains protected against tracking and overwriting. Use `kk clone` to copy Git
-history into a separate workspace. Internal identifiers and configuration
-namespaces retain their upstream names, including `JJ_CONFIG`, the `jj-cli`
-package, and the `JJ:` editor comment prefix.
+history into a separate workspace. Environment variables use `KK_*`, including
+`KK_CONFIG` and `KK_EDITOR`; editor comments use the `KK:` prefix. Internal package
+names and configuration keys retain upstream names, including `jj-cli` and `git.*`.
 
 `kk shallow` reclaims old published immutable history while preserving commit
 IDs and current workspace files. See [shallow history](docs/shallow.md) for the
@@ -32,7 +32,7 @@ kk help -k tutorial
 ```
 
 Git commands are available directly as `kk clone`, `kk fetch`, `kk init`,
-`kk push`, and `kk remote`. Use `kk migrate` to convert an existing colocated JJ
+`kk push`, and `kk remote`. Use `kk migrate` to convert an existing colocated Jujutsu
 repository and its registered workspaces in place.
 
 ## Documentation

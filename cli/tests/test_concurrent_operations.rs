@@ -362,7 +362,7 @@ fn test_git_head_race_condition() -> TestResult {
         .get_envs()
         .filter_map(|(k, v)| v.map(|v| (k.to_owned(), v.to_owned())))
         // Filter out timestamp and randomness seed so each command gets different values
-        .filter(|(k, _)| k != "JJ_TIMESTAMP" && k != "JJ_OP_TIMESTAMP" && k != "JJ_RANDOMNESS_SEED")
+        .filter(|(k, _)| k != "KK_TIMESTAMP" && k != "KK_OP_TIMESTAMP" && k != "KK_RANDOMNESS_SEED")
         .collect();
 
     let repo_path = work_dir.root();

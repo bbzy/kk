@@ -724,9 +724,9 @@ fn test_git_clone_conditional_config() {
     let run_jj = |work_dir: &TestWorkDir, args: &[&str]| {
         work_dir.run_jj_with(|cmd| {
             cmd.args(args)
-                .env_remove("JJ_EMAIL")
-                .env_remove("JJ_OP_HOSTNAME")
-                .env_remove("JJ_OP_USERNAME")
+                .env_remove("KK_EMAIL")
+                .env_remove("KK_OP_HOSTNAME")
+                .env_remove("KK_OP_USERNAME")
         })
     };
     let log_template = r#"separate(' ', author.email(), description.first_line()) ++ "\n""#;

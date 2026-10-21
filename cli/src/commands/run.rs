@@ -551,9 +551,9 @@ async fn rewrite_commit(
     command
         .args(&spec.args)
         .current_dir(&exec_dir)
-        .env("JJ_WORKSPACE_ROOT", &working_copy_dir)
-        .env("JJ_CHANGE_ID", commit.change_id().reverse_hex())
-        .env("JJ_COMMIT_ID", commit.id().hex())
+        .env("KK_WORKSPACE_ROOT", &working_copy_dir)
+        .env("KK_CHANGE_ID", commit.change_id().reverse_hex())
+        .env("KK_COMMIT_ID", commit.id().hex())
         .stdin(Stdio::null())
         .kill_on_drop(true);
     let output = if passthrough {
@@ -645,9 +645,9 @@ async fn rewrite_commit(
 ///
 /// The command is executed with the following environment variables set:
 ///
-/// - JJ_CHANGE_ID
-/// - JJ_COMMIT_ID
-/// - JJ_WORKSPACE_ROOT
+/// - KK_CHANGE_ID
+/// - KK_COMMIT_ID
+/// - KK_WORKSPACE_ROOT
 ///
 /// ### Example
 ///

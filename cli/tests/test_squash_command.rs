@@ -198,7 +198,7 @@ fn test_squash_partial() -> TestResult {
 
     // If we don't make any changes in the diff-editor, the whole change is moved
     // into the parent
-    std::fs::write(&edit_script, "dump JJ-INSTRUCTIONS instrs")?;
+    std::fs::write(&edit_script, "dump KK-INSTRUCTIONS instrs")?;
     let output = work_dir.run_jj(["squash", "-r", "b", "-i"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -958,10 +958,10 @@ fn test_squash_from_multiple() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 2 descendant commits.
-    Working copy  (@) now at: kpqxywon b4501ad4 f | (no description set)
-    Parent commit (@-)      : yostqsxw d017e2d7 e | (no description set)
+    Working copy  (@) now at: kpqxywon d97e8078 f | (no description set)
+    Parent commit (@-)      : yostqsxw 93ac960f e | (no description set)
     New conflicts appeared in 1 commits:
-      yqosqzyt 4622a6fb d | (conflict) (no description set)
+      yqosqzyt c0b477c3 d | (conflict) (no description set)
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new yqosqzyt
@@ -971,10 +971,10 @@ fn test_squash_from_multiple() {
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
-    @  b4501ad4b036 f
-    ○    d017e2d7c20e e
+    @  d97e8078b855 f
+    ○    93ac960f0e14 e
     ├─╮
-    × │  4622a6fb30f0 d
+    × │  c0b477c33f96 d
     ├─╯
     ○  e88768e65e67 a b c
     ◆  000000000000 (empty)
@@ -1104,10 +1104,10 @@ fn test_squash_from_multiple_partial() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 2 descendant commits.
-    Working copy  (@) now at: kpqxywon 1f9110b0 f | (no description set)
-    Parent commit (@-)      : yostqsxw 67850cff e | (no description set)
+    Working copy  (@) now at: kpqxywon 5bcc8981 f | (no description set)
+    Parent commit (@-)      : yostqsxw 81159c24 e | (no description set)
     New conflicts appeared in 1 commits:
-      yqosqzyt 341bf3ce d | (conflict) (no description set)
+      yqosqzyt 4bf3d3af d | (conflict) (no description set)
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new yqosqzyt
@@ -1117,13 +1117,13 @@ fn test_squash_from_multiple_partial() {
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
-    @  1f9110b0d1e3 f
-    ○      67850cff2f8a e
+    @  5bcc8981f547 f
+    ○      81159c24c197 e
     ├─┬─╮
     │ │ ○  e9db15b956c4 b
     │ ○ │  83cbe51db94d c
     │ ├─╯
-    × │  341bf3cea43b d
+    × │  4bf3d3af644a d
     ├─╯
     ○  64ea60be8d77 a
     ◆  000000000000 (empty)
@@ -1387,19 +1387,19 @@ fn test_squash_description() -> TestResult {
     let editor0 = std::fs::read_to_string(test_env.env_root().join("editor0"))?;
     insta::assert_snapshot!(
         editor0, @r#"
-    JJ: Enter a description for the combined commit.
-    JJ: Description from the destination commit:
+    KK: Enter a description for the combined commit.
+    KK: Description from the destination commit:
     destination
 
-    JJ: Description from source commit:
+    KK: Description from source commit:
     source
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // An explicit description on the command-line overrides prevents launching an
@@ -1460,24 +1460,24 @@ fn test_squash_description() -> TestResult {
     let editor0 = std::fs::read_to_string(test_env.env_root().join("editor0"))?;
     insta::assert_snapshot!(
         editor0, @r#"
-    JJ: Enter a description for the combined commit.
-    JJ: Description from the destination commit:
+    KK: Enter a description for the combined commit.
+    KK: Description from the destination commit:
     destination
 
-    JJ: Description from source commit:
+    KK: Description from source commit:
     source
 
     foo: bar
 
-    JJ: Trailers not found in the squashed commits:
+    KK: Trailers not found in the squashed commits:
     CC: alice@example.com
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // No complaints when commits have identical trailers, order irrelevant
@@ -1495,22 +1495,22 @@ fn test_squash_description() -> TestResult {
         .success();
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r#"
-    JJ: Enter a description for the combined commit.
-    JJ: Description from the destination commit:
+    KK: Enter a description for the combined commit.
+    KK: Description from the destination commit:
     destination
 
-    JJ: Description from source commit:
+    KK: Description from source commit:
     source
 
     foo: bar
     baz: quux
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // If the destination description is non-empty and the source's description is
@@ -2149,20 +2149,20 @@ fn test_squash_to_new_commit() -> TestResult {
     let editor1 = std::fs::read_to_string(test_env.env_root().join("editor1"))?;
     insta::assert_snapshot!(
         editor1, @r#"
-    JJ: Enter a description for the combined commit.
+    KK: Enter a description for the combined commit.
 
-    JJ: Description from source commit:
+    KK: Description from source commit:
     file3
 
-    JJ: Description from source commit:
+    KK: Description from source commit:
     file4
 
-    JJ: Change ID: pkstwlsy
-    JJ: This commit contains the following changes:
-    JJ:     A file3
-    JJ:     A file4
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: pkstwlsy
+    KK: This commit contains the following changes:
+    KK:     A file3
+    KK:     A file4
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     insta::assert_snapshot!(get_log_with_summary(&work_dir), @"
@@ -2476,18 +2476,18 @@ fn test_squash_with_editor_combine_messages() -> TestResult {
     let editor = std::fs::read_to_string(test_env.env_root().join("editor"))?;
     insta::assert_snapshot!(
         editor, @r#"
-    JJ: Enter a description for the combined commit.
-    JJ: Description from the destination commit:
+    KK: Enter a description for the combined commit.
+    KK: Description from the destination commit:
     destination
 
-    JJ: Description from source commit:
+    KK: Description from source commit:
     source
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     insta::assert_snapshot!(get_description(&work_dir, "@-"), @"
@@ -2520,11 +2520,11 @@ fn test_squash_with_editor_and_message_args() -> TestResult {
         editor, @r#"
     message from command line
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(get_description(&work_dir, "@-"), @"
     message from command line
@@ -2567,11 +2567,11 @@ fn test_squash_with_editor_and_empty_message() -> TestResult {
 
     Trailer: value
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(get_description(&work_dir, "@-"), @"
     Trailer: value

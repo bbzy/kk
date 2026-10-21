@@ -16,41 +16,41 @@ use std::path::Path;
 use std::process::Command;
 
 const GIT_HEAD_PATH: &str = "../.git/HEAD";
-const JJ_OP_HEADS_PATH: &str = "../.jj/repo/op_heads/heads";
+const JUJUTSU_OP_HEADS_PATH: &str = "../.jj/repo/op_heads/heads";
 
 fn main() {
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
 
-    println!("cargo:rerun-if-env-changed=NIX_JJ_GIT_HASH");
+    println!("cargo:rerun-if-env-changed=NIX_KK_GIT_HASH");
     let git_hash = get_git_hash_from_nix().or_else(|| {
         if Path::new(GIT_HEAD_PATH).exists() {
             // In colocated workspace, .git/HEAD should reflect the working-copy parent.
             println!("cargo:rerun-if-changed={GIT_HEAD_PATH}");
-        } else if Path::new(JJ_OP_HEADS_PATH).exists() {
+        } else if Path::new(JUJUTSU_OP_HEADS_PATH).exists() {
             // op_heads changes when working-copy files are mutated, which is way more
             // frequent than .git/HEAD.
-            println!("cargo:rerun-if-changed={JJ_OP_HEADS_PATH}");
+            println!("cargo:rerun-if-changed={JUJUTSU_OP_HEADS_PATH}");
         }
         get_git_hash_from_jj().or_else(get_git_hash_from_git)
     });
 
     if let Some(git_hash) = git_hash {
-        println!("cargo:rustc-env=JJ_VERSION={version}-{git_hash}");
+        println!("cargo:rustc-env=KK_VERSION={version}-{git_hash}");
     } else {
-        println!("cargo:rustc-env=JJ_VERSION={version}");
+        println!("cargo:rustc-env=KK_VERSION={version}");
     }
 
     let docs_symlink_path = Path::new("docs");
     println!("cargo:rerun-if-changed={}", docs_symlink_path.display());
     if docs_symlink_path.join("index.md").exists() {
-        println!("cargo:rustc-env=JJ_DOCS_DIR=docs/");
+        println!("cargo:rustc-env=KK_DOCS_DIR=docs/");
     } else {
-        println!("cargo:rustc-env=JJ_DOCS_DIR=../docs/");
+        println!("cargo:rustc-env=KK_DOCS_DIR=../docs/");
     }
 }
 
 fn get_git_hash_from_nix() -> Option<String> {
-    std::env::var("NIX_JJ_GIT_HASH")
+    std::env::var("NIX_KK_GIT_HASH")
         .ok()
         .filter(|s| !s.is_empty())
 }

@@ -59,7 +59,7 @@ in
       RUST_BACKTRACE = 1;
       CARGO_INCREMENTAL = "0"; # https://github.com/rust-lang/rust/issues/139110
       RUSTFLAGS = lib.optionalString stdenv.hostPlatform.isLinux "-C link-arg=-fuse-ld=mold";
-      NIX_JJ_GIT_HASH = gitRev;
+      NIX_KK_GIT_HASH = gitRev;
     };
 
     postInstall = ''

@@ -578,4 +578,4 @@ $ kk clone path/to/my-git-repo path/to/my-kk-workspace
 kk stores Git data internally under `.kk/` and does not support colocated
 workspaces. The original Git checkout remains separate. See
 [repository layout](git-compatibility.md) for more details, including
-`kk migrate` for converting an existing colocated JJ repository.
+`kk migrate` for converting an existing colocated Jujutsu repository.

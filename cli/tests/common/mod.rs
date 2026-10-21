@@ -41,7 +41,7 @@ pub fn fake_diff_editor_path() -> String {
 
 /// Forcibly enable interactive prompt.
 pub fn force_interactive(cmd: &mut assert_cmd::Command) -> &mut assert_cmd::Command {
-    cmd.env("JJ_INTERACTIVE", "1")
+    cmd.env("KK_INTERACTIVE", "1")
 }
 
 /// Coerces the value type to serialize it as TOML.

@@ -69,13 +69,13 @@ fn test_restore() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 1 descendant commits.
-    Working copy  (@) now at: kkmpptxz 6fd8c60a (conflict) (no description set)
+    Working copy  (@) now at: kkmpptxz 0cfff031 (conflict) (no description set)
     Parent commit (@-)      : rlvkpnrz 67841e01 (empty) (no description set)
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file2    2-sided conflict including 1 deletion
     New conflicts appeared in 1 commits:
-      kkmpptxz 6fd8c60a (conflict) (no description set)
+      kkmpptxz 0cfff031 (conflict) (no description set)
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new kkmpptxz
@@ -222,7 +222,7 @@ fn test_restore_conflicted_merge() {
     let output = work_dir.run_jj(["restore", "file"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: vruxwmqv b8941a20 conflict | (conflict) (empty) conflict
+    Working copy  (@) now at: vruxwmqv 6243c639 conflict | (conflict) (empty) conflict
     Parent commit (@-)      : zsuskuln 45537d53 a | a
     Parent commit (@-)      : royxmykx 89d1b299 b | b
     Added 0 files, modified 1 files, removed 0 files
@@ -263,7 +263,7 @@ fn test_restore_conflicted_merge() {
     let output = work_dir.run_jj(["restore"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: vruxwmqv b1974b4e conflict | (conflict) (empty) conflict
+    Working copy  (@) now at: vruxwmqv 9e19b357 conflict | (conflict) (empty) conflict
     Parent commit (@-)      : zsuskuln 45537d53 a | a
     Parent commit (@-)      : royxmykx 89d1b299 b | b
     Added 0 files, modified 1 files, removed 0 files
@@ -386,9 +386,9 @@ fn test_restore_interactive() -> TestResult {
 
     let diff_script = [
         "files-before file1 file2 file3",
-        "files-after JJ-INSTRUCTIONS file1 file2",
+        "files-after KK-INSTRUCTIONS file1 file2",
         "reset file2",
-        "dump JJ-INSTRUCTIONS instrs",
+        "dump KK-INSTRUCTIONS instrs",
     ]
     .join("\0");
     std::fs::write(diff_editor, diff_script)?;
@@ -485,9 +485,9 @@ fn test_restore_interactive_merge() -> TestResult {
 
     let diff_script = [
         "files-before file1 file2 file3",
-        "files-after JJ-INSTRUCTIONS file1 file2",
+        "files-after KK-INSTRUCTIONS file1 file2",
         "reset file2",
-        "dump JJ-INSTRUCTIONS instrs",
+        "dump KK-INSTRUCTIONS instrs",
     ]
     .join("\0");
     std::fs::write(diff_editor, diff_script)?;
@@ -561,7 +561,7 @@ fn test_restore_interactive_with_paths() -> TestResult {
 
     let diff_script = [
         "files-before file1 file2",
-        "files-after JJ-INSTRUCTIONS file1 file2",
+        "files-after KK-INSTRUCTIONS file1 file2",
         "reset file2",
     ]
     .join("\0");

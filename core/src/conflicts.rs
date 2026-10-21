@@ -900,7 +900,7 @@ pub fn parse_conflict(
     }
 }
 
-/// This method handles parsing both JJ-style and Git-style conflict markers,
+/// This method handles parsing both kk-style and Git-style conflict markers,
 /// meaning that switching conflict marker styles won't prevent existing files
 /// with other conflict marker styles from being parsed successfully. The
 /// conflict marker style to use for parsing is determined based on the first
@@ -913,7 +913,7 @@ fn parse_conflict_hunk(input: &[u8], expected_marker_len: usize) -> Merge<BStrin
         .and_then(|line| parse_conflict_marker(line, expected_marker_len));
 
     match initial_conflict_marker {
-        // JJ-style conflicts must start with one of these 3 conflict marker lines
+        // kk-style conflicts must start with one of these 3 conflict marker lines
         Some(
             ConflictMarkerLineChar::Diff
             | ConflictMarkerLineChar::Remove

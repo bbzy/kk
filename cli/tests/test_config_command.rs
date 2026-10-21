@@ -506,7 +506,7 @@ fn test_config_layer_override_env() {
     "#);
 
     // Environment override
-    test_env.add_env_var("JJ_EDITOR", "env-override");
+    test_env.add_env_var("KK_EDITOR", "env-override");
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj(["config", "list", config_key]);
     insta::assert_snapshot!(output, @r#"
@@ -1936,7 +1936,7 @@ fn test_config_author_change_warning() {
     work_dir
         .run_jj_with(|cmd| {
             cmd.args(["metaedit", "--update-author"])
-                .env_remove("JJ_EMAIL")
+                .env_remove("KK_EMAIL")
         })
         .success();
 
@@ -1966,8 +1966,8 @@ fn test_config_author_change_warning() {
     work_dir
         .run_jj_with(|cmd| {
             cmd.args(["metaedit", "--update-author"])
-                .env_remove("JJ_EMAIL")
-                .env_remove("JJ_USER")
+                .env_remove("KK_EMAIL")
+                .env_remove("KK_USER")
         })
         .success();
 

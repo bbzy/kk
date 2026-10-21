@@ -660,7 +660,7 @@ fn test_pager_env_config() {
     test_env.run_jj_in(".", ["init", "repo"]).success();
     test_env.add_config(r#"ui.pager = "user""#);
     test_env.add_env_var("PAGER", "env-base");
-    test_env.add_env_var("JJ_PAGER", "env-override");
+    test_env.add_env_var("KK_PAGER", "env-override");
     let work_dir = test_env.work_dir("repo");
 
     let output = work_dir.run_jj(["config", "list", "ui.pager", "--include-overridden"]);
@@ -1201,17 +1201,17 @@ fn test_conditional_config_environments() {
     test_env.add_config(indoc! {"
         ui.pager = 'base'
         [[--scope]]
-        --when.environments = ['MY_JJ_ENV=on']
+        --when.environments = ['MY_KK_ENV=on']
         ui.pager = 'kv-match'
         [[--scope]]
-        --when.environments = ['MY_JJ_ENV']
+        --when.environments = ['MY_KK_ENV']
         ui.pager = 'key-exists'
         [[--scope]]
         --when.environments = ['ABSENT_VAR']
         ui.pager = 'absent'
     "});
 
-    test_env.add_env_var("MY_JJ_ENV", "on");
+    test_env.add_env_var("MY_KK_ENV", "on");
     let output = test_env.run_jj_in(
         &repo_dir,
         ["config", "list", "--include-overridden", "ui.pager"],
@@ -1236,20 +1236,20 @@ fn test_default_config() -> TestResult {
         .new_jj_cmd()
         .get_envs()
         .filter_map(|(name, _)| name.to_str())
-        .filter(|&name| name.starts_with("JJ_") && name != "JJ_CONFIG")
+        .filter(|&name| name.starts_with("KK_") && name != "KK_CONFIG")
         .map(|name| name.to_owned())
         .sorted_unstable()
         .collect_vec();
     insta::assert_debug_snapshot!(envs_to_drop, @r#"
     [
-        "JJ_EMAIL",
-        "JJ_OP_HOSTNAME",
-        "JJ_OP_TIMESTAMP",
-        "JJ_OP_USERNAME",
-        "JJ_RANDOMNESS_SEED",
-        "JJ_TIMESTAMP",
-        "JJ_TZ_OFFSET_MINS",
-        "JJ_USER",
+        "KK_EMAIL",
+        "KK_OP_HOSTNAME",
+        "KK_OP_TIMESTAMP",
+        "KK_OP_USERNAME",
+        "KK_RANDOMNESS_SEED",
+        "KK_TIMESTAMP",
+        "KK_TZ_OFFSET_MINS",
+        "KK_USER",
     ]
     "#);
     let run_jj = |work_dir: &TestWorkDir, args: &[&str]| {
@@ -1344,11 +1344,11 @@ fn test_no_user_configured() {
 
     let output = work_dir.run_jj_with(|cmd| {
         cmd.args(["describe", "-m", "without name"])
-            .env_remove("JJ_USER")
+            .env_remove("KK_USER")
     });
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Working copy  (@) now at: qpvuntsm 7e7014c2 (empty) without name
+    Working copy  (@) now at: qpvuntsm c5730b19 (empty) without name
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Name not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
@@ -1357,11 +1357,11 @@ fn test_no_user_configured() {
     "#);
     let output = work_dir.run_jj_with(|cmd| {
         cmd.args(["describe", "-m", "without email"])
-            .env_remove("JJ_EMAIL")
+            .env_remove("KK_EMAIL")
     });
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Working copy  (@) now at: qpvuntsm 876580e3 (empty) without email
+    Working copy  (@) now at: qpvuntsm 79f421d0 (empty) without email
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Email not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:
@@ -1370,12 +1370,12 @@ fn test_no_user_configured() {
     "#);
     let output = work_dir.run_jj_with(|cmd| {
         cmd.args(["describe", "-m", "without name and email"])
-            .env_remove("JJ_USER")
-            .env_remove("JJ_EMAIL")
+            .env_remove("KK_USER")
+            .env_remove("KK_EMAIL")
     });
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Working copy  (@) now at: qpvuntsm f87356a1 (empty) without name and email
+    Working copy  (@) now at: qpvuntsm 8184a62b (empty) without name and email
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Warning: Name and email not configured. Until configured, your commits will be created with the empty identity, and can't be pushed to remotes.
     Hint: To configure, run:

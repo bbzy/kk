@@ -112,7 +112,7 @@ use crate::text_util;
 use crate::ui::Ui;
 
 /// Dummy filename for commit _descriptions_ in diffs.
-pub const DUMMY_DESCRIPTION_PATH: &str = "JJ-COMMIT-DESCRIPTION";
+pub const DUMMY_DESCRIPTION_PATH: &str = "KK-COMMIT-DESCRIPTION";
 
 #[derive(clap::Args, Clone, Debug)]
 #[command(next_help_heading = "Diff Formatting Options")]

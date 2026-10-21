@@ -1048,7 +1048,7 @@ fn test_next_conflict_head() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Error: The working copy has no descendants with conflicts
-    Hint: Working copy: rlvkpnrz 355e2c89 (conflict) (no description set)
+    Hint: Working copy: rlvkpnrz a0710617 (conflict) (no description set)
     [EOF]
     [exit status: 1]
     ");

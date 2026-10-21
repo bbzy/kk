@@ -93,10 +93,10 @@ const CHANGE_ID_LENGTH: usize = 16;
 /// Ref namespace used only for preventing GC.
 const NO_GC_REF_NAMESPACE: &str = "refs/jj/keep/";
 
-pub const JJ_CONFLICT_README_FILE_NAME: &str = "JJ-CONFLICT-README";
+pub const KK_CONFLICT_README_FILE_NAME: &str = "KK-CONFLICT-README";
 
-pub const JJ_TREES_COMMIT_HEADER: &str = "jj:trees";
-pub const JJ_CONFLICT_LABELS_COMMIT_HEADER: &str = "jj:conflict-labels";
+pub const KK_TREES_COMMIT_HEADER: &str = "jj:trees";
+pub const KK_CONFLICT_LABELS_COMMIT_HEADER: &str = "jj:conflict-labels";
 pub const CHANGE_ID_COMMIT_HEADER: &str = "change-id";
 
 /// Settings needed by the Git backend.
@@ -624,7 +624,7 @@ fn gix_open_opts_from_settings(settings: &GitBackendSettings) -> gix::open::Opti
 fn extract_conflict_labels_from_commit(commit: &gix::objs::CommitRef) -> Merge<String> {
     let Some(value) = commit
         .extra_headers()
-        .find(JJ_CONFLICT_LABELS_COMMIT_HEADER)
+        .find(KK_CONFLICT_LABELS_COMMIT_HEADER)
     else {
         return Merge::resolved(String::new());
     };
@@ -640,7 +640,7 @@ fn extract_conflict_labels_from_commit(commit: &gix::objs::CommitRef) -> Merge<S
 /// Parses the `jj:trees` header value if present, otherwise returns the
 /// resolved tree ID from Git.
 fn extract_root_tree_from_commit(commit: &gix::objs::CommitRef) -> Result<Merge<TreeId>, ()> {
-    let Some(value) = commit.extra_headers().find(JJ_TREES_COMMIT_HEADER) else {
+    let Some(value) = commit.extra_headers().find(KK_TREES_COMMIT_HEADER) else {
         let tree_id = TreeId::from_bytes(commit.tree().as_bytes());
         return Ok(Merge::resolved(tree_id));
     };
@@ -766,17 +766,19 @@ pub fn synthetic_change_id_from_git_commit_id(id: &CommitId) -> ChangeId {
     ChangeId::new(bytes)
 }
 
-const EMPTY_STRING_PLACEHOLDER: &str = "JJ_EMPTY_STRING";
+const EMPTY_STRING_PLACEHOLDER: &str = "KK_EMPTY_STRING";
+// Existing kk and upstream commits may still contain the old encoding.
+const LEGACY_EMPTY_STRING_PLACEHOLDER: &str = "JJ_EMPTY_STRING";
 
 fn signature_from_git(signature: gix::actor::SignatureRef) -> Signature {
     let name = signature.name;
-    let name = if name != EMPTY_STRING_PLACEHOLDER {
+    let name = if name != EMPTY_STRING_PLACEHOLDER && name != LEGACY_EMPTY_STRING_PLACEHOLDER {
         String::from_utf8_lossy(name).into_owned()
     } else {
         "".to_string()
     };
     let email = signature.email;
-    let email = if email != EMPTY_STRING_PLACEHOLDER {
+    let email = if email != EMPTY_STRING_PLACEHOLDER && email != LEGACY_EMPTY_STRING_PLACEHOLDER {
         String::from_utf8_lossy(email).into_owned()
     } else {
         "".to_string()
@@ -1319,13 +1321,13 @@ impl Backend for GitBackend {
             let mut joined_with_newlines = contents.conflict_labels.iter().join("\n");
             joined_with_newlines.push('\n');
             extra_headers.push((
-                JJ_CONFLICT_LABELS_COMMIT_HEADER.into(),
+                KK_CONFLICT_LABELS_COMMIT_HEADER.into(),
                 joined_with_newlines.into(),
             ));
         }
         if !tree_ids.is_resolved() {
             let value = tree_ids.iter().map(|id| id.hex()).join(" ");
-            extra_headers.push((JJ_TREES_COMMIT_HEADER.into(), value.into()));
+            extra_headers.push((KK_TREES_COMMIT_HEADER.into(), value.into()));
         }
         if self.write_change_id_header {
             extra_headers.push((
@@ -1547,7 +1549,7 @@ impl Backend for GitBackend {
 
 /// Write a tree conflict as a special tree with `.jjconflict-base-N` and
 /// `.jjconflict-side-N` subtrees. This ensure that the parts are not GC'd.
-/// Also includes a `JJ-CONFLICT-README` file explaining why these trees are
+/// Also includes a `KK-CONFLICT-README` file explaining why these trees are
 /// present. The rest of the tree is copied from the first term of the conflict,
 /// which prevents editors with Git support from highlighting all files as new.
 fn write_tree_conflict(
@@ -1592,7 +1594,7 @@ recover.
         .detach();
     entries.push(gix::objs::tree::Entry {
         mode: gix::object::tree::EntryKind::Blob.into(),
-        filename: JJ_CONFLICT_README_FILE_NAME.into(),
+        filename: KK_CONFLICT_README_FILE_NAME.into(),
         oid: readme_id,
     });
     let first_tree_id = conflict.first();
@@ -1602,7 +1604,7 @@ recover.
     for entry in first_tree.iter() {
         let entry = entry.map_err(|err| to_read_object_err(err, first_tree_id))?;
         if !entry.filename().starts_with(b".jjconflict")
-            && entry.filename() != JJ_CONFLICT_README_FILE_NAME
+            && entry.filename() != KK_CONFLICT_README_FILE_NAME
         {
             entries.push(entry.detach().into());
         }
@@ -2113,10 +2115,11 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn read_empty_string_placeholder() {
+    #[test_case("KK_EMPTY_STRING"; "kk")]
+    #[test_case("JJ_EMPTY_STRING"; "legacy")]
+    fn read_empty_string_placeholder(placeholder: &str) {
         let git_signature1 = gix::actor::Signature {
-            name: EMPTY_STRING_PLACEHOLDER.into(),
+            name: placeholder.into(),
             email: "git.author@example.com".into(),
             time: gix::date::Time::new(1000, 60 * 60),
         };
@@ -2125,7 +2128,7 @@ mod tests {
         assert_eq!(signature1.email, "git.author@example.com");
         let git_signature2 = gix::actor::Signature {
             name: "git committer".into(),
-            email: EMPTY_STRING_PLACEHOLDER.into(),
+            email: placeholder.into(),
             time: gix::date::Time::new(2000, -480 * 60),
         };
         let signature2 = signature_from_git(git_signature2.to_ref(&mut TimeBuf::default()));
@@ -2144,7 +2147,7 @@ mod tests {
             },
         };
         let git_signature1 = signature_to_git(&signature1);
-        assert_eq!(git_signature1.name, EMPTY_STRING_PLACEHOLDER);
+        assert_eq!(git_signature1.name, "KK_EMPTY_STRING");
         assert_eq!(git_signature1.email, "someone@example.com");
         let signature2 = Signature {
             name: "Someone".to_string(),
@@ -2156,7 +2159,7 @@ mod tests {
         };
         let git_signature2 = signature_to_git(&signature2);
         assert_eq!(git_signature2.name, "Someone");
-        assert_eq!(git_signature2.email, EMPTY_STRING_PLACEHOLDER);
+        assert_eq!(git_signature2.email, "KK_EMPTY_STRING");
     }
 
     /// Test that parents get written correctly
@@ -2311,13 +2314,13 @@ mod tests {
             .map(Result::unwrap)
             .filter(|entry| {
                 entry.filename().starts_with(b".jjconflict")
-                    || entry.filename() == JJ_CONFLICT_README_FILE_NAME
+                    || entry.filename() == KK_CONFLICT_README_FILE_NAME
             })
             .collect_vec();
         assert!(
             jj_conflict_entries
                 .iter()
-                .filter(|entry| entry.filename() != JJ_CONFLICT_README_FILE_NAME)
+                .filter(|entry| entry.filename() != KK_CONFLICT_README_FILE_NAME)
                 .all(|entry| entry.mode().value() == 0o040000)
         );
         let mut iter = jj_conflict_entries.iter();
@@ -2352,7 +2355,7 @@ mod tests {
             root_tree.get_add(2).unwrap().as_bytes()
         );
         let entry = iter.next().unwrap();
-        assert_eq!(entry.filename(), b"JJ-CONFLICT-README");
+        assert_eq!(entry.filename(), b"KK-CONFLICT-README");
         assert_eq!(entry.mode().value(), 0o100644);
         assert!(iter.next().is_none());
 

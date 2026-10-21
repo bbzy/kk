@@ -53,24 +53,24 @@ backend = "test"
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Signed 4 commits:
-      qpvuntsm 7fb98da0 (empty) one
-      rlvkpnrz 062a3c5a (empty) two
-      kkmpptxz d2174a79 (empty) three
-      zsuskuln 8d7bc037 (empty) (no description set)
-    Working copy  (@) now at: zsuskuln 8d7bc037 (empty) (no description set)
-    Parent commit (@-)      : kkmpptxz d2174a79 (empty) three
+      qpvuntsm 192c08d0 (empty) one
+      rlvkpnrz cb507568 (empty) two
+      kkmpptxz 0bd87709 (empty) three
+      zsuskuln 5c4768ad (empty) (no description set)
+    Working copy  (@) now at: zsuskuln 5c4768ad (empty) (no description set)
+    Parent commit (@-)      : kkmpptxz 0bd87709 (empty) three
     [EOF]
     ");
 
     let output = work_dir.run_jj(["log", "-r", "all()"]);
     insta::assert_snapshot!(output, @"
-    @  zsuskuln test.user@example.com 2001-02-03 08:05:12 8d7bc037 [✓︎]
+    @  zsuskuln test.user@example.com 2001-02-03 08:05:12 5c4768ad [✓︎]
     │  (empty) (no description set)
-    ○  kkmpptxz test.user@example.com 2001-02-03 08:05:12 d2174a79 [✓︎]
+    ○  kkmpptxz test.user@example.com 2001-02-03 08:05:12 0bd87709 [✓︎]
     │  (empty) three
-    ○  rlvkpnrz test.user@example.com 2001-02-03 08:05:12 062a3c5a [✓︎]
+    ○  rlvkpnrz test.user@example.com 2001-02-03 08:05:12 cb507568 [✓︎]
     │  (empty) two
-    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:12 7fb98da0 [✓︎]
+    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:12 192c08d0 [✓︎]
     │  (empty) one
     ◆  zzzzzzzz root() 00000000
     [EOF]
@@ -82,12 +82,12 @@ backend = "test"
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Signed 4 commits:
-      qpvuntsm a57217b4 (empty) one
-      rlvkpnrz e0c0e7ad (empty) two
-      kkmpptxz fc827eb8 (empty) three
-      zsuskuln 66574289 (empty) (no description set)
-    Working copy  (@) now at: zsuskuln 66574289 (empty) (no description set)
-    Parent commit (@-)      : kkmpptxz fc827eb8 (empty) three
+      qpvuntsm 2b28bd51 (empty) one
+      rlvkpnrz 0b93ac15 (empty) two
+      kkmpptxz 17365e72 (empty) three
+      zsuskuln 50bf07b7 (empty) (no description set)
+    Working copy  (@) now at: zsuskuln 50bf07b7 (empty) (no description set)
+    Parent commit (@-)      : kkmpptxz 17365e72 (empty) three
     [EOF]
     ");
 
@@ -125,7 +125,7 @@ backend = "test"
 
     let output = work_dir.run_jj(["log", "-r", "all()"]);
     insta::assert_snapshot!(output, @"
-    @  rlvkpnrz test.user@example.com 2001-02-03 08:05:09 72a53d81 [✓︎]
+    @  rlvkpnrz test.user@example.com 2001-02-03 08:05:09 57a2f75c [✓︎]
     │  (empty) (no description set)
     ○  qpvuntsm test.user@example.com 2001-02-03 08:05:08 401ea16f
     │  (empty) one
@@ -162,7 +162,7 @@ key = "some-key"
 
     let output = work_dir.run_jj(["log", "-r", "@-|@--", "-Tbuiltin_log_detailed"]);
     insta::assert_snapshot!(output, @"
-    ○  Commit ID: 810ff318afe002ce54260260e4d4f7071eb476ed
+    ○  Commit ID: 5692fc1f73cfdb42fb8ef9186a615507df5d64c3
     │  Change ID: rlvkpnrzqnoowoytxnquwvuryrwnrmlp
     │  Author   : Test User <test.user@example.com> (2001-02-03 08:05:09)
     │  Committer: Test User <test.user@example.com> (2001-02-03 08:05:11)
@@ -170,7 +170,7 @@ key = "some-key"
     │
     │      two
     │
-    ○  Commit ID: eec44cafe0dc853b67cc7e14ca4fe3b80d3687f1
+    ○  Commit ID: 40dac9f400f659d0abc2056493496f836f45def0
     │  Change ID: qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu
     ~  Author   : Test User <test.user@example.com> (2001-02-03 08:05:08)
        Committer: Test User <test.user@example.com> (2001-02-03 08:05:11)
@@ -214,25 +214,25 @@ backend = "test"
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Signed 3 commits:
-      qpvuntsm 2c0b7924 (empty) one
-      rlvkpnrz 0e054ee0 (empty) two
-      kkmpptxz ed55e398 (empty) three
+      qpvuntsm 36c1f801 (empty) one
+      rlvkpnrz e7496925 (empty) two
+      kkmpptxz f22f08cb (empty) three
     Warning: 3 of these commits are not authored by you.
     Rebased 1 descendant commits.
-    Working copy  (@) now at: zsuskuln 1b3596cb (empty) (no description set)
-    Parent commit (@-)      : kkmpptxz ed55e398 (empty) three
+    Working copy  (@) now at: zsuskuln f9230665 (empty) (no description set)
+    Parent commit (@-)      : kkmpptxz f22f08cb (empty) three
     [EOF]
     ");
 
     let output = work_dir.run_jj(["log", "-r", "all()"]);
     insta::assert_snapshot!(output, @"
-    @  zsuskuln test.user@example.com 2001-02-03 08:05:12 1b3596cb
+    @  zsuskuln test.user@example.com 2001-02-03 08:05:12 f9230665
     │  (empty) (no description set)
-    ○  kkmpptxz someone@else.com 2001-02-03 08:05:12 ed55e398 [✓︎]
+    ○  kkmpptxz someone@else.com 2001-02-03 08:05:12 f22f08cb [✓︎]
     │  (empty) three
-    ○  rlvkpnrz someone@else.com 2001-02-03 08:05:12 0e054ee0 [✓︎]
+    ○  rlvkpnrz someone@else.com 2001-02-03 08:05:12 e7496925 [✓︎]
     │  (empty) two
-    ○  qpvuntsm someone@else.com 2001-02-03 08:05:12 2c0b7924 [✓︎]
+    ○  qpvuntsm someone@else.com 2001-02-03 08:05:12 36c1f801 [✓︎]
     │  (empty) one
     ◆  zzzzzzzz root() 00000000
     [EOF]
@@ -264,21 +264,21 @@ backend = "test"
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Signed 2 commits:
-      qpvuntsm 0e149d92 (empty) A
-      kkmpptxz ab7e21e9 (empty) C
+      qpvuntsm 6ed56966 (empty) A
+      kkmpptxz 10603fa1 (empty) C
     Rebased 1 descendant commits.
-    Working copy  (@) now at: kkmpptxz ab7e21e9 (empty) C
-    Parent commit (@-)      : rlvkpnrz 3981b3e4 (empty) B
+    Working copy  (@) now at: kkmpptxz 10603fa1 (empty) C
+    Parent commit (@-)      : rlvkpnrz fbf5b1de (empty) B
     [EOF]
     ");
 
     let output = work_dir.run_jj(["log", "-r", "all()"]);
     insta::assert_snapshot!(output, @"
-    @  kkmpptxz test.user@example.com 2001-02-03 08:05:11 ab7e21e9 [✓︎]
+    @  kkmpptxz test.user@example.com 2001-02-03 08:05:11 10603fa1 [✓︎]
     │  (empty) C
-    ○  rlvkpnrz test.user@example.com 2001-02-03 08:05:11 3981b3e4
+    ○  rlvkpnrz test.user@example.com 2001-02-03 08:05:11 fbf5b1de
     │  (empty) B
-    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:11 0e149d92 [✓︎]
+    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:11 6ed56966 [✓︎]
     │  (empty) A
     ◆  zzzzzzzz root() 00000000
     [EOF]
@@ -335,13 +335,13 @@ backend = "test"
 
     let output = work_dir.run_jj(["log", "-r", "all()"]);
     insta::assert_snapshot!(output, @"
-    @  zsuskuln test.user@example.com 2001-02-03 08:05:11 be4609e2 [✓︎]
+    @  zsuskuln test.user@example.com 2001-02-03 08:05:11 796365b7 [✓︎]
     │  (empty) (no description set)
-    ○  kkmpptxz test.user@example.com 2001-02-03 08:05:11 7b6ad8e6 [✓︎]
+    ○  kkmpptxz test.user@example.com 2001-02-03 08:05:11 2c449204 [✓︎]
     │  (empty) three
-    ○  rlvkpnrz test.user@example.com 2001-02-03 08:05:11 8dc06170 [✓︎]
+    ○  rlvkpnrz test.user@example.com 2001-02-03 08:05:11 7771811d [✓︎]
     │  (empty) two
-    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:11 fbef1f02 [✓︎]
+    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:11 7de2d804 [✓︎]
     │  (empty) one
     ◆  zzzzzzzz root() 00000000
     [EOF]
@@ -352,22 +352,22 @@ backend = "test"
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Unsigned 1 commits:
-      kkmpptxz 9efcace6 (empty) three
+      kkmpptxz d56c207f (empty) three
     Rebased 1 descendant commits.
-    Working copy  (@) now at: zsuskuln 654e12b9 (empty) (no description set)
-    Parent commit (@-)      : kkmpptxz 9efcace6 (empty) three
+    Working copy  (@) now at: zsuskuln 84fd30ca (empty) (no description set)
+    Parent commit (@-)      : kkmpptxz d56c207f (empty) three
     [EOF]
     ");
 
     let output = work_dir.run_jj(["log", "-r", "all()"]);
     insta::assert_snapshot!(output, @"
-    @  zsuskuln test.user@example.com 2001-02-03 08:05:13 654e12b9 [✓︎]
+    @  zsuskuln test.user@example.com 2001-02-03 08:05:13 84fd30ca [✓︎]
     │  (empty) (no description set)
-    ○  kkmpptxz test.user@example.com 2001-02-03 08:05:13 9efcace6
+    ○  kkmpptxz test.user@example.com 2001-02-03 08:05:13 d56c207f
     │  (empty) three
-    ○  rlvkpnrz test.user@example.com 2001-02-03 08:05:11 8dc06170 [✓︎]
+    ○  rlvkpnrz test.user@example.com 2001-02-03 08:05:11 7771811d [✓︎]
     │  (empty) two
-    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:11 fbef1f02 [✓︎]
+    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:11 7de2d804 [✓︎]
     │  (empty) one
     ◆  zzzzzzzz root() 00000000
     [EOF]
@@ -381,14 +381,14 @@ backend = "test"
       qpvuntsm d265d645 (empty) one
       rlvkpnrz 6e8ced57 (empty) two
     Rebased 2 descendant commits.
-    Working copy  (@) now at: zsuskuln ad24007a (empty) (no description set)
+    Working copy  (@) now at: zsuskuln 7377b4f8 (empty) (no description set)
     Parent commit (@-)      : kkmpptxz df10e25c (empty) three
     [EOF]
     ");
 
     let output = work_dir.run_jj(["log", "-r", "all()"]);
     insta::assert_snapshot!(output, @"
-    @  zsuskuln test.user@example.com 2001-02-03 08:05:15 ad24007a [✓︎]
+    @  zsuskuln test.user@example.com 2001-02-03 08:05:15 7377b4f8 [✓︎]
     │  (empty) (no description set)
     ○  kkmpptxz test.user@example.com 2001-02-03 08:05:15 df10e25c
     │  (empty) three
@@ -434,8 +434,8 @@ backend = "test"
 
     let run_jj_as_someone_else = |args: &[&str]| {
         let output = work_dir.run_jj_with(|cmd| {
-            cmd.env("JJ_USER", "Someone Else")
-                .env("JJ_EMAIL", "someone@else.com")
+            cmd.env("KK_USER", "Someone Else")
+                .env("KK_EMAIL", "someone@else.com")
                 .args(args)
         });
         (output.stdout, output.stderr)

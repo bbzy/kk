@@ -2021,8 +2021,8 @@ fn test_git_push_conflict() {
     let output = work_dir.run_jj(["push", "--all"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Warning: Won't push bookmark my-bookmark: commit eadd44c39134 has conflicts
-      yostqsxw eadd44c3 my-bookmark | (conflict) third
+    Warning: Won't push bookmark my-bookmark: commit 2a81141b44f6 has conflicts
+      yostqsxw 2a81141b my-bookmark | (conflict) third
     Nothing changed.
     [EOF]
     ");
@@ -2034,7 +2034,7 @@ fn test_git_push_conflict() {
     origin_dir.import_git_refs();
     let output = origin_dir.run_jj(["log", "-r=my-bookmark"]);
     insta::assert_snapshot!(output, @"
-    ×  yostqsxw test.user@example.com 2001-02-03 08:05:18 my-bookmark eadd44c3 (conflict)
+    ×  yostqsxw test.user@example.com 2001-02-03 08:05:18 my-bookmark 2a81141b (conflict)
     │  third
     ~
     [EOF]
@@ -2177,23 +2177,23 @@ fn test_git_push_missing_author() {
             .run_jj_with(|cmd| cmd.args(args).env_remove(var))
             .success();
     };
-    run_without_var("JJ_USER", &["new", "root()", "-m=initial"]);
-    run_without_var("JJ_USER", &["bookmark", "create", "-r@", "missing-name"]);
+    run_without_var("KK_USER", &["new", "root()", "-m=initial"]);
+    run_without_var("KK_USER", &["bookmark", "create", "-r@", "missing-name"]);
     let output = work_dir.run_jj(["push", "--bookmark", "missing-name"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit 613adaba9d49 since it has no author and/or committer set
-    Hint: Rejected commit: vruxwmqv 613adaba missing-name* | (empty) initial
+    Error: Won't push commit ae5c9ff75d90 since it has no author and/or committer set
+    Hint: Rejected commit: vruxwmqv ae5c9ff7 missing-name* | (empty) initial
     [EOF]
     [exit status: 1]
     ");
-    run_without_var("JJ_EMAIL", &["new", "root()", "-m=initial"]);
-    run_without_var("JJ_EMAIL", &["bookmark", "create", "-r@", "missing-email"]);
+    run_without_var("KK_EMAIL", &["new", "root()", "-m=initial"]);
+    run_without_var("KK_EMAIL", &["bookmark", "create", "-r@", "missing-email"]);
     let output = work_dir.run_jj(["push", "--bookmark=missing-email"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit bb4ea60fc9ba since it has no author and/or committer set
-    Hint: Rejected commit: kpqxywon bb4ea60f missing-email* | (empty) initial
+    Error: Won't push commit 85c380e25b7f since it has no author and/or committer set
+    Hint: Rejected commit: kpqxywon 85c380e2 missing-email* | (empty) initial
     [EOF]
     [exit status: 1]
     ");
@@ -2211,8 +2211,8 @@ fn test_git_push_missing_author_on_remote() {
             .run_jj_with(|cmd| cmd.args(args).env_remove(var))
             .success();
     };
-    run_without_var("JJ_USER", &["new", "root()", "-m=no author name"]);
-    run_without_var("JJ_EMAIL", &["new", "-m=no author email"]);
+    run_without_var("KK_USER", &["new", "root()", "-m=no author name"]);
+    run_without_var("KK_EMAIL", &["new", "-m=no author email"]);
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "pub"])
         .success();
@@ -2229,8 +2229,8 @@ fn test_git_push_missing_author_on_remote() {
     let output = work_dir.run_jj(["push", "--bookmark=my-bookmark", "--dry-run"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit 5c3cc711907f since it has no author and/or committer set
-    Hint: Rejected commit: yostqsxw 5c3cc711 imm* | (empty) no author email
+    Error: Won't push commit 1daf72c058a4 since it has no author and/or committer set
+    Hint: Rejected commit: yostqsxw 1daf72c0 imm* | (empty) no author email
     [EOF]
     [exit status: 1]
     ");
@@ -2260,12 +2260,12 @@ fn test_git_push_missing_committer() {
     work_dir
         .run_jj(["bookmark", "create", "-r@", "missing-name"])
         .success();
-    run_without_var("JJ_USER", &["describe", "-m=no committer name"]);
+    run_without_var("KK_USER", &["describe", "-m=no committer name"]);
     let output = work_dir.run_jj(["push", "--bookmark=missing-name"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit e8a77cb24da9 since it has no author and/or committer set
-    Hint: Rejected commit: yqosqzyt e8a77cb2 missing-name* | (empty) no committer name
+    Error: Won't push commit b20b262f1a2b since it has no author and/or committer set
+    Hint: Rejected commit: yqosqzyt b20b262f missing-name* | (empty) no committer name
     [EOF]
     [exit status: 1]
     ");
@@ -2273,24 +2273,24 @@ fn test_git_push_missing_committer() {
     work_dir
         .run_jj(["bookmark", "create", "-r@", "missing-email"])
         .success();
-    run_without_var("JJ_EMAIL", &["describe", "-m=no committer email"]);
+    run_without_var("KK_EMAIL", &["describe", "-m=no committer email"]);
     let output = work_dir.run_jj(["push", "--bookmark=missing-email"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit 971c50fd8d1d since it has no author and/or committer set
-    Hint: Rejected commit: kpqxywon 971c50fd missing-email* | (empty) no committer email
+    Error: Won't push commit 95a9de9b595f since it has no author and/or committer set
+    Hint: Rejected commit: kpqxywon 95a9de9b missing-email* | (empty) no committer email
     [EOF]
     [exit status: 1]
     ");
 
     // Test message when there are multiple reasons (missing committer and
     // description)
-    run_without_var("JJ_EMAIL", &["describe", "-m=", "missing-email"]);
+    run_without_var("KK_EMAIL", &["describe", "-m=", "missing-email"]);
     let output = work_dir.run_jj(["push", "--bookmark=missing-email"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit 4bd3b55c7759 since it has no description and has no author and/or committer set
-    Hint: Rejected commit: kpqxywon 4bd3b55c missing-email* | (empty) (no description set)
+    Error: Won't push commit 46945502056f since it has no description and has no author and/or committer set
+    Hint: Rejected commit: kpqxywon 46945502 missing-email* | (empty) (no description set)
     [EOF]
     [exit status: 1]
     ");
@@ -2308,9 +2308,9 @@ fn test_git_push_missing_committer_on_remote() {
             .run_jj_with(|cmd| cmd.args(args).env_remove(var))
             .success();
     };
-    run_without_var("JJ_USER", &["new", "root()", "-m=no committer name"]);
+    run_without_var("KK_USER", &["new", "root()", "-m=no committer name"]);
     origin_dir.run_jj(["new"]).success();
-    run_without_var("JJ_EMAIL", &["describe", "-m=no committer email"]);
+    run_without_var("KK_EMAIL", &["describe", "-m=no committer email"]);
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "pub"])
         .success();
@@ -2327,8 +2327,8 @@ fn test_git_push_missing_committer_on_remote() {
     let output = work_dir.run_jj(["push", "--bookmark=my-bookmark", "--dry-run"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit ab230f98c812 since it has no author and/or committer set
-    Hint: Rejected commit: yostqsxw ab230f98 imm* | (empty) no committer email
+    Error: Won't push commit d980d79327ac since it has no author and/or committer set
+    Hint: Rejected commit: yostqsxw d980d793 imm* | (empty) no committer email
     [EOF]
     [exit status: 1]
     ");
@@ -2854,14 +2854,14 @@ fn test_git_push_commits_not_ready() {
     work_dir
         .run_jj_with(|cmd| {
             cmd.args(["metaedit", "--update-author"])
-                .env_remove("JJ_USER")
+                .env_remove("KK_USER")
         })
         .success();
     let output = work_dir.run_jj(["push"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Warning: Won't push bookmark bookmark2: commit b63db0e60f60 has no author and/or committer set
-      vruxwmqv b63db0e6 bookmark2* | (empty) commit not suitable
+    Warning: Won't push bookmark bookmark2: commit f7a26b8e9851 has no author and/or committer set
+      vruxwmqv f7a26b8e bookmark2* | (empty) commit not suitable
     Nothing changed.
     [EOF]
     ");
@@ -2870,8 +2870,8 @@ fn test_git_push_commits_not_ready() {
     let output = work_dir.run_jj(["push", "--config", "git.private-commits=all()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Warning: Won't push bookmark bookmark2: commit b63db0e60f60 has no author and/or committer set and is private
-      vruxwmqv b63db0e6 bookmark2* | (empty) commit not suitable
+    Warning: Won't push bookmark bookmark2: commit f7a26b8e9851 has no author and/or committer set and is private
+      vruxwmqv f7a26b8e bookmark2* | (empty) commit not suitable
     Hint: Configured git.private-commits: 'all()'
     Nothing changed.
     [EOF]
@@ -2886,8 +2886,8 @@ fn test_git_push_commits_not_ready() {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Warning: Won't push bookmark bookmark2: commit b63db0e60f60 has no author and/or committer set
-      vruxwmqv b63db0e6 bookmark2* | (empty) commit not suitable
+    Warning: Won't push bookmark bookmark2: commit f7a26b8e9851 has no author and/or committer set
+      vruxwmqv f7a26b8e bookmark2* | (empty) commit not suitable
     Nothing changed.
     [EOF]
     ");

@@ -198,7 +198,7 @@ pub(crate) struct DiffEditWorkingCopies {
 }
 
 impl DiffEditWorkingCopies {
-    /// Checks out the trees, populates JJ_INSTRUCTIONS, and makes appropriate
+    /// Checks out the trees, populates KK_INSTRUCTIONS, and makes appropriate
     /// sides readonly.
     pub async fn check_out(
         trees: Diff<&MergedTree>,
@@ -235,7 +235,7 @@ impl DiffEditWorkingCopies {
             ),
             None => (None, working_copies.right.working_copy_path()),
         };
-        let output_instructions_path = output_wc_path.join("JJ-INSTRUCTIONS");
+        let output_instructions_path = output_wc_path.join("KK-INSTRUCTIONS");
         // In the unlikely event that the file already exists, then the user will simply
         // not get any instructions.
         if output_instructions_path.exists() {
@@ -246,7 +246,7 @@ impl DiffEditWorkingCopies {
 
         // Write out our experimental three-way merge instructions first.
         if let Some(right_wc_path) = right_wc_path {
-            let mut right_instructions_file = File::create(right_wc_path.join("JJ-INSTRUCTIONS"))
+            let mut right_instructions_file = File::create(right_wc_path.join("KK-INSTRUCTIONS"))
                 .map_err(ExternalToolError::SetUpDir)?;
             right_instructions_file
                 .write_all(

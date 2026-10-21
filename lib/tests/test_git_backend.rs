@@ -36,7 +36,7 @@ use jj_core::repo_path::RepoPath;
 use jj_core::repo_path::RepoPathBuf;
 use jj_core::store::Store;
 use jj_git_backend::git_backend::GitBackend;
-use jj_git_backend::git_backend::JJ_TREES_COMMIT_HEADER;
+use jj_git_backend::git_backend::KK_TREES_COMMIT_HEADER;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::transaction::Transaction;
@@ -446,7 +446,7 @@ fn test_jj_trees_header_with_one_tree() -> TestResult {
     // Add `jj:trees` with a single tree which is different from the Git commit tree
     let mut new_commit: gix::objs::Commit = git_commit.decode().unwrap().try_into().unwrap();
     new_commit.extra_headers = vec![(
-        JJ_TREES_COMMIT_HEADER.into(),
+        KK_TREES_COMMIT_HEADER.into(),
         tree_2.id().to_string().into(),
     )];
     let new_commit_id = git_repo.write_object(&new_commit)?;

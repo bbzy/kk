@@ -562,7 +562,7 @@ impl Ui {
 
     pub fn can_prompt(&self) -> bool {
         matches!(&self.output, UiOutput::Terminal { stderr, .. } if stderr.is_terminal())
-            || env::var("JJ_INTERACTIVE")
+            || env::var("KK_INTERACTIVE")
                 .map(|v| v == "1")
                 .unwrap_or(false)
     }

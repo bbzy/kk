@@ -111,15 +111,15 @@ fn main() {
     }
 }
 
-/// Copies "JJ: describe" lines from the old content.
+/// Copies "KK: describe" lines from the old content.
 fn update_describe_markers(new_content: &str, old_content: &str) -> String {
     let mut old_markers = old_content
         .split_inclusive('\n')
-        .filter(|line| line.starts_with("JJ: describe "));
+        .filter(|line| line.starts_with("KK: describe "));
     new_content
         .split_inclusive('\n')
         .map(|line| {
-            if line.starts_with("JJ: describe ") {
+            if line.starts_with("KK: describe ") {
                 old_markers.next().unwrap()
             } else {
                 line

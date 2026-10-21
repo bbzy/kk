@@ -156,7 +156,7 @@
                 },
                 "diff-instructions": {
                     "type": "boolean",
-                    "description": "Whether to generate the JJ-INSTRUCTIONS file as part of editing a diff",
+                    "description": "Whether to generate the KK-INSTRUCTIONS file as part of editing a diff",
                     "default": true
                 },
                 "graph": {

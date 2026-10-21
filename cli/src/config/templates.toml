@@ -97,11 +97,11 @@ builtin_draft_commit_description = '''
 concat(
   coalesce(description, default_commit_description, "\n"),
   "\n",
-  "JJ: Change ID: " ++ format_short_change_id(change_id),
+  "KK: Change ID: " ++ format_short_change_id(change_id),
   "\n",
   surround(
-    "JJ: This commit contains the following changes:\n", "",
-    indent("JJ:     ", diff.summary()),
+    "KK: This commit contains the following changes:\n", "",
+    indent("KK:     ", diff.summary()),
   ),
 )
 '''
@@ -109,7 +109,7 @@ concat(
 builtin_draft_commit_description_with_diff = '''
 concat(
   builtin_draft_commit_description,
-  "\nJJ: ignore-rest\n",
+  "\nKK: ignore-rest\n",
   diff.git(),
 )
 '''

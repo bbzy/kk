@@ -293,11 +293,11 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["log", "-r", "::"]);
 
     insta::assert_snapshot!(output, @"
-    @  yqosqzyt test.user@example.com 2001-02-03 08:05:13 6c59e0be (conflict)
+    @  yqosqzyt test.user@example.com 2001-02-03 08:05:13 c0c66aed (conflict)
     │  (empty) boom-cont-2
-    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 ad32113b (conflict)
+    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 d3882b4b (conflict)
     │  (empty) boom-cont
-    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 a7c6f957 (conflict)
+    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 9c5b9944 (conflict)
     ├─╮  (empty) boom
     │ ○  kkmpptxz test.user@example.com 2001-02-03 08:05:10 7bb1724e
     │ │  First part of conflicting change
@@ -312,8 +312,8 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
-    Working copy  (@) : yqosqzyt 6c59e0be (conflict) (empty) boom-cont-2
-    Parent commit (@-): royxmykx ad32113b (conflict) (empty) boom-cont
+    Working copy  (@) : yqosqzyt c0c66aed (conflict) (empty) boom-cont-2
+    Parent commit (@-): royxmykx d3882b4b (conflict) (empty) boom-cont
     Warning: There are unresolved conflicts at these paths:
     conflicted1.txt    2-sided conflict
     conflicted2.txt    2-sided conflict
@@ -330,8 +330,8 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["status", "conflicted1.txt"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
-    Working copy  (@) : yqosqzyt 6c59e0be (conflict) (empty) boom-cont-2
-    Parent commit (@-): royxmykx ad32113b (conflict) (empty) boom-cont
+    Working copy  (@) : yqosqzyt c0c66aed (conflict) (empty) boom-cont-2
+    Parent commit (@-): royxmykx d3882b4b (conflict) (empty) boom-cont
     Warning: There are unresolved conflicts at these paths:
     conflicted1.txt    2-sided conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
@@ -346,8 +346,8 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["status", "--color=always"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
-    Working copy  (@) : [1m[38;5;13my[38;5;8mqosqzyt[39m [38;5;12m6[38;5;8mc59e0be[39m [38;5;9m(conflict)[39m [38;5;10m(empty)[39m boom-cont-2[0m
-    Parent commit (@-): [1m[38;5;5mr[0m[38;5;8moyxmykx[39m [1m[38;5;4mad[0m[38;5;8m32113b[39m [38;5;1m(conflict)[39m [38;5;2m(empty)[39m boom-cont
+    Working copy  (@) : [1m[38;5;13my[38;5;8mqosqzyt[39m [38;5;12mc[38;5;8m0c66aed[39m [38;5;9m(conflict)[39m [38;5;10m(empty)[39m boom-cont-2[0m
+    Parent commit (@-): [1m[38;5;5mr[0m[38;5;8moyxmykx[39m [1m[38;5;4md[0m[38;5;8m3882b4b[39m [38;5;1m(conflict)[39m [38;5;2m(empty)[39m boom-cont
     [1m[38;5;3mWarning: [39mThere are unresolved conflicts at these paths:[0m
     conflicted1.txt    [38;5;3m2-sided conflict[39m
     conflicted2.txt    [38;5;3m2-sided conflict[39m
@@ -363,8 +363,8 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["status", "--config=hints.resolving-conflicts=false"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
-    Working copy  (@) : yqosqzyt 6c59e0be (conflict) (empty) boom-cont-2
-    Parent commit (@-): royxmykx ad32113b (conflict) (empty) boom-cont
+    Working copy  (@) : yqosqzyt c0c66aed (conflict) (empty) boom-cont-2
+    Parent commit (@-): royxmykx d3882b4b (conflict) (empty) boom-cont
     Warning: There are unresolved conflicts at these paths:
     conflicted1.txt    2-sided conflict
     conflicted2.txt    2-sided conflict
@@ -385,15 +385,15 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["log", "-r", "::"]);
 
     insta::assert_snapshot!(output, @"
-    @  lylxulpl test.user@example.com 2001-02-03 08:05:21 d05f33fe
+    @  lylxulpl test.user@example.com 2001-02-03 08:05:21 b68e5d61
     │  fixed 2
-    ○  wqnwkozp test.user@example.com 2001-02-03 08:05:20 df9584ba
+    ○  wqnwkozp test.user@example.com 2001-02-03 08:05:20 bed62055
     │  fixed 1
-    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 6c59e0be (conflict)
+    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 c0c66aed (conflict)
     │  (empty) boom-cont-2
-    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 ad32113b (conflict)
+    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 d3882b4b (conflict)
     │  (empty) boom-cont
-    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 a7c6f957 (conflict)
+    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 9c5b9944 (conflict)
     ├─╮  (empty) boom
     │ ○  kkmpptxz test.user@example.com 2001-02-03 08:05:10 7bb1724e
     │ │  First part of conflicting change
@@ -411,8 +411,8 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     Working copy changes:
     M conflicted1.txt
     M conflicted2.txt
-    Working copy  (@) : lylxulpl d05f33fe fixed 2
-    Parent commit (@-): wqnwkozp df9584ba fixed 1
+    Working copy  (@) : lylxulpl b68e5d61 fixed 2
+    Parent commit (@-): wqnwkozp bed62055 fixed 1
     [EOF]
     ");
 
@@ -422,15 +422,15 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["log", "-r", "::"]);
 
     insta::assert_snapshot!(output, @"
-    ○  lylxulpl test.user@example.com 2001-02-03 08:05:21 d05f33fe
+    ○  lylxulpl test.user@example.com 2001-02-03 08:05:21 b68e5d61
     │  fixed 2
-    @  wqnwkozp test.user@example.com 2001-02-03 08:05:20 df9584ba
+    @  wqnwkozp test.user@example.com 2001-02-03 08:05:20 bed62055
     │  fixed 1
-    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 6c59e0be (conflict)
+    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 c0c66aed (conflict)
     │  (empty) boom-cont-2
-    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 ad32113b (conflict)
+    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 d3882b4b (conflict)
     │  (empty) boom-cont
-    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 a7c6f957 (conflict)
+    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 9c5b9944 (conflict)
     ├─╮  (empty) boom
     │ ○  kkmpptxz test.user@example.com 2001-02-03 08:05:10 7bb1724e
     │ │  First part of conflicting change
@@ -448,8 +448,8 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     Working copy changes:
     M conflicted1.txt
     M conflicted2.txt
-    Working copy  (@) : wqnwkozp df9584ba fixed 1
-    Parent commit (@-): yqosqzyt 6c59e0be (conflict) (empty) boom-cont-2
+    Working copy  (@) : wqnwkozp bed62055 fixed 1
+    Parent commit (@-): yqosqzyt c0c66aed (conflict) (empty) boom-cont-2
     Hint: Conflict in parent commit has been resolved in working copy.
     [EOF]
     ");
@@ -461,15 +461,15 @@ fn test_status_display_relevant_working_commit_conflict_hints() {
     let output = work_dir.run_jj(["log", "-r", "::"]);
 
     insta::assert_snapshot!(output, @"
-    ○  lylxulpl test.user@example.com 2001-02-03 08:05:21 d05f33fe
+    ○  lylxulpl test.user@example.com 2001-02-03 08:05:21 b68e5d61
     │  fixed 2
-    ○  wqnwkozp test.user@example.com 2001-02-03 08:05:20 df9584ba
+    ○  wqnwkozp test.user@example.com 2001-02-03 08:05:20 bed62055
     │  fixed 1
-    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 6c59e0be (conflict)
+    ×  yqosqzyt test.user@example.com 2001-02-03 08:05:13 c0c66aed (conflict)
     │  (empty) boom-cont-2
-    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 ad32113b (conflict)
+    ×  royxmykx test.user@example.com 2001-02-03 08:05:12 d3882b4b (conflict)
     │  (empty) boom-cont
-    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 a7c6f957 (conflict)
+    ×    mzvwutvl test.user@example.com 2001-02-03 08:05:11 9c5b9944 (conflict)
     ├─╮  (empty) boom
     │ ○  kkmpptxz test.user@example.com 2001-02-03 08:05:10 7bb1724e
     │ │  First part of conflicting change
@@ -519,9 +519,9 @@ fn test_status_simplify_conflict_sides() {
     insta::assert_snapshot!(work_dir.run_jj(["status"]),
     @"
     The working copy has no changes.
-    Working copy  (@) : nkmrtpmo 870a4e3f conflict | (conflict) (empty) conflict
-    Parent commit (@-): kmkuslsw 413d6cd9 conflictA | (conflict) (empty) conflictA
-    Parent commit (@-): lylxulpl 2ce7930c conflictB | (conflict) (empty) conflictB
+    Working copy  (@) : nkmrtpmo 8ad8eeb4 conflict | (conflict) (empty) conflict
+    Parent commit (@-): kmkuslsw 79cc56d4 conflictA | (conflict) (empty) conflictA
+    Parent commit (@-): lylxulpl 4d7f4520 conflictB | (conflict) (empty) conflictB
     Warning: There are unresolved conflicts at these paths:
     fileA    2-sided conflict
     fileB    2-sided conflict

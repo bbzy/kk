@@ -58,9 +58,9 @@ fn test_commit_with_editor() -> TestResult {
         std::fs::read_to_string(test_env.env_root().join("editor0"))?, @r#"
     initial
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // Check that the editor content includes diff summary
@@ -73,12 +73,12 @@ fn test_commit_with_editor() -> TestResult {
         std::fs::read_to_string(test_env.env_root().join("editor1"))?, @r#"
     add files
 
-    JJ: Change ID: kkmpptxz
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: kkmpptxz
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     Ok(())
 }
@@ -143,9 +143,9 @@ fn test_commit_with_empty_description_from_editor() -> TestResult {
         @r#"
 
 
-    JJ: Change ID: qpvuntsm
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -172,7 +172,7 @@ fn test_commit_interactive() -> TestResult {
     work_dir.run_jj(["describe", "-m=add files"]).success();
     std::fs::write(edit_script, ["dump editor"].join("\0"))?;
 
-    let diff_script = ["rm file2", "dump JJ-INSTRUCTIONS instrs"].join("\0");
+    let diff_script = ["rm file2", "dump KK-INSTRUCTIONS instrs"].join("\0");
     std::fs::write(diff_editor, diff_script)?;
     let setup_opid = work_dir.current_operation_id();
 
@@ -192,11 +192,11 @@ fn test_commit_interactive() -> TestResult {
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
     add files
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     // Try again with --tool=<name>, which implies --interactive
@@ -213,11 +213,11 @@ fn test_commit_interactive() -> TestResult {
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
     add files
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     let output = work_dir.run_jj(["log", "--summary"]);
@@ -252,7 +252,7 @@ fn test_commit_interactive_with_paths() -> TestResult {
     std::fs::write(edit_script, ["dump editor"].join("\0"))?;
     let diff_script = [
         "files-before file2",
-        "files-after JJ-INSTRUCTIONS file1 file2",
+        "files-after KK-INSTRUCTIONS file1 file2",
         "reset file2",
     ]
     .join("\0");
@@ -271,11 +271,11 @@ fn test_commit_interactive_with_paths() -> TestResult {
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
     edit
 
-    JJ: Change ID: rlvkpnrz
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: rlvkpnrz
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     let output = work_dir.run_jj(["log", "--summary"]);
@@ -322,12 +322,12 @@ fn test_commit_with_default_description() -> TestResult {
 
     TESTED=TODO
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:     A file2
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:     A file2
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     Ok(())
 }
@@ -345,7 +345,7 @@ fn test_commit_with_description_template() -> TestResult {
           description,
           "\n",
           indent(
-            "JJ: ",
+            "KK: ",
             concat(
               "Author: " ++ format_detailed_signature(author) ++ "\n",
               "Committer: " ++ format_detailed_signature(committer)  ++ "\n",
@@ -369,13 +369,13 @@ fn test_commit_with_description_template() -> TestResult {
     insta::assert_snapshot!(
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
 
-    JJ: Author: Test User <test.user@example.com> (2001-02-03 08:05:08)
-    JJ: Committer: Test User <test.user@example.com> (2001-02-03 08:05:08)
+    KK: Author: Test User <test.user@example.com> (2001-02-03 08:05:08)
+    KK: Committer: Test User <test.user@example.com> (2001-02-03 08:05:08)
 
-    JJ: file1 | 1 +
-    JJ: 1 file changed, 1 insertion(+), 0 deletions(-)
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: file1 | 1 +
+    KK: 1 file changed, 1 insertion(+), 0 deletions(-)
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
 
     Ok(())
@@ -513,9 +513,9 @@ fn test_commit_trailers() -> TestResult {
 
     Reviewed-by: foo@bar.org
 
-    JJ: Change ID: zsuskuln
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: zsuskuln
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     -----
     "#);
 
@@ -545,11 +545,11 @@ fn test_commit_with_editor_and_message_args() -> TestResult {
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
     message from command line
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  c3a4bb8be8d7
@@ -590,11 +590,11 @@ fn test_commit_with_editor_and_empty_message() -> TestResult {
 
     Trailer: value
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     Ok(())
 }
@@ -617,11 +617,11 @@ fn test_commit_with_editor_without_message() -> TestResult {
         std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
 
 
-    JJ: Change ID: qpvuntsm
-    JJ: This commit contains the following changes:
-    JJ:     A file1
-    JJ:
-    JJ: Lines starting with "JJ:" (like this one) will be removed.
+    KK: Change ID: qpvuntsm
+    KK: This commit contains the following changes:
+    KK:     A file1
+    KK:
+    KK: Lines starting with "KK:" (like this one) will be removed.
     "#);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  f5a89f0f6366

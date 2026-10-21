@@ -926,7 +926,7 @@ fn test_workspaces_conflicting_edits() {
     insta::assert_snapshot!(get_log_output(&secondary_dir),
     @"
     @  90f3d42e0bff secondary@ (divergent)
-    │ ×  9751b541dca3 (divergent)
+    │ ×  12e32e346591 (divergent)
     ├─╯
     │ ○  3a9b690d6e67 default@
     ├─╯
@@ -937,7 +937,7 @@ fn test_workspaces_conflicting_edits() {
     // The stale working copy should have been resolved by the previous command
     insta::assert_snapshot!(get_log_output(&secondary_dir), @"
     @  90f3d42e0bff secondary@ (divergent)
-    │ ×  9751b541dca3 (divergent)
+    │ ×  12e32e346591 (divergent)
     ├─╯
     │ ○  3a9b690d6e67 default@
     ├─╯
@@ -1185,7 +1185,7 @@ fn test_workspaces_updated_by_other_with_changes_in_working_copy_automatic() {
     insta::assert_snapshot!(get_log_output(&secondary_dir),
     @r#"
     @  c38323e3e6f3 secondary@ (divergent) "modified"
-    │ ×  d6e505388cb5 (divergent)
+    │ ×  6fd02ca19f9e (divergent)
     ├─╯
     │ ○  3a9b690d6e67 default@
     ├─╯

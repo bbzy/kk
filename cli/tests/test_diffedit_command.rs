@@ -40,8 +40,8 @@ fn test_diffedit() -> TestResult {
         &edit_script,
         [
             "files-before file1 file2",
-            "files-after JJ-INSTRUCTIONS file2",
-            "dump JJ-INSTRUCTIONS instrs",
+            "files-after KK-INSTRUCTIONS file2",
+            "dump KK-INSTRUCTIONS instrs",
         ]
         .join("\0"),
     )?;
@@ -85,7 +85,7 @@ fn test_diffedit() -> TestResult {
     // Try again with --tool=<name>
     std::fs::write(
         &edit_script,
-        "files-before file1 file2\0files-after JJ-INSTRUCTIONS file2",
+        "files-before file1 file2\0files-after KK-INSTRUCTIONS file2",
     )?;
     let output = work_dir.run_jj([
         "diffedit",
@@ -156,7 +156,7 @@ fn test_diffedit() -> TestResult {
     work_dir.run_jj(["op", "restore", &setup_opid]).success();
     std::fs::write(
         &edit_script,
-        "files-before file1\0files-after JJ-INSTRUCTIONS file2 file3\0reset file2",
+        "files-before file1\0files-after KK-INSTRUCTIONS file2 file3\0reset file2",
     )?;
     let output = work_dir.run_jj(["diffedit", "--from", "@--"]);
     insta::assert_snapshot!(output, @"
@@ -184,7 +184,7 @@ fn test_diffedit() -> TestResult {
     // Edit only file2 with path argument
     std::fs::write(
         &edit_script,
-        "files-before file2\0files-after JJ-INSTRUCTIONS file2\0reset file2",
+        "files-before file2\0files-after KK-INSTRUCTIONS file2\0reset file2",
     )?;
     let output = work_dir.run_jj(["diffedit", "file2"]);
     insta::assert_snapshot!(output, @"
@@ -207,9 +207,9 @@ fn test_diffedit() -> TestResult {
         &edit_script,
         [
             "files-before file2",
-            "files-after JJ-INSTRUCTIONS file1 file2",
+            "files-after KK-INSTRUCTIONS file1 file2",
             "reset file2",
-            "dump JJ-INSTRUCTIONS instrs",
+            "dump KK-INSTRUCTIONS instrs",
         ]
         .join("\0"),
     )?;
@@ -258,7 +258,7 @@ fn test_diffedit_file_by_file() -> TestResult {
     // The editor should be invoked once per changed file, with file paths
     // rather than directory paths. The fake editor prints the file basenames
     // on each invocation, so we expect one stanza per changed file. Note that
-    // JJ-INSTRUCTIONS is *not* expected to appear: file-by-file mode iterates
+    // KK-INSTRUCTIONS is *not* expected to appear: file-by-file mode iterates
     // only the changed files, not the working-copy directory.
     std::fs::write(
         &edit_script,
@@ -310,7 +310,7 @@ fn test_diffedit_new_file() -> TestResult {
     // Test the setup; nothing happens if we make no changes
     std::fs::write(
         &edit_script,
-        "files-before file1\0files-after JJ-INSTRUCTIONS file2",
+        "files-before file1\0files-after KK-INSTRUCTIONS file2",
     )?;
     let output = work_dir.run_jj(["diffedit"]);
     insta::assert_snapshot!(output, @"
@@ -372,20 +372,20 @@ fn test_diffedit_existing_instructions() -> TestResult {
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
-    // A diff containing an existing JJ-INSTRUCTIONS file themselves.
-    work_dir.write_file("JJ-INSTRUCTIONS", "instruct");
+    // A diff containing an existing KK-INSTRUCTIONS file themselves.
+    work_dir.write_file("KK-INSTRUCTIONS", "instruct");
 
-    std::fs::write(&edit_script, "write JJ-INSTRUCTIONS\nmodified\n")?;
+    std::fs::write(&edit_script, "write KK-INSTRUCTIONS\nmodified\n")?;
     let output = work_dir.run_jj(["diffedit"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: qpvuntsm e914aaad (no description set)
+    Working copy  (@) now at: qpvuntsm cbbbf5bf (no description set)
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Added 0 files, modified 1 files, removed 0 files
     [EOF]
     ");
-    // Test that we didn't delete or overwrite the "JJ-INSTRUCTIONS" file.
-    let content = work_dir.read_file("JJ-INSTRUCTIONS");
+    // Test that we didn't delete or overwrite the "KK-INSTRUCTIONS" file.
+    let content = work_dir.read_file("KK-INSTRUCTIONS");
     insta::assert_snapshot!(content, @"modified");
     Ok(())
 }
@@ -470,7 +470,7 @@ fn test_diffedit_external_tool_conflict_marker_style() -> TestResult {
         &edit_script,
         [
             "files-before file",
-            "files-after JJ-INSTRUCTIONS file",
+            "files-after KK-INSTRUCTIONS file",
             "dump file after-file",
             "reset file",
             "dump file before-file",
@@ -480,7 +480,7 @@ fn test_diffedit_external_tool_conflict_marker_style() -> TestResult {
     let output = work_dir.run_jj(["diffedit"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: mzvwutvl b6acfe47 (conflict) (empty) (no description set)
+    Working copy  (@) now at: mzvwutvl ffb8b338 (conflict) (empty) (no description set)
     Parent commit (@-)      : rlvkpnrz 74e448a1 side-a
     Parent commit (@-)      : zsuskuln 6982bce7 side-b
     Added 0 files, modified 1 files, removed 0 files
@@ -561,7 +561,7 @@ fn test_diffedit_external_tool_conflict_marker_style() -> TestResult {
     let output = work_dir.run_jj(["st"]);
     insta::assert_snapshot!(output, @"
     The working copy has no changes.
-    Working copy  (@) : mzvwutvl b6acfe47 (conflict) (empty) (no description set)
+    Working copy  (@) : mzvwutvl ffb8b338 (conflict) (empty) (no description set)
     Parent commit (@-): rlvkpnrz 74e448a1 side-a
     Parent commit (@-): zsuskuln 6982bce7 side-b
     Warning: There are unresolved conflicts at these paths:
@@ -599,7 +599,7 @@ fn test_diffedit_3pane() -> TestResult {
     // Nothing happens if we make no changes
     std::fs::write(
         &edit_script,
-        "files-before file1 file2\0files-after JJ-INSTRUCTIONS file2",
+        "files-before file1 file2\0files-after KK-INSTRUCTIONS file2",
     )?;
     let output = work_dir.run_jj(["diffedit", "--config", config_with_output_as_after]);
     insta::assert_snapshot!(output, @"
@@ -717,14 +717,14 @@ fn test_diffedit_merge() -> TestResult {
     // Remove file1. The conflict remains in the working copy on top of the merge.
     std::fs::write(
         edit_script,
-        "files-before file1\0files-after JJ-INSTRUCTIONS file1 file3\0rm file1",
+        "files-before file1\0files-after KK-INSTRUCTIONS file1 file3\0rm file1",
     )?;
     let output = work_dir.run_jj(["diffedit", "-r", "@-"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 1 descendant commits.
-    Working copy  (@) now at: yqosqzyt debde93c (conflict) (empty) (no description set)
-    Parent commit (@-)      : royxmykx 870dad62 (conflict) merge
+    Working copy  (@) now at: yqosqzyt 6b760d13 (conflict) (empty) (no description set)
+    Parent commit (@-)      : royxmykx b9909922 (conflict) merge
     Added 0 files, modified 0 files, removed 1 files
     Warning: There are unresolved conflicts at these paths:
     file2    2-sided conflict

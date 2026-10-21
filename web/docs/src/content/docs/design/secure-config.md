@@ -1,5 +1,5 @@
 ---
-title: Secure JJ config
+title: Secure kk config
 ---
 
 Author: [Matt Stark](mailto:msta@google.com)

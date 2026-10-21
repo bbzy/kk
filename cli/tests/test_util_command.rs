@@ -284,7 +284,7 @@ fn test_util_exec_sets_env() {
             "--",
             "/bin/sh",
             "-c",
-            r#"echo "$JJ_WORKSPACE_ROOT""#,
+            r#"echo "$KK_WORKSPACE_ROOT""#,
         ],
     );
     insta::assert_snapshot!(output, @"

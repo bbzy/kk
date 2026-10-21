@@ -183,7 +183,7 @@ fn canonical(path: &Path) -> Result<PathBuf> {
 fn require_type(repo: &Path, directory: &str, expected: &str) -> Result<()> {
     if read(&repo.join(directory).join("type"))? != expected.as_bytes() {
         return fail(format!(
-            "Unsupported {directory} metadata; use a compatible JJ version."
+            "Unsupported {directory} metadata; use a compatible Jujutsu version."
         ));
     }
 
@@ -440,7 +440,7 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
     if let Some(kind) = optional_read(&repo.join("workspace_store/type"))?
         && kind != crate::simple_workspace_store::SimpleWorkspaceStore::NAME.as_bytes()
     {
-        return fail("Unsupported workspace-store metadata; use a compatible JJ version.");
+        return fail("Unsupported workspace-store metadata; use a compatible Jujutsu version.");
     }
     let owner = repo
         .parent()
@@ -541,7 +541,7 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
         .await
         .map_err(wrap)?;
     if heads.len() != 1 {
-        return fail("Resolve concurrent JJ operations before running kk migrate.");
+        return fail("Resolve concurrent Jujutsu operations before running kk migrate.");
     }
 
     let old_operation = heads[0].clone();
@@ -572,7 +572,7 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
     for name in view.wc_commit_ids.keys() {
         if !workspaces.contains_key(name) {
             return fail(format!(
-                "Cannot locate workspace '{}'; register its path with JJ before migrating.",
+                "Cannot locate workspace '{}'; register its path with Jujutsu before migrating.",
                 name.as_symbol()
             ));
         }
@@ -631,8 +631,8 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
             ));
         }
 
-        // JJ defines the migrated workspace state. Cleanup below verifies that
-        // Git HEAD, refs, and staged content remain retained by JJ history.
+        // Jujutsu defines the migrated workspace state. Cleanup below verifies that
+        // Git HEAD, refs, and staged content remain retained by Jujutsu history.
         check_git_state(&work_git)?;
         has_colocated_workspace = true;
         if dot_git.is_file() {
@@ -675,7 +675,7 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
     // Keep the journal in its original location until secondary metadata has moved.
     metadata_roots.sort_by_key(|root| root == owner);
     if !metadata_roots.is_empty() && !has_colocated_workspace {
-        return fail("Only colocated JJ repositories can be migrated to kk.");
+        return fail("Only colocated Jujutsu repositories can be migrated to kk.");
     }
 
     for registration in worktrees.values() {
@@ -1025,7 +1025,7 @@ async fn recover(repo: &Path) -> Result<()> {
 
 /// Migrate all workspaces of a colocated repository without snapshotting files.
 ///
-/// Concurrent Git/JJ writers must be stopped. An interrupted migration is
+/// Concurrent Git/Jujutsu writers must be stopped. An interrupted migration is
 /// recovered before inspection; incompatible or unreachable workspaces fail
 /// preflight without changing the repository.
 pub async fn migrate(settings: &UserSettings, selected: &Path) -> Result<MigrationSummary> {
@@ -1092,7 +1092,7 @@ async fn migrate_with_hook(
             root.join(".jj").symlink_metadata().is_ok()
                 || root.join(".kk").symlink_metadata().is_ok()
         })
-        .ok_or_else(|| wrap("There is no JJ or kk repository at the selected path."))?;
+        .ok_or_else(|| wrap("There is no Jujutsu or kk repository at the selected path."))?;
     let repo = workspace_repo(selected)?;
     if repo.join("shallow-journal").exists() {
         return fail("Interrupted shallow maintenance; run `kk shallow` to resume.");
@@ -2455,7 +2455,7 @@ mod tests {
     }
 
     #[test_case(true; "linked Git worktree")]
-    #[test_case(false; "JJ workspace without Git pointer")]
+    #[test_case(false; "Jujutsu workspace without Git pointer")]
     fn initialized_submodules_are_reported_before_storage(child_colocated: bool) {
         let fixture = Fixture::new();
         fixture.colocate();

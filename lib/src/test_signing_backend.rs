@@ -32,7 +32,7 @@ pub struct TestSigningBackend {
     default_key: Option<String>,
 }
 
-const PREFIX: &str = "--- JJ-TEST-SIGNATURE ---\nKEY: ";
+const PREFIX: &str = "--- KK-TEST-SIGNATURE ---\nKEY: ";
 
 impl TestSigningBackend {
     /// Creates a test signing backend from the settings.

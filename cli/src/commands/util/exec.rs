@@ -20,7 +20,7 @@ use crate::ui::Ui;
 
 /// Execute an external command via kk
 ///
-/// This command will have access to the environment variable JJ_WORKSPACE_ROOT.
+/// This command will have access to the environment variable KK_WORKSPACE_ROOT.
 ///
 /// This is useful for arbitrary aliases.
 ///
@@ -87,7 +87,7 @@ pub async fn cmd_util_exec(
     cmd.args(&args.args);
 
     if let Some(workspace_root) = workspace_root {
-        cmd.env("JJ_WORKSPACE_ROOT", workspace_root);
+        cmd.env("KK_WORKSPACE_ROOT", workspace_root);
     }
 
     let status = cmd.status().map_err(|err| {

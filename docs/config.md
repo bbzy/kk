@@ -2,8 +2,10 @@
 
 These are the config settings available to kk.
 
-Configuration paths and environment variables retain their upstream names,
-including `~/.config/jj/`, `~/.jjconfig.toml`, and `JJ_CONFIG`.
+Configuration paths retain their upstream names,
+including `~/.config/jj/` and `~/.jjconfig.toml`. Environment variables use the
+`KK_*` prefix, including `KK_CONFIG`, `KK_USER`, `KK_EMAIL`, `KK_EDITOR`, and
+`KK_PAGER`. Upstream `JJ_*` environment variables do not configure kk.
 
 ## Config files and TOML
 
@@ -25,7 +27,7 @@ including `~/.config/jj/`, `~/.jjconfig.toml`, and `JJ_CONFIG`.
   located inside the workspace.
 
 - Settings from [environment variable overrides](#environment-variable-overrides)
-  (for example `$JJ_USER` / `$JJ_EMAIL`).
+  (for example `$KK_USER` / `$KK_EMAIL`).
 
 - Settings [specified on the command-line].
 
@@ -145,11 +147,11 @@ These can also be set with environment variables (handy with tools like
 [direnv](https://direnv.net/)):
 
 ```bash
-export JJ_USER="Your Name"
-export JJ_EMAIL="you@example.com"
+export KK_USER="Your Name"
+export KK_EMAIL="you@example.com"
 ```
 
-`$JJ_USER` overrides `user.name` and `$JJ_EMAIL` overrides `user.email`. They
+`$KK_USER` overrides `user.name` and `$KK_EMAIL` overrides `user.email`. They
 take precedence over values in config files (but not over `--config` /
 `--config-file`). See [Environment variable overrides](#environment-variable-overrides)
 for the full list. For directory-based switching without env vars, use
@@ -265,7 +267,7 @@ object](templates.md#commit-type).
 draft_commit_description = '''
 concat(
   builtin_draft_commit_description,
-  "\nJJ: ignore-rest\n",
+  "\nKK: ignore-rest\n",
   diff.git(),
 )
 '''
@@ -964,7 +966,7 @@ Which pager to use can be customized by setting `ui.pager`. When choosing a
 pager, ensure that it either supports color codes or that you disable color (see
 [Colorizing output](#colorizing-output)).
 
-The `JJ_PAGER` environment variable overrides `ui.pager`, and is useful for
+The `KK_PAGER` environment variable overrides `ui.pager`, and is useful for
 tool-specific environments that should not affect other programs. The generic
 `PAGER` environment variable is ignored.
 
@@ -1180,7 +1182,7 @@ The default editor is set via `ui.editor`, though there are several places to
 set it. The priority is as follows (environment variables are marked with
 a `$`):
 
-`$JJ_EDITOR` > `ui.editor` > `$VISUAL` > `$EDITOR`
+`$KK_EDITOR` > `ui.editor` > `$VISUAL` > `$EDITOR`
 
 Nano is the default editor (Notepad on Windows) in the absence of any other
 setting, but you could set it explicitly too.
@@ -1357,9 +1359,9 @@ with `$left` and `$right` in `merge-tools.TOOL.edit-args`. `kk` will replace
 result of the user's edits. Initially, the contents of `$output` will be the
 same as the contents of `$right`.
 
-### `JJ-INSTRUCTIONS`
+### `KK-INSTRUCTIONS`
 
-When editing a diff, kk will include a synthetic file called `JJ-INSTRUCTIONS`
+When editing a diff, kk will include a synthetic file called `KK-INSTRUCTIONS`
 in the diff with instructions on how to edit the diff. Any changes you make to
 this file will be ignored. To suppress the creation of this file, set
 `ui.diff-instructions = false`.
@@ -2500,7 +2502,7 @@ targeted with `--file <PATH>`.
 | Windows         | `{FOLDERID_RoamingAppData}`           | `C:\Users\Alice\AppData\Roaming\kk\config.toml`           |
 
 The location of the `kk` user config files/directories can also be overridden
-with the `JJ_CONFIG` environment variable. If the environment variable is set
+with the `KK_CONFIG` environment variable. If the environment variable is set
 (even to an empty string), it will be used instead of any configuration files in
 the default locations. It can be a path to a TOML file or a directory of TOML
 files, which will be loaded in lexicographic order and merged. Multiple paths
@@ -2516,7 +2518,7 @@ system configs:
 ```bash
 # Ignores any settings specified in `{PLATFORM,/etc}/jj/{config.toml,conf.d/*.toml}`,
 # but still loads repo and workspace configs.
-JJ_CONFIG= kk log
+KK_CONFIG= kk log
 ```
 
 There are also the `--config-file <PATH>` and `--config <NAME=VALUE>`
@@ -2532,7 +2534,7 @@ the following precedence order (with later configs overriding earlier ones).
 - `/etc/jj/conf.d/*.toml`
 
 These configs can be overridden by [the user config files], and will be disabled
-in favor of the `JJ_CONFIG` environment variable if it is set.
+in favor of the `KK_CONFIG` environment variable if it is set.
 
 Existing system config files loaded by `kk` can be edited using
 `kk config {edit,set,unset} --file <PATH>`.
@@ -2574,19 +2576,19 @@ Here are some popular editors with TOML schema validation support:
 
 ### Environment variable overrides
 
-Besides `$JJ_CONFIG` (which controls [where user config files are loaded
+Besides `$KK_CONFIG` (which controls [where user config files are loaded
 from](#user-config-files)), these environment variables override individual
 config keys. They take precedence over config files and are themselves
 overridden by `--config` / `--config-file`.
 
 | Variable          | Config key          |
 | :---------------- | :------------------ |
-| `$JJ_USER`        | `user.name`         |
-| `$JJ_EMAIL`       | `user.email`        |
-| `$JJ_EDITOR`      | `ui.editor`         |
-| `$JJ_PAGER`       | `ui.pager`          |
-| `$JJ_OP_HOSTNAME` | `operation.hostname` |
-| `$JJ_OP_USERNAME` | `operation.username` |
+| `$KK_USER`        | `user.name`         |
+| `$KK_EMAIL`       | `user.email`        |
+| `$KK_EDITOR`      | `ui.editor`         |
+| `$KK_PAGER`       | `ui.pager`          |
+| `$KK_OP_HOSTNAME` | `operation.hostname` |
+| `$KK_OP_USERNAME` | `operation.username` |
 
 A few other variables act as fallbacks when no matching config is set (for
 example `$VISUAL` / `$EDITOR` for the editor, and `$NO_COLOR` for color), rather

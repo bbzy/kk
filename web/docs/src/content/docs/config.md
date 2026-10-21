@@ -2,7 +2,10 @@
 title: Configuration
 ---
 
-These are the config settings available to jj/Jujutsu.
+These are the config settings available to kk.
+
+Environment variables use `KK_*`, including `KK_CONFIG`, `KK_USER`, `KK_EMAIL`,
+`KK_EDITOR`, and `KK_PAGER`. Upstream environment variables do not configure kk.
 
 ## Config files and TOML
 
@@ -889,7 +892,7 @@ The default editor is set via `ui.editor`, though there are several places to
 set it. The priority is as follows (environment variables are marked with
 a `$`):
 
-`$JJ_EDITOR` > `ui.editor` > `$VISUAL` > `$EDITOR`
+`$KK_EDITOR` > `ui.editor` > `$VISUAL` > `$EDITOR`
 
 Nano is the default editor (Notepad on Windows) in the absence of any other
 setting, but you could set it explicitly too.
@@ -1048,9 +1051,9 @@ with `$left` and `$right` in `merge-tools.TOOL.edit-args`. `jj` will replace
 result of the user's edits. Initially, the contents of `$output` will be the
 same as the contents of `$right`.
 
-### `JJ-INSTRUCTIONS`
+### `KK-INSTRUCTIONS`
 
-When editing a diff, jj will include a synthetic file called `JJ-INSTRUCTIONS`
+When editing a diff, jj will include a synthetic file called `KK-INSTRUCTIONS`
 in the diff with instructions on how to edit the diff. Any changes you make to
 this file will be ignored. To suppress the creation of this file, set
 `ui.diff-instructions = false`.
@@ -1910,7 +1913,7 @@ with [Conditional Variables](#conditional-variables).
 | Windows         | `{FOLDERID_RoamingAppData}`           | `C:\Users\Alice\AppData\Roaming\jj\config.toml`           |
 
 The location of the `jj` user config files/directories can also be overridden with the
-`JJ_CONFIG` environment variable. If it is not empty, it will be used instead
+`KK_CONFIG` environment variable. If it is not empty, it will be used instead
 of any configuration files in the default locations. If it is a path to a TOML
 file, then that file will be loaded instead. If it is a path to a directory,
 then all the TOML files in that directory will be loaded in lexicographic order
@@ -1920,7 +1923,7 @@ platform-specific path separator (`:` on Unix-like systems, `;` on Windows).
 For example, the following could be used to run `jj` without loading any user configs:
 
 ```bash
-JJ_CONFIG= jj log       # Ignores any settings specified in the config file.
+KK_CONFIG= jj log       # Ignores any settings specified in the config file.
 ```
 
 ### System config files
@@ -1932,7 +1935,7 @@ the following precedence order (with later configs overriding earlier ones).
 - `/etc/jj/conf.d/*.toml`
 
 These configs can be overridden by [the user config files], and will be disabled
-in favor of the `JJ_CONFIG` environment variable if it is set.
+in favor of the `KK_CONFIG` environment variable if it is set.
 
 ### JSON Schema Support
 

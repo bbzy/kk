@@ -167,12 +167,12 @@ impl TestEnvironment {
             "GIT_CONFIG_COUNT",
             testutils::HERMETIC_GIT_CONFIGS.len().to_string(),
         );
-        cmd.env("JJ_CONFIG", &self.config_path);
-        cmd.env("JJ_USER", "Test User");
-        cmd.env("JJ_EMAIL", "test.user@example.com");
-        cmd.env("JJ_OP_HOSTNAME", "host.example.com");
-        cmd.env("JJ_OP_USERNAME", "test-username");
-        cmd.env("JJ_TZ_OFFSET_MINS", "660");
+        cmd.env("KK_CONFIG", &self.config_path);
+        cmd.env("KK_USER", "Test User");
+        cmd.env("KK_EMAIL", "test.user@example.com");
+        cmd.env("KK_OP_HOSTNAME", "host.example.com");
+        cmd.env("KK_OP_USERNAME", "test-username");
+        cmd.env("KK_TZ_OFFSET_MINS", "660");
         // Coverage files should not pollute the working directory
         if let Some(cov_var) = std::env::var_os("LLVM_PROFILE_FILE") {
             cmd.env("LLVM_PROFILE_FILE", cov_var);
@@ -180,15 +180,15 @@ impl TestEnvironment {
 
         let mut command_number = self.command_number.borrow_mut();
         *command_number += 1;
-        cmd.env("JJ_RANDOMNESS_SEED", command_number.to_string());
+        cmd.env("KK_RANDOMNESS_SEED", command_number.to_string());
         let base_ts: jiff::Timestamp = "2001-02-03T04:05:06+07:00".parse().unwrap();
         let zoned = base_ts
             .checked_add(jiff::SignedDuration::from_secs(*command_number))
             .unwrap()
             .to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::offset(7)));
         let timestamp_str = zoned.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
-        cmd.env("JJ_TIMESTAMP", &timestamp_str);
-        cmd.env("JJ_OP_TIMESTAMP", &timestamp_str);
+        cmd.env("KK_TIMESTAMP", &timestamp_str);
+        cmd.env("KK_OP_TIMESTAMP", &timestamp_str);
         for (key, value) in &self.env_vars {
             cmd.env(key, value);
         }

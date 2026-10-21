@@ -186,7 +186,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `lfs` — Manage the contents referenced by LFS pointers
 * `log` — Show revision history
 * `metaedit` — Modify the metadata of a revision without changing its content
-* `migrate` — Migrate a colocated JJ repository and all its workspaces to kk
+* `migrate` — Migrate a colocated Jujutsu repository and all its workspaces to kk
 * `new` — Create a new, empty change and (by default) edit it in the working copy
 * `next` — Move the working-copy commit to the child revision
 * `operation` — Commands for working with the operation log
@@ -385,7 +385,7 @@ cargo test"
 
    In order for bisection to be meaningful, `COMMAND` must succeed for every revision in `heads(REVSETS)`, and it must fail for every revision in `parents(connected(REVSETS)) ~ connected(REVSETS)`; if you are using `--find-good`, these checks are reversed. (Visit <https://docs.jj-vcs.dev/latest/revsets/> for more information about the kk revset language.)
 
-   The target's commit ID is available to the command in the `$JJ_BISECT_TARGET` environment variable.
+   The target's commit ID is available to the command in the `$KK_BISECT_TARGET` environment variable.
 * `<ARGS>` — Arguments to pass to the command
 
    Hint: Use a `--` separator to allow passing arguments starting with `-`. For example: `kk bisect run --range=... -- test -f some-file`.
@@ -856,7 +856,7 @@ Creates the file if it doesn't already exist regardless of what the editor does.
 * `--workspace` — Target the workspace-level config
 * `--file <PATH>` — Target the config file specified by the given path
 
-   The path must point to a valid configuration file location recognized by kk (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$JJ_CONFIG`, or `--config-file`).
+   The path must point to a valid configuration file location recognized by kk (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$KK_CONFIG`, or `--config-file`).
 
    Unlike the global `--config-file` option (which loads an extra config file when running commands), this option specifies which file to inspect, edit, or modify on disk.
 
@@ -981,7 +981,7 @@ Update a config file to set the given option to a given value
 * `--workspace` — Target the workspace-level config
 * `--file <PATH>` — Target the config file specified by the given path
 
-   The path must point to a valid configuration file location recognized by kk (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$JJ_CONFIG`, or `--config-file`).
+   The path must point to a valid configuration file location recognized by kk (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$KK_CONFIG`, or `--config-file`).
 
    Unlike the global `--config-file` option (which loads an extra config file when running commands), this option specifies which file to inspect, edit, or modify on disk.
 
@@ -1008,7 +1008,7 @@ Update a config file to unset the given option
 * `--workspace` — Target the workspace-level config
 * `--file <PATH>` — Target the config file specified by the given path
 
-   The path must point to a valid configuration file location recognized by kk (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$JJ_CONFIG`, or `--config-file`).
+   The path must point to a valid configuration file location recognized by kk (such as a user/repo/workspace config, a file inside a `conf.d/` directory, or any file loaded via system configs, `$KK_CONFIG`, or `--config-file`).
 
    Unlike the global `--config-file` option (which loads an extra config file when running commands), this option specifies which file to inspect, edit, or modify on disk.
 
@@ -2040,7 +2040,7 @@ The working-copy commit is indicated by a `@` symbol in the graph. [Immutable re
 
 Modify the metadata of a revision without changing its content
 
-Whenever any metadata is updated, the committer name, email, and timestamp are also updated for all rebased commits. The name and email may come from the `JJ_USER` and `JJ_EMAIL` environment variables, as well as by passing `--config user.name` and `--config user.email`.
+Whenever any metadata is updated, the committer name, email, and timestamp are also updated for all rebased commits. The name and email may come from the `KK_USER` and `KK_EMAIL` environment variables, as well as by passing `--config user.name` and `--config user.email`.
 
 **Usage:** `kk metaedit [OPTIONS] [REVSETS]...`
 
@@ -2065,9 +2065,9 @@ Whenever any metadata is updated, the committer name, email, and timestamp are a
 
    This updates the author name and email. The author timestamp is not modified – use --update-author-timestamp to update the author timestamp.
 
-   You can use it in combination with the JJ_USER and JJ_EMAIL environment variables to set a different author:
+   You can use it in combination with the KK_USER and KK_EMAIL environment variables to set a different author:
 
-   $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com kk metaedit --update-author
+   $ KK_USER='Foo Bar' KK_EMAIL=foo@bar.com kk metaedit --update-author
 * `--author <AUTHOR>` — Set author to the provided string
 
    This changes author name and email while retaining author timestamp for non-discardable commits.
@@ -2086,19 +2086,19 @@ Whenever any metadata is updated, the committer name, email, and timestamp are a
 
    Even if this option is not passed, the committer name, email, and timestamp will be updated if other metadata is updated. This option just forces every commit to be rewritten whether or not there are other changes.
 
-   You can use it in combination with the `JJ_USER` and `JJ_EMAIL` environment variables to set a different committer:
+   You can use it in combination with the `KK_USER` and `KK_EMAIL` environment variables to set a different committer:
 
-   $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com kk metaedit --force-rewrite
+   $ KK_USER='Foo Bar' KK_EMAIL=foo@bar.com kk metaedit --force-rewrite
 
 
 
 ## `kk migrate`
 
-Migrate a colocated JJ repository and all its workspaces to kk
+Migrate a colocated Jujutsu repository and all its workspaces to kk
 
 Renames .jj metadata to .kk, converts the shared Git storage to internal bare storage, and disconnects secondary Git worktrees. Run from any workspace, or select one with -R. Commits, bookmarks, remotes, workspace revisions, sparse patterns, and local files are preserved. Migration never snapshots or checks out files. Obsolete Git HEAD, local mirror-ref, and @git bookkeeping is removed in one new operation; earlier operations remain accessible. Git indexes, reflogs, local branch/tag mirrors, stale fetch/merge metadata, and rerere caches are removed. HEAD remains valid without pointing to a commit. Staged content and reference targets must be retained in kk's history; tag annotations must have a retaining remote tag. Otherwise migration stops before changing files so the Git-only information can be preserved first.
 
-Stop concurrent Git/JJ writers first. Every affected workspace must be accessible. JJ defines the migrated workspace revisions, bookmarks, and tags; Git HEAD and local refs do not need to match JJ's synchronization records. External backing, Git-only worktrees, per-worktree Git configuration, and Git submodule storage, explicit core.worktree, and conditional Git includes are unsupported. Rerunning also cleans leftover metadata in already migrated repositories; a clean repository succeeds without changes. Rerun this command to recover an interruption.
+Stop concurrent Git/Jujutsu writers first. Every affected workspace must be accessible. Jujutsu defines the migrated workspace revisions, bookmarks, and tags; Git HEAD and local refs do not need to match Jujutsu's synchronization records. External backing, Git-only worktrees, per-worktree Git configuration, and Git submodule storage, explicit core.worktree, and conditional Git includes are unsupported. Rerunning also cleans leftover metadata in already migrated repositories; a clean repository succeeds without changes. Rerun this command to recover an interruption.
 
 **Usage:** `kk migrate`
 
@@ -3115,9 +3115,9 @@ are rebased on top of the amended revisions, propagating the diff. Use
 
 The command is executed with the following environment variables set:
 
-- JJ_CHANGE_ID
-- JJ_COMMIT_ID
-- JJ_WORKSPACE_ROOT
+- KK_CHANGE_ID
+- KK_COMMIT_ID
+- KK_WORKSPACE_ROOT
 
 ### Example
 
@@ -3920,7 +3920,7 @@ Compare two files on disk
 
 Execute an external command via kk
 
-This command will have access to the environment variable JJ_WORKSPACE_ROOT.
+This command will have access to the environment variable KK_WORKSPACE_ROOT.
 
 This is useful for arbitrary aliases.
 

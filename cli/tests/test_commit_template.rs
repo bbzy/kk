@@ -381,7 +381,7 @@ fn test_log_builtin_templates() {
     ");
 
     insta::assert_snapshot!(render(r#"builtin_log_compact"#), @"
-    rlvkpnrz (no email set) 2001-02-03 08:05:08 my-bookmark aec3ec96
+    rlvkpnrz (no email set) 2001-02-03 08:05:08 my-bookmark 757c2400
     (empty) (no description set)
     qpvuntsm test.user@example.com 2001-02-03 08:05:07 my-tag e8849ae1
     (empty) (no description set)
@@ -390,7 +390,7 @@ fn test_log_builtin_templates() {
     ");
 
     insta::assert_snapshot!(render(r#"builtin_log_comfortable"#), @"
-    rlvkpnrz (no email set) 2001-02-03 08:05:08 my-bookmark aec3ec96
+    rlvkpnrz (no email set) 2001-02-03 08:05:08 my-bookmark 757c2400
     (empty) (no description set)
 
     qpvuntsm test.user@example.com 2001-02-03 08:05:07 my-tag e8849ae1
@@ -402,7 +402,7 @@ fn test_log_builtin_templates() {
     ");
 
     insta::assert_snapshot!(render(r#"builtin_log_detailed"#), @"
-    Commit ID: aec3ec964d0771edea9da48a2a170bc6ffa1c725
+    Commit ID: 757c2400a126639663afbd7ef3a98ae7a5e4fd41
     Change ID: rlvkpnrzqnoowoytxnquwvuryrwnrmlp
     Bookmarks: my-bookmark
     Author   : (no name set) <(no email set)> (2001-02-03 08:05:08)
@@ -452,7 +452,7 @@ fn test_log_builtin_templates_colored() {
     ");
 
     insta::assert_snapshot!(render(r#"builtin_log_compact"#), @"
-    [1m[38;5;2m@[0m  [1m[38;5;13mr[38;5;8mlvkpnrz[39m [38;5;9m(no email set)[39m [38;5;14m2001-02-03 08:05:08[39m [38;5;13mmy-bookmark[39m [38;5;12ma[38;5;8mec3ec96[39m[0m
+    [1m[38;5;2m@[0m  [1m[38;5;13mr[38;5;8mlvkpnrz[39m [38;5;9m(no email set)[39m [38;5;14m2001-02-03 08:05:08[39m [38;5;13mmy-bookmark[39m [38;5;12m7[38;5;8m57c2400[39m[0m
     │  [1m[38;5;10m(empty)[39m [38;5;10m(no description set)[39m[0m
     [1m[38;5;14m◆[0m  [1m[38;5;5mq[0m[38;5;8mpvuntsm[39m [38;5;3mtest.user@example.com[39m [38;5;6m2001-02-03 08:05:07[39m [38;5;5mmy-tag[39m [1m[38;5;4me[0m[38;5;8m8849ae1[39m
     │  [38;5;2m(empty)[39m [38;5;2m(no description set)[39m
@@ -461,7 +461,7 @@ fn test_log_builtin_templates_colored() {
     ");
 
     insta::assert_snapshot!(render(r#"builtin_log_comfortable"#), @"
-    [1m[38;5;2m@[0m  [1m[38;5;13mr[38;5;8mlvkpnrz[39m [38;5;9m(no email set)[39m [38;5;14m2001-02-03 08:05:08[39m [38;5;13mmy-bookmark[39m [38;5;12ma[38;5;8mec3ec96[39m[0m
+    [1m[38;5;2m@[0m  [1m[38;5;13mr[38;5;8mlvkpnrz[39m [38;5;9m(no email set)[39m [38;5;14m2001-02-03 08:05:08[39m [38;5;13mmy-bookmark[39m [38;5;12m7[38;5;8m57c2400[39m[0m
     │  [1m[38;5;10m(empty)[39m [38;5;10m(no description set)[39m[0m
     │
     [1m[38;5;14m◆[0m  [1m[38;5;5mq[0m[38;5;8mpvuntsm[39m [38;5;3mtest.user@example.com[39m [38;5;6m2001-02-03 08:05:07[39m [38;5;5mmy-tag[39m [1m[38;5;4me[0m[38;5;8m8849ae1[39m
@@ -473,7 +473,7 @@ fn test_log_builtin_templates_colored() {
     ");
 
     insta::assert_snapshot!(render(r#"builtin_log_detailed"#), @"
-    [1m[38;5;2m@[0m  Commit ID: [38;5;4maec3ec964d0771edea9da48a2a170bc6ffa1c725[39m
+    [1m[38;5;2m@[0m  Commit ID: [38;5;4m757c2400a126639663afbd7ef3a98ae7a5e4fd41[39m
     │  Change ID: [38;5;5mrlvkpnrzqnoowoytxnquwvuryrwnrmlp[39m
     │  Bookmarks: [38;5;5mmy-bookmark[39m
     │  Author   : [38;5;1m(no name set)[39m <[38;5;1m(no email set)[39m> ([38;5;6m2001-02-03 08:05:08[39m)
@@ -1799,7 +1799,7 @@ fn test_signature_templates() {
 
     let output = work_dir.run_jj_with(|cmd| cmd.args(args).arg("builtin_log_oneline"));
     insta::assert_snapshot!(output, @"
-    @  rlvkpnrz test.user 2001-02-03 08:05:09 eb0e9b58 [✓︎] (empty) signed
+    @  rlvkpnrz test.user 2001-02-03 08:05:09 3a842de0 [✓︎] (empty) signed
     ○  qpvuntsm test.user 2001-02-03 08:05:08 0604e056 (empty) unsigned
     │
     ~
@@ -1808,7 +1808,7 @@ fn test_signature_templates() {
 
     let output = work_dir.run_jj_with(|cmd| cmd.args(args).arg("builtin_log_compact"));
     insta::assert_snapshot!(output, @"
-    @  rlvkpnrz test.user@example.com 2001-02-03 08:05:09 eb0e9b58 [✓︎]
+    @  rlvkpnrz test.user@example.com 2001-02-03 08:05:09 3a842de0 [✓︎]
     │  (empty) signed
     ○  qpvuntsm test.user@example.com 2001-02-03 08:05:08 0604e056
     │  (empty) unsigned
@@ -1818,7 +1818,7 @@ fn test_signature_templates() {
 
     let output = work_dir.run_jj_with(|cmd| cmd.args(args).arg("builtin_log_detailed"));
     insta::assert_snapshot!(output, @"
-    @  Commit ID: eb0e9b58b724003df03b4277d3066c1c20187ce5
+    @  Commit ID: 3a842de07326724ef91b7e456ace3c9bb9a8cc05
     │  Change ID: rlvkpnrzqnoowoytxnquwvuryrwnrmlp
     │  Author   : Test User <test.user@example.com> (2001-02-03 08:05:09)
     │  Committer: Test User <test.user@example.com> (2001-02-03 08:05:09)
@@ -1845,7 +1845,7 @@ fn test_signature_templates() {
             .args(["--config", config_val])
     });
     insta::assert_snapshot!(output, @"
-    @  rlvkpnrz test.user 2001-02-03 08:05:09 eb0e9b58 status: good (empty) signed
+    @  rlvkpnrz test.user 2001-02-03 08:05:09 3a842de0 status: good (empty) signed
     ○  qpvuntsm test.user 2001-02-03 08:05:08 0604e056 status: <Error: No value set to Option<CryptographicSignature>> (empty) unsigned
     │
     ~

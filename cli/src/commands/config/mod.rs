@@ -122,7 +122,7 @@ pub(crate) struct ConfigTargetArgs {
     /// The path must point to a valid configuration file location recognized
     /// by kk (such as a user/repo/workspace config, a file inside a
     /// `conf.d/` directory, or any file loaded via system configs,
-    /// `$JJ_CONFIG`, or `--config-file`).
+    /// `$KK_CONFIG`, or `--config-file`).
     ///
     /// Unlike the global `--config-file` option (which loads an extra config
     /// file when running commands), this option specifies which file to

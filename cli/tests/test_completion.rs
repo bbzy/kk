@@ -1626,10 +1626,10 @@ fn test_config_unset() {
         concat(
           coalesce(description, "\n"),
           surround(
-            "\nJJ: This commit contains the following changes:\n", "",
-            indent("JJ:     ", diff.stat(72)),
+            "\nKK: This commit contains the following changes:\n", "",
+            indent("KK:     ", diff.stat(72)),
           ),
-          "\nJJ: ignore-rest\n",
+          "\nKK: ignore-rest\n",
           diff.git(),
         )
         '''
@@ -1657,7 +1657,7 @@ fn test_config_unset() {
     // Multiline config values are squeezed onto a single line
     let output = test_env.complete_fish(["config", "unset", "templates"]);
     insta::assert_snapshot!(output, @r#"
-    templates.draft_commit_description	user: ''' concat( coalesce(description, "\n"), surround( "\nJJ: This commit contains the following changes:\n", "", indent("JJ:     ", diff.stat(72)), ), "\nJJ: ignore-rest\n", diff.git(), ) '''
+    templates.draft_commit_description	user: ''' concat( coalesce(description, "\n"), surround( "\nKK: This commit contains the following changes:\n", "", indent("KK:     ", diff.stat(72)), ), "\nKK: ignore-rest\n", diff.git(), ) '''
     [EOF]
     "#);
 
@@ -1952,7 +1952,7 @@ fn test_files() {
     │  M f_modified
     │  M f_not_yet_copied
     │  R {f_not_yet_renamed => f_renamed}
-    │ ×  royxmykx test.user@example.com 2001-02-03 08:05:14 conflicted 7bdcdff2 (conflict)
+    │ ×  royxmykx test.user@example.com 2001-02-03 08:05:14 conflicted ddbac68f (conflict)
     ├─╯  conflicted
     │    A f_added_2
     │    A f_dir/dir_file_1

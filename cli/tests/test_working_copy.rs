@@ -417,7 +417,7 @@ fn test_conflict_marker_length_stored_in_working_copy() -> TestResult {
     // Working copy should contain conflict marker length
     let output = work_dir.run_jj(["debug", "local-working-copy"]);
     insta::assert_snapshot!(output.normalize_stdout_with(redact_output), @r#"
-    Current operation: OperationId("7f6d11d4a7f34bed33b4368dc22d6c358e0c174c2e43887b13d67c870a76c6bb27b497dcd6a6150dd0afb8d36348bcaf1124a80d3d7d660800647f07d14a8256")
+    Current operation: OperationId("9819b083b083283e018bd77b3992b75c2c48f4c13451a54d3f9e30527b4833bef130296d129c7b932d552ac287dd3bc292d0649b5bfd0eefb8746c68fb1b34c7")
     Current tree: MergedTree { tree_ids: Conflicted([TreeId("381273b50cf73f8c81b3f1502ee89e9bbd6c1518"), TreeId("771f3d31c4588ea40a8864b2a981749888e596c2"), TreeId("f56b8223da0dab22b03b8323ced4946329aeb4e0")]), labels: Labeled(["rlvkpnrz ccf9527c \"side-a\"", "qpvuntsm 2205b3ac \"base\"", "zsuskuln d7acaf48 \"side-b\""]), .. }
     Normal { exec_bit: ExecBit(false) }           313 <timestamp> Some(MaterializedConflictData { conflict_marker_len: 11 }) "file"
     [EOF]
@@ -451,7 +451,7 @@ fn test_conflict_marker_length_stored_in_working_copy() -> TestResult {
     insta::assert_snapshot!(output, @"
     Working copy changes:
     M file
-    Working copy  (@) : mzvwutvl f8c18336 (conflict) (no description set)
+    Working copy  (@) : mzvwutvl 80cf7138 (conflict) (no description set)
     Parent commit (@-): rlvkpnrz ccf9527c side-a
     Parent commit (@-): zsuskuln d7acaf48 side-b
     Warning: There are unresolved conflicts at these paths:
@@ -480,7 +480,7 @@ fn test_conflict_marker_length_stored_in_working_copy() -> TestResult {
     // Working copy should still contain conflict marker length
     let output = work_dir.run_jj(["debug", "local-working-copy"]);
     insta::assert_snapshot!(output.normalize_stdout_with(redact_output), @r#"
-    Current operation: OperationId("562b2823c7738c4a0cbc5c6ea52a861279b690c2f71d393bf5a1b9f574d7b674080f839e68fd85633a867e061c35f1b88a627101abf0198c3bd04ebc323b9289")
+    Current operation: OperationId("e7929c780909706066c00cac72624a83019d589641a6a011defa60f0a6f4dbae5e194ae292e45768c7c2ba0136f5dd381122b5eabd64f987da3b04124697d79f")
     Current tree: MergedTree { tree_ids: Conflicted([TreeId("381273b50cf73f8c81b3f1502ee89e9bbd6c1518"), TreeId("771f3d31c4588ea40a8864b2a981749888e596c2"), TreeId("3329c18c95f7b7a55c278c2259e9c4ce711fae59")]), labels: Labeled(["rlvkpnrz ccf9527c \"side-a\"", "qpvuntsm 2205b3ac \"base\"", "zsuskuln d7acaf48 \"side-b\""]), .. }
     Normal { exec_bit: ExecBit(false) }           274 <timestamp> Some(MaterializedConflictData { conflict_marker_len: 11 }) "file"
     [EOF]
@@ -515,7 +515,7 @@ fn test_conflict_marker_length_stored_in_working_copy() -> TestResult {
     // working copy
     let output = work_dir.run_jj(["debug", "local-working-copy"]);
     insta::assert_snapshot!(output.normalize_stdout_with(redact_output), @r#"
-    Current operation: OperationId("d69d3bbc273436d339a5a10f478b606a90a02c5f2efc0766bd09ec11b442beed2ede4c38329b10f0f78b4ac8a1e081e6179bae5daae9f646e93ce44ef94c429d")
+    Current operation: OperationId("079a5e795f7bf99fad102eb1457d657969c5c96acdec96665a3e4f7cd46cd2b3d3f92afcde69e967ed41fc99f97e786cf6ebdda8a8a55a6541a9197f95418de4")
     Current tree: MergedTree { tree_ids: Resolved(TreeId("6120567b3cb2472d549753ed3e4b84183d52a650")), labels: Unlabeled, .. }
     Normal { exec_bit: ExecBit(false) }           130 <timestamp> None "file"
     [EOF]

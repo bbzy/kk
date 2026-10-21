@@ -20,7 +20,7 @@ use crate::command_error::cli_error;
 use crate::command_error::user_error;
 use crate::ui::Ui;
 
-/// Migrate a colocated JJ repository and all its workspaces to kk
+/// Migrate a colocated Jujutsu repository and all its workspaces to kk
 ///
 /// Renames .jj metadata to .kk, converts the shared Git storage to internal bare
 /// storage, and disconnects secondary Git worktrees. Run from any workspace,
@@ -35,9 +35,9 @@ use crate::ui::Ui;
 /// tag annotations must have a retaining remote tag. Otherwise migration stops
 /// before changing files so the Git-only information can be preserved first.
 ///
-/// Stop concurrent Git/JJ writers first. Every affected workspace must be
-/// accessible. JJ defines the migrated workspace revisions, bookmarks, and tags;
-/// Git HEAD and local refs do not need to match JJ's synchronization records.
+/// Stop concurrent Git/Jujutsu writers first. Every affected workspace must be
+/// accessible. Jujutsu defines the migrated workspace revisions, bookmarks, and tags;
+/// Git HEAD and local refs do not need to match Jujutsu's synchronization records.
 /// External backing, Git-only worktrees, per-worktree Git configuration, and
 /// Git submodule storage, explicit core.worktree, and conditional Git includes
 /// are unsupported. Rerunning also cleans leftover metadata in already migrated

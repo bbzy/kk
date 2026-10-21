@@ -27,8 +27,8 @@ use testutils::write_random_commit;
 // This test is about checking that we don't run out of stack space.
 #[test]
 fn test_merge_operations_deep_criss_cross() -> TestResult {
-    const CHILD_ENV: &str = "JJ_LIB_TEST_MERGE_OPS_DEEP_CRISS_CROSS_CHILD";
-    const LEVELS_ENV: &str = "JJ_LIB_TEST_MERGE_OPS_DEEP_CRISS_CROSS_LEVELS";
+    const CHILD_ENV: &str = "KK_LIB_TEST_MERGE_OPS_DEEP_CRISS_CROSS_CHILD";
+    const LEVELS_ENV: &str = "KK_LIB_TEST_MERGE_OPS_DEEP_CRISS_CROSS_LEVELS";
     const CHILD_STACK_SIZE: usize = 512 * 1024;
     const DEFAULT_NUM_LEVELS: usize = 14;
 

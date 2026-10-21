@@ -39,7 +39,7 @@ fn test_interdiff_basic() {
     // implicit --to
     let output = work_dir.run_jj(["interdiff", "--from", "left"]);
     insta::assert_snapshot!(output, @"
-    Modified JJ-COMMIT-DESCRIPTION:
+    Modified KK-COMMIT-DESCRIPTION:
        1     : add file2 left
             1: add file2 right
     Modified regular file file2:
@@ -52,7 +52,7 @@ fn test_interdiff_basic() {
     work_dir.run_jj(["new", "@-"]).success();
     let output = work_dir.run_jj(["interdiff", "--from", "left", "--to", "right"]);
     insta::assert_snapshot!(output, @"
-    Modified JJ-COMMIT-DESCRIPTION:
+    Modified KK-COMMIT-DESCRIPTION:
        1     : add file2 left
             1: add file2 right
     Modified regular file file2:
@@ -71,9 +71,9 @@ fn test_interdiff_basic() {
 
     let output = work_dir.run_jj(["interdiff", "--from", "left", "--to", "right", "--git"]);
     insta::assert_snapshot!(output, @"
-    diff --git a/JJ-COMMIT-DESCRIPTION b/JJ-COMMIT-DESCRIPTION
-    --- JJ-COMMIT-DESCRIPTION
-    +++ JJ-COMMIT-DESCRIPTION
+    diff --git a/KK-COMMIT-DESCRIPTION b/KK-COMMIT-DESCRIPTION
+    --- KK-COMMIT-DESCRIPTION
+    +++ KK-COMMIT-DESCRIPTION
     @@ -1,1 +1,1 @@
     -add file2 left
     +add file2 right
@@ -171,7 +171,7 @@ fn test_interdiff_paths() {
 #[test]
 fn test_interdiff_revset_ranges() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // An original range of two commits on top of "base".
@@ -240,7 +240,7 @@ fn test_interdiff_revset_ranges() {
     // A single revision can be compared to a range.
     let output = work_dir.run_jj(["interdiff", "--from=old", "--to=base2..new", "bar"]);
     insta::assert_snapshot!(output, @r###"
-    Modified JJ-COMMIT-DESCRIPTION:
+    Modified KK-COMMIT-DESCRIPTION:
        1    1: add bar
             2: 
             3: add foo
@@ -281,7 +281,7 @@ fn test_interdiff_revset_ranges() {
 #[test]
 fn test_interdiff_revset_range_with_merge() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // A range containing a merge commit: base -> (side a, side b) -> merge.
@@ -338,9 +338,9 @@ fn test_interdiff_revset_range_with_merge() {
         "b",
     ]);
     insta::assert_snapshot!(output, @r###"
-    diff --git a/JJ-COMMIT-DESCRIPTION b/JJ-COMMIT-DESCRIPTION
-    --- JJ-COMMIT-DESCRIPTION
-    +++ JJ-COMMIT-DESCRIPTION
+    diff --git a/KK-COMMIT-DESCRIPTION b/KK-COMMIT-DESCRIPTION
+    --- KK-COMMIT-DESCRIPTION
+    +++ KK-COMMIT-DESCRIPTION
     @@ -1,5 +1,1 @@
     -merge
     -

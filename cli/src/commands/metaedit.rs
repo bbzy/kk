@@ -35,7 +35,7 @@ use crate::ui::Ui;
 ///
 /// Whenever any metadata is updated, the committer name, email, and timestamp
 /// are also updated for all rebased commits. The name and email may come from
-/// the `JJ_USER` and `JJ_EMAIL` environment variables, as well as by passing
+/// the `KK_USER` and `KK_EMAIL` environment variables, as well as by passing
 /// `--config user.name` and `--config user.email`.
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct MetaeditArgs {
@@ -75,10 +75,10 @@ pub(crate) struct MetaeditArgs {
     /// not modified – use --update-author-timestamp to update the author
     /// timestamp.
     ///
-    /// You can use it in combination with the JJ_USER and JJ_EMAIL
+    /// You can use it in combination with the KK_USER and KK_EMAIL
     /// environment variables to set a different author:
     ///
-    /// $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com kk metaedit --update-author
+    /// $ KK_USER='Foo Bar' KK_EMAIL=foo@bar.com kk metaedit --update-author
     #[arg(long)]
     update_author: bool,
 
@@ -123,10 +123,10 @@ pub(crate) struct MetaeditArgs {
     /// just forces every commit to be rewritten whether or not there are other
     /// changes.
     ///
-    /// You can use it in combination with the `JJ_USER` and `JJ_EMAIL`
+    /// You can use it in combination with the `KK_USER` and `KK_EMAIL`
     /// environment variables to set a different committer:
     ///
-    /// $ JJ_USER='Foo Bar' JJ_EMAIL=foo@bar.com kk metaedit --force-rewrite
+    /// $ KK_USER='Foo Bar' KK_EMAIL=foo@bar.com kk metaedit --force-rewrite
     #[arg(long)]
     force_rewrite: bool,
 }

@@ -219,14 +219,14 @@ fn test_resolution() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: file
-    Working copy  (@) now at: vruxwmqv 53e12843 conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv 0f655ed0 conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 45537d53 a | a
     Parent commit (@-)      : royxmykx 89d1b299 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv 53e12843 conflict | (conflict) conflict
+      vruxwmqv 0f655ed0 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv
@@ -364,14 +364,14 @@ fn test_resolution() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: file
-    Working copy  (@) now at: vruxwmqv ec8a52ee conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv b47466f3 conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 45537d53 a | a
     Parent commit (@-)      : royxmykx 89d1b299 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv ec8a52ee conflict | (conflict) conflict
+      vruxwmqv b47466f3 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv
@@ -443,14 +443,14 @@ fn test_resolution() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: file
-    Working copy  (@) now at: vruxwmqv b7ac69f4 conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv 5c08023e conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 45537d53 a | a
     Parent commit (@-)      : royxmykx 89d1b299 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv b7ac69f4 conflict | (conflict) conflict
+      vruxwmqv 5c08023e conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv
@@ -577,7 +577,7 @@ fn test_files_still_have_conflicts() -> TestResult {
     Resolving conflicts in: file1
     Rebased 1 descendant commits.
     New conflicts appeared in 1 commits:
-      vruxwmqv 56787bb1 conflict | (conflict) conflict
+      vruxwmqv 157a8fef conflict | (conflict) conflict
     Warning: After this operation, some files at this revision still have conflicts:
     file2    2-sided conflict
     [EOF]
@@ -598,13 +598,13 @@ fn test_files_still_have_conflicts() -> TestResult {
     ------- stderr -------
     Resolving conflicts in: file1
     Rebased 1 descendant commits.
-    Working copy  (@) now at: znkkpsqq c7ac4606 c | (conflict) (empty) c
-    Parent commit (@-)      : vruxwmqv d3d39d96 conflict | (conflict) conflict
+    Working copy  (@) now at: znkkpsqq 43d41f8a c | (conflict) (empty) c
+    Parent commit (@-)      : vruxwmqv 8be5a1e1 conflict | (conflict) conflict
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file2    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv d3d39d96 conflict | (conflict) conflict
+      vruxwmqv 8be5a1e1 conflict | (conflict) conflict
     Warning: After this operation, some files at this revision still have conflicts:
     file2    2-sided conflict
     [EOF]
@@ -846,15 +846,15 @@ fn test_simplify_conflict_sides() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: fileB
-    Working copy  (@) now at: nkmrtpmo 7e99f15e conflict | (conflict) conflict
-    Parent commit (@-)      : kmkuslsw 413d6cd9 conflictA | (conflict) (empty) conflictA
-    Parent commit (@-)      : lylxulpl 2ce7930c conflictB | (conflict) (empty) conflictB
+    Working copy  (@) now at: nkmrtpmo 8dddd867 conflict | (conflict) conflict
+    Parent commit (@-)      : kmkuslsw 79cc56d4 conflictA | (conflict) (empty) conflictA
+    Parent commit (@-)      : lylxulpl 4d7f4520 conflictB | (conflict) (empty) conflictB
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     fileA    2-sided conflict
     fileB    2-sided conflict
     New conflicts appeared in 1 commits:
-      nkmrtpmo 7e99f15e conflict | (conflict) conflict
+      nkmrtpmo 8dddd867 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new nkmrtpmo
@@ -1088,14 +1088,14 @@ fn test_resolve_conflicts_with_executable() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: file1
-    Working copy  (@) now at: znkkpsqq 13504d2b conflict | (conflict) conflict
+    Working copy  (@) now at: znkkpsqq ff64b87d conflict | (conflict) conflict
     Parent commit (@-)      : mzvwutvl 86f7f0e3 a | a
     Parent commit (@-)      : yqosqzyt 36361412 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file2    2-sided conflict including an executable
     New conflicts appeared in 1 commits:
-      znkkpsqq 13504d2b conflict | (conflict) conflict
+      znkkpsqq ff64b87d conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new znkkpsqq
@@ -1133,14 +1133,14 @@ fn test_resolve_conflicts_with_executable() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: file2
-    Working copy  (@) now at: znkkpsqq dfde9031 conflict | (conflict) conflict
+    Working copy  (@) now at: znkkpsqq d609d1b8 conflict | (conflict) conflict
     Parent commit (@-)      : mzvwutvl 86f7f0e3 a | a
     Parent commit (@-)      : yqosqzyt 36361412 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file1    2-sided conflict including an executable
     New conflicts appeared in 1 commits:
-      znkkpsqq dfde9031 conflict | (conflict) conflict
+      znkkpsqq d609d1b8 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new znkkpsqq
@@ -1322,7 +1322,7 @@ fn test_resolve_change_delete_executable() -> TestResult {
     [EOF]
     ");
     insta::assert_snapshot!(work_dir.run_jj(["log", "--git"]), @"
-    @    kmkuslsw test.user@example.com 2001-02-03 08:05:18 conflict 5deea1fc (conflict)
+    @    kmkuslsw test.user@example.com 2001-02-03 08:05:18 conflict 6c854542 (conflict)
     ├─╮  (empty) conflict
     │ ○  vruxwmqv test.user@example.com 2001-02-03 08:05:17 b 888b6cc3
     │ │  b
@@ -1423,7 +1423,7 @@ fn test_resolve_change_delete_executable() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: file2
-    Working copy  (@) now at: kmkuslsw 046583e1 conflict | (conflict) conflict
+    Working copy  (@) now at: kmkuslsw 0cc9e2c4 conflict | (conflict) conflict
     Parent commit (@-)      : mzvwutvl e2d3924b a | a
     Parent commit (@-)      : vruxwmqv 888b6cc3 b | b
     Added 0 files, modified 1 files, removed 0 files
@@ -1454,7 +1454,7 @@ fn test_resolve_change_delete_executable() -> TestResult {
     let output = work_dir.run_jj(["resolve", "file4", "--tool=:ours"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Working copy  (@) now at: kmkuslsw c62f606f conflict | (conflict) conflict
+    Working copy  (@) now at: kmkuslsw 35216c4e conflict | (conflict) conflict
     Parent commit (@-)      : mzvwutvl e2d3924b a | a
     Parent commit (@-)      : vruxwmqv 888b6cc3 b | b
     Added 0 files, modified 1 files, removed 0 files
@@ -1629,14 +1629,14 @@ fn test_resolve_long_conflict_markers() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: file
-    Working copy  (@) now at: vruxwmqv 5f69544d conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv 4fd9da94 conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 10d994ef a | a
     Parent commit (@-)      : royxmykx 7f215575 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv 5f69544d conflict | (conflict) conflict
+      vruxwmqv 4fd9da94 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv
@@ -1698,14 +1698,14 @@ fn test_resolve_long_conflict_markers() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: file
-    Working copy  (@) now at: vruxwmqv d67e217c conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv 58184a03 conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 10d994ef a | a
     Parent commit (@-)      : royxmykx 7f215575 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv d67e217c conflict | (conflict) conflict
+      vruxwmqv 58184a03 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv
@@ -1773,14 +1773,14 @@ fn test_resolve_long_conflict_markers() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: file
-    Working copy  (@) now at: vruxwmqv 90fa1e47 conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv 958d6bf0 conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 10d994ef a | a
     Parent commit (@-)      : royxmykx 7f215575 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv 90fa1e47 conflict | (conflict) conflict
+      vruxwmqv 958d6bf0 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv
@@ -1909,14 +1909,14 @@ fn test_multiple_conflicts() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: another_file
-    Working copy  (@) now at: vruxwmqv 8c1ac3a2 conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv 345e739f conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 2c821f70 a | a
     Parent commit (@-)      : royxmykx 4c2029de b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     this_file_has_a_very_long_name_to_test_padding 2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv 8c1ac3a2 conflict | (conflict) conflict
+      vruxwmqv 345e739f conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv
@@ -2085,14 +2085,14 @@ fn test_multiple_conflicts_with_error() -> TestResult {
     ------- stderr -------
     Resolving conflicts in: file1
     Resolving conflicts in: file2
-    Working copy  (@) now at: vruxwmqv 8274d3e4 conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv c108cbc8 conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 6c31698c a | a
     Parent commit (@-)      : royxmykx ba0a5538 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file2    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv 8274d3e4 conflict | (conflict) conflict
+      vruxwmqv c108cbc8 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv
@@ -2137,14 +2137,14 @@ fn test_multiple_conflicts_with_error() -> TestResult {
     ------- stderr -------
     Resolving conflicts in: file1
     Resolving conflicts in: file2
-    Working copy  (@) now at: vruxwmqv 55835414 conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv 37436a4d conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 6c31698c a | a
     Parent commit (@-)      : royxmykx ba0a5538 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file2    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv 55835414 conflict | (conflict) conflict
+      vruxwmqv 37436a4d conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv

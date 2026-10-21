@@ -34,10 +34,10 @@ fn test_evolog_with_or_without_diff() {
     insta::assert_snapshot!(output, @"
     @  rlvkpnrz test.user@example.com 2001-02-03 08:05:10 33c10ace
     │  my description
-    │  -- operation 6dd653506227 snapshot working copy
-    ×  rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 02edf489 (hidden) (conflict)
+    │  -- operation 5676098d2708 snapshot working copy
+    ×  rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 cd8d9280 (hidden) (conflict)
     │  my description
-    │  -- operation 9181c52f7433 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
+    │  -- operation 103252695929 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
     ○  rlvkpnrz/2 test.user@example.com 2001-02-03 08:05:09 51e08f95 (hidden)
     │  my description
     │  -- operation d4100f6e824a snapshot working copy
@@ -52,10 +52,10 @@ fn test_evolog_with_or_without_diff() {
     insta::assert_snapshot!(output, @"
     [1m[38;5;2m@[0m  [1m[38;5;13mr[38;5;8mlvkpnrz[39m [38;5;3mtest.user@example.com[39m [38;5;14m2001-02-03 08:05:10[39m [38;5;12m3[38;5;8m3c10ace[39m[0m
     │  [1mmy description[0m
-    │  [38;5;8m--[39m operation [38;5;4m6dd653506227[39m snapshot working copy
-    [1m[38;5;1m×[0m  [1m[39mr[0m[38;5;8mlvkpnrz[1m[39m/1[0m [38;5;3mtest.user@example.com[39m [38;5;6m2001-02-03 08:05:09[39m [1m[38;5;4m02[0m[38;5;8medf489[39m (hidden) [38;5;1m(conflict)[39m
+    │  [38;5;8m--[39m operation [38;5;4m5676098d2708[39m snapshot working copy
+    [1m[38;5;1m×[0m  [1m[39mr[0m[38;5;8mlvkpnrz[1m[39m/1[0m [38;5;3mtest.user@example.com[39m [38;5;6m2001-02-03 08:05:09[39m [1m[38;5;4mcd[0m[38;5;8m8d9280[39m (hidden) [38;5;1m(conflict)[39m
     │  my description
-    │  [38;5;8m--[39m operation [38;5;4m9181c52f7433[39m rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
+    │  [38;5;8m--[39m operation [38;5;4m103252695929[39m rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
     ○  [1m[39mr[0m[38;5;8mlvkpnrz[1m[39m/2[0m [38;5;3mtest.user@example.com[39m [38;5;6m2001-02-03 08:05:09[39m [1m[38;5;4m5[0m[38;5;8m1e08f95[39m (hidden)
     │  my description
     │  [38;5;8m--[39m operation [38;5;4md4100f6e824a[39m snapshot working copy
@@ -71,7 +71,7 @@ fn test_evolog_with_or_without_diff() {
     insta::assert_snapshot!(output, @r#"
     @  rlvkpnrz test.user@example.com 2001-02-03 08:05:10 33c10ace
     │  my description
-    │  -- operation 6dd653506227 snapshot working copy
+    │  -- operation 5676098d2708 snapshot working copy
     │  Resolved conflict in file1:
     │     1     : <<<<<<< conflict 1 of 1
     │     2     : %%%%%%% diff from: qpvuntsm c664a51b (parents of rebased revision)
@@ -82,9 +82,9 @@ fn test_evolog_with_or_without_diff() {
     │     7     : bar
     │     8     : >>>>>>> conflict 1 of 1 ends
     │          1: resolved
-    ×  rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 02edf489 (hidden) (conflict)
+    ×  rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 cd8d9280 (hidden) (conflict)
     │  my description
-    │  -- operation 9181c52f7433 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
+    │  -- operation 103252695929 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
     ○  rlvkpnrz/2 test.user@example.com 2001-02-03 08:05:09 51e08f95 (hidden)
     │  my description
     │  -- operation d4100f6e824a snapshot working copy
@@ -96,7 +96,7 @@ fn test_evolog_with_or_without_diff() {
     ○  rlvkpnrz/3 test.user@example.com 2001-02-03 08:05:08 b955b72e (hidden)
        (empty) my description
        -- operation 5c4818b1cc78 new empty commit
-       Modified JJ-COMMIT-DESCRIPTION:
+       Modified KK-COMMIT-DESCRIPTION:
                1: my description
     [EOF]
     "#);
@@ -106,10 +106,10 @@ fn test_evolog_with_or_without_diff() {
     insta::assert_snapshot!(output, @"
     @  rlvkpnrz test.user@example.com 2001-02-03 08:05:10 33c10ace
     │  my description
-    │  -- operation 6dd653506227 snapshot working copy
-    ×  rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 02edf489 (hidden) (conflict)
+    │  -- operation 5676098d2708 snapshot working copy
+    ×  rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 cd8d9280 (hidden) (conflict)
     │  my description
-    │  -- operation 9181c52f7433 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
+    │  -- operation 103252695929 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
     ○  rlvkpnrz/2 test.user@example.com 2001-02-03 08:05:09 51e08f95 (hidden)
     │  my description
     │  -- operation d4100f6e824a snapshot working copy
@@ -130,10 +130,10 @@ fn test_evolog_with_or_without_diff() {
     insta::assert_snapshot!(output, @"
     @  rlvkpnrz test.user@example.com 2001-02-03 08:05:10 33c10ace
     │  my description
-    │  -- operation 6dd653506227 snapshot working copy
-    ×  rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 02edf489 (hidden) (conflict)
+    │  -- operation 5676098d2708 snapshot working copy
+    ×  rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 cd8d9280 (hidden) (conflict)
     │  my description
-    │  -- operation 9181c52f7433 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
+    │  -- operation 103252695929 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
     [EOF]
     ");
 
@@ -142,10 +142,10 @@ fn test_evolog_with_or_without_diff() {
     insta::assert_snapshot!(output, @"
     rlvkpnrz test.user@example.com 2001-02-03 08:05:10 33c10ace
     my description
-    -- operation 6dd653506227 snapshot working copy
-    rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 02edf489 (hidden) (conflict)
+    -- operation 5676098d2708 snapshot working copy
+    rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 cd8d9280 (hidden) (conflict)
     my description
-    -- operation 9181c52f7433 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
+    -- operation 103252695929 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
     rlvkpnrz/2 test.user@example.com 2001-02-03 08:05:09 51e08f95 (hidden)
     my description
     -- operation d4100f6e824a snapshot working copy
@@ -160,7 +160,7 @@ fn test_evolog_with_or_without_diff() {
     insta::assert_snapshot!(output, @r#"
     rlvkpnrz test.user@example.com 2001-02-03 08:05:10 33c10ace
     my description
-    -- operation 6dd653506227 snapshot working copy
+    -- operation 5676098d2708 snapshot working copy
     diff --git a/file1 b/file1
     index 0000000000..2ab19ae607 100644
     --- a/file1
@@ -175,9 +175,9 @@ fn test_evolog_with_or_without_diff() {
     -bar
     ->>>>>>> conflict 1 of 1 ends
     +resolved
-    rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 02edf489 (hidden) (conflict)
+    rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 cd8d9280 (hidden) (conflict)
     my description
-    -- operation 9181c52f7433 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
+    -- operation 103252695929 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
     rlvkpnrz/2 test.user@example.com 2001-02-03 08:05:09 51e08f95 (hidden)
     my description
     -- operation d4100f6e824a snapshot working copy
@@ -198,9 +198,9 @@ fn test_evolog_with_or_without_diff() {
     rlvkpnrz/3 test.user@example.com 2001-02-03 08:05:08 b955b72e (hidden)
     (empty) my description
     -- operation 5c4818b1cc78 new empty commit
-    diff --git a/JJ-COMMIT-DESCRIPTION b/JJ-COMMIT-DESCRIPTION
-    --- JJ-COMMIT-DESCRIPTION
-    +++ JJ-COMMIT-DESCRIPTION
+    diff --git a/KK-COMMIT-DESCRIPTION b/KK-COMMIT-DESCRIPTION
+    --- KK-COMMIT-DESCRIPTION
+    +++ KK-COMMIT-DESCRIPTION
     @@ -0,0 +1,1 @@
     +my description
     [EOF]
@@ -210,7 +210,7 @@ fn test_evolog_with_or_without_diff() {
 #[test]
 fn test_evolog_isolated_node_color() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let output = work_dir.run_jj([
         "evolog",
@@ -314,10 +314,10 @@ fn test_evolog_with_custom_symbols() {
     insta::assert_snapshot!(output, @"
     $  rlvkpnrz test.user@example.com 2001-02-03 08:05:10 33c10ace
     │  my description
-    │  -- operation 592cd6aa2e16 snapshot working copy
-    ┝  rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 02edf489 (hidden) (conflict)
+    │  -- operation bee136540574 snapshot working copy
+    ┝  rlvkpnrz/1 test.user@example.com 2001-02-03 08:05:09 cd8d9280 (hidden) (conflict)
     │  my description
-    │  -- operation 9181c52f7433 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
+    │  -- operation 103252695929 rebase commit 51e08f95160c897080d035d330aead3ee6ed5588
     ┝  rlvkpnrz/2 test.user@example.com 2001-02-03 08:05:09 51e08f95 (hidden)
     │  my description
     │  -- operation d4100f6e824a snapshot working copy
@@ -438,7 +438,7 @@ fn test_evolog_squash() {
     ○      qpvuntsm test.user@example.com 2001-02-03 08:05:15 5f3281c6
     ├─┬─╮  squashed 3
     │ │ │  -- operation a4226da87021 squash commits into 5ec0619af5cb4f7707a556a71a6f96af0bc294d2
-    │ │ │  Modified JJ-COMMIT-DESCRIPTION:
+    │ │ │  Modified KK-COMMIT-DESCRIPTION:
     │ │ │     1     : <<<<<<< conflict 1 of 1
     │ │ │     2     : +++++++ side #1
     │ │ │     3     : squashed 2
@@ -458,7 +458,7 @@ fn test_evolog_squash() {
     │ │ ○  vruxwmqv/1 test.user@example.com 2001-02-03 08:05:14 2e0123d1 (hidden)
     │ │    (empty) fifth
     │ │    -- operation 915b3e92f3ba new empty commit
-    │ │    Modified JJ-COMMIT-DESCRIPTION:
+    │ │    Modified KK-COMMIT-DESCRIPTION:
     │ │            1: fifth
     │ ○  yqosqzyt/0 test.user@example.com 2001-02-03 08:05:14 ea8161b6 (hidden)
     │ │  fourth
@@ -468,12 +468,12 @@ fn test_evolog_squash() {
     │ ○  yqosqzyt/1 test.user@example.com 2001-02-03 08:05:13 1de5fdb6 (hidden)
     │    (empty) fourth
     │    -- operation a57994cebd08 new empty commit
-    │    Modified JJ-COMMIT-DESCRIPTION:
+    │    Modified KK-COMMIT-DESCRIPTION:
     │            1: fourth
     ○    qpvuntsm/1 test.user@example.com 2001-02-03 08:05:12 5ec0619a (hidden)
     ├─╮  squashed 2
     │ │  -- operation 6a50a9ced9d3 squash commits into 690858846504af0e42fde980fdacf9851559ebb8
-    │ │  Modified JJ-COMMIT-DESCRIPTION:
+    │ │  Modified KK-COMMIT-DESCRIPTION:
     │ │     1     : <<<<<<< conflict 1 of 1
     │ │     2     : +++++++ side #1
     │ │     3     : squashed 1
@@ -500,7 +500,7 @@ fn test_evolog_squash() {
     │ ○  zsuskuln/4 test.user@example.com 2001-02-03 08:05:11 3a2a4253 (hidden)
     │ │  (empty) third
     │ │  -- operation f9efc7c2cbb7 describe commit ebec10f449ad7ab92c7293efab5e3db2d8e9fea1
-    │ │  Modified JJ-COMMIT-DESCRIPTION:
+    │ │  Modified KK-COMMIT-DESCRIPTION:
     │ │          1: third
     │ ○  zsuskuln/5 test.user@example.com 2001-02-03 08:05:10 ebec10f4 (hidden)
     │    (empty) (no description set)
@@ -508,7 +508,7 @@ fn test_evolog_squash() {
     ○    qpvuntsm/2 test.user@example.com 2001-02-03 08:05:10 69085884 (hidden)
     ├─╮  squashed 1
     │ │  -- operation c12123909d3f squash commits into 5878cbe03cdf599c9353e5a1a52a01f4c5e0e0fa
-    │ │  Modified JJ-COMMIT-DESCRIPTION:
+    │ │  Modified KK-COMMIT-DESCRIPTION:
     │ │     1     : <<<<<<< conflict 1 of 1
     │ │     2     : %%%%%%% diff from: base
     │ │     3     : \\\\\\\        to: side #1
@@ -526,7 +526,7 @@ fn test_evolog_squash() {
     │ ○  kkmpptxz/1 test.user@example.com 2001-02-03 08:05:09 a5b2f625 (hidden)
     │    (empty) second
     │    -- operation 449e150a6b8e new empty commit
-    │    Modified JJ-COMMIT-DESCRIPTION:
+    │    Modified KK-COMMIT-DESCRIPTION:
     │            1: second
     ○  qpvuntsm/3 test.user@example.com 2001-02-03 08:05:09 5878cbe0 (hidden)
     │  first
@@ -536,7 +536,7 @@ fn test_evolog_squash() {
     ○  qpvuntsm/4 test.user@example.com 2001-02-03 08:05:08 68a50538 (hidden)
     │  (empty) first
     │  -- operation 8c02e0e1ba84 describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
-    │  Modified JJ-COMMIT-DESCRIPTION:
+    │  Modified KK-COMMIT-DESCRIPTION:
     │          1: first
     ○  qpvuntsm/5 test.user@example.com 2001-02-03 08:05:07 e8849ae1 (hidden)
        (empty) (no description set)

@@ -178,12 +178,12 @@ fn test_absorb_replace_single_line_hunk() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Absorbed changes into 1 revisions:
-      qpvuntsm 786ab236 (conflict) 1
+      qpvuntsm 3cc42647 (conflict) 1
     Rebased 1 descendant commits.
-    Working copy  (@) now at: mzvwutvl 4d41a2fe (empty) (no description set)
-    Parent commit (@-)      : kkmpptxz 999e72d4 2
+    Working copy  (@) now at: mzvwutvl 9a061d59 (empty) (no description set)
+    Parent commit (@-)      : kkmpptxz 4cc0832e 2
     New conflicts appeared in 1 commits:
-      qpvuntsm 786ab236 (conflict) 1
+      qpvuntsm 3cc42647 (conflict) 1
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new qpvuntsm
@@ -194,8 +194,8 @@ fn test_absorb_replace_single_line_hunk() {
     ");
 
     insta::assert_snapshot!(get_diffs(&work_dir, "mutable()"), @r#"
-    @  mzvwutvl 4d41a2fe (empty) (no description set)
-    ○  kkmpptxz 999e72d4 2
+    @  mzvwutvl 9a061d59 (empty) (no description set)
+    ○  kkmpptxz 4cc0832e 2
     │  diff --git a/file1 b/file1
     │  index 0000000000..2f87e8e465 100644
     │  --- a/file1
@@ -212,7 +212,7 @@ fn test_absorb_replace_single_line_hunk() {
     │   1A
     │   2b
     │  ->>>>>>> conflict 1 of 1 ends
-    ×  qpvuntsm 786ab236 (conflict) 1
+    ×  qpvuntsm 3cc42647 (conflict) 1
     │  diff --git a/file1 b/file1
     ~  new file mode 100644
        index 0000000000..0000000000
@@ -428,13 +428,13 @@ fn test_absorb_conflict() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Rebased 1 commits to destination.
-    Working copy  (@) now at: kkmpptxz efcc31b2 (conflict) (no description set)
+    Working copy  (@) now at: kkmpptxz 2dd1ec29 (conflict) (no description set)
     Parent commit (@-)      : qpvuntsm e35bcaff 1
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file1    2-sided conflict
     New conflicts appeared in 1 commits:
-      kkmpptxz efcc31b2 (conflict) (no description set)
+      kkmpptxz 2dd1ec29 (conflict) (no description set)
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new kkmpptxz
@@ -555,14 +555,14 @@ fn test_absorb_deleted_file_with_multiple_hunks() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Absorbed changes into 2 revisions:
-      kkmpptxz ef3725a6 (conflict) 2
-      qpvuntsm e78fbf57 (conflict) 1
+      kkmpptxz 3e0ab16e (conflict) 2
+      qpvuntsm 711d6670 (conflict) 1
     Rebased 1 descendant commits.
-    Working copy  (@) now at: zsuskuln 9e7afe3e (no description set)
-    Parent commit (@-)      : kkmpptxz ef3725a6 (conflict) 2
+    Working copy  (@) now at: zsuskuln b1a7e79b (no description set)
+    Parent commit (@-)      : kkmpptxz 3e0ab16e (conflict) 2
     New conflicts appeared in 2 commits:
-      kkmpptxz ef3725a6 (conflict) 2
-      qpvuntsm e78fbf57 (conflict) 1
+      kkmpptxz 3e0ab16e (conflict) 2
+      qpvuntsm 711d6670 (conflict) 1
     Hint: To resolve the conflicts, start by creating a commit on top of
     the first conflicted commit:
       kk new qpvuntsm
@@ -575,7 +575,7 @@ fn test_absorb_deleted_file_with_multiple_hunks() {
     ");
 
     insta::assert_snapshot!(get_diffs(&work_dir, "mutable()"), @r#"
-    @  zsuskuln 9e7afe3e (no description set)
+    @  zsuskuln b1a7e79b (no description set)
     │  diff --git a/file2 b/file2
     │  deleted file mode 100644
     │  index 0000000000..0000000000
@@ -590,7 +590,7 @@ fn test_absorb_deleted_file_with_multiple_hunks() {
     │  -+++++++ absorbed changes (from zsuskuln d6492c8f)
     │  -1a
     │  ->>>>>>> conflict 1 of 1 ends
-    ×  kkmpptxz ef3725a6 (conflict) 2
+    ×  kkmpptxz 3e0ab16e (conflict) 2
     │  diff --git a/file1 b/file1
     │  deleted file mode 100644
     │  index 0000000000..0000000000
@@ -620,7 +620,7 @@ fn test_absorb_deleted_file_with_multiple_hunks() {
     │  -1b
     │  +1a
     │   >>>>>>> conflict 1 of 1 ends
-    ×  qpvuntsm e78fbf57 (conflict) 1
+    ×  qpvuntsm 711d6670 (conflict) 1
     │  diff --git a/file1 b/file1
     ~  new file mode 100644
        index 0000000000..0000000000
@@ -979,7 +979,7 @@ fn test_absorb_interactive() -> TestResult {
 
     // If we don't make any changes in the diff-editor, all selected changes are
     // considered for absorption (and distributed by the usual annotation logic).
-    std::fs::write(&edit_script, "dump JJ-INSTRUCTIONS instrs")?;
+    std::fs::write(&edit_script, "dump KK-INSTRUCTIONS instrs")?;
     let output = work_dir.run_jj(["absorb", "-i"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------

@@ -1411,7 +1411,7 @@ fn test_fix_both_sides_of_conflict() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fixed 3 commits of 3 checked.
-    Working copy  (@) now at: mzvwutvl 691643e7 (conflict) (empty) (no description set)
+    Working copy  (@) now at: mzvwutvl cdfd0bdc (conflict) (empty) (no description set)
     Parent commit (@-)      : qpvuntsm 0eae0dae a | (no description set)
     Parent commit (@-)      : kkmpptxz eb61ba8d b | (no description set)
     Added 0 files, modified 1 files, removed 0 files

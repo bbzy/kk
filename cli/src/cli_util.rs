@@ -228,7 +228,7 @@ pub struct TracingSubscription {
 }
 
 impl TracingSubscription {
-    const ENV_VAR_NAME: &str = "JJ_LOG";
+    const ENV_VAR_NAME: &str = "KK_LOG";
 
     /// Initializes tracing with the default configuration. This should be
     /// called as early as possible.
@@ -239,7 +239,7 @@ impl TracingSubscription {
             .from_env_lossy();
         let (filter, reload_log_filter) = tracing_subscriber::reload::Layer::new(filter);
 
-        let (chrome_tracing_layer, chrome_tracing_flush_guard) = match std::env::var("JJ_TRACE") {
+        let (chrome_tracing_layer, chrome_tracing_flush_guard) = match std::env::var("KK_TRACE") {
             Ok(filename) => {
                 let filename = if filename.is_empty() {
                     format!(
@@ -252,7 +252,7 @@ impl TracingSubscription {
                 } else {
                     filename
                 };
-                let include_args = std::env::var("JJ_TRACE_INCLUDE_ARGS").is_ok();
+                let include_args = std::env::var("KK_TRACE_INCLUDE_ARGS").is_ok();
                 let (layer, guard) = ChromeLayerBuilder::new()
                     .file(filename)
                     .include_args(include_args)
@@ -3257,7 +3257,8 @@ pub fn find_workspace_dir(cwd: &Path) -> &Path {
 fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>) -> CommandError {
     match err {
         WorkspaceLoadError::GitWorkingDirectory => user_error(err).hinted(
-            "For a colocated JJ repository, run `kk migrate` to convert all its workspaces in place. Otherwise, use jj to access it.",
+            "For a colocated Jujutsu repository, run `kk migrate` to convert all its workspaces \
+             in place. Otherwise, use jj to access it.",
         ),
         WorkspaceLoadError::NoWorkspaceHere(wc_path) => {
             // Prefer user-specified path instead of absolute wc_path if any.
@@ -3291,7 +3292,8 @@ fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>)
                 Some(jj_lib::git_backend::GitBackendLoadError::UnsupportedLayout)
             ) {
                 return user_error(err).hinted(
-                    "For a colocated JJ repository, run `kk migrate` to convert all its workspaces in place. External Git backing remains unsupported.",
+                    "For a colocated Jujutsu repository, run `kk migrate` to convert all its \
+                     workspaces in place. External Git backing remains unsupported.",
                 );
             }
 

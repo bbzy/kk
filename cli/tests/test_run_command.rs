@@ -179,7 +179,7 @@ fn test_run_sets_env_vars() {
     "
     );
 
-    // Each subprocess echoes its JJ_CHANGE_ID and JJ_COMMIT_ID into files in
+    // Each subprocess echoes its KK_CHANGE_ID and KK_COMMIT_ID into files in
     // the per-commit working copy, modifying the tree so the commit gets
     // rewritten with those files.
     let jj_args: &[&str] = if cfg!(windows) {
@@ -190,7 +190,7 @@ fn test_run_sets_env_vars() {
             "--",
             "cmd",
             "/c",
-            "echo %JJ_CHANGE_ID%>change_id.txt && echo %JJ_COMMIT_ID%>commit_id.txt",
+            "echo %KK_CHANGE_ID%>change_id.txt && echo %KK_COMMIT_ID%>commit_id.txt",
         ]
     } else {
         &[
@@ -200,7 +200,7 @@ fn test_run_sets_env_vars() {
             "--",
             "sh",
             "-c",
-            "echo $JJ_CHANGE_ID > change_id.txt && echo $JJ_COMMIT_ID > commit_id.txt",
+            "echo $KK_CHANGE_ID > change_id.txt && echo $KK_COMMIT_ID > commit_id.txt",
         ]
     };
     work_dir.run_jj(jj_args).success();
@@ -442,7 +442,7 @@ fn test_run_failure_rewrites_nothing() {
     // any subprocess fails, `jj run` must roll back: no commit gets rewritten,
     // even the ones whose commands ran to completion before B's failure
     // propagated.
-    let cmd = "if [ \"$JJ_CHANGE_ID\" = 'rlvkpnrzqnoowoytxnquwvuryrwnrmlp' ]; then exit 1; fi; \
+    let cmd = "if [ \"$KK_CHANGE_ID\" = 'rlvkpnrzqnoowoytxnquwvuryrwnrmlp' ]; then exit 1; fi; \
                touch ran.txt";
     let output = work_dir.run_jj(&["run", "-r", "..@", "--", "sh", "-c", cmd]);
     assert!(!output.status.success(), "expected `jj run` to fail");
@@ -809,7 +809,7 @@ fn test_run_recovers_after_failure() {
 fn test_run_shell_command() {
     // The new positional-args interface means users have to invoke a shell
     // explicitly to use shell features. This verifies that path works
-    // end-to-end: each per-commit subprocess sees its `JJ_COMMIT_ID` and the
+    // end-to-end: each per-commit subprocess sees its `KK_COMMIT_ID` and the
     // shell echoes it to stdout.
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
@@ -840,7 +840,7 @@ fn test_run_shell_command() {
     );
 
     let jj_args: &[&str] = if cfg!(windows) {
-        &["run", "-r", "..@", "--", "cmd", "/c", "echo %JJ_COMMIT_ID%"]
+        &["run", "-r", "..@", "--", "cmd", "/c", "echo %KK_COMMIT_ID%"]
     } else {
         &[
             "run",
@@ -849,7 +849,7 @@ fn test_run_shell_command() {
             "--",
             "sh",
             "-c",
-            r#"echo "$JJ_COMMIT_ID""#,
+            r#"echo "$KK_COMMIT_ID""#,
         ]
     };
     let output = work_dir.run_jj(jj_args).success();
@@ -876,7 +876,7 @@ fn test_run_sets_workspace_root_env_var() {
     work_dir.write_file("seed.txt", "seed");
     work_dir.run_jj(&["commit", "-m", "seed"]).success();
 
-    // Each subprocess writes $JJ_WORKSPACE_ROOT into a file so we can assert
+    // Each subprocess writes $KK_WORKSPACE_ROOT into a file so we can assert
     // it equals the actual workspace root (not the per-commit working copy).
     let jj_args: &[&str] = if cfg!(windows) {
         &[
@@ -886,7 +886,7 @@ fn test_run_sets_workspace_root_env_var() {
             "--",
             "cmd",
             "/c",
-            "echo %JJ_WORKSPACE_ROOT%>workspace_root.txt",
+            "echo %KK_WORKSPACE_ROOT%>workspace_root.txt",
         ]
     } else {
         &[
@@ -896,7 +896,7 @@ fn test_run_sets_workspace_root_env_var() {
             "--",
             "sh",
             "-c",
-            "echo $JJ_WORKSPACE_ROOT > workspace_root.txt",
+            "echo $KK_WORKSPACE_ROOT > workspace_root.txt",
         ]
     };
     work_dir.run_jj(jj_args).success();
@@ -912,7 +912,7 @@ fn test_run_sets_workspace_root_env_var() {
             + "\n"
     };
     // $TEST_ENV is the normalized placeholder for the test environment's temp
-    // root directory. JJ_WORKSPACE_ROOT should point to the slot working copy
+    // root directory. KK_WORKSPACE_ROOT should point to the slot working copy
     // under .kk/run/default/1/working_copy, not to the original workspace.
     insta::assert_snapshot!(
         work_dir
@@ -1070,7 +1070,7 @@ fn test_run_pool_size_from_config() {
             "--",
             "sh",
             "-c",
-            "touch ran-$JJ_CHANGE_ID.txt",
+            "touch ran-$KK_CHANGE_ID.txt",
         ])
         .success();
 
@@ -1455,9 +1455,9 @@ fn test_run_restore_descendants_preserves_content() {
     create_commit_with_files(&work_dir, "c", &["b"], &[("file", "c\n")]);
 
     let command = if cfg!(windows) {
-        format!("{fake_formatter_path} --tee ran-%JJ_CHANGE_ID%.txt")
+        format!("{fake_formatter_path} --tee ran-%KK_CHANGE_ID%.txt")
     } else {
-        format!("{fake_formatter_path} --tee ran-$JJ_CHANGE_ID.txt")
+        format!("{fake_formatter_path} --tee ran-$KK_CHANGE_ID.txt")
     };
     let args: &[&str] = if cfg!(windows) {
         &[
@@ -1628,7 +1628,7 @@ fn test_run_parallel_changes_propagate_to_descendants() {
             "--",
             "sh",
             "-c",
-            "touch newfile-$JJ_CHANGE_ID.txt",
+            "touch newfile-$KK_CHANGE_ID.txt",
         ])
         .success();
 
@@ -1850,9 +1850,9 @@ fn test_run_order() {
     work_dir.run_jj(&["commit", "-m", "C"]).success();
 
     let jj_args: &[&str] = if cfg!(windows) {
-        &["run", "-r=..@", "--", "cmd", "/c", "echo %JJ_CHANGE_ID%"]
+        &["run", "-r=..@", "--", "cmd", "/c", "echo %KK_CHANGE_ID%"]
     } else {
-        &["run", "-r=..@", "--", "sh", "-c", "echo $JJ_CHANGE_ID"]
+        &["run", "-r=..@", "--", "sh", "-c", "echo $KK_CHANGE_ID"]
     };
     assert_snapshot!(work_dir.run_jj(jj_args).success().stdout,@"
     qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu
@@ -2011,14 +2011,14 @@ fn test_run_on_conflicted_commit() {
     x[EOF]
     ------- stderr -------
     Rewrote 1 commits.
-    Working copy  (@) now at: vruxwmqv 0df742c1 conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv 24b33b72 conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln 45537d53 a | a
     Parent commit (@-)      : royxmykx 89d1b299 b | b
     Added 1 files, modified 0 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv 0df742c1 conflict | (conflict) conflict
+      vruxwmqv 24b33b72 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
       kk new vruxwmqv

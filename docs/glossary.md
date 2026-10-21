@@ -48,7 +48,7 @@ branch](#anonymous-branch) or, less formally, a branch of the commit "tree"
 might resemble a tree even when it's not mathematically a tree).
 
 We also sometimes discuss Git's branches and branches on Git remotes. Locally,
-these correspond to [bookmarks](#bookmark). In upstream JJ colocated workspaces, each
+these correspond to [bookmarks](#bookmark). In upstream Jujutsu colocated workspaces, each
 local Git branch corresponds to a `jj` bookmark.
 
 ## Change
