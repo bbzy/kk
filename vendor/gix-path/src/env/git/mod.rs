@@ -200,10 +200,14 @@ fn git_cmd(executable: PathBuf, show_scope: bool) -> Command {
     #[cfg(unix)]
     if executable == Path::new(EXE_NAME)
         && let Some(path) = env::var_os("PATH")
-        && let Some(path) = executable::path_with_native_git(&path, &cwd)
+        && let Some(native) = executable::native_git_override(&path, &cwd)
     {
-        // Only this configuration-query child gets the native Git override.
-        cmd.env("PATH", path);
+        use std::os::unix::process::CommandExt;
+
+        // A bare executable name with a PATH override forces Rust to use fork
+        // instead of posix_spawn. Keep argv[0] and the child environment intact.
+        cmd = Command::new(native.executable);
+        cmd.arg0(&executable).env("PATH", native.path);
     }
     // We can't use `--system` here, because scopes treated higher than the
     // system scope are possible. This commonly happens on macOS with Apple Git, where the config

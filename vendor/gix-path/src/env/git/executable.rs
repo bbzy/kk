@@ -4,11 +4,17 @@ use std::{
     fs,
     io::{self, Read},
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-/// Returns a child PATH override only if its first Git is non-native and a later one is native.
-pub(super) fn path_with_native_git(path: &OsStr, cwd: &Path) -> Option<OsString> {
+#[derive(Debug, PartialEq)]
+pub(super) struct NativeGit {
+    pub executable: PathBuf,
+    pub path: OsString,
+}
+
+/// Returns an executable and child PATH override only when Git resolves to a non-native wrapper.
+pub(super) fn native_git_override(path: &OsStr, cwd: &Path) -> Option<NativeGit> {
     let mut found_wrapper = false;
     for directory in env::split_paths(path) {
         let candidate = cwd.join(&directory).join(super::EXE_NAME);
@@ -27,7 +33,11 @@ pub(super) fn path_with_native_git(path: &OsStr, cwd: &Path) -> Option<OsString>
             found_wrapper = true;
         } else if native {
             // Keep every original entry for any helpers used by the binary.
-            return env::join_paths(std::iter::once(directory).chain(env::split_paths(path))).ok();
+            let path = env::join_paths(std::iter::once(directory).chain(env::split_paths(path))).ok()?;
+            return Some(NativeGit {
+                executable: candidate,
+                path,
+            });
         }
     }
     None
@@ -77,7 +87,7 @@ mod tests {
         git(&native, b"\x7fELF", 0o755);
         git(&wrapper, b"#!/bin/sh\nexit 1\n", 0o755);
         let path = env::join_paths([native, wrapper]).unwrap();
-        assert_eq!(path_with_native_git(&path, temp.path()), None);
+        assert_eq!(native_git_override(&path, temp.path()), None);
     }
 
     #[test]
@@ -91,20 +101,26 @@ mod tests {
         git(&native, b"\x7fELF", 0o755);
         let path = env::join_paths([&wrapper, &second_wrapper, &native]).unwrap();
         let expected = env::join_paths([&native, &wrapper, &second_wrapper, &native]).unwrap();
-        assert_eq!(path_with_native_git(&path, temp.path()), Some(expected));
+        assert_eq!(
+            native_git_override(&path, temp.path()),
+            Some(NativeGit {
+                executable: native.join("git"),
+                path: expected
+            })
+        );
     }
 
     #[test]
     fn wrapper_without_native_keeps_path_unchanged() {
         let temp = tempfile::tempdir().unwrap();
         git(temp.path(), b"#!/bin/sh\nexit 1\n", 0o755);
-        assert_eq!(path_with_native_git(temp.path().as_os_str(), temp.path()), None);
+        assert_eq!(native_git_override(temp.path().as_os_str(), temp.path()), None);
     }
 
     #[test]
     fn missing_git_keeps_path_unchanged() {
         let temp = tempfile::tempdir().unwrap();
-        assert_eq!(path_with_native_git(temp.path().as_os_str(), temp.path()), None);
+        assert_eq!(native_git_override(temp.path().as_os_str(), temp.path()), None);
     }
 
     #[test]
@@ -117,7 +133,7 @@ mod tests {
         fs::create_dir_all(directory.join("git")).unwrap();
         git(&native, b"\x7fELF", 0o755);
         let path = env::join_paths([non_executable, directory, native]).unwrap();
-        assert_eq!(path_with_native_git(&path, temp.path()), None);
+        assert_eq!(native_git_override(&path, temp.path()), None);
     }
 
     #[test]
@@ -131,11 +147,17 @@ mod tests {
         fs::create_dir_all(&link).unwrap();
         symlink(binary, link.join("git")).unwrap();
         let path = env::join_paths([&link, &wrapper, &native]).unwrap();
-        assert_eq!(path_with_native_git(&path, temp.path()), None);
+        assert_eq!(native_git_override(&path, temp.path()), None);
         fs::remove_file(link.join("git")).unwrap();
         symlink(wrapper.join("git"), link.join("git")).unwrap();
         let expected = env::join_paths([&native, &link, &wrapper, &native]).unwrap();
-        assert_eq!(path_with_native_git(&path, temp.path()), Some(expected));
+        assert_eq!(
+            native_git_override(&path, temp.path()),
+            Some(NativeGit {
+                executable: native.join("git"),
+                path: expected
+            })
+        );
     }
 
     #[test]
@@ -145,7 +167,13 @@ mod tests {
         git(&temp.path().join("native"), b"\x7fELF", 0o755);
         let path = env::join_paths(["", "native"]).unwrap();
         let expected = env::join_paths(["native", "", "native"]).unwrap();
-        assert_eq!(path_with_native_git(&path, temp.path()), Some(expected));
+        assert_eq!(
+            native_git_override(&path, temp.path()),
+            Some(NativeGit {
+                executable: temp.path().join("native/git"),
+                path: expected
+            })
+        );
     }
 
     #[test]

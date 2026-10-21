@@ -11,6 +11,12 @@ the configuration-query child's PATH. A native first match, unavailable Git,
 unreadable executable, or script without a later native binary keeps the
 original lookup. Symlinks are inspected through their targets.
 
+When bypassing a wrapper, discovery starts the selected binary by its absolute
+path, preserving `argv[0]` and the same child PATH. This allows Rust to use
+`posix_spawn` where supported instead of falling back to `fork` for a bare
+executable name with a modified PATH. Attribute inputs are still checked on
+every snapshot; no persistent cache or loader-environment override is added.
+
 Only `src/env/git/mod.rs` is changed from the archive, with a new private
 `src/env/git/executable.rs` implementation and unit tests. No process-wide
 environment mutation, new configuration, or change to other Git subprocesses
