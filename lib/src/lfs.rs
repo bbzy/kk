@@ -238,7 +238,12 @@ pub async fn transfer(
                 Transfer::Fetch => "fetch",
                 Transfer::Push => "push",
             },
-        ])
+        ]);
+    if matches!(operation, Transfer::Push) {
+        // Remote Git refs do not guarantee that their LFS payloads were uploaded.
+        command.arg("--all");
+    }
+    command
         .args([remote, target])
         .current_dir(context_directory.path())
         .stdout(Stdio::piped());
