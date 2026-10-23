@@ -22,6 +22,8 @@ pub mod absorb;
 pub mod annotate;
 pub use jj_core::backend;
 pub mod bisect;
+#[cfg(feature = "git")]
+pub mod bundle;
 pub use jj_core::commit;
 pub mod commit_builder;
 pub use jj_config::config;

@@ -1,0 +1,827 @@
+// Copyright 2026 The kk Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Offline transfer of commit graphs, replay baselines, and LFS payloads.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fs;
+use std::fs::File;
+use std::io;
+use std::io::Read as _;
+use std::io::Seek as _;
+use std::io::Write as _;
+use std::path::Path;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+
+use itertools::Itertools as _;
+use serde::Deserialize;
+use serde::Serialize;
+use tempfile::NamedTempFile;
+use tempfile::TempDir;
+
+use crate::backend;
+use crate::backend::ChangeId;
+use crate::backend::CommitId;
+use crate::backend::TreeId;
+use crate::backend::TreeValue;
+use crate::commit::Commit;
+use crate::conflict_labels::ConflictLabels;
+use crate::git::GitSubprocessOptions;
+use crate::git::get_git_backend;
+use crate::git_backend::read_bundle_commit;
+use crate::git_subprocess::GitSubprocessContext;
+use crate::git_subprocess::GitSubprocessError;
+use crate::lfs;
+use crate::merge::Merge;
+use crate::merged_tree::MergedTree;
+use crate::object_id::ObjectId as _;
+use crate::repo::MutableRepo;
+use crate::repo::Repo;
+use crate::repo_path::RepoPathComponent;
+use crate::rewrite::merge_commit_trees;
+use crate::shallow::ShallowState;
+use crate::store::Store;
+
+const MAGIC: &[u8; 8] = b"KKBNDL\0\x01";
+const MAX_MANIFEST_SIZE: u64 = 64 * 1024 * 1024;
+
+/// An invalid bundle, unavailable dependency, or failed transfer.
+#[derive(Debug, thiserror::Error)]
+pub enum BundleError {
+    /// Invalid input or inconsistent repository state.
+    #[error("{0}")]
+    Invalid(String),
+    /// Local file I/O failed.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// The manifest is invalid.
+    #[error("Invalid bundle manifest: {0}")]
+    Manifest(#[from] serde_json::Error),
+    /// Repository object access failed.
+    #[error(transparent)]
+    Backend(#[from] backend::BackendError),
+    /// Git object packing failed.
+    #[error(transparent)]
+    Git(#[from] GitSubprocessError),
+}
+
+type Result<T> = std::result::Result<T, BundleError>;
+
+fn invalid(message: impl Into<String>) -> BundleError {
+    BundleError::Invalid(message.into())
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TreeSnapshot {
+    trees: Vec<String>,
+    labels: Vec<String>,
+}
+
+impl TreeSnapshot {
+    fn from_tree(tree: &MergedTree) -> Self {
+        Self {
+            trees: tree.tree_ids().iter().map(|id| id.hex()).collect(),
+            labels: tree.labels().as_slice().to_vec(),
+        }
+    }
+
+    fn load(&self, store: &Arc<Store>) -> Result<MergedTree> {
+        self.validate(store.commit_id_length())?;
+        Ok(MergedTree::new(
+            store.clone(),
+            Merge::from_vec(
+                self.trees
+                    .iter()
+                    .map(|id| TreeId::try_from_hex(id).expect("validated bundle ID"))
+                    .collect_vec(),
+            ),
+            ConflictLabels::from_vec(self.labels.clone()),
+        ))
+    }
+
+    fn validate(&self, hash_len: usize) -> Result<()> {
+        if self.trees.is_empty() || self.trees.len().is_multiple_of(2) {
+            return Err(invalid("Invalid bundle tree merge"));
+        }
+        if !self.labels.is_empty()
+            && (self.trees.len() == 1 || self.labels.len() != self.trees.len())
+        {
+            return Err(invalid("Invalid bundle conflict labels"));
+        }
+        for id in &self.trees {
+            parse_oid(id, hash_len)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BundleCommit {
+    id: String,
+    parents: Vec<String>,
+    change_id: String,
+    tree: TreeSnapshot,
+    parent_tree: TreeSnapshot,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Payload {
+    oid: String,
+    size: u64,
+    pointers: Vec<String>,
+}
+
+struct PayloadSource {
+    pointer: lfs::Pointer,
+    blobs: BTreeSet<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    object_format: String,
+    parent: String,
+    commits: Vec<BundleCommit>,
+    payloads: Vec<Payload>,
+}
+
+impl Manifest {
+    fn validate(&self, hash_len: usize) -> Result<Vec<CommitId>> {
+        parse_oid(&self.parent, hash_len)?;
+        let root = "0".repeat(hash_len * 2);
+        let mut seen = BTreeSet::new();
+        let mut heads = BTreeSet::new();
+        for commit in &self.commits {
+            parse_oid(&commit.id, hash_len)?;
+            if commit.id == root || commit.id == self.parent || seen.contains(&commit.id) {
+                return Err(invalid(
+                    "Bundle contains a duplicate, root, or boundary commit",
+                ));
+            }
+            if commit.parents.is_empty() {
+                return Err(invalid("Bundle commit has no parent"));
+            }
+            let mut parents = BTreeSet::new();
+            for parent in &commit.parents {
+                if !parents.insert(parent) {
+                    return Err(invalid("Bundle commit has duplicate parents"));
+                }
+                if parent != &self.parent && !seen.contains(parent) {
+                    return Err(invalid(
+                        "Bundle commits must be in topological order with one external parent",
+                    ));
+                }
+                heads.remove(parent);
+            }
+            if ChangeId::try_from_hex(&commit.change_id).is_none_or(|id| id.as_bytes().len() != 16)
+            {
+                return Err(invalid("Invalid bundle change ID"));
+            }
+            commit.tree.validate(hash_len)?;
+            commit.parent_tree.validate(hash_len)?;
+            seen.insert(commit.id.clone());
+            heads.insert(commit.id.clone());
+        }
+        if seen.is_empty() {
+            return Err(invalid("Cannot bundle an empty commit set"));
+        }
+        let mut payloads = BTreeSet::new();
+        for payload in &self.payloads {
+            parse_oid(&payload.oid, 32)?;
+            if !payloads.insert(&payload.oid) {
+                return Err(invalid("Bundle contains duplicate LFS payloads"));
+            }
+            if payload.pointers.is_empty() {
+                return Err(invalid("Bundle LFS payload has no source pointers"));
+            }
+            let mut pointers = BTreeSet::new();
+            for id in &payload.pointers {
+                parse_oid(id, hash_len)?;
+                if !pointers.insert(id) {
+                    return Err(invalid("Bundle contains duplicate LFS pointer references"));
+                }
+            }
+        }
+        Ok(heads
+            .iter()
+            .map(|id| CommitId::try_from_hex(id).expect("validated bundle ID"))
+            .collect())
+    }
+
+    fn trees(&self) -> impl Iterator<Item = &TreeSnapshot> {
+        self.commits.iter().flat_map(|c| [&c.tree, &c.parent_tree])
+    }
+}
+
+fn parse_oid(hex: &str, hash_len: usize) -> Result<gix::ObjectId> {
+    if hex.len() != hash_len * 2
+        || !hex
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    {
+        return Err(invalid(format!("Invalid bundle object ID: {hex}")));
+    }
+    gix::ObjectId::from_hex(hex.as_bytes()).map_err(|err| invalid(err.to_string()))
+}
+
+fn temporary_directory() -> io::Result<TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("kk-bundle-");
+    if let Some(path) = std::env::var_os("TEMP_DIR") {
+        builder.tempdir_in(path)
+    } else {
+        builder.tempdir()
+    }
+}
+
+fn run_git(context: &GitSubprocessContext, command: Command) -> Result<()> {
+    let output = context.spawn_cmd(command)?.wait_with_output()?;
+    if !output.status.success() {
+        return Err(invalid(format!(
+            "Git bundle object transfer failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+fn hash_bytes(reader: &mut impl io::Read, count: u64) -> io::Result<gix::ObjectId> {
+    let mut hash = gix::hash::hasher(gix::hash::Kind::Sha256);
+    let mut remaining = count;
+    let mut buffer = [0; 65536];
+    while remaining > 0 {
+        let limit = remaining.min(buffer.len() as u64) as usize;
+        let read = reader.read(&mut buffer[..limit])?;
+        if read == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        hash.update(&buffer[..read]);
+        remaining -= read as u64;
+    }
+    hash.try_finalize().map_err(io::Error::other)
+}
+
+fn read_u64(reader: &mut impl io::Read) -> io::Result<u64> {
+    let mut bytes = [0; 8];
+    reader.read_exact(&mut bytes)?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+fn copy_exact(
+    reader: &mut impl io::Read,
+    writer: &mut impl io::Write,
+    size: u64,
+) -> io::Result<()> {
+    if io::copy(&mut reader.take(size), writer)? != size {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+    }
+    Ok(())
+}
+
+/// Collects complete tree/blob closures without following gitlinks or commit parents.
+fn tree_objects(
+    git_repo: &gix::Repository,
+    roots: impl IntoIterator<Item = gix::ObjectId>,
+) -> Result<BTreeSet<gix::ObjectId>> {
+    let mut objects = BTreeSet::new();
+    let mut pending: Vec<_> = roots
+        .into_iter()
+        .map(|id| (id, gix::objs::Kind::Tree))
+        .collect();
+    while let Some((id, kind)) = pending.pop() {
+        let object = git_repo
+            .find_object(id)
+            .map_err(|err| invalid(err.to_string()))?;
+        if object.kind != kind {
+            return Err(invalid(format!("Unexpected object type for {id}")));
+        }
+        if !objects.insert(id) || kind != gix::objs::Kind::Tree {
+            continue;
+        }
+        let tree = gix::objs::TreeRef::from_bytes(&object.data, git_repo.object_hash())
+            .map_err(|err| invalid(err.to_string()))?;
+        let mut names = BTreeSet::new();
+        for entry in tree.entries {
+            let name =
+                std::str::from_utf8(entry.filename).map_err(|err| invalid(err.to_string()))?;
+            RepoPathComponent::new(name).map_err(|err| invalid(err.to_string()))?;
+            if !names.insert(name) {
+                return Err(invalid("Bundle tree contains duplicate names"));
+            }
+            if entry.mode.is_commit() {
+                continue;
+            }
+            let child_kind = if entry.mode.is_tree() {
+                gix::objs::Kind::Tree
+            } else {
+                gix::objs::Kind::Blob
+            };
+            pending.push((entry.oid.to_owned(), child_kind));
+        }
+    }
+    Ok(objects)
+}
+
+async fn payload_pointers(
+    store: &Arc<Store>,
+    workspace_root: &Path,
+    manifest: &Manifest,
+) -> Result<BTreeMap<String, PayloadSource>> {
+    let mut seen = BTreeSet::new();
+    let mut pointers = BTreeMap::new();
+    // Inspect every resolved term, including conflict bases, with its own attributes.
+    for snapshot in manifest.trees() {
+        for id in &snapshot.trees {
+            if !seen.insert(id) {
+                continue;
+            }
+            let tree = MergedTree::resolved(
+                store.clone(),
+                TreeId::try_from_hex(id).expect("validated bundle ID"),
+            );
+            for entry in lfs::list_files(store, workspace_root, &tree).await? {
+                if !entry.pointer.can_materialize() {
+                    return Err(invalid("Bundle cannot carry LFS extension payloads"));
+                }
+                let key = entry.pointer.oid.to_string();
+                let source = pointers
+                    .entry(key.clone())
+                    .or_insert_with(|| PayloadSource {
+                        pointer: entry.pointer.clone(),
+                        blobs: BTreeSet::new(),
+                    });
+                if source.pointer.size != entry.pointer.size {
+                    return Err(invalid(format!("Inconsistent LFS size for {key}")));
+                }
+                let value = tree.path_value(&entry.path).await?;
+                let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+                    return Err(invalid("LFS pointer is not a resolved file"));
+                };
+                source.blobs.insert(id.hex());
+            }
+        }
+    }
+    Ok(pointers)
+}
+
+/// Exports a nonempty, parents-first commit set with exactly one external parent.
+///
+/// The file is published only after all objects and local LFS payloads have been
+/// verified. Existing output files are never overwritten.
+pub async fn pack(
+    repo: &dyn Repo,
+    commits: &[Commit],
+    workspace_root: &Path,
+    output: &Path,
+    options: GitSubprocessOptions,
+) -> Result<()> {
+    if output.try_exists()? {
+        return Err(invalid(format!(
+            "Bundle output already exists: {}",
+            output.display()
+        )));
+    }
+    let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
+    let git_repo = backend.git_repo();
+    let selected: BTreeSet<_> = commits.iter().map(|c| c.id()).collect();
+    let external: BTreeSet<_> = commits
+        .iter()
+        .flat_map(|c| c.parent_ids())
+        .filter(|id| !selected.contains(id))
+        .collect();
+    let [parent] = external.into_iter().collect_vec()[..] else {
+        return Err(invalid(
+            "Bundle selection must have exactly one external parent",
+        ));
+    };
+    let mut manifest = Manifest {
+        object_format: git_repo.object_hash().to_string(),
+        parent: parent.hex(),
+        commits: Vec::new(),
+        payloads: Vec::new(),
+    };
+    let mut roots = BTreeSet::new();
+    for commit in commits {
+        let raw = read_bundle_commit(&git_repo, commit.id())?;
+        if raw.parents != commit.parent_ids() {
+            return Err(invalid(
+                "Cannot pack commits whose parents cross a shallow boundary",
+            ));
+        }
+        let parents = commit.parents().await?;
+        let parent_tree = merge_commit_trees(repo, &parents).await?;
+        let record = BundleCommit {
+            id: commit.id().hex(),
+            parents: commit.parent_ids().iter().map(|id| id.hex()).collect(),
+            change_id: commit.change_id().hex(),
+            tree: TreeSnapshot::from_tree(&commit.tree()),
+            parent_tree: TreeSnapshot::from_tree(&parent_tree),
+        };
+        // Include the raw Git wrapper tree as well as legacy side-table conflict trees.
+        roots.extend(
+            raw.root_tree
+                .iter()
+                .map(|id| gix::ObjectId::from_bytes_or_panic(id.as_bytes())),
+        );
+        manifest.commits.push(record);
+    }
+    manifest.validate(repo.store().commit_id_length())?;
+    for snapshot in manifest.trees() {
+        for id in &snapshot.trees {
+            roots.insert(parse_oid(id, repo.store().commit_id_length())?);
+        }
+    }
+    // The raw tree for a conflicted commit also contains its GC-protection wrapper.
+    for commit in commits {
+        let object = git_repo
+            .find_object(parse_oid(
+                &commit.id().hex(),
+                repo.store().commit_id_length(),
+            )?)
+            .map_err(|err| invalid(err.to_string()))?;
+        roots.insert(
+            object
+                .try_to_commit_ref()
+                .map_err(|err| invalid(err.to_string()))?
+                .tree(),
+        );
+    }
+    let mut objects = tree_objects(&git_repo, roots)?;
+    objects.extend(
+        commits
+            .iter()
+            .map(|c| gix::ObjectId::from_bytes_or_panic(c.id().as_bytes())),
+    );
+    let pointers = payload_pointers(repo.store(), workspace_root, &manifest).await?;
+    let cache = lfs::Cache::from_backend(backend)?;
+    for (oid, source) in &pointers {
+        let pointer = &source.pointer;
+        if cache.open(pointer)?.is_none() {
+            return Err(invalid(format!(
+                "Missing LFS payload {oid}; fetch it before packing"
+            )));
+        }
+        manifest.payloads.push(Payload {
+            oid: oid.clone(),
+            size: pointer.size,
+            pointers: source.blobs.iter().cloned().collect(),
+        });
+    }
+    let manifest_bytes = serde_json::to_vec(&manifest)?;
+    if manifest_bytes.len() as u64 > MAX_MANIFEST_SIZE {
+        return Err(invalid("Bundle manifest exceeds the supported size"));
+    }
+    let temporary = temporary_directory()?;
+    let ids_path = temporary.path().join("objects");
+    let mut ids = File::create(&ids_path)?;
+    for id in objects {
+        writeln!(ids, "{id}")?;
+    }
+    drop(ids);
+    let pack_path = temporary.path().join("objects.pack");
+    let context = GitSubprocessContext::from_git_backend(backend, options);
+    let mut command = context.create_command();
+    command
+        .args(["pack-objects", "--stdout"])
+        .stdin(File::open(ids_path)?)
+        .stdout(File::create(&pack_path)?);
+    run_git(&context, command)?;
+
+    let output_parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut result = NamedTempFile::new_in(output_parent)?;
+    result.write_all(MAGIC)?;
+    result.write_all(&(manifest_bytes.len() as u64).to_le_bytes())?;
+    result.write_all(&manifest_bytes)?;
+    let mut packed = File::open(&pack_path)?;
+    result.write_all(&packed.metadata()?.len().to_le_bytes())?;
+    io::copy(&mut packed, &mut result)?;
+    for source in pointers.values() {
+        let pointer = &source.pointer;
+        let mut payload = cache
+            .open(pointer)?
+            .ok_or_else(|| invalid("LFS payload disappeared during packing"))?;
+        copy_exact(&mut payload, &mut result, pointer.size)?;
+    }
+    let length = result.as_file().metadata()?.len();
+    result.rewind()?;
+    let hash = hash_bytes(&mut result, length)?;
+    result.write_all(hash.as_bytes())?;
+    result.as_file().sync_all()?;
+    result.persist_noclobber(output).map_err(|err| err.error)?;
+    Ok(())
+}
+
+/// Imported heads and the commits that contain conflicts.
+pub struct ApplyResult {
+    /// Number of selected commits, including already present commits.
+    pub commits: usize,
+    /// Resulting graph heads, in stable source-ID order.
+    pub heads: Vec<Commit>,
+    /// Resulting conflicted commits.
+    pub conflicts: Vec<CommitId>,
+}
+
+/// Restores original commits or replays their graph onto a single new parent.
+///
+/// The caller must hold the maintenance lock and publish the transaction only on
+/// success. No remote, bookmark, checkout, or global rewrite mapping is created.
+pub async fn apply(
+    repo: &mut MutableRepo,
+    input: &Path,
+    onto: Option<&Commit>,
+    options: GitSubprocessOptions,
+) -> Result<ApplyResult> {
+    let store = repo.store().clone();
+    let backend = get_git_backend(&store).map_err(|err| invalid(err.to_string()))?;
+    let hash_len = store.commit_id_length();
+    let mut file = File::open(input)?;
+    let length = file.metadata()?.len();
+    if length < 8 + 8 + 8 + 32 {
+        return Err(invalid("Truncated bundle"));
+    }
+    let hash = hash_bytes(&mut file, length - 32)?;
+    let mut expected = [0; 32];
+    file.read_exact(&mut expected)?;
+    if hash.as_bytes() != expected {
+        return Err(invalid("Bundle checksum mismatch"));
+    }
+    file.rewind()?;
+    let mut magic = [0; 8];
+    file.read_exact(&mut magic)?;
+    if &magic != MAGIC {
+        return Err(invalid("Unsupported bundle format or version"));
+    }
+    let manifest_size = read_u64(&mut file)?;
+    if manifest_size > MAX_MANIFEST_SIZE || manifest_size > length - 56 {
+        return Err(invalid("Invalid bundle manifest length"));
+    }
+    let mut bytes = vec![0; manifest_size as usize];
+    file.read_exact(&mut bytes)?;
+    let manifest: Manifest = serde_json::from_slice(&bytes)?;
+    if manifest.object_format != backend.git_repo().object_hash().to_string() {
+        return Err(invalid(
+            "Bundle and repository object hash algorithms differ",
+        ));
+    }
+    let head_ids = manifest.validate(hash_len)?;
+    let parent_id = CommitId::try_from_hex(&manifest.parent).expect("validated bundle ID");
+    let destination = if let Some(commit) = onto {
+        commit.clone()
+    } else {
+        if !repo
+            .index()
+            .has_id(&parent_id)
+            .await
+            .map_err(|err| invalid(err.to_string()))?
+        {
+            return Err(invalid(format!(
+                "Original parent {} is missing; specify --onto to replay elsewhere",
+                manifest.parent
+            )));
+        }
+        store.get_commit_async(&parent_id).await?
+    };
+    let restore = destination.id() == &parent_id;
+    let repo_path = backend
+        .git_repo_path()
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| invalid("Invalid internal Git repository path"))?;
+    let shallow = ShallowState::load(repo_path)?;
+    if shallow.discarded.contains(destination.id())
+        || (restore
+            && manifest.commits.iter().any(|c| {
+                shallow
+                    .discarded
+                    .contains(&CommitId::try_from_hex(&c.id).expect("validated bundle ID"))
+            }))
+    {
+        return Err(invalid(
+            "Bundle would restore discarded history; use fetch --unshallow first",
+        ));
+    }
+    if restore
+        && let Some(boundaries) = backend
+            .git_repo()
+            .shallow_commits()
+            .map_err(|err| invalid(err.to_string()))?
+        && manifest.commits.iter().any(|c| {
+            boundaries.iter().any(|id| {
+                id.as_bytes()
+                    == CommitId::try_from_hex(&c.id)
+                        .expect("validated bundle ID")
+                        .as_bytes()
+            })
+        })
+    {
+        return Err(invalid("Bundle cannot replace existing shallow boundaries"));
+    }
+    let pack_size = read_u64(&mut file)?;
+    let payload_size = manifest
+        .payloads
+        .iter()
+        .try_fold(0u64, |total, p| total.checked_add(p.size))
+        .ok_or_else(|| invalid("Invalid LFS payload lengths"))?;
+    let remaining = length - 32 - file.stream_position()?;
+    if pack_size.checked_add(payload_size) != Some(remaining) {
+        return Err(invalid("Bundle section lengths do not match the file"));
+    }
+    let temporary = temporary_directory()?;
+    let pack_path = temporary.path().join("objects.pack");
+    copy_exact(&mut file, &mut File::create(&pack_path)?, pack_size)?;
+    for payload in &manifest.payloads {
+        let mut staged = File::create(temporary.path().join(&payload.oid))?;
+        copy_exact(&mut file, &mut staged, payload.size)?;
+        let mut staged = File::open(temporary.path().join(&payload.oid))?;
+        if hash_bytes(&mut staged, payload.size)? != parse_oid(&payload.oid, 32)? {
+            return Err(invalid(format!(
+                "LFS payload checksum mismatch: {}",
+                payload.oid
+            )));
+        }
+    }
+    let context = GitSubprocessContext::from_git_backend(backend, options);
+    let staging = temporary.path().join("git");
+    let staged_context = context.at_git_dir(staging.clone());
+    let mut init = staged_context.create_command();
+    init.args([
+        "init",
+        "--bare",
+        "--quiet",
+        &format!("--object-format={}", manifest.object_format),
+    ])
+    .stdout(Stdio::null());
+    run_git(&staged_context, init)?;
+    let mut index = staged_context.create_command();
+    index
+        .args(["index-pack", "--stdin"])
+        .stdin(File::open(&pack_path)?)
+        .stdout(Stdio::null());
+    run_git(&staged_context, index)?;
+    let staged_repo = gix::open(&staging).map_err(|err| invalid(err.to_string()))?;
+    let mut commits = Vec::new();
+    let mut roots = BTreeSet::new();
+    for record in &manifest.commits {
+        let id = CommitId::try_from_hex(&record.id).expect("validated bundle ID");
+        let mut commit = read_bundle_commit(&staged_repo, &id)?;
+        if commit.parents.iter().map(|id| id.hex()).collect_vec() != record.parents {
+            return Err(invalid(
+                "Bundle manifest parents differ from commit objects",
+            ));
+        }
+        let object = staged_repo
+            .find_object(parse_oid(&record.id, hash_len)?)
+            .map_err(|err| invalid(err.to_string()))?;
+        let raw = object
+            .try_to_commit_ref()
+            .map_err(|err| invalid(err.to_string()))?;
+        roots.insert(raw.tree());
+        let tree = record.tree.load(&store)?;
+        if commit.root_tree != *tree.tree_ids()
+            && (!commit.root_tree.is_resolved() || tree.tree_ids().is_resolved())
+        {
+            return Err(invalid("Bundle tree metadata differs from commit objects"));
+        }
+        let change_id = ChangeId::try_from_hex(&record.change_id).expect("validated bundle ID");
+        if crate::git_backend::extract_change_id_from_commit(&raw).is_some_and(|id| id != change_id)
+        {
+            return Err(invalid("Bundle change ID differs from commit header"));
+        }
+        commit.change_id = change_id;
+        commit.root_tree = tree.tree_ids().clone();
+        if commit.conflict_labels != *tree.labels().as_merge() {
+            return Err(invalid("Bundle conflict labels differ from commit objects"));
+        }
+        commits.push((id, commit));
+    }
+    for snapshot in manifest.trees() {
+        for id in &snapshot.trees {
+            roots.insert(parse_oid(id, hash_len)?);
+        }
+    }
+    let objects = tree_objects(&staged_repo, roots)?;
+    let mut pointers = Vec::new();
+    // Attribute decisions belong to the sender; the receiver may have different
+    // global/info attributes. Verify their declared source blobs, not local rules.
+    for payload in &manifest.payloads {
+        let mut pointer = None;
+        for id in &payload.pointers {
+            let oid = parse_oid(id, hash_len)?;
+            if !objects.contains(&oid) {
+                return Err(invalid("LFS pointer is not referenced by bundle snapshots"));
+            }
+            let object = staged_repo
+                .find_object(oid)
+                .map_err(|err| invalid(err.to_string()))?;
+            let parsed = lfs::Pointer::parse(&object.data)
+                .filter(|p| object.kind == gix::objs::Kind::Blob && p.can_materialize())
+                .ok_or_else(|| invalid("Invalid bundle LFS pointer"))?;
+            if parsed.oid != parse_oid(&payload.oid, 32)? || parsed.size != payload.size {
+                return Err(invalid(
+                    "Bundle LFS payload differs from its source pointers",
+                ));
+            }
+            pointer = Some(parsed);
+        }
+        pointers.push(pointer.expect("validated nonempty pointer list"));
+    }
+
+    // Only content-addressed objects/caches are installed before the transaction.
+    // Failed or interrupted imports therefore cannot expose a partial commit graph.
+    let mut index = context.create_command();
+    index
+        .args(["index-pack", "--stdin"])
+        .stdin(File::open(&pack_path)?)
+        .stdout(Stdio::null());
+    run_git(&context, index)?;
+    let cache = lfs::Cache::from_backend(backend)?;
+    for pointer in &pointers {
+        if cache.open(pointer)?.is_some() {
+            continue;
+        }
+        let path = cache.object_path(pointer);
+        let parent = path
+            .parent()
+            .ok_or_else(|| invalid("Invalid LFS cache path"))?;
+        fs::create_dir_all(parent)?;
+        let mut cached = NamedTempFile::new_in(parent)?;
+        io::copy(
+            &mut File::open(temporary.path().join(pointer.oid.to_string()))?,
+            &mut cached,
+        )?;
+        cached.as_file().sync_all()?;
+        match cached.persist_noclobber(&path) {
+            Ok(_) => {}
+            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
+                cache.open(pointer)?;
+            }
+            Err(err) => return Err(err.error.into()),
+        }
+    }
+    let mut mapped = BTreeMap::new();
+    let mut conflicts = Vec::new();
+    if restore {
+        backend.import_bundle_metadata(&commits)?;
+        for (id, _) in &commits {
+            let commit = store.get_commit_async(id).await?;
+            if commit.has_conflict() {
+                conflicts.push(id.clone());
+            }
+            mapped.insert(id.clone(), commit);
+        }
+    } else {
+        for ((id, original), record) in commits.iter().zip(&manifest.commits) {
+            let mut parents = Vec::new();
+            for parent in &original.parents {
+                parents.push(if parent == &parent_id {
+                    destination.clone()
+                } else {
+                    mapped
+                        .get(parent)
+                        .cloned()
+                        .ok_or_else(|| invalid("Missing replay parent"))?
+                });
+            }
+            let old_tree = record.tree.load(&store)?;
+            let old_base = record.parent_tree.load(&store)?;
+            let new_base = merge_commit_trees(repo, &parents).await?;
+            let tree = if old_base.tree_ids() == new_base.tree_ids() {
+                old_tree
+            } else {
+                MergedTree::merge(Merge::from_vec(vec![
+                    (new_base, "bundle destination".to_owned()),
+                    (old_base, format!("parents of {}", record.id)),
+                    (old_tree, record.id.clone()),
+                ]))
+                .await?
+            };
+            let commit = repo
+                .new_commit(parents.iter().map(|c| c.id().clone()).collect(), tree)
+                .set_change_id(original.change_id.clone())
+                .set_author(original.author.clone())
+                .set_description(original.description.clone())
+                .write()
+                .await?;
+            if commit.has_conflict() {
+                conflicts.push(commit.id().clone());
+            }
+            mapped.insert(id.clone(), commit);
+        }
+    }
+    let heads: Vec<_> = head_ids.iter().map(|id| mapped[id].clone()).collect();
+    repo.add_heads(&heads).await?;
+    Ok(ApplyResult {
+        commits: commits.len(),
+        heads,
+        conflicts,
+    })
+}

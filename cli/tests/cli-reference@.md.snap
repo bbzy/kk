@@ -28,6 +28,9 @@ This document contains the help content for the `kk` command-line program.
 * [`kk bookmark set`↴](#kk-bookmark-set)
 * [`kk bookmark track`↴](#kk-bookmark-track)
 * [`kk bookmark untrack`↴](#kk-bookmark-untrack)
+* [`kk bundle`↴](#kk-bundle)
+* [`kk bundle pack`↴](#kk-bundle-pack)
+* [`kk bundle apply`↴](#kk-bundle-apply)
 * [`kk clone`↴](#kk-clone)
 * [`kk commit`↴](#kk-commit)
 * [`kk config`↴](#kk-config)
@@ -166,6 +169,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `arrange` — Interactively arrange the commit graph
 * `bisect` — Find a bad revision by bisection
 * `bookmark` — Manage bookmarks [default alias: b]
+* `bundle` — Transfer commit graphs and LFS contents through offline files
 * `clone` — Create a new repo backed by a clone of a Git repo
 * `commit` — Update the description and create a new change on top [default alias: ci]
 * `config` — Manage config options
@@ -733,6 +737,50 @@ If you want to forget a local bookmark while also untracking the corresponding r
    If no remote names are given, all remote bookmarks matching the bookmark names will be untracked.
 
    [string pattern syntax]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
+
+
+
+## `kk bundle`
+
+Transfer commit graphs and LFS contents through offline files
+
+**Usage:** `kk bundle <COMMAND>`
+
+###### **Subcommands:**
+
+* `pack` — Pack commits with one external parent, including replay baselines and LFS contents
+* `apply` — Restore a bundle at its original parent or replay it onto another commit
+
+
+
+## `kk bundle pack`
+
+Pack commits with one external parent, including replay baselines and LFS contents
+
+**Usage:** `kk bundle pack <REVSET> <FILE>`
+
+###### **Arguments:**
+
+* `<REVSET>` — Commits to include; branches and merges are allowed
+* `<FILE>` — Output bundle file (must not already exist)
+
+
+
+## `kk bundle apply`
+
+Restore a bundle at its original parent or replay it onto another commit
+
+Leaves the current workspace and bookmarks in place. Existing and replayed conflicts are preserved. No remote configuration or network access is needed.
+
+**Usage:** `kk bundle apply [OPTIONS] <FILE>`
+
+###### **Arguments:**
+
+* `<FILE>` — Bundle file to apply
+
+###### **Options:**
+
+* `--onto <REVISION>` — Replay onto this parent; the original parent need not exist locally
 
 
 

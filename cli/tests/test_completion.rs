@@ -760,19 +760,22 @@ fn test_command_completion(shell: Shell) {
         Shell::Zsh => {
             insta::assert_snapshot!(output, @"
             bisect:Find a bad revision by bisection
-            bookmark:Manage bookmarks [default alias: b][EOF]
+            bookmark:Manage bookmarks [default alias: b]
+            bundle:Transfer commit graphs and LFS contents through offline files[EOF]
             ");
         }
         Shell::Bash => {
             insta::assert_snapshot!(output, @"
             bisect
-            bookmark[EOF]
+            bookmark
+            bundle[EOF]
             ");
         }
         Shell::Fish => {
             insta::assert_snapshot!(output, @"
             bisect	Find a bad revision by bisection
             bookmark	Manage bookmarks [default alias: b]
+            bundle	Transfer commit graphs and LFS contents through offline files
             [EOF]
             ");
         }

@@ -374,6 +374,43 @@ impl GitBackend {
         self.base_repo.path()
     }
 
+    /// Records validated bundle metadata without walking ancestors or importing refs.
+    pub(crate) fn import_bundle_metadata(
+        &self,
+        commits: &[(CommitId, Commit)],
+    ) -> BackendResult<()> {
+        let git_repo = self.lock_git_repo();
+        let (table, table_lock) = self.read_extra_metadata_table_locked()?;
+        let mut mut_table = table.start_mutation();
+        for (id, commit) in commits {
+            if let Some(bytes) = table.get_value(id.as_bytes()) {
+                let mut existing = read_bundle_commit(&git_repo, id)?;
+                deserialize_extras(&mut existing, bytes);
+                if existing.change_id != commit.change_id || existing.root_tree != commit.root_tree
+                {
+                    return Err(BackendError::Other(
+                        format!("Bundle metadata differs from existing commit {}", id.hex()).into(),
+                    ));
+                }
+                continue;
+            }
+            let mut proto = crate::protos::git_store::Commit {
+                change_id: commit.change_id.to_bytes(),
+                uses_tree_conflict_format: true,
+                ..Default::default()
+            };
+            // Older conflicted commits keep their trees only in the extras table.
+            if !commit.root_tree.is_resolved() {
+                proto.root_tree = commit.root_tree.iter().map(ObjectId::to_bytes).collect();
+            }
+            mut_table.add_entry(id.to_bytes(), proto.encode_to_vec());
+        }
+        git_repo
+            .edit_references(commits.iter().map(|(id, _)| to_no_gc_ref_update(id)))
+            .map_err(|err| BackendError::Other(err.into()))?;
+        self.save_extra_metadata_table(mut_table, &table_lock)
+    }
+
     fn shallow_root_ids(&self, git_repo: &gix::Repository) -> BackendResult<&[CommitId]> {
         // The list of shallow roots is cached by gix, but it's still expensive
         // to stat file on every read_object() call. Refreshing shallow roots is
@@ -661,6 +698,34 @@ fn extract_root_tree_from_commit(commit: &gix::objs::CommitRef) -> Result<Merge<
         return Err(());
     }
     Ok(Merge::from_vec(tree_ids))
+}
+
+/// Decodes a bundle commit without consulting local extras or shallow boundaries.
+pub(crate) fn read_bundle_commit(repo: &gix::Repository, id: &CommitId) -> BackendResult<Commit> {
+    let object = repo
+        .find_object(validate_git_object_id(repo, id)?)
+        .map_err(|err| to_read_object_err(err, id))?;
+    // Bundle objects are untrusted. Validate labels before the legacy parser,
+    // which assumes commits written by kk and can panic on invalid UTF-8.
+    let raw = object
+        .try_to_commit_ref()
+        .map_err(|err| to_read_object_err(err, id))?;
+    if let Some(labels) = raw.extra_headers().find(KK_CONFLICT_LABELS_COMMIT_HEADER) {
+        let labels = str::from_utf8(labels).map_err(|err| to_read_object_err(err, id))?;
+        let count = labels.split_terminator('\n').count();
+        let trees = extract_root_tree_from_commit(&raw)
+            .map_err(|()| to_read_object_err("Invalid jj:trees header", id))?;
+        if count < 3 || count % 2 == 0 || count != trees.iter().count() {
+            return Err(to_read_object_err("Invalid bundle conflict labels", id));
+        }
+    }
+    let mut commit = commit_from_git_without_root_parent(id, &object, false)?;
+    if commit.parents.is_empty() {
+        commit
+            .parents
+            .push(CommitId::new(vec![0; id.as_bytes().len()]));
+    }
+    Ok(commit)
 }
 
 fn commit_from_git_without_root_parent(
