@@ -1,41 +1,38 @@
 // Copyright 2026 The kk Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Negotiation and incremental bundles for a fixed source revision selection.
+//! Object negotiation for an exact, immutable selection of source snapshots.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use futures::TryStreamExt as _;
-use itertools::Itertools as _;
 use serde::Deserialize;
 use serde::Serialize;
 
-use super::BundleCommit;
-use super::Manifest;
 use super::Payload;
 use super::PayloadSource;
 use super::Result;
-use super::SYNC_MAGIC;
 use super::TreeSnapshot;
 use super::invalid;
 use super::parse_oid;
-use super::payload_pointers;
-use super::read_bundle_commit;
+use super::payload_pointers_from_trees;
+use super::snapshot;
+use super::snapshot::Manifest;
+use super::snapshot::SnapshotCommit;
 use super::tree_objects;
 use super::write_bundle;
 use crate::backend::CommitId;
 use crate::commit::Commit;
 use crate::git::GitSubprocessOptions;
 use crate::git::get_git_backend;
+use crate::git_backend::read_bundle_commit;
 use crate::lfs;
 use crate::object_id::ObjectId as _;
 use crate::repo::Repo;
 use crate::revset::RevsetExpression;
-use crate::rewrite::merge_commit_trees;
 
-/// LFS content required by the selected history, independently of local cache state.
+/// LFS content referenced by the selected snapshots, without ancestor baselines.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LfsObject {
@@ -46,7 +43,7 @@ pub struct LfsObject {
 }
 
 impl LfsObject {
-    fn pointer(&self) -> Result<lfs::Pointer> {
+    pub(super) fn pointer(&self) -> Result<lfs::Pointer> {
         parse_oid(&self.oid, 32)?;
         lfs::Pointer::parse(
             format!(
@@ -59,131 +56,170 @@ impl LfsObject {
     }
 }
 
-/// Commit and content identities offered by the sender.
+/// Identities offered by the sender. Transport sends the lists in bounded chunks.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inventory {
     /// Git object hash algorithm.
     pub object_format: String,
-    /// Selected commit IDs, excluding the virtual root.
+    /// Exact selected commits, including already visible ones.
     pub commits: Vec<String>,
-    /// Unique LFS payloads from snapshots and merge baselines.
+    /// Commit/tree/blob closure, without following commit parents or gitlinks.
+    pub objects: Vec<String>,
+    /// Unique LFS payloads required by the selected snapshots.
     pub lfs: Vec<LfsObject>,
 }
 
-/// Offered identities that the receiver needs.
-#[derive(Debug, Deserialize, Serialize)]
+/// Missing graph entries and immutable content are negotiated independently.
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Missing {
-    /// Commit IDs not visible in the receiving repository.
+    /// Selected commit IDs not visible in the receiving repository.
     pub commits: Vec<String>,
+    /// Object IDs not already available at the receiver.
+    pub objects: Vec<String>,
     /// LFS object IDs not cached by the receiver.
     pub lfs: Vec<String>,
 }
 
 impl Missing {
-    /// Returns whether no bundle needs to be transmitted.
+    /// Whether importing a bundle can be skipped.
     pub fn is_empty(&self) -> bool {
-        self.commits.is_empty() && self.lfs.is_empty()
+        self.commits.is_empty() && self.objects.is_empty() && self.lfs.is_empty()
     }
 }
 
-/// Determines the missing subset without snapshotting or modifying the repository.
+/// Determines missing identities without snapshots or repository mutations.
 pub async fn missing(repo: &dyn Repo, inventory: &Inventory) -> Result<Missing> {
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
-    if inventory.object_format != backend.git_repo().object_hash().to_string() {
+    let git = backend.git_repo();
+    if inventory.object_format != git.object_hash().to_string() {
         return Err(invalid(
             "Sync repositories use different object hash algorithms",
         ));
     }
-    let visible: BTreeSet<_> = RevsetExpression::visible_heads()
+    let visible = RevsetExpression::visible_heads()
         .ancestors()
         .evaluate(repo)
-        .map_err(|err| invalid(err.to_string()))?
-        .stream()
-        .try_collect()
-        .await
         .map_err(|err| invalid(err.to_string()))?;
-    let mut commits = Vec::new();
+    let contains = visible.containing_fn();
+    let mut result = Missing::default();
     let mut seen = BTreeSet::new();
     for hex in &inventory.commits {
-        parse_oid(hex, repo.store().commit_id_length())?;
-        if !seen.insert(hex) {
-            return Err(invalid("Duplicate sync commit"));
+        let oid = parse_oid(hex, repo.store().commit_id_length())?;
+        if oid.is_null() || !seen.insert(hex) {
+            return Err(invalid("Invalid or duplicate sync commit"));
         }
-        let id = CommitId::try_from_hex(hex).expect("validated sync ID");
-        if visible.contains(&id) {
-            repo.store().get_commit_async(&id).await?;
-        } else {
-            commits.push(hex.clone());
+        let id = CommitId::from_bytes(oid.as_bytes());
+        if !contains(&id)
+            .await
+            .map_err(|err| invalid(err.to_string()))?
+        {
+            result.commits.push(hex.clone());
         }
     }
+    let mut objects = BTreeSet::new();
+    for hex in &inventory.objects {
+        let oid = parse_oid(hex, repo.store().commit_id_length())?;
+        if !objects.insert(hex) {
+            return Err(invalid("Duplicate sync object"));
+        }
+        if !snapshot::verified_object(&git, oid)? {
+            result.objects.push(hex.clone());
+        }
+    }
+    if !seen.is_subset(&objects) {
+        return Err(invalid("Sync inventory omits selected commit objects"));
+    }
     let cache = lfs::Cache::from_backend(backend)?;
-    let mut lfs = Vec::new();
     let mut seen = BTreeSet::new();
     for object in &inventory.lfs {
         if !seen.insert(&object.oid) {
             return Err(invalid("Duplicate sync LFS object"));
         }
         if cache.open(&object.pointer()?)?.is_none() {
-            lfs.push(object.oid.clone());
+            result.lfs.push(object.oid.clone());
         }
     }
-    Ok(Missing { commits, lfs })
+    Ok(result)
 }
 
-/// An immutable source selection used throughout one negotiation and transfer.
+/// Captures source objects and attribute decisions once, before negotiation.
 pub struct SyncPlan {
     manifest: Manifest,
+    objects: BTreeSet<gix::ObjectId>,
     pointers: BTreeMap<String, PayloadSource>,
 }
 
 impl SyncPlan {
-    /// Captures parents-first commit metadata and LFS attribute decisions.
+    /// Captures exactly these commits, including shallow source boundaries.
     pub async fn prepare(
         repo: &dyn Repo,
         commits: &[Commit],
         workspace_root: &Path,
     ) -> Result<Self> {
         let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
+        let git = backend.git_repo();
         let mut records = Vec::new();
+        let mut roots = Vec::new();
         for commit in commits {
-            let parent_tree = merge_commit_trees(repo, &commit.parents().await?).await?;
-            records.push(BundleCommit {
+            // Read raw parents: the source backend hides them at shallow boundaries.
+            let raw = read_bundle_commit(&git, commit.id())?;
+            let object = git
+                .find_object(parse_oid(
+                    &commit.id().hex(),
+                    repo.store().commit_id_length(),
+                )?)
+                .map_err(|err| invalid(err.to_string()))?;
+            roots.push(
+                object
+                    .try_to_commit_ref()
+                    .map_err(|err| invalid(err.to_string()))?
+                    .tree(),
+            );
+            let tree = TreeSnapshot::from_tree(&commit.tree());
+            roots.extend(
+                tree.trees
+                    .iter()
+                    .map(|id| parse_oid(id, repo.store().commit_id_length()))
+                    .collect::<Result<Vec<_>>>()?,
+            );
+            records.push(SnapshotCommit {
                 id: commit.id().hex(),
-                parents: commit.parent_ids().iter().map(|id| id.hex()).collect(),
+                parents: raw.parents.iter().map(|id| id.hex()).collect(),
                 change_id: commit.change_id().hex(),
-                tree: TreeSnapshot::from_tree(&commit.tree()),
-                parent_tree: TreeSnapshot::from_tree(&parent_tree),
+                tree,
             });
         }
-        let selected: BTreeSet<_> = records.iter().map(|c| &c.id).collect();
-        let prerequisites = records
-            .iter()
-            .flat_map(|c| &c.parents)
-            .filter(|id| !selected.contains(id))
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
         let manifest = Manifest {
-            object_format: backend.git_repo().object_hash().to_string(),
-            parent: None,
-            prerequisites,
-            lfs_sources: Vec::new(),
+            object_format: git.object_hash().to_string(),
             commits: records,
             payloads: Vec::new(),
         };
-        manifest.validate(repo.store().commit_id_length(), 2)?;
-        let pointers = payload_pointers(repo.store(), workspace_root, &manifest).await?;
-        Ok(Self { manifest, pointers })
+        manifest.validate(repo.store().commit_id_length())?;
+        let mut objects = tree_objects(&git, roots)?;
+        for record in &manifest.commits {
+            objects.insert(parse_oid(&record.id, repo.store().commit_id_length())?);
+        }
+        let pointers = payload_pointers_from_trees(
+            repo.store(),
+            workspace_root,
+            manifest.commits.iter().map(|c| &c.tree),
+        )
+        .await?;
+        Ok(Self {
+            manifest,
+            objects,
+            pointers,
+        })
     }
 
-    /// Returns the identities needed by the receiver to negotiate one bundle.
+    /// Offers exact commit IDs plus the deduplicated snapshot object closure.
     pub fn inventory(&self) -> Inventory {
         Inventory {
             object_format: self.manifest.object_format.clone(),
             commits: self.manifest.commits.iter().map(|c| c.id.clone()).collect(),
+            objects: self.objects.iter().map(ToString::to_string).collect(),
             lfs: self
                 .pointers
                 .iter()
@@ -195,7 +231,7 @@ impl SyncPlan {
         }
     }
 
-    /// Writes exactly one V2 bundle for a verified subset of the offer.
+    /// Creates one V3 pack containing only the negotiated missing objects and LFS.
     pub fn pack(
         &self,
         repo: &dyn Repo,
@@ -206,62 +242,30 @@ impl SyncPlan {
         if output.try_exists()? {
             return Err(invalid("Sync bundle output already exists"));
         }
-        let wanted: BTreeSet<_> = missing.commits.iter().collect();
-        let wanted_lfs: BTreeSet<_> = missing.lfs.iter().collect();
+        let commits: BTreeSet<_> = missing.commits.iter().collect();
         let offered: BTreeSet<_> = self.manifest.commits.iter().map(|c| &c.id).collect();
-        if wanted.len() != missing.commits.len()
-            || wanted_lfs.len() != missing.lfs.len()
-            || !wanted.is_subset(&offered)
-            || wanted_lfs
-                .iter()
-                .any(|oid| !self.pointers.contains_key(*oid))
+        let objects = missing
+            .objects
+            .iter()
+            .map(|id| parse_oid(id, repo.store().commit_id_length()))
+            .collect::<Result<BTreeSet<_>>>()?;
+        let lfs: BTreeSet<_> = missing.lfs.iter().collect();
+        if commits.len() != missing.commits.len()
+            || !commits.is_subset(&offered)
+            || objects.len() != missing.objects.len()
+            || !objects.is_subset(&self.objects)
+            || lfs.len() != missing.lfs.len()
+            || lfs.iter().any(|oid| !self.pointers.contains_key(*oid))
         {
             return Err(invalid(
                 "Receiver requested identities outside the sync offer",
             ));
         }
         let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
-        let git = backend.git_repo();
-        let hash_len = repo.store().commit_id_length();
-        let mut manifest = self.manifest.clone();
-        manifest.commits.retain(|c| wanted.contains(&c.id));
-        manifest.prerequisites = manifest
-            .commits
-            .iter()
-            .flat_map(|c| &c.parents)
-            .filter(|id| !wanted.contains(id))
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let mut roots = Vec::new();
-        for record in &manifest.commits {
-            let id = CommitId::try_from_hex(&record.id).expect("validated sync ID");
-            let raw = read_bundle_commit(&git, &id)?;
-            if raw.parents.iter().map(|id| id.hex()).collect_vec() != record.parents {
-                return Err(invalid(
-                    "Cannot sync commits whose parents cross a shallow boundary",
-                ));
-            }
-            let object = git
-                .find_object(parse_oid(&record.id, hash_len)?)
-                .map_err(|err| invalid(err.to_string()))?;
-            roots.push(
-                object
-                    .try_to_commit_ref()
-                    .map_err(|err| invalid(err.to_string()))?
-                    .tree(),
-            );
-        }
-        for snapshot in manifest.trees() {
-            for id in &snapshot.trees {
-                roots.push(parse_oid(id, hash_len)?);
-            }
-        }
-        let mut objects = tree_objects(&git, roots)?;
-        let mut pointers = BTreeMap::new();
         let cache = lfs::Cache::from_backend(backend)?;
-        for oid in wanted_lfs {
+        let mut manifest = self.manifest.clone();
+        let mut pointers = BTreeMap::new();
+        for oid in lfs {
             let source = &self.pointers[oid];
             if cache.open(&source.pointer)?.is_none() {
                 return Err(invalid(format!(
@@ -271,15 +275,7 @@ impl SyncPlan {
             manifest.payloads.push(Payload {
                 oid: oid.clone(),
                 size: source.pointer.size,
-                pointers: source
-                    .blobs
-                    .iter()
-                    .filter(|id| {
-                        objects.contains(&parse_oid(id, hash_len).expect("source blob ID"))
-                    })
-                    .take(1)
-                    .cloned()
-                    .collect(),
+                pointers: source.blobs.iter().cloned().collect(),
             });
             pointers.insert(
                 oid.clone(),
@@ -289,49 +285,14 @@ impl SyncPlan {
                 },
             );
         }
-        // Existing commits can prove an LFS pointer without retransmitting their trees.
-        for record in self
-            .manifest
-            .commits
-            .iter()
-            .rev()
-            .filter(|c| !wanted.contains(&c.id))
-        {
-            if manifest.payloads.iter().all(|p| !p.pointers.is_empty()) {
-                break;
-            }
-            let roots = record
-                .tree
-                .trees
-                .iter()
-                .map(|id| parse_oid(id, hash_len))
-                .collect::<Result<Vec<_>>>()?;
-            let known = tree_objects(&git, roots)?;
-            let mut used = false;
-            for payload in manifest
-                .payloads
-                .iter_mut()
-                .filter(|p| p.pointers.is_empty())
-            {
-                if let Some(id) = self.pointers[&payload.oid]
-                    .blobs
-                    .iter()
-                    .find(|id| known.contains(&parse_oid(id, hash_len).expect("source blob ID")))
-                {
-                    payload.pointers.push(id.clone());
-                    used = true;
-                }
-            }
-            if used {
-                manifest.lfs_sources.push(record.id.clone());
-            }
-        }
-        manifest.validate(hash_len, 2)?;
-        for record in &manifest.commits {
-            objects.insert(parse_oid(&record.id, hash_len)?);
-        }
         write_bundle(
-            backend, &manifest, objects, &pointers, output, options, SYNC_MAGIC,
+            backend,
+            &manifest,
+            objects,
+            &pointers,
+            output,
+            options,
+            snapshot::MAGIC,
         )
     }
 }

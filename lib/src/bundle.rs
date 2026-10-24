@@ -45,6 +45,7 @@ use crate::rewrite::merge_commit_trees;
 use crate::shallow::ShallowState;
 use crate::store::Store;
 
+pub mod snapshot;
 pub mod sync;
 
 const MAGIC: &[u8; 8] = b"KKBNDL\0\x01";
@@ -364,10 +365,18 @@ async fn payload_pointers(
     workspace_root: &Path,
     manifest: &Manifest,
 ) -> Result<BTreeMap<String, PayloadSource>> {
+    payload_pointers_from_trees(store, workspace_root, manifest.trees()).await
+}
+
+async fn payload_pointers_from_trees<'a>(
+    store: &Arc<Store>,
+    workspace_root: &Path,
+    snapshots: impl IntoIterator<Item = &'a TreeSnapshot>,
+) -> Result<BTreeMap<String, PayloadSource>> {
     let mut seen = BTreeSet::new();
     let mut pointers = BTreeMap::new();
     // Inspect every resolved term, including conflict bases, with its own attributes.
-    for snapshot in manifest.trees() {
+    for snapshot in snapshots {
         for id in &snapshot.trees {
             if !seen.insert(id) {
                 continue;
@@ -513,7 +522,7 @@ pub async fn pack(
 
 fn write_bundle(
     backend: &crate::git_backend::GitBackend,
-    manifest: &Manifest,
+    manifest: &impl Serialize,
     objects: BTreeSet<gix::ObjectId>,
     pointers: &BTreeMap<String, PayloadSource>,
     output: &Path,

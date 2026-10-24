@@ -98,9 +98,14 @@ intentionally share a pool. URLs are used as recorded, without alias
 normalization.
 
 The pool is initialized locally on the remote host and populated with kk
-bundles from the submitting machine. It does not clone from an upstream server
-or check out source files. Subsequent submissions negotiate missing commits and
-LFS objects against that pool. Different profiles and local configuration
+bundles from the submitting machine. Each repository transfers only its captured
+input commit, its complete file tree, and the LFS contents referenced there;
+formal submodules transfer only their captured pins. Missing parents form shallow
+boundaries while original commit IDs remain intact. No ancestor history or
+historical LFS download is required. It does not clone from an upstream server
+or check out source files. Subsequent submissions negotiate missing commit,
+tree, blob, and LFS objects against that pool, reusing unchanged files. History
+already present in the pool is retained. Different profiles and local configuration
 instances get distinct workspaces pointing to shared repository storage. A
 profile reuses its workspace across builds, preserving untracked build caches.
 Changing the profile's command does not discard its cache. Removing or rebinding

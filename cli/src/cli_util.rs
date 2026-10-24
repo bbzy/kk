@@ -336,6 +336,13 @@ struct CommandHelperData {
 }
 
 impl CommandHelper {
+    /// Detached remote-build phases reopen all repositories between operations.
+    /// Release their locks before another process imports or runs a build command.
+    #[cfg(all(feature = "git", target_os = "linux"))]
+    pub(crate) fn release_repository_locks(&self) {
+        self.data.repository_locks.borrow_mut().clear();
+    }
+
     // Hold the lock for the whole command, including snapshot and transaction
     // publication. Multiple workspaces in one command share the same lock.
     fn lock_repository(&self, path: &Path) -> Result<(), CommandError> {
@@ -349,6 +356,14 @@ impl CommandHelper {
             .matches
             .subcommand_matches("fetch")
             .is_some_and(|matches| matches.get_flag("unshallow"));
+        let snapshot_import =
+            self.data
+                .matches
+                .subcommand_matches("bundle")
+                .is_some_and(|matches| {
+                    matches!(matches.subcommand_name(), Some("apply" | "sync-receive"))
+                })
+                || self.data.matches.subcommand_name() == Some("remote-build");
         let mut locks = self.data.repository_locks.borrow_mut();
         if !locks.contains_key(&path) {
             let lock = std::fs::OpenOptions::new()
@@ -376,6 +391,7 @@ impl CommandHelper {
             let result = if self.data.matches.subcommand_name() == Some("shallow")
                 || workspace_maintenance
                 || unshallow
+                || snapshot_import
             {
                 lock.try_lock()
             } else {
@@ -397,6 +413,12 @@ impl CommandHelper {
             return Err(user_error(
                 "Interrupted history restoration; rerun the original `kk fetch --unshallow` \
                  command",
+            ));
+        }
+        if path.join("bundle-import-journal").exists() && !snapshot_import {
+            return Err(user_error(
+                "Interrupted snapshot import; retry bundle sync-to, bundle apply, or remote-build \
+                 to resume",
             ));
         }
         Ok(())

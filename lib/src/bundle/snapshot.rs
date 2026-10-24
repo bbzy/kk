@@ -1,0 +1,534 @@
+// Copyright 2026 The kk Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Exact snapshot imports with recoverable shallow-boundary and index updates.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::fs::File;
+use std::io;
+use std::io::Read as _;
+use std::io::Seek as _;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+
+use futures::TryStreamExt as _;
+use itertools::Itertools as _;
+use serde::Deserialize;
+use serde::Serialize;
+use tempfile::NamedTempFile;
+
+use super::ApplyResult;
+use super::MAX_MANIFEST_SIZE;
+use super::Payload;
+use super::Result;
+use super::TreeSnapshot;
+use super::copy_exact;
+use super::hash_bytes;
+use super::invalid;
+use super::parse_oid;
+use super::read_u64;
+use super::run_git;
+use super::temporary_directory;
+use super::tree_objects;
+use crate::backend::ChangeId;
+use crate::backend::CommitId;
+use crate::default_index::DefaultIndexStore;
+use crate::git::GitSubprocessOptions;
+use crate::git::get_git_backend;
+use crate::git_backend::read_bundle_commit;
+use crate::git_subprocess::GitSubprocessContext;
+use crate::lfs;
+use crate::object_id::ObjectId as _;
+use crate::repo::ReadonlyRepo;
+use crate::repo::Repo as _;
+use crate::repo::RepoLoader;
+use crate::revset::RevsetExpression;
+use crate::shallow;
+use crate::shallow::ShallowState;
+
+pub(super) const MAGIC: &[u8; 8] = b"KKBNDL\0\x03";
+/// Pending imports block ordinary commands until a bundle receiver resumes them.
+pub const JOURNAL: &str = "bundle-import-journal";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SnapshotCommit {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub change_id: String,
+    pub tree: TreeSnapshot,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Manifest {
+    pub object_format: String,
+    pub commits: Vec<SnapshotCommit>,
+    pub payloads: Vec<Payload>,
+}
+
+impl Manifest {
+    pub(super) fn validate(&self, hash_len: usize) -> Result<Vec<CommitId>> {
+        if self.commits.is_empty() {
+            return Err(invalid("Snapshot bundle has no selected commits"));
+        }
+        let mut ids = BTreeSet::new();
+        let mut result = Vec::new();
+        for commit in &self.commits {
+            let id = parse_oid(&commit.id, hash_len)?;
+            if id.is_null() || !ids.insert(id) || commit.parents.is_empty() {
+                return Err(invalid("Invalid or duplicate snapshot commit"));
+            }
+            let mut parents = BTreeSet::new();
+            for parent in &commit.parents {
+                let parent = parse_oid(parent, hash_len)?;
+                if parent == id || !parents.insert(parent) {
+                    return Err(invalid("Invalid snapshot parent"));
+                }
+            }
+            if ChangeId::try_from_hex(&commit.change_id).is_none_or(|id| id.as_bytes().len() != 16)
+            {
+                return Err(invalid("Invalid snapshot change ID"));
+            }
+            commit.tree.validate(hash_len)?;
+            result.push(CommitId::from_bytes(id.as_bytes()));
+        }
+        let mut payloads = BTreeSet::new();
+        for payload in &self.payloads {
+            parse_oid(&payload.oid, 32)?;
+            if !payloads.insert(&payload.oid) || payload.pointers.is_empty() {
+                return Err(invalid("Invalid snapshot LFS payload"));
+            }
+            for pointer in &payload.pointers {
+                parse_oid(pointer, hash_len)?;
+            }
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    commits: Vec<String>,
+    boundaries: Vec<String>,
+    payloads: usize,
+    reindex: bool,
+}
+
+/// Identifies V3 without importing, snapshotting, or changing repository state.
+pub fn is_snapshot(input: &Path) -> io::Result<bool> {
+    let mut magic = [0; 8];
+    let mut file = File::open(input)?;
+    Ok(file.read(&mut magic)? == magic.len() && &magic == MAGIC)
+}
+
+/// Checks an existing content-addressed object, including its hash.
+pub(super) fn verified_object(repo: &gix::Repository, id: gix::ObjectId) -> Result<bool> {
+    let Some(object) = repo
+        .try_find_object(id)
+        .map_err(|err| invalid(err.to_string()))?
+    else {
+        return Ok(false);
+    };
+    let actual = gix::objs::compute_hash(repo.object_hash(), object.kind, &object.data)
+        .map_err(|err| invalid(err.to_string()))?;
+    if actual != id {
+        return Err(invalid(format!("Corrupt repository object {id}")));
+    }
+    Ok(true)
+}
+
+/// Validates and installs immutable objects, then durably records graph publication.
+/// The caller must hold the exclusive repository maintenance lock. No boundary,
+/// index, operation, ref, or working-copy change occurs before validation succeeds.
+pub async fn stage(
+    repo: &ReadonlyRepo,
+    input: &Path,
+    options: GitSubprocessOptions,
+    expected: Option<(&super::sync::Inventory, &super::sync::Missing)>,
+) -> Result<()> {
+    let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
+    let repo_path = backend
+        .git_repo_path()
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| invalid("Invalid internal repository path"))?;
+    if repo_path.join(JOURNAL).exists() {
+        return Err(invalid(
+            "Resume the pending snapshot import before staging another",
+        ));
+    }
+    if repo
+        .index_store()
+        .downcast_ref::<DefaultIndexStore>()
+        .is_none()
+    {
+        return Err(invalid("Snapshot imports require the default index store"));
+    }
+    let mut file = File::open(input)?;
+    let length = file.metadata()?.len();
+    if length < 56 {
+        return Err(invalid("Truncated snapshot bundle"));
+    }
+    let hash = hash_bytes(&mut file, length - 32)?;
+    let mut checksum = [0; 32];
+    file.read_exact(&mut checksum)?;
+    if hash.as_bytes() != checksum {
+        return Err(invalid("Bundle checksum mismatch"));
+    }
+    file.rewind()?;
+    let mut magic = [0; 8];
+    file.read_exact(&mut magic)?;
+    if &magic != MAGIC {
+        return Err(invalid("Unsupported snapshot bundle version"));
+    }
+    let size = read_u64(&mut file)?;
+    if size > MAX_MANIFEST_SIZE || size > length - 56 {
+        return Err(invalid("Invalid snapshot manifest length"));
+    }
+    let mut bytes = vec![0; size as usize];
+    file.read_exact(&mut bytes)?;
+    let manifest: Manifest = serde_json::from_slice(&bytes)?;
+    let git = backend.git_repo();
+    let hash_len = repo.store().commit_id_length();
+    if manifest.object_format != git.object_hash().to_string() {
+        return Err(invalid(
+            "Snapshot and repository object hash algorithms differ",
+        ));
+    }
+    let ids = manifest.validate(hash_len)?;
+    if let Some((inventory, missing)) = expected
+        && (manifest.commits.iter().map(|c| &c.id).collect_vec()
+            != inventory.commits.iter().collect_vec()
+            || manifest
+                .payloads
+                .iter()
+                .map(|p| &p.oid)
+                .collect::<BTreeSet<_>>()
+                != missing.lfs.iter().collect())
+    {
+        return Err(invalid(
+            "Snapshot bundle does not match the negotiated selection",
+        ));
+    }
+    let discarded = ShallowState::load(repo_path)?.discarded;
+    if ids.iter().any(|id| discarded.contains(id)) {
+        return Err(invalid(
+            "Bundle would restore discarded history; use fetch --unshallow first",
+        ));
+    }
+    let pack_size = read_u64(&mut file)?;
+    let payload_size = manifest
+        .payloads
+        .iter()
+        .try_fold(0u64, |sum, payload| sum.checked_add(payload.size))
+        .ok_or_else(|| invalid("Invalid LFS payload lengths"))?;
+    if pack_size.checked_add(payload_size) != Some(length - 32 - file.stream_position()?) {
+        return Err(invalid("Bundle section lengths do not match the file"));
+    }
+    let temporary = temporary_directory()?;
+    let pack_path = temporary.path().join("objects.pack");
+    copy_exact(&mut file, &mut File::create(&pack_path)?, pack_size)?;
+    for payload in &manifest.payloads {
+        let path = temporary.path().join(&payload.oid);
+        copy_exact(&mut file, &mut File::create(&path)?, payload.size)?;
+        if hash_bytes(&mut File::open(path)?, payload.size)? != parse_oid(&payload.oid, 32)? {
+            return Err(invalid(format!(
+                "LFS payload checksum mismatch: {}",
+                payload.oid
+            )));
+        }
+    }
+
+    let context = GitSubprocessContext::from_git_backend(backend, options);
+    let staging = temporary.path().join("git");
+    let staged_context = context.at_git_dir(staging.clone());
+    let mut init = staged_context.create_command();
+    init.args([
+        "init",
+        "--bare",
+        "--quiet",
+        &format!("--object-format={}", manifest.object_format),
+    ])
+    .stdout(Stdio::null());
+    run_git(&staged_context, init)?;
+    let mut index = staged_context.create_command();
+    index
+        .args(["index-pack", "--stdin"])
+        .stdin(File::open(&pack_path)?)
+        .stdout(Stdio::null());
+    run_git(&staged_context, index)?;
+    // Existing objects are read-only dependencies of the quarantined pack.
+    fs::write(
+        staging.join("objects/info/alternates"),
+        format!("{}\n", backend.git_repo_path().join("objects").display()),
+    )?;
+    let staged = gix::open(&staging).map_err(|err| invalid(err.to_string()))?;
+    let mut metadata = Vec::new();
+    let mut roots = Vec::new();
+    for record in &manifest.commits {
+        let id = CommitId::try_from_hex(&record.id).expect("validated snapshot ID");
+        let mut commit = read_bundle_commit(&staged, &id)?;
+        if commit.parents.iter().map(|id| id.hex()).collect_vec() != record.parents {
+            return Err(invalid("Snapshot parents differ from the original commit"));
+        }
+        let object = staged
+            .find_object(parse_oid(&record.id, hash_len)?)
+            .map_err(|err| invalid(err.to_string()))?;
+        let raw = object
+            .try_to_commit_ref()
+            .map_err(|err| invalid(err.to_string()))?;
+        roots.push(raw.tree());
+        let tree = record.tree.load(repo.store())?;
+        if commit.root_tree != *tree.tree_ids()
+            && (!commit.root_tree.is_resolved() || tree.tree_ids().is_resolved())
+        {
+            return Err(invalid("Snapshot tree differs from original commit"));
+        }
+        let change_id = ChangeId::try_from_hex(&record.change_id).expect("validated change ID");
+        if crate::git_backend::extract_change_id_from_commit(&raw).is_some_and(|id| id != change_id)
+            || commit.conflict_labels != *tree.labels().as_merge()
+        {
+            return Err(invalid("Snapshot metadata differs from original commit"));
+        }
+        commit.change_id = change_id;
+        commit.root_tree = tree.tree_ids().clone();
+        roots.extend(
+            record
+                .tree
+                .trees
+                .iter()
+                .map(|id| parse_oid(id, hash_len))
+                .collect::<Result<Vec<_>>>()?,
+        );
+        metadata.push((id, commit));
+    }
+    let mut objects = tree_objects(&staged, roots)?;
+    objects.extend(
+        ids.iter()
+            .map(|id| parse_oid(&id.hex(), hash_len))
+            .collect::<Result<Vec<_>>>()?,
+    );
+    if let Some((inventory, _)) = expected {
+        let offered = inventory
+            .objects
+            .iter()
+            .map(|id| parse_oid(id, hash_len))
+            .collect::<Result<BTreeSet<_>>>()?;
+        if objects != offered {
+            return Err(invalid(
+                "Snapshot closure does not match the negotiated objects",
+            ));
+        }
+    }
+    for id in &objects {
+        if !verified_object(&staged, *id)? {
+            return Err(invalid(format!("Missing snapshot object {id}")));
+        }
+    }
+    let mut pointers = Vec::new();
+    for payload in &manifest.payloads {
+        let mut pointer = None;
+        for id in &payload.pointers {
+            let id = parse_oid(id, hash_len)?;
+            if !objects.contains(&id) {
+                return Err(invalid(
+                    "LFS pointer is not referenced by the selected snapshots",
+                ));
+            }
+            let object = staged
+                .find_object(id)
+                .map_err(|err| invalid(err.to_string()))?;
+            let parsed = lfs::Pointer::parse(&object.data)
+                .filter(|p| object.kind == gix::objs::Kind::Blob && p.can_materialize())
+                .ok_or_else(|| invalid("Invalid snapshot LFS pointer"))?;
+            if parsed.oid != parse_oid(&payload.oid, 32)? || parsed.size != payload.size {
+                return Err(invalid("Snapshot LFS payload differs from pointer"));
+            }
+            pointer = Some(parsed);
+        }
+        pointers.push(pointer.expect("validated nonempty pointer list"));
+    }
+    let cache = lfs::Cache::from_backend(backend)?;
+    if let Some((inventory, _)) = expected {
+        for object in &inventory.lfs {
+            if let Some(payload) = manifest
+                .payloads
+                .iter()
+                .find(|payload| payload.oid == object.oid)
+            {
+                if payload.size != object.size {
+                    return Err(invalid(
+                        "Snapshot LFS size differs from the negotiated offer",
+                    ));
+                }
+            } else if cache.open(&object.pointer()?)?.is_none() {
+                return Err(invalid("Snapshot bundle omits a required LFS payload"));
+            }
+        }
+    }
+
+    // Only verified immutable content is installed before the durable journal.
+    let mut index = context.create_command();
+    index
+        .args(["index-pack", "--stdin"])
+        .stdin(File::open(&pack_path)?)
+        .stdout(Stdio::null());
+    run_git(&context, index)?;
+    for pointer in &pointers {
+        if cache.open(pointer)?.is_none() {
+            let path = cache.object_path(pointer);
+            let parent = path
+                .parent()
+                .ok_or_else(|| invalid("Invalid LFS cache path"))?;
+            fs::create_dir_all(parent)?;
+            let mut cached = NamedTempFile::new_in(parent)?;
+            io::copy(
+                &mut File::open(temporary.path().join(pointer.oid.to_string()))?,
+                &mut cached,
+            )?;
+            cached.as_file().sync_all()?;
+            cached.persist(&path).map_err(|err| err.error)?;
+        }
+    }
+    backend.import_bundle_metadata(&metadata)?;
+    let old_boundaries: BTreeSet<_> = git
+        .shallow_commits()
+        .map_err(|err| invalid(err.to_string()))?
+        .map(|ids| ids.iter().map(ToString::to_string).collect())
+        .unwrap_or_default();
+    let mut boundaries = old_boundaries.clone();
+    let selected: BTreeSet<_> = ids.iter().cloned().collect();
+    let mut candidates = boundaries.clone();
+    candidates.extend(manifest.commits.iter().map(|record| record.id.clone()));
+    for hex in candidates {
+        let id = CommitId::try_from_hex(&hex).ok_or_else(|| invalid("Invalid shallow boundary"))?;
+        let raw = read_bundle_commit(&staged, &id)?;
+        let mut complete = true;
+        for parent in &raw.parents {
+            if parent == repo.store().root_commit_id() || selected.contains(parent) {
+                continue;
+            }
+            if discarded.contains(parent)
+                || !repo
+                    .index()
+                    .has_id(parent)
+                    .await
+                    .map_err(|err| invalid(err.to_string()))?
+            {
+                complete = false;
+                break;
+            }
+            repo.store().get_commit_async(parent).await?;
+        }
+        if complete {
+            boundaries.remove(&hex);
+        } else if selected.contains(&id) {
+            boundaries.insert(hex);
+        }
+    }
+    shallow::atomic_write(
+        &repo_path.join(JOURNAL),
+        &serde_json::to_vec(&Journal {
+            commits: manifest
+                .commits
+                .iter()
+                .map(|record| record.id.clone())
+                .collect(),
+            reindex: boundaries != old_boundaries,
+            boundaries: boundaries.into_iter().collect(),
+            payloads: manifest.payloads.len(),
+        })?,
+    )?;
+    Ok(())
+}
+
+/// Installs journaled boundaries and invalidates cached graph indices. The caller
+/// must reopen its loader afterwards, before reading any commits or operations.
+pub fn recover_boundaries(repo_path: &Path, loader: &RepoLoader) -> Result<bool> {
+    let path = repo_path.join(JOURNAL);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    let journal: Journal = serde_json::from_slice(&bytes)?;
+    let backend = get_git_backend(loader.store()).map_err(|err| invalid(err.to_string()))?;
+    let index = loader
+        .index_store()
+        .downcast_ref::<DefaultIndexStore>()
+        .ok_or_else(|| invalid("Snapshot imports require the default index store"))?;
+    for id in journal.commits.iter().chain(&journal.boundaries) {
+        parse_oid(id, loader.store().commit_id_length())?;
+    }
+    let mut bytes = journal.boundaries.join("\n").into_bytes();
+    if !bytes.is_empty() {
+        bytes.push(b'\n');
+    }
+    if journal.reindex {
+        shallow::atomic_write(&backend.git_repo_path().join("shallow"), &bytes)?;
+        index.reinit().map_err(|err| invalid(err.to_string()))?;
+    }
+    Ok(true)
+}
+
+/// Publishes validated snapshots using a freshly reopened store and index.
+/// Retrying after publication preserves the operation and all working copies.
+pub async fn publish(repo_path: &Path, repo: &Arc<ReadonlyRepo>) -> Result<ApplyResult> {
+    let journal: Journal = serde_json::from_slice(&fs::read(repo_path.join(JOURNAL))?)?;
+    let mut commits = Vec::new();
+    for hex in &journal.commits {
+        let id = CommitId::try_from_hex(hex).ok_or_else(|| invalid("Invalid journal commit"))?;
+        commits.push(repo.store().get_commit_async(&id).await?);
+    }
+    let mut tx = repo.start_transaction();
+    let ids = commits.iter().map(|commit| commit.id().clone()).collect();
+    let selection = RevsetExpression::commits(ids);
+    let visible = RevsetExpression::visible_heads()
+        .ancestors()
+        .evaluate(repo.as_ref())
+        .map_err(|err| invalid(err.to_string()))?;
+    let contains = visible.containing_fn();
+    let mut new_heads = Vec::new();
+    for commit in &commits {
+        if !contains(commit.id())
+            .await
+            .map_err(|err| invalid(err.to_string()))?
+        {
+            new_heads.push(commit.clone());
+        }
+    }
+    tx.repo_mut().add_heads(&new_heads).await?;
+    let heads = selection
+        .heads()
+        .evaluate(tx.repo())
+        .map_err(|err| invalid(err.to_string()))?
+        .stream()
+        .try_collect::<Vec<_>>()
+        .await
+        .map_err(|err| invalid(err.to_string()))?;
+    let heads = heads
+        .iter()
+        .map(|id| repo.store().get_commit(id))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if tx.repo().has_changes() {
+        tx.commit("import snapshot bundle")
+            .await
+            .map_err(|err| invalid(err.to_string()))?;
+    }
+    fs::remove_file(repo_path.join(JOURNAL))?;
+    File::open(repo_path)?.sync_all()?;
+    Ok(ApplyResult {
+        conflicts: commits
+            .iter()
+            .filter(|commit| commit.has_conflict())
+            .map(|commit| commit.id().clone())
+            .collect(),
+        commits: commits.len(),
+        payloads: journal.payloads,
+        heads,
+    })
+}

@@ -256,7 +256,20 @@ fn sync_destination(work: &TestWorkDir) -> String {
 fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
     let bytes = fs::read(env.env_root().join("sync-input")).unwrap();
     let request_size = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
-    let position = 8 + request_size;
+    let mut position = 8 + request_size;
+    // Protocol V2 streams commits, objects, and LFS in bounded lists.
+    for _ in 0..3 {
+        loop {
+            let size =
+                u64::from_le_bytes(bytes[position..position + 8].try_into().unwrap()) as usize;
+            let chunk: Vec<serde_json::Value> =
+                serde_json::from_slice(&bytes[position + 8..position + 8 + size]).unwrap();
+            position += 8 + size;
+            if chunk.is_empty() {
+                break;
+            }
+        }
+    }
     let transfer_size =
         u64::from_le_bytes(bytes[position..position + 8].try_into().unwrap()) as usize;
     let start = position + 8;
@@ -265,7 +278,7 @@ fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
     let bundle = &bytes[start + transfer_size..];
     assert_eq!(bundle.len() as u64, transfer["bytes"].as_u64().unwrap());
     if !bundle.is_empty() {
-        assert_eq!(&bundle[..8], b"KKBNDL\0\x02");
+        assert_eq!(&bundle[..8], b"KKBNDL\0\x03");
     }
     bundle.to_vec()
 }
@@ -284,15 +297,40 @@ fn test_bundle_sync_default_init_single_package_and_repeat() -> TestResult {
     source.write_file("data.bin", b"second\0\xfe");
     source.run_jj(["describe", "-m", "tip"]).success();
     let head = revision(&source, "@", "commit_id");
+    let base = revision(&source, "@-", "commit_id");
     source.run_jj(["new", "root()", "-m", "side"]).success();
     source.write_file("side", "unselected");
     source.run_jj(["status"]).success();
     let side = revision(&source, "@", "commit_id");
     source.run_jj(["edit", &head]).success();
+    // Historical payloads are unnecessary when only the current snapshot is sent.
+    let encoded = source
+        .run_jj(["file", "show", "-r", &base, "data.bin"])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    let oid = Pointer::parse(encoded.as_bytes()).unwrap().oid.to_string();
+    fs::remove_file(
+        source
+            .git_dir()
+            .join("lfs/objects")
+            .join(&oid[..2])
+            .join(&oid[2..4])
+            .join(&oid),
+    )?;
     let target = env.work_dir("target 'quoted'; directory");
     let destination = sync_destination(&target);
     source.run_jj(["bundle", "sync-to", &destination]).success();
     assert_eq!(revision(&target, "@", "commit_id"), head);
+    assert_eq!(revision(&target, "@-", "commit_id"), "0".repeat(40));
+    assert!(
+        target
+            .run_jj(["log", "--ignore-working-copy", "-r", &base])
+            .stderr
+            .raw()
+            .contains("doesn't exist")
+    );
     assert_eq!(target.read_file("added"), "new");
     assert_eq!(target.read_file("data.bin"), b"second\0\xfe".as_slice());
     assert!(!target.root().join("delete").exists());
@@ -325,6 +363,149 @@ fn test_bundle_sync_default_init_single_package_and_repeat() -> TestResult {
             .raw()
             .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn test_bundle_sync_exact_selection_deepen_and_v3_apply() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    for name in ["a", "b", "c"] {
+        source.write_file("file", name);
+        source.run_jj(["commit", "-m", name]).success();
+    }
+    let a = revision(&source, "@---", "commit_id");
+    let b = revision(&source, "@--", "commit_id");
+    let c = revision(&source, "@-", "commit_id");
+    let target = env.work_dir("target");
+    let destination = sync_destination(&target);
+    source
+        .run_jj(["bundle", "sync-to", &destination, "-r", &c, "--no-edit"])
+        .success();
+    assert_eq!(
+        revision(&target, &format!("parents({c})"), "commit_id"),
+        "0".repeat(40)
+    );
+    fs::write(
+        env.env_root().join("snapshot.kkbundle"),
+        captured_sync_bundle(&env),
+    )?;
+    target.write_file("user-work", "unsaved");
+    let before = revision(&target, "@", "commit_id");
+    source
+        .run_jj(["bundle", "sync-to", &destination, "-r", &b, "--no-edit"])
+        .success();
+    assert_eq!(revision(&target, &format!("parents({c})"), "commit_id"), b);
+    assert_eq!(
+        revision(&target, &format!("parents({b})"), "commit_id"),
+        "0".repeat(40)
+    );
+    source
+        .run_jj(["bundle", "sync-to", &destination, "-r", "::@-", "--no-edit"])
+        .success();
+    assert_eq!(revision(&target, &format!("parents({b})"), "commit_id"), a);
+    assert_eq!(revision(&target, "@", "commit_id"), before);
+    assert_eq!(target.read_file("user-work"), "unsaved");
+    let operation = target.current_operation_id();
+    source
+        .run_jj(["bundle", "sync-to", &destination, "-r", &c, "--no-edit"])
+        .success();
+    assert!(captured_sync_bundle(&env).is_empty());
+    assert_eq!(target.current_operation_id(), operation);
+    assert_eq!(revision(&target, &format!("parents({c})"), "commit_id"), b);
+
+    env.run_jj_in(".", ["init", "applied"]).success();
+    let applied = env.work_dir("applied");
+    assert!(
+        applied
+            .run_jj([
+                "bundle",
+                "apply",
+                "../snapshot.kkbundle",
+                "--onto",
+                "root()"
+            ])
+            .stderr
+            .raw()
+            .contains("cannot be replayed")
+    );
+    applied
+        .run_jj(["bundle", "apply", "../snapshot.kkbundle"])
+        .success();
+    assert_eq!(revision(&applied, &c, "commit_id"), c);
+    assert_eq!(
+        revision(&applied, &format!("parents({c})"), "commit_id"),
+        "0".repeat(40)
+    );
+    let operation = applied.current_operation_id();
+    applied
+        .run_jj(["bundle", "apply", "../snapshot.kkbundle"])
+        .success();
+    assert_eq!(applied.current_operation_id(), operation);
+    // A crash after publication leaves a resumable journal and blocks normal reads.
+    let journal = applied.root().join(".kk/repo/bundle-import-journal");
+    fs::write(
+        &journal,
+        serde_json::to_vec(&serde_json::json!({
+            "commits": [c], "boundaries": [c], "payloads": 0, "reindex": true,
+        }))?,
+    )?;
+    assert!(
+        applied
+            .run_jj(["status"])
+            .stderr
+            .raw()
+            .contains("Interrupted snapshot import")
+    );
+    applied
+        .run_jj(["bundle", "apply", "../snapshot.kkbundle"])
+        .success();
+    assert!(!journal.exists());
+    assert_eq!(applied.current_operation_id(), operation);
+    Ok(())
+}
+
+#[test]
+fn test_bundle_sync_rejects_old_protocol_before_initialization() -> TestResult {
+    let env = sync_environment();
+    let target = env.work_dir("uninitialized");
+    let request = serde_json::to_vec(&serde_json::json!({
+        "version": 1, "path": target.root(), "object_format": "sha1", "edit": null,
+    }))?;
+    let mut input = (request.len() as u64).to_le_bytes().to_vec();
+    input.extend(request);
+    let output = env
+        .work_dir(".")
+        .run_jj_with(|cmd| cmd.args(["bundle", "sync-receive"]).write_stdin(input));
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Incompatible kk sync protocol")
+    );
+    assert!(!target.root().exists());
+    Ok(())
+}
+
+#[test]
+fn test_bundle_sync_chunked_object_inventory() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    for index in 0..4100 {
+        source.write_file(format!("file-{index}"), format!("content {index}"));
+    }
+    let target = env.work_dir("target");
+    let destination = sync_destination(&target);
+    source.run_jj(["bundle", "sync-to", &destination]).success();
+    assert_eq!(
+        revision(&target, "@", "commit_id"),
+        revision(&source, "@", "commit_id")
+    );
+    assert_eq!(target.read_file("file-4099"), "content 4099");
+    source.run_jj(["bundle", "sync-to", &destination]).success();
+    assert!(captured_sync_bundle(&env).is_empty());
     Ok(())
 }
 
@@ -455,7 +636,7 @@ fn test_bundle_sync_lfs_only_and_lost_acknowledgement() -> TestResult {
     let bytes = captured_sync_bundle(&env);
     let size = u64::from_le_bytes(bytes[8..16].try_into()?) as usize;
     let manifest: serde_json::Value = serde_json::from_slice(&bytes[16..16 + size])?;
-    assert!(manifest["commits"].as_array().unwrap().is_empty());
+    assert_eq!(manifest["commits"].as_array().unwrap().len(), 1);
     assert_eq!(manifest["payloads"].as_array().unwrap().len(), 1);
     assert_eq!(fs::read(cached)?, b"LFS contents\0\xff");
     assert_eq!(target.read_file("data.bin"), encoded.as_bytes());

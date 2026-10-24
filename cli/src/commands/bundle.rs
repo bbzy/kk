@@ -72,6 +72,46 @@ pub(crate) async fn cmd_bundle(
             }
         });
     }
+    if let BundleCommand::Apply(args) = args {
+        let mut raw = command.load_workspace()?;
+        if bundle::snapshot::recover_boundaries(raw.repo_path(), raw.repo_loader())
+            .map_err(user_error)?
+        {
+            raw = command.load_workspace()?;
+            let repo = raw.repo_loader().load_at_head().await?;
+            bundle::snapshot::publish(raw.repo_path(), &repo)
+                .await
+                .map_err(user_error)?;
+        }
+        if bundle::snapshot::is_snapshot(&args.file)? {
+            if args.onto.is_some() {
+                return Err(user_error(
+                    "Snapshot bundles cannot be replayed with --onto",
+                ));
+            }
+            if command.global_args().no_integrate_operation
+                || command.global_args().at_operation.is_some()
+            {
+                return Err(user_error(
+                    "Snapshot imports require publication at the current operation",
+                ));
+            }
+            let repo = raw.repo_loader().load_at_head().await?;
+            let options = GitSettings::from_settings(raw.settings())?.to_subprocess_options();
+            bundle::snapshot::stage(&repo, &args.file, options, None)
+                .await
+                .map_err(user_error)?;
+            bundle::snapshot::recover_boundaries(raw.repo_path(), raw.repo_loader())
+                .map_err(user_error)?;
+            drop(repo);
+            raw = command.load_workspace()?;
+            let repo = raw.repo_loader().load_at_head().await?;
+            let result = bundle::snapshot::publish(raw.repo_path(), &repo)
+                .await
+                .map_err(user_error)?;
+            return report_apply(ui, result);
+        }
+    }
     let mut workspace = command.workspace_helper(ui).await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
     match args {
@@ -112,29 +152,34 @@ pub(crate) async fn cmd_bundle(
                 .await
                 .map_err(user_error)?;
             tx.finish(ui, "apply bundle").await?;
-            writeln!(
-                ui.status(),
-                "Applied {} commits with {} heads.",
-                result.commits,
-                result.heads.len()
-            )?;
-            for head in result.heads {
-                writeln!(
-                    ui.status(),
-                    "{} {}",
-                    head.change_id().reverse_hex(),
-                    head.id().hex()
-                )?;
-            }
-            if !result.conflicts.is_empty() {
-                writeln!(
-                    ui.status(),
-                    "{} imported commits contain conflicts.",
-                    result.conflicts.len()
-                )?;
-            }
+            report_apply(ui, result)?;
         }
         BundleCommand::SyncTo(_) | BundleCommand::SyncReceive => unreachable!(),
+    }
+    Ok(())
+}
+
+fn report_apply(ui: &Ui, result: bundle::ApplyResult) -> Result<(), CommandError> {
+    writeln!(
+        ui.status(),
+        "Applied {} commits with {} heads.",
+        result.commits,
+        result.heads.len()
+    )?;
+    for head in result.heads {
+        writeln!(
+            ui.status(),
+            "{} {}",
+            head.change_id().reverse_hex(),
+            head.id().hex()
+        )?;
+    }
+    if !result.conflicts.is_empty() {
+        writeln!(
+            ui.status(),
+            "{} imported commits contain conflicts.",
+            result.conflicts.len()
+        )?;
     }
     Ok(())
 }

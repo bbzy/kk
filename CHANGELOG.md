@@ -27,6 +27,10 @@ Changes that have not been released yet are described in the
 
 ### Breaking changes
 
+* `kk bundle sync-to` now selects only `@` by default, and `-r` selects exactly
+  its revset. Use `-r '::@' --no-edit` to include ancestors. SSH protocol V2
+  requires matching support at both ends.
+
 * `jj bookmark set` and `jj bookmark move` now move bookmarks backwards or
   sideways with a warning instead of failing. `--allow-backwards` is deprecated.
   [#8808](https://github.com/jj-vcs/jj/issues/8808)
@@ -68,8 +72,11 @@ Changes that have not been released yet are described in the
   revisions, transfers commits and LFS contents with bundles, follows submodule
   pins, and supports logs, status, verified downloads, and local postprocessing.
 
-* `kk bundle sync-to [user@]host:path` uses system SSH to transfer all missing
-  selected commits and historical LFS contents in one bundle. It initializes
+* `kk bundle sync-to [user@]host:path` uses system SSH to transfer missing
+  snapshot commits, trees, blobs, and selected LFS contents in one V3 bundle.
+  It preserves commit identities with shallow boundaries and supports incremental
+  deepening with journaled index recovery. Remote builds use these snapshots.
+  It initializes
   empty destinations and saves remote work before switching revisions; `-r`
   selects history and `--no-edit` leaves the remote working copy unchanged.
 

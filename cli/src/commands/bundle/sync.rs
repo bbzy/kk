@@ -13,6 +13,7 @@ use futures::TryStreamExt as _;
 use jj_lib::backend::CommitId;
 use jj_lib::bundle;
 use jj_lib::bundle::sync::Inventory;
+use jj_lib::bundle::sync::LfsObject;
 use jj_lib::bundle::sync::Missing;
 use jj_lib::bundle::sync::SyncPlan;
 use jj_lib::git::GitSettings;
@@ -39,13 +40,15 @@ use crate::command_error::user_error_with_message;
 use crate::complete;
 use crate::ui::Ui;
 
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 const MAX_FRAME_SIZE: u64 = 64 * 1024 * 1024;
+const IDENTITIES_PER_FRAME: usize = 4096;
 
 /// Synchronize commits and LFS contents to a kk workspace over SSH
 ///
-/// Defaults to the current revision and its ancestors. All missing commits and
-/// contents are transferred in one bundle. Missing or empty destination
+/// Defaults to the current revision only. Select ancestors explicitly with
+/// `-r '::@'` to deepen history. Missing objects are transferred in one bundle.
+/// Missing or empty destination
 /// directories are initialized automatically. Existing remote changes are saved
 /// before switching to the selected revision. Bookmarks and remote configuration
 /// are not transferred.
@@ -53,7 +56,7 @@ const MAX_FRAME_SIZE: u64 = 64 * 1024 * 1024;
 pub(crate) struct SyncToArgs {
     /// SSH destination in [user@]host:path form
     destination: String,
-    /// Revisions to synchronize, including required ancestors [default: @]
+    /// Exact revisions to synchronize; use '::@' to include ancestors [default: @]
     #[arg(short = 'r', value_name = "REVSET")]
     #[arg(add = ArgValueCompleter::new(complete::revset_expression_all))]
     revisions: Option<RevisionArg>,
@@ -67,7 +70,7 @@ pub(crate) struct SyncToArgs {
 struct Request {
     version: u32,
     path: String,
-    inventory: Inventory,
+    object_format: String,
     edit: Option<String>,
 }
 
@@ -83,12 +86,11 @@ enum Reply {
     Hello {
         version: u32,
     },
-    Need {
-        missing: Missing,
-    },
+    Need,
     Done {
         commits: usize,
         lfs: usize,
+        objects: usize,
         edited: Option<String>,
     },
     Error {
@@ -129,6 +131,32 @@ async fn read_frame<T: DeserializeOwned>(
     reader.read_exact(&mut bytes).await?;
     serde_json::from_slice(&bytes)
         .map_err(|err| user_error_with_message("Invalid sync protocol response", err))
+}
+
+async fn write_list<T: Serialize>(
+    writer: &mut (impl AsyncWrite + Unpin),
+    values: &[T],
+) -> Result<(), CommandError> {
+    for chunk in values.chunks(IDENTITIES_PER_FRAME) {
+        write_frame(writer, &chunk).await?;
+    }
+    write_frame(writer, &Vec::<T>::new()).await
+}
+
+async fn read_list<T: DeserializeOwned>(
+    reader: &mut (impl AsyncRead + Unpin),
+) -> Result<Vec<T>, CommandError> {
+    let mut values = Vec::new();
+    loop {
+        let chunk: Vec<T> = read_frame(reader).await?;
+        if chunk.is_empty() {
+            return Ok(values);
+        }
+        if chunk.len() > IDENTITIES_PER_FRAME {
+            return Err(user_error("Sync identity chunk exceeds the supported size"));
+        }
+        values.extend(chunk);
+    }
 }
 
 async fn read_reply(reader: &mut (impl AsyncRead + Unpin)) -> Result<Reply, CommandError> {
@@ -234,7 +262,6 @@ pub(super) async fn send(
         ));
     };
     let ids: Vec<_> = selection
-        .ancestors()
         .minus(&RevsetExpression::root())
         .evaluate(workspace.repo().as_ref())?
         .stream()
@@ -273,10 +300,11 @@ pub(crate) async fn send_plan(
     edit: Option<String>,
 ) -> Result<(), CommandError> {
     let (host, path) = parse_destination(destination)?;
+    let inventory = plan.inventory();
     let request = Request {
         version: PROTOCOL_VERSION,
         path: path.to_owned(),
-        inventory: plan.inventory(),
+        object_format: inventory.object_format.clone(),
         edit,
     };
     let mut process = std::process::Command::new("ssh");
@@ -300,13 +328,22 @@ pub(crate) async fn send_plan(
             _ => return Err(user_error("Incompatible remote kk sync protocol")),
         }
         write_frame(&mut input, &request).await?;
-        let Reply::Need { missing } = read_reply(&mut output).await? else {
+        write_list(&mut input, &inventory.commits).await?;
+        write_list(&mut input, &inventory.objects).await?;
+        write_list(&mut input, &inventory.lfs).await?;
+        let Reply::Need = read_reply(&mut output).await? else {
             return Err(user_error("Expected remote sync inventory"));
+        };
+        let missing = Missing {
+            commits: read_list(&mut output).await?,
+            objects: read_list(&mut output).await?,
+            lfs: read_list(&mut output).await?,
         };
         writeln!(
             ui.status(),
-            "Remote needs {} commits and {} LFS objects.",
+            "Remote needs {} commits, {} Git objects and {} LFS objects.",
             missing.commits.len(),
+            missing.objects.len(),
             missing.lfs.len()
         )?;
         let temporary = temporary_directory()?;
@@ -327,12 +364,17 @@ pub(crate) async fn send_plan(
         let Reply::Done {
             commits,
             lfs,
+            objects,
             edited,
         } = read_reply(&mut output).await?
         else {
             return Err(user_error("Expected remote sync completion"));
         };
-        if commits != missing.commits.len() || lfs != missing.lfs.len() || edited != request.edit {
+        if commits != missing.commits.len()
+            || objects != missing.objects.len()
+            || lfs != missing.lfs.len()
+            || edited != request.edit
+        {
             return Err(user_error(
                 "Remote sync completion does not match the requested transfer",
             ));
@@ -406,7 +448,16 @@ async fn open_destination(
     }
     let root = dunce::canonicalize(path)?;
     let (settings, _) = command.settings_for_new_workspace(ui, &root)?;
-    let workspace = command.load_workspace_at(&root, &settings)?;
+    let mut workspace = command.load_workspace_at(&root, &settings)?;
+    if bundle::snapshot::recover_boundaries(workspace.repo_path(), workspace.repo_loader())
+        .map_err(user_error)?
+    {
+        workspace = command.load_workspace_at(&root, &settings)?;
+        let repo = workspace.repo_loader().load_at_head().await?;
+        bundle::snapshot::publish(workspace.repo_path(), &repo)
+            .await
+            .map_err(user_error)?;
+    }
     if workspace.workspace_root() != root {
         return Err(user_error("Sync destination must be a kk workspace root"));
     }
@@ -457,25 +508,38 @@ async fn receive_inner(
     if request.version != PROTOCOL_VERSION {
         return Err(user_error("Incompatible kk sync protocol"));
     }
+    let inventory = Inventory {
+        object_format: request.object_format,
+        commits: read_list(input).await?,
+        objects: read_list(input).await?,
+        lfs: read_list::<LfsObject>(input).await?,
+    };
+    if inventory.commits.is_empty() {
+        return Err(user_error("Sync requires at least one selected commit"));
+    }
     if request
         .edit
         .as_ref()
-        .is_some_and(|id| !request.inventory.commits.contains(id))
+        .is_some_and(|id| !inventory.commits.contains(id))
     {
         return Err(user_error(
             "Sync edit target is outside the offered history",
         ));
     }
     let path = destination_path(command, &request.path)?;
-    let workspace = open_destination(ui, command, &path, &request.inventory.object_format).await?;
-    let missing = bundle::sync::missing(workspace.repo().as_ref(), &request.inventory)
+    let workspace = open_destination(ui, command, &path, &inventory.object_format).await?;
+    let missing = bundle::sync::missing(workspace.repo().as_ref(), &inventory)
         .await
         .map_err(user_error)?;
     let expected_commits = missing.commits.len();
     let expected_lfs = missing.lfs.len();
+    let expected_objects = missing.objects.len();
     let expected_bundle = !missing.is_empty();
     let requested_commits: BTreeSet<_> = missing.commits.iter().cloned().collect();
-    write_frame(output, &Reply::Need { missing }).await?;
+    write_frame(output, &Reply::Need).await?;
+    write_list(output, &missing.commits).await?;
+    write_list(output, &missing.objects).await?;
+    write_list(output, &missing.lfs).await?;
     drop(workspace);
     let transfer: Transfer = read_frame(input).await?;
     if (transfer.bytes != 0) != expected_bundle {
@@ -494,29 +558,31 @@ async fn receive_inner(
         staged.sync_all().await?;
     }
     // Reload after negotiation so concurrent remote operations are not overwritten.
-    let mut workspace =
-        open_destination(ui, command, &path, &request.inventory.object_format).await?;
+    let mut workspace = open_destination(ui, command, &path, &inventory.object_format).await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
     if request.edit.is_some() {
         workspace.maybe_snapshot(ui).await?;
     }
+    if transfer.bytes != 0 {
+        bundle::snapshot::stage(
+            workspace.repo(),
+            &file,
+            options,
+            Some((&inventory, &missing)),
+        )
+        .await
+        .map_err(user_error)?;
+        drop(workspace);
+        workspace = open_destination(ui, command, &path, &inventory.object_format).await?;
+    }
     let env = command.workspace_environment(ui, workspace.workspace())?;
     let name = workspace.workspace_name().to_owned();
     let mut tx = workspace.start_transaction();
-    let (commits, lfs) = if transfer.bytes != 0 {
-        let result = bundle::apply(tx.repo_mut(), &file, None, options)
-            .await
-            .map_err(user_error)?;
-        (result.commits, result.payloads)
-    } else {
-        (0, 0)
-    };
-    let remaining = bundle::sync::missing(tx.repo(), &request.inventory)
+    let remaining = bundle::sync::missing(tx.repo(), &inventory)
         .await
         .map_err(user_error)?;
-    if commits != expected_commits
-        || lfs != expected_lfs
-        || !remaining.lfs.is_empty()
+    if !remaining.lfs.is_empty()
+        || !remaining.objects.is_empty()
         || remaining
             .commits
             .iter()
@@ -587,8 +653,9 @@ async fn receive_inner(
     write_frame(
         output,
         &Reply::Done {
-            commits,
-            lfs,
+            commits: expected_commits,
+            lfs: expected_lfs,
+            objects: expected_objects,
             edited: request.edit,
         },
     )

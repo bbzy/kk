@@ -14,7 +14,6 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::ensure;
 use futures::AsyncReadExt as _;
-use futures::TryStreamExt as _;
 use jj_lib::backend::CommitId;
 use jj_lib::backend::TreeValue;
 use jj_lib::bundle::sync::SyncPlan;
@@ -27,7 +26,6 @@ use jj_lib::ref_name::WorkspaceNameBuf;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::repo_path::RepoPathBuf;
-use jj_lib::revset::RevsetExpression;
 use jj_lib::submodule;
 use jj_lib::submodule::ModulesFile;
 use jj_lib::submodule::SubmoduleState;
@@ -146,16 +144,35 @@ struct KkSource<'a> {
     runtime: tokio::runtime::Runtime,
 }
 
+struct RepositoryLocks<'a>(&'a CommandHelper);
+
+impl Drop for RepositoryLocks<'_> {
+    fn drop(&mut self) {
+        self.0.release_repository_locks();
+    }
+}
+
 impl KkSource<'_> {
     async fn workspace(&self, root: &Path) -> Result<WorkspaceCommandHelper> {
         let (settings, _) = self
             .command
             .settings_for_new_workspace(self.ui, root)
             .map_err(failure)?;
-        let workspace = self
+        let mut workspace = self
             .command
             .load_workspace_at(root, &settings)
             .map_err(failure)?;
+        if jj_lib::bundle::snapshot::recover_boundaries(
+            workspace.repo_path(),
+            workspace.repo_loader(),
+        )? {
+            workspace = self
+                .command
+                .load_workspace_at(root, &settings)
+                .map_err(failure)?;
+            let repo = workspace.repo_loader().load_at_head().await?;
+            jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo).await?;
+        }
         ensure!(
             workspace.workspace_root() == root,
             "expected repository root: {}",
@@ -172,12 +189,19 @@ impl KkSource<'_> {
             .command
             .settings_for_workspace_repository(self.ui, root, store)
             .map_err(failure)?;
-        Ok(self
+        let mut loader = self
             .command
             .load_submodule_repository(&settings, store)
-            .map_err(failure)?
-            .load_at_head()
-            .await?)
+            .map_err(failure)?;
+        if jj_lib::bundle::snapshot::recover_boundaries(store, &loader)? {
+            loader = self
+                .command
+                .load_submodule_repository(&settings, store)
+                .map_err(failure)?;
+            let repo = loader.load_at_head().await?;
+            jj_lib::bundle::snapshot::publish(store, &repo).await?;
+        }
+        Ok(loader.load_at_head().await?)
     }
 
     fn identity(&self, repo: &ReadonlyRepo, root: &Path) -> Result<String> {
@@ -429,6 +453,7 @@ impl KkSource<'_> {
 
 impl SourceBackend for KkSource<'_> {
     fn snapshot(&self, root: &Path, state: &Path) -> Result<Vec<Source>> {
+        let _locks = RepositoryLocks(self.command);
         self.runtime.block_on(async {
             let mut known: BTreeMap<PathBuf, Vec<(PathBuf, TreeValue)>> = BTreeMap::new();
             let mut formal_roots = Vec::new();
@@ -517,6 +542,7 @@ impl SourceBackend for KkSource<'_> {
         pool: &Path,
         work: &Path,
     ) -> Result<Vec<PathBuf>> {
+        let _locks = RepositoryLocks(self.command);
         Self::validate(repositories)?;
         self.runtime.block_on(async {
             let mut destinations = Vec::new();
@@ -563,6 +589,7 @@ impl SourceBackend for KkSource<'_> {
     }
 
     fn sync_to(&self, source: &Source, host: &str, destination: &Path) -> Result<()> {
+        let _locks = RepositoryLocks(self.command);
         ensure!(
             destination.is_absolute(),
             "remote synchronization destination is not absolute"
@@ -571,17 +598,7 @@ impl SourceBackend for KkSource<'_> {
             let repo = self.stored_repo(&source.root, &source.store).await?;
             let id = CommitId::try_from_hex(&source.repository.commit)
                 .context("invalid source commit")?;
-            let ids = RevsetExpression::commit(id)
-                .ancestors()
-                .minus(&RevsetExpression::root())
-                .evaluate(repo.as_ref())?
-                .stream()
-                .try_collect::<Vec<_>>()
-                .await?;
-            let mut commits = Vec::new();
-            for id in ids.iter().rev() {
-                commits.push(repo.store().get_commit_async(id).await?);
-            }
+            let commits = vec![repo.store().get_commit_async(&id).await?];
             let plan = SyncPlan::prepare(repo.as_ref(), &commits, &source.root).await?;
             let options = GitSettings::from_settings(repo.settings())?.to_subprocess_options();
             super::bundle::sync::send_plan(
@@ -598,6 +615,7 @@ impl SourceBackend for KkSource<'_> {
     }
 
     fn checkout(&self, repositories: &[Repository], pool: &Path, work: &Path) -> Result<()> {
+        let _locks = RepositoryLocks(self.command);
         Self::validate(repositories)?;
         self.runtime.block_on(async {
             // Prepare children before their owners. The owner's normal checkout then sees
@@ -665,6 +683,7 @@ impl SourceBackend for KkSource<'_> {
     }
 
     fn protected_files(&self, root: &Path) -> Result<Vec<PathBuf>> {
+        let _locks = RepositoryLocks(self.command);
         self.runtime.block_on(async {
             let mut files = Vec::new();
             for entry in repository_walk(root) {

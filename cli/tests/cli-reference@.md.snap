@@ -792,7 +792,7 @@ Leaves the current workspace and bookmarks in place. Existing and replayed confl
 
 Synchronize commits and LFS contents to a kk workspace over SSH
 
-Defaults to the current revision and its ancestors. All missing commits and contents are transferred in one bundle. Missing or empty destination directories are initialized automatically. Existing remote changes are saved before switching to the selected revision. Bookmarks and remote configuration are not transferred.
+Defaults to the current revision only. Select ancestors explicitly with `-r '::@'` to deepen history. Missing objects are transferred in one bundle. Missing or empty destination directories are initialized automatically. Existing remote changes are saved before switching to the selected revision. Bookmarks and remote configuration are not transferred.
 
 **Usage:** `kk bundle sync-to [OPTIONS] <DESTINATION>`
 
@@ -802,7 +802,7 @@ Defaults to the current revision and its ancestors. All missing commits and cont
 
 ###### **Options:**
 
-* `-r <REVSET>` — Revisions to synchronize, including required ancestors [default: @]
+* `-r <REVSET>` — Exact revisions to synchronize; use '::@' to include ancestors [default: @]
 * `--no-edit` — Leave the remote working-copy revision and files unchanged
 
 

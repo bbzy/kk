@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
+use std::sync::Arc;
 
 use jj_lib::backend::Backend as _;
 use jj_lib::backend::CommitId;
@@ -16,6 +18,7 @@ use jj_lib::merge::Merge;
 use jj_lib::merged_tree::MergedTree;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::MutableRepo;
+use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::rewrite::CommitRewriter;
 use jj_lib::rewrite::merge_commit_trees;
@@ -32,6 +35,294 @@ fn options() -> GitSubprocessOptions {
     GitSettings::from_settings(&testutils::user_settings())
         .unwrap()
         .to_subprocess_options()
+}
+
+fn apply_snapshot(
+    receiver: &TestRepo,
+    repo: &Arc<ReadonlyRepo>,
+    file: &Path,
+) -> TestResult<(Arc<ReadonlyRepo>, bundle::ApplyResult)> {
+    bundle::snapshot::stage(repo, file, options(), None).block_on()?;
+    bundle::snapshot::recover_boundaries(receiver.repo_path(), repo.loader())?;
+    let fresh = receiver
+        .env
+        .load_repo_at_head(repo.settings(), receiver.repo_path());
+    let result = bundle::snapshot::publish(receiver.repo_path(), &fresh).block_on()?;
+    Ok((fresh.reload_at_head().block_on()?, result))
+}
+
+fn transfer_snapshots(
+    source: &TestRepo,
+    receiver: &TestRepo,
+    target: &Arc<ReadonlyRepo>,
+    commits: &[Commit],
+    name: &str,
+) -> TestResult<(Arc<ReadonlyRepo>, bundle::sync::Missing)> {
+    let plan = bundle::sync::SyncPlan::prepare(source.repo.as_ref(), commits, source.env.root())
+        .block_on()?;
+    let missing = bundle::sync::missing(target.as_ref(), &plan.inventory()).block_on()?;
+    let file = source.env.root().join(format!("{name}.kkbundle"));
+    plan.pack(source.repo.as_ref(), &missing, &file, options())?;
+    let bytes = fs::read(&file)?;
+    let manifest_size = u64::from_le_bytes(bytes[8..16].try_into()?) as usize;
+    let pack = &bytes[24 + manifest_size..];
+    assert_eq!(&pack[..4], b"PACK");
+    assert_eq!(
+        u32::from_be_bytes(pack[8..12].try_into()?) as usize,
+        missing.objects.len()
+    );
+    let (target, _) = apply_snapshot(receiver, target, &file)?;
+    Ok((target, missing))
+}
+
+#[test]
+fn test_snapshot_seed_append_and_deepen_preserve_original_ids() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let mut tx = source.repo.start_transaction();
+    let large = "unchanged content\n".repeat(65536);
+    let a = commit(
+        tx.repo_mut(),
+        &[&source.repo.store().root_commit().block_on()],
+        &[("large", &large), ("small", "a")],
+    );
+    let b = commit(tx.repo_mut(), &[&a], &[("large", &large), ("small", "b")]);
+    let c = commit(tx.repo_mut(), &[&b], &[("large", &large), ("small", "c")]);
+    let d = commit(tx.repo_mut(), &[&c], &[("large", &large), ("small", "d")]);
+    tx.commit("source chain").block_on()?;
+    let (target, first) = transfer_snapshots(
+        &source,
+        &receiver,
+        &receiver.repo,
+        std::slice::from_ref(&c),
+        "seed",
+    )?;
+    assert_eq!(first.commits, [c.id().hex()]);
+    let seed = target.store().get_commit(c.id())?;
+    assert_eq!(seed.change_id(), c.change_id());
+    assert_eq!(seed.tree_ids(), c.tree_ids());
+    assert_eq!(seed.parent_ids(), [target.store().root_commit_id().clone()]);
+    let git = get_git_backend(target.store())?.git_repo();
+    assert!(
+        git.try_find_object(gix::ObjectId::from_bytes_or_panic(b.id().as_bytes()))?
+            .is_none()
+    );
+    let large_id = c
+        .tree()
+        .path_value(repo_path("large"))
+        .block_on()?
+        .as_normal()
+        .unwrap()
+        .clone();
+    let jj_lib::backend::TreeValue::File { id: large_id, .. } = large_id else {
+        panic!("expected file")
+    };
+    let (target, increment) = transfer_snapshots(
+        &source,
+        &receiver,
+        &target,
+        std::slice::from_ref(&d),
+        "append",
+    )?;
+    assert!(!increment.objects.contains(&large_id.hex()));
+    assert_eq!(increment.objects.len(), 3); // commit, root tree, changed blob
+    assert_eq!(
+        target.store().get_commit(d.id())?.parent_ids(),
+        d.parent_ids()
+    );
+
+    let (target, _) = transfer_snapshots(
+        &source,
+        &receiver,
+        &target,
+        std::slice::from_ref(&b),
+        "deepen-b",
+    )?;
+    assert_eq!(
+        target.store().get_commit(c.id())?.parent_ids(),
+        c.parent_ids()
+    );
+    assert_eq!(
+        target.store().get_commit(b.id())?.parent_ids(),
+        [target.store().root_commit_id().clone()]
+    );
+    let (target, _) = transfer_snapshots(
+        &source,
+        &receiver,
+        &target,
+        std::slice::from_ref(&a),
+        "deepen-a",
+    )?;
+    for original in [&a, &b, &c, &d] {
+        let restored = target.store().get_commit(original.id())?;
+        assert_eq!(restored.parent_ids(), original.parent_ids());
+        assert_eq!(restored.tree_ids(), original.tree_ids());
+        assert_eq!(restored.change_id(), original.change_id());
+    }
+    assert!(
+        get_git_backend(target.store())?
+            .git_repo()
+            .shallow_commits()?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_snapshot_merge_requires_both_parents_and_shallow_sources_can_send() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let relay = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let mut tx = source.repo.start_transaction();
+    let root = source.repo.store().root_commit().block_on();
+    let a = commit(tx.repo_mut(), &[&root], &[("base", "base")]);
+    let b = commit(tx.repo_mut(), &[&a], &[("base", "left")]);
+    let c = commit(tx.repo_mut(), &[&a], &[("base", "right")]);
+    let tree = merge_commit_trees(tx.repo(), &[b.clone(), c.clone()]).block_on()?;
+    let m = tx
+        .repo_mut()
+        .new_commit(vec![b.id().clone(), c.id().clone()], tree)
+        .write_unwrap();
+    tx.commit("merge graph").block_on()?;
+    let (target, _) = transfer_snapshots(
+        &source,
+        &receiver,
+        &receiver.repo,
+        std::slice::from_ref(&m),
+        "merge-seed",
+    )?;
+    let shallow = target.store().get_commit(m.id())?;
+    assert!(shallow.has_conflict());
+    let plan = bundle::sync::SyncPlan::prepare(target.as_ref(), &[shallow], receiver.env.root())
+        .block_on()?;
+    let need = bundle::sync::missing(relay.repo.as_ref(), &plan.inventory()).block_on()?;
+    let file = receiver.env.root().join("relay.kkbundle");
+    plan.pack(target.as_ref(), &need, &file, options())?;
+    let (relayed, _) = apply_snapshot(&relay, &relay.repo, &file)?;
+    assert_eq!(relayed.store().get_commit(m.id())?.tree_ids(), m.tree_ids());
+    let (target, _) = transfer_snapshots(&source, &receiver, &target, &[b], "one-parent")?;
+    assert_eq!(
+        target.store().get_commit(m.id())?.parent_ids(),
+        [target.store().root_commit_id().clone()]
+    );
+    let (target, _) = transfer_snapshots(&source, &receiver, &target, &[c], "both-parents")?;
+    assert_eq!(
+        target.store().get_commit(m.id())?.parent_ids(),
+        m.parent_ids()
+    );
+    assert!(target.store().get_commit(m.id())?.has_conflict());
+    Ok(())
+}
+
+#[test]
+fn test_snapshot_recovery_after_boundary_update_and_publication() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let mut tx = source.repo.start_transaction();
+    let a = commit(
+        tx.repo_mut(),
+        &[&source.repo.store().root_commit().block_on()],
+        &[("file", "a")],
+    );
+    let b = commit(tx.repo_mut(), &[&a], &[("file", "b")]);
+    tx.commit("source").block_on()?;
+    let (target, _) = transfer_snapshots(
+        &source,
+        &receiver,
+        &receiver.repo,
+        std::slice::from_ref(&b),
+        "recovery-seed",
+    )?;
+    let plan = bundle::sync::SyncPlan::prepare(source.repo.as_ref(), &[a], source.env.root())
+        .block_on()?;
+    let inventory = plan.inventory();
+    let need = bundle::sync::missing(target.as_ref(), &inventory).block_on()?;
+    let file = source.env.root().join("restore.kkbundle");
+    plan.pack(source.repo.as_ref(), &need, &file, options())?;
+    let operation = target.op_id().clone();
+    bundle::snapshot::stage(&target, &file, options(), Some((&inventory, &need))).block_on()?;
+    let journal_path = receiver.repo_path().join(bundle::snapshot::JOURNAL);
+    let journal = fs::read(&journal_path)?;
+    bundle::snapshot::recover_boundaries(receiver.repo_path(), target.loader())?;
+    // Retry with the old loader, as after dying between the boundary write and reindex.
+    bundle::snapshot::recover_boundaries(receiver.repo_path(), target.loader())?;
+    let fresh = receiver
+        .env
+        .load_repo_at_head(target.settings(), receiver.repo_path());
+    assert_eq!(fresh.op_id(), &operation);
+    assert_eq!(
+        fresh.store().get_commit(b.id())?.parent_ids(),
+        b.parent_ids()
+    );
+    bundle::snapshot::publish(receiver.repo_path(), &fresh).block_on()?;
+    let published = fresh.reload_at_head().block_on()?;
+    // Simulate dying after publication but before journal removal.
+    fs::write(&journal_path, journal)?;
+    bundle::snapshot::recover_boundaries(receiver.repo_path(), published.loader())?;
+    let fresh = receiver
+        .env
+        .load_repo_at_head(target.settings(), receiver.repo_path());
+    bundle::snapshot::publish(receiver.repo_path(), &fresh).block_on()?;
+    assert_eq!(
+        fresh.reload_at_head().block_on()?.op_id(),
+        published.op_id()
+    );
+    assert!(!journal_path.exists());
+    Ok(())
+}
+
+#[test]
+fn test_snapshot_rejects_missing_dependencies_corruption_and_discarded_history() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let empty = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let mut tx = source.repo.start_transaction();
+    let a = commit(
+        tx.repo_mut(),
+        &[&source.repo.store().root_commit().block_on()],
+        &[("same", "same"), ("file", "a")],
+    );
+    let b = commit(tx.repo_mut(), &[&a], &[("same", "same"), ("file", "b")]);
+    tx.commit("source").block_on()?;
+    let (target, _) = transfer_snapshots(&source, &receiver, &receiver.repo, &[a], "known")?;
+    let plan = bundle::sync::SyncPlan::prepare(
+        source.repo.as_ref(),
+        std::slice::from_ref(&b),
+        source.env.root(),
+    )
+    .block_on()?;
+    let need = bundle::sync::missing(target.as_ref(), &plan.inventory()).block_on()?;
+    let file = source.env.root().join("delta.kkbundle");
+    plan.pack(source.repo.as_ref(), &need, &file, options())?;
+    assert!(
+        bundle::snapshot::stage(&empty.repo, &file, options(), None)
+            .block_on()
+            .is_err()
+    );
+    assert!(!empty.repo_path().join(bundle::snapshot::JOURNAL).exists());
+    let mut state = ShallowState::default();
+    state.discarded.insert(b.id().clone());
+    state.save(receiver.repo_path())?;
+    let error = bundle::snapshot::stage(&target, &file, options(), None)
+        .block_on()
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("discarded history"));
+    let mut bytes = fs::read(&file)?;
+    bytes[20] ^= 1;
+    fs::write(&file, bytes)?;
+    let error = bundle::snapshot::stage(&target, &file, options(), None)
+        .block_on()
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("checksum"));
+    assert!(
+        !receiver
+            .repo_path()
+            .join(bundle::snapshot::JOURNAL)
+            .exists()
+    );
+    Ok(())
 }
 
 fn commit(repo: &mut MutableRepo, parents: &[&Commit], files: &[(&str, &str)]) -> Commit {
@@ -417,6 +708,39 @@ fn rewrite_manifest(
 }
 
 #[test]
+fn test_bundle_reads_legacy_v2() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let mut tx = source.repo.start_transaction();
+    let a = commit(
+        tx.repo_mut(),
+        &[&source.repo.store().root_commit().block_on()],
+        &[("file", "legacy")],
+    );
+    let file = source.env.root().join("v2.kkbundle");
+    bundle::pack(
+        tx.repo(),
+        std::slice::from_ref(&a),
+        source.env.root(),
+        &file,
+        options(),
+    )
+    .block_on()?;
+    let mut bytes = fs::read(&file)?;
+    bytes[7] = 2;
+    fs::write(&file, bytes)?;
+    rewrite_manifest(&file, |manifest| {
+        let parent = manifest.as_object_mut().unwrap().remove("parent").unwrap();
+        manifest["prerequisites"] = serde_json::json!([parent]);
+    })?;
+    let mut tx = receiver.repo.start_transaction();
+    let result = bundle::apply(tx.repo_mut(), &file, None, options()).block_on()?;
+    assert_eq!(result.heads[0].id(), a.id());
+    assert_eq!(result.heads[0].tree_ids(), a.tree_ids());
+    Ok(())
+}
+
+#[test]
 fn test_bundle_valid_checksum_does_not_bypass_validation() -> TestResult {
     let source = TestRepo::init_with_backend(TestRepoBackend::Git);
     let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
@@ -503,22 +827,20 @@ fn test_bundle_sync_multiple_boundaries_and_repeat() -> TestResult {
     assert!(missing.lfs.is_empty());
     let file = source.env.root().join("sync.kkbundle");
     plan.pack(source_repo.as_ref(), &missing, &file, options())?;
-    assert_eq!(&fs::read(&file)?[..8], b"KKBNDL\0\x02");
-    let mut tx = receiver_repo.start_transaction();
-    let result = bundle::apply(tx.repo_mut(), &file, None, options()).block_on()?;
-    assert_eq!(result.commits, 2);
+    assert_eq!(&fs::read(&file)?[..8], b"KKBNDL\0\x03");
+    let (receiver_repo, result) = apply_snapshot(&receiver, &receiver_repo, &file)?;
+    assert_eq!(result.commits, 4);
     assert_eq!(result.heads.len(), 2);
     assert!(result.heads.contains(&c));
     assert!(result.heads.contains(&d));
-    let receiver_repo = tx.commit("sync branches").block_on()?;
     assert!(
         bundle::sync::missing(receiver_repo.as_ref(), &plan.inventory())
             .block_on()?
             .is_empty()
     );
-    let mut tx = receiver_repo.start_transaction();
-    bundle::apply(tx.repo_mut(), &file, None, options()).block_on()?;
-    assert!(!tx.repo().has_changes());
+    let (repeated, _) = apply_snapshot(&receiver, &receiver_repo, &file)?;
+    assert_eq!(receiver_repo.op_id(), repeated.op_id());
+    let mut tx = repeated.start_transaction();
     assert!(
         bundle::apply(tx.repo_mut(), &file, Some(&root), options())
             .block_on()
@@ -570,32 +892,36 @@ fn test_bundle_sync_repairs_only_missing_historical_lfs() -> TestResult {
     assert_eq!(missing.lfs, [pointers[0].oid.to_string()]);
     let repair = source.env.root().join("repair.kkbundle");
     plan.pack(repo.as_ref(), &missing, &repair, options())?;
-    let mut tx = receiver_repo.start_transaction();
-    let result = bundle::apply(tx.repo_mut(), &repair, None, options()).block_on()?;
-    assert_eq!(result.commits, 0);
+    let (repaired, result) = apply_snapshot(&receiver, &receiver_repo, &repair)?;
+    assert_eq!(result.commits, 2);
     assert_eq!(result.payloads, 1);
-    assert!(result.heads.is_empty());
-    assert!(!tx.repo().has_changes());
+    assert_eq!(result.heads.len(), 1);
+    assert_eq!(receiver_repo.op_id(), repaired.op_id());
     assert_eq!(
         fs::read(target_cache.object_path(&pointers[0]))?,
         b"first content\0"
     );
     assert!(
-        bundle::sync::missing(tx.repo(), &plan.inventory())
+        bundle::sync::missing(repaired.as_ref(), &plan.inventory())
             .block_on()?
             .is_empty()
     );
 
     // A valid checksum cannot turn an unreferenced payload into a valid repair.
     rewrite_manifest(&repair, |manifest| {
-        manifest["lfs_sources"] = serde_json::json!([]);
+        manifest["payloads"][0]["pointers"] = serde_json::json!(["0".repeat(40)]);
     })?;
     assert!(
-        bundle::apply(tx.repo_mut(), &repair, None, options())
+        bundle::snapshot::stage(&repaired, &repair, options(), None)
             .block_on()
             .is_err()
     );
-    assert!(!tx.repo().has_changes());
+    assert!(
+        !receiver
+            .repo_path()
+            .join(bundle::snapshot::JOURNAL)
+            .exists()
+    );
     Ok(())
 }
 
@@ -614,10 +940,12 @@ fn test_bundle_sync_rejects_requests_outside_offer() -> TestResult {
         bundle::sync::Missing {
             commits: vec!["f".repeat(40)],
             lfs: vec![],
+            objects: vec![],
         },
         bundle::sync::Missing {
             commits: vec![],
             lfs: vec!["f".repeat(64)],
+            objects: vec![],
         },
     ] {
         assert!(plan.pack(tx.repo(), &missing, &file, options()).is_err());

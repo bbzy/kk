@@ -75,8 +75,9 @@ retry the command. `kk undo` can revert the published history operation, while
 content caches remain available.
 
 Source and destination must use the same Git object hash algorithm (SHA-1 or
-SHA-256). Bundles do not replace `kk fetch --unshallow`: packing a selected
-shallow boundary or restoring deliberately discarded commits is rejected.
+SHA-256). Replayable `bundle pack` rejects selected shallow boundaries; snapshot
+synchronization below supports them. All bundle versions reject restoring
+deliberately discarded commits; use `kk fetch --unshallow` for that recovery.
 An existing external parent may itself be a shallow boundary, provided its
 snapshot is available. Replay onto another available parent does not restore
 the source's omitted ancestors.
@@ -98,18 +99,37 @@ bracketed IPv6 addresses. Relative paths resolve from the remote login directory
 spaces and shell metacharacters do not execute remote shell commands. No rsync
 protocol, kk remote, or remote bookmark is involved.
 
-By default, `sync-to` snapshots the local working copy and selects `@` and all
-its ancestors. `-r REVSET` changes the selection; ancestors are included to make
-the imported graph complete. Use `-r 'all()'` for all visible history. Untracked
+By default, `sync-to` snapshots the local working copy and selects only `@`.
+`-r REVSET` selects exactly those revisions, without adding ancestors. Untracked
 or ignored files excluded by the normal snapshot rules are not synchronized.
 
-The receiver compares full commit IDs and verifies the LFS cache for every
-selected historical snapshot and baseline. All missing commits and LFS objects
-are sent in **one bundle**, even when they belong to different branches. Missing
-historical LFS payloads are repaired even when their commits already exist.
-Payloads already cached remotely need not exist in the sender's cache. With no
-missing objects, no bundle is sent. Commits with the same change ID and different
-commit IDs are retained as distinct versions; remote-only history is preserved.
+The first transfer sends the selected commits and their complete trees, blobs,
+and referenced LFS contents. Commit IDs, change IDs, original parent IDs, and
+conflicts are preserved. Missing parents become shallow boundaries; the imported
+snapshots can be checked out and built without downloading ancestor history.
+An already complete destination keeps its history.
+
+The receiver compares commit, tree, and blob IDs and verifies required LFS cache
+contents. All missing objects travel in **one bundle**. Unchanged files are not
+resent, even when the selected commit is new. Only selected snapshots require
+LFS content; omitted ancestors and replay baselines do not. Missing selected LFS
+payloads are repaired even when their commits already exist. Payloads cached
+remotely need not exist in the sender's cache. With no missing objects, no bundle
+is sent. Different commit IDs with the same change ID remain distinct versions;
+remote-only history is preserved.
+
+To deepen a destination, explicitly include the required ancestors:
+
+```sh
+kk bundle sync-to build-host:~/project -r '::@' --no-edit
+```
+
+Use `-r 'all()' --no-edit` for all visible history. Previously transferred objects
+are reused. Once all parents of a boundary are available, kk reconnects its
+original edges and rebuilds the commit index. A merge remains shallow until all
+parents are available. Shallow source repositories can also send their available
+snapshots. History deliberately discarded by `kk shallow` remains protected;
+restore it with `kk fetch --unshallow` before importing those commits.
 
 Missing or empty destination directories are initialized as kk workspaces with
 the source's hash algorithm. Existing nonempty directories without `.kk` are
@@ -127,16 +147,21 @@ Saving remote edits follows normal kk snapshot rules, including moving existing
 bookmarks that refer to rewritten commits; source bookmarks are never copied.
 
 The receiver validates the full bundle before publishing its graph in one
-transaction. Checkout follows publication. Blocked files, checkout errors, and
+transaction. Boundary and index updates hold the exclusive maintenance lock and
+use a durable recovery journal. An interruption blocks ordinary commands until
+`sync-to`, `bundle apply`, or `remote-build` resumes the pending import. Existing
+workspace files and refs are preserved during recovery. Checkout follows
+publication. Blocked files, checkout errors, and
 lost SSH completion responses are reported as failures; commits may already
 have been imported. Retrying renegotiates the missing identities. A zero-bundle
 retry can still switch the working copy and materialize cached LFS contents.
-Concurrent remote edits are subject to the usual kk working-copy locking and
-operation reconciliation rules.
+Other remote commands cannot run during the import's exclusive maintenance lock.
 
 Sync uses the hidden `bundle sync-receive` protocol endpoint. It transfers commit
 objects and LFS contents, not the `.kk` directory, configuration, bookmarks,
-tags, or operation/evolution history. Sync bundles use format V2, with multiple
-external parents and references to existing commits for LFS-only repair.
-`bundle apply` reads V1 and V2; V2 restores exact commits and rejects `--onto`.
-`bundle pack` continues to produce replayable V1 bundles.
+tags, or operation/evolution history. Protocol V2 streams object inventories in
+bounded frames and requires compatible versions at both ends. Sync produces V3
+snapshot bundles, whose object dependencies may already exist at the receiver.
+`bundle apply` reads V1, V2, and V3; V2 and V3 restore exact commits and reject
+`--onto`. V3 requires the current operation and supports interrupted-import
+recovery. `bundle pack` continues to produce replayable V1 bundles.
