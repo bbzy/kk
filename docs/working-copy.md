@@ -83,6 +83,39 @@ Ignored files are never tracked automatically (regardless of the value of
 even if they match ignore patterns. You can untrack such files with the
 `jj file untrack` command.
 
+### Cleaning ignored content
+
+`kk clean` deletes ignored, untracked files and directories recursively. It uses
+the same ignore rules as snapshotting, without invoking Git. Ordinary untracked
+files and tracked files (including local modifications) are preserved, even if
+a tracked path now matches an ignore rule.
+
+```shell
+kk clean -n                 # Preview without deleting anything
+kk clean                    # Delete ignored content below the current directory
+kk clean build/             # Limit cleaning to the selected paths or filesets
+```
+
+`--dry-run` is the long form of `-n`. Paths are relative to the current directory.
+Without paths, only that directory and its descendants are cleaned; when using
+`-R` from outside the selected workspace, the default is the whole workspace.
+The current directory and workspace root are retained. Submodules, nested
+repositories, and `.kk`, `.jj`, and `.git` metadata are protected. Symlinks are
+not followed; an ignored, untracked symlink itself can be removed.
+
+When an entire directory can be cleaned, it is processed as one task and printed
+once, such as `Removed "build"`. Preview uses the same grouping. Directories
+containing protected or unselected paths are cleaned selectively. On a partial
+failure, completed removals are printed before the error.
+
+Cleaning does not snapshot files, update stale workspaces, merge concurrent
+operations, or create an operation. Resolve stale or divergent state before
+retrying. `--at-operation` and `--no-integrate-operation` are not supported;
+`--ignore-working-copy` can only be combined with a dry run. The complete scan
+must succeed before deletion starts. A deletion failure stops the command with
+a nonzero exit status; earlier removals remain in effect and a retry scans again.
+**Deleted content cannot be recovered with `kk undo`.**
+
 ## Workspaces
 
 You can have multiple working copies backed by a single repo. Use

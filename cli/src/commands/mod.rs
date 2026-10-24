@@ -21,6 +21,7 @@ mod bisect;
 mod bookmark;
 #[cfg(feature = "git")]
 mod bundle;
+mod clean;
 #[cfg(feature = "git")]
 mod clone;
 mod commit;
@@ -131,6 +132,7 @@ enum Command {
     #[cfg(feature = "git")]
     #[command(subcommand)]
     Bundle(bundle::BundleCommand),
+    Clean(clean::CleanArgs),
     #[cfg(feature = "git")]
     Clone(clone::CloneArgs),
     Commit(commit::CommitArgs),
@@ -226,6 +228,7 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Bookmark(args) => bookmark::cmd_bookmark(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::Bundle(args) => bundle::cmd_bundle(ui, command_helper, args).await,
+        Command::Clean(args) => clean::cmd_clean(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::Clone(args) => clone::cmd_clone(ui, command_helper, args).await,
         Command::Commit(args) => commit::cmd_commit(ui, command_helper, args).await,

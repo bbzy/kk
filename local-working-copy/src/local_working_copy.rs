@@ -133,6 +133,77 @@ use crate::fsmonitor::WatchmanConfig;
 #[cfg(feature = "watchman")]
 use crate::fsmonitor::watchman;
 
+mod clean;
+pub use clean::CleanError;
+pub use clean::CleanOptions;
+
+async fn read_gitignore(
+    store: &Store,
+    current_tree: &MergedTree,
+    sparse_matcher: &dyn Matcher,
+    disk_dir: &Path,
+    repo_dir: &RepoPath,
+    file_name: &RepoPathComponent,
+) -> Result<Option<Vec<u8>>, SnapshotError> {
+    let ignore_disk_path = disk_dir.join(file_name.as_internal_str());
+    match ignore_disk_path.symlink_metadata() {
+        Ok(symlink_metadata) => {
+            // TODO: If the path is excluded by the sparse patterns, the potential on-disk .gitignore file
+            // in that dir will never be snapshotted. Should we prefer the tree version in that case?
+            // Currently we match Git, which prefers on-disk content.
+            return symlink_metadata
+                .is_file()
+                .then(|| {
+                    fs::read(&ignore_disk_path).map_err(|err| SnapshotError::Other {
+                        message: format!(
+                            "Failed to read ignore patterns from file {}",
+                            ignore_disk_path.display()
+                        ),
+                        err: Box::new(err),
+                    })
+                })
+                .transpose();
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            // File doesn't exist, try to read from the repo dir.
+        }
+        Err(err) => {
+            return Err(SnapshotError::Other {
+                message: format!(
+                    "Error accessing ignore patterns file {}",
+                    ignore_disk_path.display()
+                ),
+                err: Box::new(err),
+            });
+        }
+    }
+
+    let ignore_fallback_repo_path = repo_dir.join(file_name);
+    if sparse_matcher.matches(&ignore_fallback_repo_path) {
+        // The file should have been materialized, so its absence means it was deleted from the working copy.
+        return Ok(None);
+    }
+
+    let tree_values = current_tree.path_value(&ignore_fallback_repo_path).await?;
+    let file_id = match tree_values.as_normal() {
+        Some(TreeValue::File { id, .. }) => id,
+        None | Some(TreeValue::Symlink(_) | TreeValue::GitSubmodule(_) | TreeValue::Tree(_)) => {
+            return Ok(None);
+        }
+    };
+    let mut buf = vec![];
+    let mut reader = store.read_file(&ignore_fallback_repo_path, file_id).await?;
+    reader
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|err| BackendError::ReadFile {
+            path: ignore_fallback_repo_path,
+            id: file_id.clone(),
+            source: err.into(),
+        })?;
+    Ok(Some(buf))
+}
+
 fn symlink_target_convert_to_store(path: &Path) -> Option<Cow<'_, str>> {
     let path = path.to_str()?;
     if std::path::MAIN_SEPARATOR == '/' {
@@ -1854,70 +1925,15 @@ impl FileSnapshotter<'_> {
         repo_dir: &RepoPath,
         file_name: &RepoPathComponent,
     ) -> Result<Option<Vec<u8>>, SnapshotError> {
-        let ignore_disk_path = disk_dir.join(file_name.as_internal_str());
-        match ignore_disk_path.symlink_metadata() {
-            Ok(symlink_metadata) => {
-                // TODO: If the path is excluded by the sparse patterns, the potential on-disk .gitignore file
-                // in that dir will never be snapshotted. Should we prefer the tree version in that case?
-                // Currently we match Git, which prefers on-disk content.
-                return symlink_metadata
-                    .is_file()
-                    .then(|| {
-                        fs::read(&ignore_disk_path).map_err(|err| SnapshotError::Other {
-                            message: format!(
-                                "Failed to read ignore patterns from file {}",
-                                ignore_disk_path.display()
-                            ),
-                            err: Box::new(err),
-                        })
-                    })
-                    .transpose();
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                // File doesn't exist, try to read from the repo dir.
-            }
-            Err(err) => {
-                return Err(SnapshotError::Other {
-                    message: format!(
-                        "Error accessing ignore patterns file {}",
-                        ignore_disk_path.display()
-                    ),
-                    err: Box::new(err),
-                });
-            }
-        }
-
-        let ignore_fallback_repo_path = repo_dir.join(file_name);
-        if self.sparse_matcher.matches(&ignore_fallback_repo_path) {
-            // The file should have been materialized, so its absence means it was deleted from the working copy.
-            return Ok(None);
-        }
-
-        let tree_values = self
-            .current_tree
-            .path_value(&ignore_fallback_repo_path)
-            .await?;
-        let file_id = match tree_values.as_normal() {
-            Some(TreeValue::File { id, .. }) => id,
-            None
-            | Some(TreeValue::Symlink(_) | TreeValue::GitSubmodule(_) | TreeValue::Tree(_)) => {
-                return Ok(None);
-            }
-        };
-        let mut buf = vec![];
-        let mut reader = self
-            .store()
-            .read_file(&ignore_fallback_repo_path, file_id)
-            .await?;
-        reader
-            .read_to_end(&mut buf)
-            .await
-            .map_err(|err| BackendError::ReadFile {
-                path: ignore_fallback_repo_path,
-                id: file_id.clone(),
-                source: err.into(),
-            })?;
-        Ok(Some(buf))
+        read_gitignore(
+            self.store(),
+            self.current_tree,
+            self.sparse_matcher,
+            disk_dir,
+            repo_dir,
+            file_name,
+        )
+        .await
     }
 
     async fn process_dir_entry<'scope>(

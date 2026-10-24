@@ -375,7 +375,7 @@ impl CommandHelper {
                 .map_err(|err| {
                     if read_only && err.kind() == io::ErrorKind::NotFound {
                         user_error("Repository maintenance lock is missing.").hinted(
-                            "Run a regular repository command before read-only EOL inspection.",
+                            "Run a regular repository command to initialize the maintenance lock.",
                         )
                     } else {
                         err.into()
@@ -642,6 +642,16 @@ impl CommandHelper {
         ui: &Ui,
     ) -> Result<WorkspaceCommandHelper, CommandError> {
         let workspace = self.load_workspace_impl(true)?;
+        self.workspace_helper_readonly_from(ui, workspace).await
+    }
+
+    /// Loads recorded repository state for an already locked workspace without
+    /// reconciling operations or snapshotting files.
+    pub(crate) async fn workspace_helper_readonly_from(
+        &self,
+        ui: &Ui,
+        workspace: Workspace,
+    ) -> Result<WorkspaceCommandHelper, CommandError> {
         let env = self.workspace_environment(ui, &workspace)?;
         let loader = workspace.repo_loader();
         let operation = if let Some(op_str) = &self.data.global_args.at_operation {
@@ -650,8 +660,9 @@ impl CommandHelper {
             let heads = loader.op_heads_store().get_op_heads().await?;
             let [head] = heads.as_slice() else {
                 return Err(
-                    user_error("EOL inspection requires a single operation head.").hinted(
-                        "Use --at-operation <operation> to select an operation without merging.",
+                    user_error("This command requires a single operation head.").hinted(
+                        "Reconcile operations with `kk status`, or use --at-operation if the \
+                         command supports it.",
                     ),
                 );
             };

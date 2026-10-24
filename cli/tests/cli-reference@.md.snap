@@ -32,6 +32,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk bundle pack`↴](#kk-bundle-pack)
 * [`kk bundle apply`↴](#kk-bundle-apply)
 * [`kk bundle sync-to`↴](#kk-bundle-sync-to)
+* [`kk clean`↴](#kk-clean)
 * [`kk clone`↴](#kk-clone)
 * [`kk commit`↴](#kk-commit)
 * [`kk config`↴](#kk-config)
@@ -172,6 +173,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `bisect` — Find a bad revision by bisection
 * `bookmark` — Manage bookmarks [default alias: b]
 * `bundle` — Transfer commit graphs and LFS contents through files or SSH
+* `clean` — Delete ignored, untracked files and directories
 * `clone` — Create a new repo backed by a clone of a Git repo
 * `commit` — Update the description and create a new change on top [default alias: ci]
 * `config` — Manage config options
@@ -804,6 +806,26 @@ Defaults to the current revision only. Select ancestors explicitly with `-r '::@
 
 * `-r <REVSET>` — Exact revisions to synchronize; use '::@' to include ancestors [default: @]
 * `--no-edit` — Leave the remote working-copy revision and files unchanged
+
+
+
+## `kk clean`
+
+Delete ignored, untracked files and directories
+
+Recursively deletes ignored content without snapshotting the working copy or creating an operation. Tracked files, ordinary untracked files, submodules, and nested repositories are preserved. Symbolic links are never followed. Deleted content cannot be recovered with `kk undo`.
+
+Without paths, cleans the current directory and its descendants. When invoked outside the workspace with `-R`, cleans the selected workspace instead.
+
+**Usage:** `kk clean [OPTIONS] [FILESETS]...`
+
+###### **Arguments:**
+
+* `<FILESETS>` — Limit cleaning to these filesets (paths are relative to the current directory)
+
+###### **Options:**
+
+* `-n`, `--dry-run` — List what would be deleted without deleting anything
 
 
 

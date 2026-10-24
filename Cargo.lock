@@ -3143,6 +3143,7 @@ dependencies = [
  "pollster",
  "prost",
  "rayon",
+ "rustix",
  "serde",
  "tempfile",
  "test-case",
