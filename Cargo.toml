@@ -138,7 +138,7 @@ test-case = "3.3.1"
 textwrap = "0.16.2"
 thiserror = "2.0.17"
 timeago = { version = "0.6.0", default-features = false }
-tokio = { version = "1.52.3", features = ["fs", "io-util", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.52.3", features = ["fs", "io-std", "io-util", "process", "rt-multi-thread", "sync", "time"] }
 # If a new version of the TOML spec is supported with a version bump here, make
 # sure to update docs/config.md with a pinned link to the TOML spec version.
 # https://docs.rs/toml/latest/toml/ and

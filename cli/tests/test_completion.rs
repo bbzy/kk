@@ -761,7 +761,7 @@ fn test_command_completion(shell: Shell) {
             insta::assert_snapshot!(output, @"
             bisect:Find a bad revision by bisection
             bookmark:Manage bookmarks [default alias: b]
-            bundle:Transfer commit graphs and LFS contents through offline files[EOF]
+            bundle:Transfer commit graphs and LFS contents through files or SSH[EOF]
             ");
         }
         Shell::Bash => {
@@ -775,7 +775,7 @@ fn test_command_completion(shell: Shell) {
             insta::assert_snapshot!(output, @"
             bisect	Find a bad revision by bisection
             bookmark	Manage bookmarks [default alias: b]
-            bundle	Transfer commit graphs and LFS contents through offline files
+            bundle	Transfer commit graphs and LFS contents through files or SSH
             [EOF]
             ");
         }

@@ -45,7 +45,10 @@ use crate::rewrite::merge_commit_trees;
 use crate::shallow::ShallowState;
 use crate::store::Store;
 
+pub mod sync;
+
 const MAGIC: &[u8; 8] = b"KKBNDL\0\x01";
+const SYNC_MAGIC: &[u8; 8] = b"KKBNDL\0\x02";
 const MAX_MANIFEST_SIZE: u64 = 64 * 1024 * 1024;
 
 /// An invalid bundle, unavailable dependency, or failed transfer.
@@ -119,7 +122,7 @@ impl TreeSnapshot {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct BundleCommit {
     id: String,
@@ -129,7 +132,7 @@ struct BundleCommit {
     parent_tree: TreeSnapshot,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Payload {
     oid: String,
@@ -142,24 +145,52 @@ struct PayloadSource {
     blobs: BTreeSet<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     object_format: String,
-    parent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    prerequisites: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lfs_sources: Vec<String>,
     commits: Vec<BundleCommit>,
     payloads: Vec<Payload>,
 }
 
 impl Manifest {
-    fn validate(&self, hash_len: usize) -> Result<Vec<CommitId>> {
-        parse_oid(&self.parent, hash_len)?;
+    fn validate(&self, hash_len: usize, version: u8) -> Result<Vec<CommitId>> {
+        if version == 1 {
+            if self.parent.is_none()
+                || !self.prerequisites.is_empty()
+                || !self.lfs_sources.is_empty()
+            {
+                return Err(invalid("Invalid V1 bundle dependencies"));
+            }
+        } else if self.parent.is_some() {
+            return Err(invalid("Invalid V2 bundle dependencies"));
+        }
+        let mut external = BTreeSet::new();
+        for id in self.parent.iter().chain(&self.prerequisites) {
+            parse_oid(id, hash_len)?;
+            if !external.insert(id) {
+                return Err(invalid("Duplicate bundle dependency"));
+            }
+        }
+        let mut lfs_sources = BTreeSet::new();
+        for id in &self.lfs_sources {
+            parse_oid(id, hash_len)?;
+            if !lfs_sources.insert(id) {
+                return Err(invalid("Duplicate bundle LFS source"));
+            }
+        }
         let root = "0".repeat(hash_len * 2);
         let mut seen = BTreeSet::new();
         let mut heads = BTreeSet::new();
         for commit in &self.commits {
             parse_oid(&commit.id, hash_len)?;
-            if commit.id == root || commit.id == self.parent || seen.contains(&commit.id) {
+            if commit.id == root || external.contains(&commit.id) || seen.contains(&commit.id) {
                 return Err(invalid(
                     "Bundle contains a duplicate, root, or boundary commit",
                 ));
@@ -172,9 +203,9 @@ impl Manifest {
                 if !parents.insert(parent) {
                     return Err(invalid("Bundle commit has duplicate parents"));
                 }
-                if parent != &self.parent && !seen.contains(parent) {
+                if !external.contains(parent) && !seen.contains(parent) {
                     return Err(invalid(
-                        "Bundle commits must be in topological order with one external parent",
+                        "Bundle commits must be in topological order with declared dependencies",
                     ));
                 }
                 heads.remove(parent);
@@ -188,7 +219,7 @@ impl Manifest {
             seen.insert(commit.id.clone());
             heads.insert(commit.id.clone());
         }
-        if seen.is_empty() {
+        if seen.is_empty() && (version == 1 || self.payloads.is_empty()) {
             return Err(invalid("Cannot bundle an empty commit set"));
         }
         let mut payloads = BTreeSet::new();
@@ -402,7 +433,9 @@ pub async fn pack(
     };
     let mut manifest = Manifest {
         object_format: git_repo.object_hash().to_string(),
-        parent: parent.hex(),
+        parent: Some(parent.hex()),
+        prerequisites: Vec::new(),
+        lfs_sources: Vec::new(),
         commits: Vec::new(),
         payloads: Vec::new(),
     };
@@ -431,7 +464,7 @@ pub async fn pack(
         );
         manifest.commits.push(record);
     }
-    manifest.validate(repo.store().commit_id_length())?;
+    manifest.validate(repo.store().commit_id_length(), 1)?;
     for snapshot in manifest.trees() {
         for id in &snapshot.trees {
             roots.insert(parse_oid(id, repo.store().commit_id_length())?);
@@ -473,7 +506,22 @@ pub async fn pack(
             pointers: source.blobs.iter().cloned().collect(),
         });
     }
-    let manifest_bytes = serde_json::to_vec(&manifest)?;
+    write_bundle(
+        backend, &manifest, objects, &pointers, output, options, MAGIC,
+    )
+}
+
+fn write_bundle(
+    backend: &crate::git_backend::GitBackend,
+    manifest: &Manifest,
+    objects: BTreeSet<gix::ObjectId>,
+    pointers: &BTreeMap<String, PayloadSource>,
+    output: &Path,
+    options: GitSubprocessOptions,
+    magic: &[u8; 8],
+) -> Result<()> {
+    let cache = lfs::Cache::from_backend(backend)?;
+    let manifest_bytes = serde_json::to_vec(manifest)?;
     if manifest_bytes.len() as u64 > MAX_MANIFEST_SIZE {
         return Err(invalid("Bundle manifest exceeds the supported size"));
     }
@@ -498,7 +546,7 @@ pub async fn pack(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut result = NamedTempFile::new_in(output_parent)?;
-    result.write_all(MAGIC)?;
+    result.write_all(magic)?;
     result.write_all(&(manifest_bytes.len() as u64).to_le_bytes())?;
     result.write_all(&manifest_bytes)?;
     let mut packed = File::open(&pack_path)?;
@@ -524,6 +572,8 @@ pub async fn pack(
 pub struct ApplyResult {
     /// Number of selected commits, including already present commits.
     pub commits: usize,
+    /// Number of LFS payloads carried by the bundle.
+    pub payloads: usize,
     /// Resulting graph heads, in stable source-ID order.
     pub heads: Vec<Commit>,
     /// Resulting conflicted commits.
@@ -557,9 +607,11 @@ pub async fn apply(
     file.rewind()?;
     let mut magic = [0; 8];
     file.read_exact(&mut magic)?;
-    if &magic != MAGIC {
-        return Err(invalid("Unsupported bundle format or version"));
-    }
+    let version = match &magic {
+        MAGIC => 1,
+        SYNC_MAGIC => 2,
+        _ => return Err(invalid("Unsupported bundle format or version")),
+    };
     let manifest_size = read_u64(&mut file)?;
     if manifest_size > MAX_MANIFEST_SIZE || manifest_size > length - 56 {
         return Err(invalid("Invalid bundle manifest length"));
@@ -572,32 +624,63 @@ pub async fn apply(
             "Bundle and repository object hash algorithms differ",
         ));
     }
-    let head_ids = manifest.validate(hash_len)?;
-    let parent_id = CommitId::try_from_hex(&manifest.parent).expect("validated bundle ID");
+    let head_ids = manifest.validate(hash_len, version)?;
+    if version == 2 && onto.is_some() {
+        return Err(invalid("Sync bundles cannot be replayed with --onto"));
+    }
+    let parent_id = manifest
+        .parent
+        .as_ref()
+        .map(|id| CommitId::try_from_hex(id).expect("validated bundle ID"));
     let destination = if let Some(commit) = onto {
-        commit.clone()
-    } else {
+        Some(commit.clone())
+    } else if let Some(parent_id) = &parent_id {
         if !repo
             .index()
-            .has_id(&parent_id)
+            .has_id(parent_id)
             .await
             .map_err(|err| invalid(err.to_string()))?
         {
             return Err(invalid(format!(
                 "Original parent {} is missing; specify --onto to replay elsewhere",
-                manifest.parent
+                parent_id.hex()
             )));
         }
-        store.get_commit_async(&parent_id).await?
+        Some(store.get_commit_async(parent_id).await?)
+    } else {
+        None
     };
-    let restore = destination.id() == &parent_id;
+    let restore = version == 2 || destination.as_ref().map(Commit::id) == parent_id.as_ref();
+    for id in manifest.prerequisites.iter().chain(&manifest.lfs_sources) {
+        let id = CommitId::try_from_hex(id).expect("validated bundle ID");
+        if !repo
+            .index()
+            .has_id(&id)
+            .await
+            .map_err(|err| invalid(err.to_string()))?
+        {
+            return Err(invalid(format!("Missing bundle dependency {}", id.hex())));
+        }
+        store.get_commit_async(&id).await?;
+    }
     let repo_path = backend
         .git_repo_path()
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| invalid("Invalid internal Git repository path"))?;
     let shallow = ShallowState::load(repo_path)?;
-    if shallow.discarded.contains(destination.id())
+    if destination
+        .as_ref()
+        .is_some_and(|c| shallow.discarded.contains(c.id()))
+        || manifest
+            .prerequisites
+            .iter()
+            .chain(&manifest.lfs_sources)
+            .any(|id| {
+                shallow
+                    .discarded
+                    .contains(&CommitId::try_from_hex(id).expect("validated bundle ID"))
+            })
         || (restore
             && manifest.commits.iter().any(|c| {
                 shallow
@@ -708,7 +791,22 @@ pub async fn apply(
             roots.insert(parse_oid(id, hash_len)?);
         }
     }
-    let objects = tree_objects(&staged_repo, roots)?;
+    let mut objects = tree_objects(&staged_repo, roots)?;
+    let git_repo = backend.git_repo();
+    let mut known_roots = Vec::new();
+    for id in &manifest.lfs_sources {
+        let commit = store
+            .get_commit_async(&CommitId::try_from_hex(id).expect("validated bundle ID"))
+            .await?;
+        known_roots.extend(
+            commit
+                .tree_ids()
+                .iter()
+                .map(|id| gix::ObjectId::from_bytes_or_panic(id.as_bytes())),
+        );
+    }
+    let known_objects = tree_objects(&git_repo, known_roots)?;
+    objects.extend(&known_objects);
     let mut pointers = Vec::new();
     // Attribute decisions belong to the sender; the receiver may have different
     // global/info attributes. Verify their declared source blobs, not local rules.
@@ -719,7 +817,12 @@ pub async fn apply(
             if !objects.contains(&oid) {
                 return Err(invalid("LFS pointer is not referenced by bundle snapshots"));
             }
-            let object = staged_repo
+            let pointer_repo = if known_objects.contains(&oid) {
+                &git_repo
+            } else {
+                &staged_repo
+            };
+            let object = pointer_repo
                 .find_object(oid)
                 .map_err(|err| invalid(err.to_string()))?;
             let parsed = lfs::Pointer::parse(&object.data)
@@ -770,7 +873,9 @@ pub async fn apply(
     let mut mapped = BTreeMap::new();
     let mut conflicts = Vec::new();
     if restore {
-        backend.import_bundle_metadata(&commits)?;
+        if !commits.is_empty() {
+            backend.import_bundle_metadata(&commits)?;
+        }
         for (id, _) in &commits {
             let commit = store.get_commit_async(id).await?;
             if commit.has_conflict() {
@@ -782,8 +887,8 @@ pub async fn apply(
         for ((id, original), record) in commits.iter().zip(&manifest.commits) {
             let mut parents = Vec::new();
             for parent in &original.parents {
-                parents.push(if parent == &parent_id {
-                    destination.clone()
+                parents.push(if Some(parent) == parent_id.as_ref() {
+                    destination.as_ref().expect("replay destination").clone()
                 } else {
                     mapped
                         .get(parent)
@@ -821,6 +926,7 @@ pub async fn apply(
     repo.add_heads(&heads).await?;
     Ok(ApplyResult {
         commits: commits.len(),
+        payloads: manifest.payloads.len(),
         heads,
         conflicts,
     })

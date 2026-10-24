@@ -468,3 +468,160 @@ fn test_bundle_valid_checksum_does_not_bypass_validation() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn test_bundle_sync_multiple_boundaries_and_repeat() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let root = source.repo.store().root_commit().block_on();
+    let mut tx = source.repo.start_transaction();
+    let a = commit(tx.repo_mut(), &[&root], &[("a", "base a")]);
+    let b = commit(tx.repo_mut(), &[&root], &[("b", "base b")]);
+    let c = commit(tx.repo_mut(), &[&a], &[("a", "changed a")]);
+    let d = commit(tx.repo_mut(), &[&b], &[("b", "changed b")]);
+    let source_repo = tx.commit("source branches").block_on()?;
+    let base_file = source.env.root().join("bases.kkbundle");
+    bundle::pack(
+        source_repo.as_ref(),
+        &[a.clone(), b.clone()],
+        source.env.root(),
+        &base_file,
+        options(),
+    )
+    .block_on()?;
+    let mut tx = receiver.repo.start_transaction();
+    bundle::apply(tx.repo_mut(), &base_file, None, options()).block_on()?;
+    let receiver_repo = tx.commit("common bases").block_on()?;
+    let plan = bundle::sync::SyncPlan::prepare(
+        source_repo.as_ref(),
+        &[a, b, c.clone(), d.clone()],
+        source.env.root(),
+    )
+    .block_on()?;
+    let missing = bundle::sync::missing(receiver_repo.as_ref(), &plan.inventory()).block_on()?;
+    assert_eq!(missing.commits.len(), 2);
+    assert!(missing.lfs.is_empty());
+    let file = source.env.root().join("sync.kkbundle");
+    plan.pack(source_repo.as_ref(), &missing, &file, options())?;
+    assert_eq!(&fs::read(&file)?[..8], b"KKBNDL\0\x02");
+    let mut tx = receiver_repo.start_transaction();
+    let result = bundle::apply(tx.repo_mut(), &file, None, options()).block_on()?;
+    assert_eq!(result.commits, 2);
+    assert_eq!(result.heads.len(), 2);
+    assert!(result.heads.contains(&c));
+    assert!(result.heads.contains(&d));
+    let receiver_repo = tx.commit("sync branches").block_on()?;
+    assert!(
+        bundle::sync::missing(receiver_repo.as_ref(), &plan.inventory())
+            .block_on()?
+            .is_empty()
+    );
+    let mut tx = receiver_repo.start_transaction();
+    bundle::apply(tx.repo_mut(), &file, None, options()).block_on()?;
+    assert!(!tx.repo().has_changes());
+    assert!(
+        bundle::apply(tx.repo_mut(), &file, Some(&root), options())
+            .block_on()
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_bundle_sync_repairs_only_missing_historical_lfs() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let cache = lfs::Cache::from_backend(get_git_backend(source.repo.store())?)?;
+    let mut tx = source.repo.start_transaction();
+    let mut parent = source.repo.store().root_commit().block_on();
+    let mut commits = Vec::new();
+    let mut pointers = Vec::new();
+    for bytes in [
+        b"first content\0".as_slice(),
+        b"second content\0".as_slice(),
+    ] {
+        let encoded = cache
+            .clean(&mut futures::io::Cursor::new(bytes))
+            .block_on()?;
+        pointers.push(lfs::Pointer::parse(&encoded).unwrap());
+        parent = commit(
+            tx.repo_mut(),
+            &[&parent],
+            &[
+                (".gitattributes", "*.bin filter=lfs\n"),
+                ("data.bin", std::str::from_utf8(&encoded)?),
+            ],
+        );
+        commits.push(parent.clone());
+    }
+    let repo = tx.commit("LFS versions").block_on()?;
+    let file = source.env.root().join("original.kkbundle");
+    bundle::pack(repo.as_ref(), &commits, source.env.root(), &file, options()).block_on()?;
+    let mut tx = receiver.repo.start_transaction();
+    bundle::apply(tx.repo_mut(), &file, None, options()).block_on()?;
+    let receiver_repo = tx.commit("original").block_on()?;
+    let target_cache = lfs::Cache::from_backend(get_git_backend(receiver_repo.store())?)?;
+    fs::remove_file(target_cache.object_path(&pointers[0]))?;
+    fs::remove_file(cache.object_path(&pointers[1]))?;
+    let plan =
+        bundle::sync::SyncPlan::prepare(repo.as_ref(), &commits, source.env.root()).block_on()?;
+    let missing = bundle::sync::missing(receiver_repo.as_ref(), &plan.inventory()).block_on()?;
+    assert!(missing.commits.is_empty());
+    assert_eq!(missing.lfs, [pointers[0].oid.to_string()]);
+    let repair = source.env.root().join("repair.kkbundle");
+    plan.pack(repo.as_ref(), &missing, &repair, options())?;
+    let mut tx = receiver_repo.start_transaction();
+    let result = bundle::apply(tx.repo_mut(), &repair, None, options()).block_on()?;
+    assert_eq!(result.commits, 0);
+    assert_eq!(result.payloads, 1);
+    assert!(result.heads.is_empty());
+    assert!(!tx.repo().has_changes());
+    assert_eq!(
+        fs::read(target_cache.object_path(&pointers[0]))?,
+        b"first content\0"
+    );
+    assert!(
+        bundle::sync::missing(tx.repo(), &plan.inventory())
+            .block_on()?
+            .is_empty()
+    );
+
+    // A valid checksum cannot turn an unreferenced payload into a valid repair.
+    rewrite_manifest(&repair, |manifest| {
+        manifest["lfs_sources"] = serde_json::json!([]);
+    })?;
+    assert!(
+        bundle::apply(tx.repo_mut(), &repair, None, options())
+            .block_on()
+            .is_err()
+    );
+    assert!(!tx.repo().has_changes());
+    Ok(())
+}
+
+#[test]
+fn test_bundle_sync_rejects_requests_outside_offer() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let mut tx = source.repo.start_transaction();
+    let a = commit(
+        tx.repo_mut(),
+        &[&source.repo.store().root_commit().block_on()],
+        &[("file", "data")],
+    );
+    let plan = bundle::sync::SyncPlan::prepare(tx.repo(), &[a], source.env.root()).block_on()?;
+    let file = source.env.root().join("bad.kkbundle");
+    for missing in [
+        bundle::sync::Missing {
+            commits: vec!["f".repeat(40)],
+            lfs: vec![],
+        },
+        bundle::sync::Missing {
+            commits: vec![],
+            lfs: vec!["f".repeat(64)],
+        },
+    ] {
+        assert!(plan.pack(tx.repo(), &missing, &file, options()).is_err());
+        assert!(!file.exists());
+    }
+    Ok(())
+}

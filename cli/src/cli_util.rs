@@ -1949,13 +1949,13 @@ impl WorkspaceCommandHelper {
         mut tx: Transaction,
         description: impl Into<String>,
         #[cfg_attr(not(feature = "git"), expect(unused_variables))] checkout_requested: bool,
-    ) -> Result<(), CommandError> {
+    ) -> Result<CheckoutStats, CommandError> {
         if !tx.repo().has_changes() {
             CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
                 .event(RunnerEvent::NothingChanged)
                 .await
                 .map_err(RunnerError::EventHandling)?;
-            return Ok(());
+            return Ok(CheckoutStats::default());
         }
         let num_rebased = self.runner.rebase_mutable_descendants(&mut tx).await?;
         if num_rebased > 0 {
@@ -2048,13 +2048,14 @@ impl WorkspaceCommandHelper {
         // Update working copy before reporting repo changes, so that
         // potential errors while reporting changes (broken pipe, etc)
         // don't leave the working copy in a stale state.
+        let mut checkout_stats = CheckoutStats::default();
         if self.runner.may_update_working_copy {
             if let Some(new_commit) = &maybe_new_wc_commit {
                 #[cfg(feature = "git")]
                 if let Some(checkout) = &submodule_checkout {
                     crate::commands::submodule::unload_before_checkout(self, checkout)?;
                 }
-                let stats = update_working_copy(
+                checkout_stats = update_working_copy(
                     self.runner.user_repo.repo(),
                     &mut self.runner.workspace,
                     maybe_old_wc_commit.as_ref(),
@@ -2066,7 +2067,7 @@ impl WorkspaceCommandHelper {
                         repo: self.runner.user_repo.clone(),
                         old_commit: maybe_old_wc_commit.clone(),
                         new_commit: new_commit.clone(),
-                        stats,
+                        stats: checkout_stats.clone(),
                     })
                     .await
                     .map_err(RunnerError::EventHandling)?;
@@ -2110,7 +2111,7 @@ impl WorkspaceCommandHelper {
                 .await
                 .map_err(RunnerError::EventHandling)?;
         }
-        Ok(())
+        Ok(checkout_stats)
     }
 
     /// Snapshots the working copy if allowed, and synchronizes Git refs if the
@@ -3222,9 +3223,16 @@ impl WorkspaceCommandTransaction<'_> {
     }
 
     pub async fn finish(self, ui: &Ui, description: impl Into<String>) -> Result<(), CommandError> {
+        self.finish_with_checkout_stats(ui, description).await.map(|_| ())
+    }
+
+    pub(crate) async fn finish_with_checkout_stats(
+        self,
+        ui: &Ui,
+        description: impl Into<String>,
+    ) -> Result<CheckoutStats, CommandError> {
         let Self { helper, tx, checkout_requested, .. } = self;
-        helper.finish_transaction(ui, tx, description, checkout_requested).await?;
-        Ok(())
+        helper.finish_transaction(ui, tx, description, checkout_requested).await
     }
 
     /// Returns the wrapped [`Transaction`] for circumstances where

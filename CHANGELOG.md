@@ -63,6 +63,11 @@ Changes that have not been released yet are described in the
 
 ### New features
 
+* `kk bundle sync-to [user@]host:path` uses system SSH to transfer all missing
+  selected commits and historical LFS contents in one bundle. It initializes
+  empty destinations and saves remote work before switching revisions; `-r`
+  selects history and `--no-edit` leaves the remote working copy unchanged.
+
 * `kk bundle pack <REVSET> <FILE>` transfers commit graphs and LFS payloads
   without remotes. `kk bundle apply <FILE>` restores exact commits;
   `--onto <REVISION>` replays the graph without requiring its original parent.

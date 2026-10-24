@@ -31,6 +31,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk bundle`↴](#kk-bundle)
 * [`kk bundle pack`↴](#kk-bundle-pack)
 * [`kk bundle apply`↴](#kk-bundle-apply)
+* [`kk bundle sync-to`↴](#kk-bundle-sync-to)
 * [`kk clone`↴](#kk-clone)
 * [`kk commit`↴](#kk-commit)
 * [`kk config`↴](#kk-config)
@@ -169,7 +170,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `arrange` — Interactively arrange the commit graph
 * `bisect` — Find a bad revision by bisection
 * `bookmark` — Manage bookmarks [default alias: b]
-* `bundle` — Transfer commit graphs and LFS contents through offline files
+* `bundle` — Transfer commit graphs and LFS contents through files or SSH
 * `clone` — Create a new repo backed by a clone of a Git repo
 * `commit` — Update the description and create a new change on top [default alias: ci]
 * `config` — Manage config options
@@ -742,7 +743,7 @@ If you want to forget a local bookmark while also untracking the corresponding r
 
 ## `kk bundle`
 
-Transfer commit graphs and LFS contents through offline files
+Transfer commit graphs and LFS contents through files or SSH
 
 **Usage:** `kk bundle <COMMAND>`
 
@@ -750,6 +751,7 @@ Transfer commit graphs and LFS contents through offline files
 
 * `pack` — Pack commits with one external parent, including replay baselines and LFS contents
 * `apply` — Restore a bundle at its original parent or replay it onto another commit
+* `sync-to` — Synchronize commits and LFS contents to a kk workspace over SSH
 
 
 
@@ -781,6 +783,25 @@ Leaves the current workspace and bookmarks in place. Existing and replayed confl
 ###### **Options:**
 
 * `--onto <REVISION>` — Replay onto this parent; the original parent need not exist locally
+
+
+
+## `kk bundle sync-to`
+
+Synchronize commits and LFS contents to a kk workspace over SSH
+
+Defaults to the current revision and its ancestors. All missing commits and contents are transferred in one bundle. Missing or empty destination directories are initialized automatically. Existing remote changes are saved before switching to the selected revision. Bookmarks and remote configuration are not transferred.
+
+**Usage:** `kk bundle sync-to [OPTIONS] <DESTINATION>`
+
+###### **Arguments:**
+
+* `<DESTINATION>` — SSH destination in [user@]host:path form
+
+###### **Options:**
+
+* `-r <REVSET>` — Revisions to synchronize, including required ancestors [default: @]
+* `--no-edit` — Leave the remote working-copy revision and files unchanged
 
 
 

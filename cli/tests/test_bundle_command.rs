@@ -228,3 +228,300 @@ fn test_bundle_lfs_uses_sender_attribute_decisions() -> TestResult {
     assert!(!target.git_dir().join("info/attributes").exists());
     Ok(())
 }
+
+fn sync_environment() -> TestEnvironment {
+    let mut env = TestEnvironment::default();
+    let bin = env.env_root().join("sync-bin");
+    fs::create_dir(&bin).unwrap();
+    fs::copy(
+        assert_cmd::cargo::cargo_bin!("fake-ssh"),
+        bin.join(if cfg!(windows) { "ssh.exe" } else { "ssh" }),
+    )
+    .unwrap();
+    let paths = std::iter::once(bin)
+        .chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ))
+        .collect::<Vec<_>>();
+    env.add_env_var("PATH", std::env::join_paths(paths).unwrap());
+    env.add_env_var("KK_TEST_SYNC_BINARY", assert_cmd::cargo::cargo_bin!("kk"));
+    env.add_env_var("KK_TEST_SYNC_CAPTURE", env.env_root().join("sync-input"));
+    env
+}
+
+fn sync_destination(work: &TestWorkDir) -> String {
+    format!("test-host:{}", work.root().display())
+}
+
+fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
+    let bytes = fs::read(env.env_root().join("sync-input")).unwrap();
+    let request_size = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+    let position = 8 + request_size;
+    let transfer_size =
+        u64::from_le_bytes(bytes[position..position + 8].try_into().unwrap()) as usize;
+    let start = position + 8;
+    let transfer: serde_json::Value =
+        serde_json::from_slice(&bytes[start..start + transfer_size]).unwrap();
+    let bundle = &bytes[start + transfer_size..];
+    assert_eq!(bundle.len() as u64, transfer["bytes"].as_u64().unwrap());
+    if !bundle.is_empty() {
+        assert_eq!(&bundle[..8], b"KKBNDL\0\x02");
+    }
+    bundle.to_vec()
+}
+
+#[test]
+fn test_bundle_sync_default_init_single_package_and_repeat() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file(".gitattributes", "*.bin filter=lfs\n");
+    source.write_file("delete", "old");
+    source.write_file("data.bin", b"first\0\xff");
+    source.run_jj(["commit", "-m", "base"]).success();
+    source.remove_file("delete");
+    source.write_file("added", "new");
+    source.write_file("data.bin", b"second\0\xfe");
+    source.run_jj(["describe", "-m", "tip"]).success();
+    let head = revision(&source, "@", "commit_id");
+    source.run_jj(["new", "root()", "-m", "side"]).success();
+    source.write_file("side", "unselected");
+    source.run_jj(["status"]).success();
+    let side = revision(&source, "@", "commit_id");
+    source.run_jj(["edit", &head]).success();
+    let target = env.work_dir("target 'quoted'; directory");
+    let destination = sync_destination(&target);
+    source.run_jj(["bundle", "sync-to", &destination]).success();
+    assert_eq!(revision(&target, "@", "commit_id"), head);
+    assert_eq!(target.read_file("added"), "new");
+    assert_eq!(target.read_file("data.bin"), b"second\0\xfe".as_slice());
+    assert!(!target.root().join("delete").exists());
+    assert!(!target.root().join("side").exists());
+    assert!(
+        target
+            .run_jj(["log", "--ignore-working-copy", "-r", &side])
+            .stderr
+            .raw()
+            .contains("doesn't exist")
+    );
+    assert!(!captured_sync_bundle(&env).is_empty());
+    let operation = target.current_operation_id();
+    source.run_jj(["bundle", "sync-to", &destination]).success();
+    assert!(captured_sync_bundle(&env).is_empty());
+    assert_eq!(target.current_operation_id(), operation);
+    assert!(
+        target
+            .run_jj(["remote", "list"])
+            .success()
+            .stdout
+            .raw()
+            .is_empty()
+    );
+    assert!(
+        target
+            .run_jj(["bookmark", "list"])
+            .success()
+            .stdout
+            .raw()
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_bundle_sync_selection_no_edit_and_saved_remote_work() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file("one", "one");
+    source.run_jj(["describe", "-m", "first"]).success();
+    let first = revision(&source, "@", "commit_id");
+    source.run_jj(["new", "root()", "-m", "second"]).success();
+    source.write_file("two", "two");
+    source.run_jj(["status"]).success();
+    let second = revision(&source, "@", "commit_id");
+    env.run_jj_in(".", ["init", "target"]).success();
+    let target = env.work_dir("target");
+    target.run_jj(["describe", "-m", "remote-work"]).success();
+    let before = revision(&target, "@", "commit_id");
+    target.write_file("unfinished", "remote only");
+    let destination = sync_destination(&target);
+    source
+        .run_jj([
+            "bundle",
+            "sync-to",
+            &destination,
+            "-r",
+            "all()",
+            "--no-edit",
+        ])
+        .success();
+    assert_eq!(revision(&target, "@", "commit_id"), before);
+    assert_eq!(target.read_file("unfinished"), "remote only");
+    assert!(!target.root().join("two").exists());
+    assert_eq!(revision(&target, &first, "commit_id"), first);
+    assert_eq!(revision(&target, &second, "commit_id"), second);
+    source
+        .run_jj(["bundle", "sync-to", &destination, "-r", "all()"])
+        .success();
+    assert_eq!(revision(&target, "@", "commit_id"), second);
+    assert!(!target.root().join("unfinished").exists());
+    assert_eq!(
+        target
+            .run_jj(["file", "show", "-r", "subject('remote-work')", "unfinished"])
+            .success()
+            .stdout
+            .raw(),
+        "remote only"
+    );
+    source.run_jj(["new", "root()", "-m", "outside"]).success();
+    let selected = format!("{first}|{second}");
+    assert!(
+        source
+            .run_jj(["bundle", "sync-to", &destination, "-r", &selected])
+            .stderr
+            .raw()
+            .contains("use --no-edit")
+    );
+    source
+        .run_jj(["bundle", "sync-to", &destination, "-r", &first])
+        .success();
+    assert_eq!(revision(&target, "@", "commit_id"), first);
+    // A zero-bundle retry must retain the source version even when snapshotting
+    // local edits rewrites the remote's copy of that same commit.
+    target.write_file("one", "remote rewrite");
+    source
+        .run_jj(["bundle", "sync-to", &destination, "-r", &first])
+        .success();
+    assert!(captured_sync_bundle(&env).is_empty());
+    assert_eq!(revision(&target, "@", "commit_id"), first);
+    assert_eq!(target.read_file("one"), "one");
+    assert_eq!(
+        target
+            .run_jj(["file", "show", "-r", "subject(first) ~ @", "one"])
+            .success()
+            .stdout
+            .raw(),
+        "remote rewrite"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_bundle_sync_lfs_only_and_lost_acknowledgement() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file(".gitattributes", "*.bin filter=lfs\n");
+    source.write_file("data.bin", b"LFS contents\0\xff");
+    source.run_jj(["describe", "-m", "LFS"]).success();
+    let head = revision(&source, "@", "commit_id");
+    let target = env.work_dir("target");
+    let destination = sync_destination(&target);
+    let failed = source.run_jj_with(|cmd| {
+        cmd.args(["bundle", "sync-to", &destination])
+            .env("KK_TEST_SYNC_DROP_ACK", "1")
+    });
+    assert!(!failed.status.success());
+    assert!(
+        failed
+            .stderr
+            .raw()
+            .contains("remote may already have applied")
+    );
+    assert_eq!(revision(&target, "@", "commit_id"), head);
+    source.run_jj(["bundle", "sync-to", &destination]).success();
+    assert!(captured_sync_bundle(&env).is_empty());
+    let encoded = source
+        .run_jj(["file", "show", "data.bin"])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    let pointer = Pointer::parse(encoded.as_bytes()).unwrap();
+    let hash = pointer.oid.to_string();
+    let cached = target
+        .git_dir()
+        .join("lfs/objects")
+        .join(&hash[..2])
+        .join(&hash[2..4])
+        .join(&hash);
+    fs::remove_file(&cached)?;
+    target.write_file("data.bin", &encoded);
+    let operation = target.current_operation_id();
+    source
+        .run_jj(["bundle", "sync-to", &destination, "--no-edit"])
+        .success();
+    let bytes = captured_sync_bundle(&env);
+    let size = u64::from_le_bytes(bytes[8..16].try_into()?) as usize;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes[16..16 + size])?;
+    assert!(manifest["commits"].as_array().unwrap().is_empty());
+    assert_eq!(manifest["payloads"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::read(cached)?, b"LFS contents\0\xff");
+    assert_eq!(target.read_file("data.bin"), encoded.as_bytes());
+    assert_eq!(target.current_operation_id(), operation);
+    source.run_jj(["bundle", "sync-to", &destination]).success();
+    assert!(captured_sync_bundle(&env).is_empty());
+    assert_eq!(
+        target.read_file("data.bin"),
+        b"LFS contents\0\xff".as_slice()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_bundle_sync_destination_and_checkout_failures() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file("file", "incoming");
+    source.run_jj(["describe", "-m", "incoming"]).success();
+    let target = env.work_dir("target");
+    fs::create_dir(target.root())?;
+    target.write_file("keep", "existing directory");
+    let destination = sync_destination(&target);
+    assert!(
+        source
+            .run_jj(["bundle", "sync-to", &destination])
+            .stderr
+            .raw()
+            .contains("nonempty")
+    );
+    assert!(!target.root().join(".kk").exists());
+    env.run_jj_in(".", ["init", "--object-hash", "sha256", "different-hash"])
+        .success();
+    let other = sync_destination(&env.work_dir("different-hash"));
+    assert!(
+        source
+            .run_jj(["bundle", "sync-to", &other])
+            .stderr
+            .raw()
+            .contains("different object hash")
+    );
+    target.remove_file("keep");
+    source
+        .run_jj(["bundle", "sync-to", &destination, "--no-edit"])
+        .success();
+    // An ignored local file must not be overwritten or reported as fully synced.
+    target.write_file(".gitignore", "file\n");
+    target.write_file("file", "keep ignored contents");
+    let failed = source.run_jj(["bundle", "sync-to", &destination]);
+    assert!(failed.stderr.raw().contains("blocked by existing files"));
+    assert_eq!(target.read_file("file"), "keep ignored contents");
+    target
+        .run_jj([
+            "config",
+            "set",
+            "--repo",
+            "revset-aliases.\"immutable_heads()\"",
+            "all()",
+        ])
+        .success();
+    let failed = source.run_jj(["bundle", "sync-to", &destination]);
+    assert!(!failed.status.success());
+    assert!(failed.stderr.raw().contains("target is immutable"));
+    source
+        .run_jj(["bundle", "sync-to", &destination, "--no-edit"])
+        .success();
+    Ok(())
+}

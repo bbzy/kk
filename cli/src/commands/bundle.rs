@@ -18,11 +18,16 @@ use crate::command_error::user_error;
 use crate::complete;
 use crate::ui::Ui;
 
-/// Transfer commit graphs and LFS contents through offline files
+mod sync;
+
+/// Transfer commit graphs and LFS contents through files or SSH
 #[derive(clap::Subcommand, Clone, Debug)]
 pub(crate) enum BundleCommand {
     Pack(PackArgs),
     Apply(ApplyArgs),
+    SyncTo(sync::SyncToArgs),
+    #[command(hide = true)]
+    SyncReceive,
 }
 
 /// Pack commits with one external parent, including replay baselines and LFS contents
@@ -55,6 +60,18 @@ pub(crate) async fn cmd_bundle(
     command: &CommandHelper,
     args: &BundleCommand,
 ) -> Result<(), CommandError> {
+    if matches!(args, BundleCommand::SyncTo(_) | BundleCommand::SyncReceive) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        return runtime.block_on(async {
+            match args {
+                BundleCommand::SyncTo(args) => sync::send(ui, command, args).await,
+                BundleCommand::SyncReceive => sync::receive(ui, command).await,
+                _ => unreachable!(),
+            }
+        });
+    }
     let mut workspace = command.workspace_helper(ui).await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
     match args {
@@ -117,6 +134,7 @@ pub(crate) async fn cmd_bundle(
                 )?;
             }
         }
+        BundleCommand::SyncTo(_) | BundleCommand::SyncReceive => unreachable!(),
     }
     Ok(())
 }

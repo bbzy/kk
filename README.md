@@ -42,7 +42,7 @@ repository and its registered workspaces in place.
 - [Command reference](docs/cli-reference.md)
 - [Git compatibility and migration](docs/git-compatibility.md)
 - [Shallow history](docs/shallow.md)
-- [Offline commit bundles](docs/bundle.md)
+- [Commit bundles and SSH synchronization](docs/bundle.md)
 
 ## Upstream and license
 

@@ -57,6 +57,11 @@ name = "fake-formatter"
 path = "testing/fake-formatter.rs"
 required-features = ["test-fakes"]
 
+[[bin]]
+name = "fake-ssh"
+path = "testing/fake-ssh.rs"
+required-features = ["test-fakes"]
+
 [[test]]
 name = "runner"
 

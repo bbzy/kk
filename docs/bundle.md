@@ -1,8 +1,9 @@
-# Offline bundles
+# Bundles and SSH synchronization
 
 `kk bundle` transfers a selected commit graph and its LFS contents through a
 single file. It needs no remote configuration, server branch, or network access.
 The versioned `.kkbundle` format is specific to kk; it is not a Git bundle.
+`sync-to` automates incremental transfer over SSH using the same container.
 
 ```shell
 kk bundle pack 'base..tip' ../work.kkbundle
@@ -79,3 +80,63 @@ shallow boundary or restoring deliberately discarded commits is rejected.
 An existing external parent may itself be a shallow boundary, provided its
 snapshot is available. Replay onto another available parent does not restore
 the source's omitted ancestors.
+
+## Synchronizing over SSH
+
+```shell
+kk bundle sync-to build-host:~/project
+kk bundle sync-to user@build-host:/work/project -r 'all()'
+kk bundle sync-to build-host:~/project -r 'feature_a | feature_b' --no-edit
+```
+
+Both machines need a compatible kk installation, and the remote noninteractive
+shell must find `kk` on its PATH. The sender invokes the system `ssh` executable,
+so SSH aliases, keys, agent authentication, ports and jump hosts configured in
+OpenSSH work normally. Destinations use `[user@]host:path` syntax, including
+bracketed IPv6 addresses. Relative paths resolve from the remote login directory;
+`~/` resolves from the remote home directory. Paths travel as protocol data, so
+spaces and shell metacharacters do not execute remote shell commands. No rsync
+protocol, kk remote, or remote bookmark is involved.
+
+By default, `sync-to` snapshots the local working copy and selects `@` and all
+its ancestors. `-r REVSET` changes the selection; ancestors are included to make
+the imported graph complete. Use `-r 'all()'` for all visible history. Untracked
+or ignored files excluded by the normal snapshot rules are not synchronized.
+
+The receiver compares full commit IDs and verifies the LFS cache for every
+selected historical snapshot and baseline. All missing commits and LFS objects
+are sent in **one bundle**, even when they belong to different branches. Missing
+historical LFS payloads are repaired even when their commits already exist.
+Payloads already cached remotely need not exist in the sender's cache. With no
+missing objects, no bundle is sent. Commits with the same change ID and different
+commit IDs are retained as distinct versions; remote-only history is preserved.
+
+Missing or empty destination directories are initialized as kk workspaces with
+the source's hash algorithm. Existing nonempty directories without `.kk` are
+rejected. Existing repositories must use the same hash algorithm as the source.
+
+After import, the receiver normally edits the unique selected head. If there
+are several heads, it edits source `@` when that revision is selected; otherwise
+the command requires `--no-edit`. Before switching, normal snapshotting saves
+remote working-copy changes. An immutable target is rejected. `--no-edit`
+imports only the graph and LFS cache, without snapshotting or changing the remote
+working-copy revision or files. It also allows importing immutable revisions.
+Submodule repositories are not transferred; normal checkout may align already
+loaded children to the imported pins using objects available on the receiver.
+Saving remote edits follows normal kk snapshot rules, including moving existing
+bookmarks that refer to rewritten commits; source bookmarks are never copied.
+
+The receiver validates the full bundle before publishing its graph in one
+transaction. Checkout follows publication. Blocked files, checkout errors, and
+lost SSH completion responses are reported as failures; commits may already
+have been imported. Retrying renegotiates the missing identities. A zero-bundle
+retry can still switch the working copy and materialize cached LFS contents.
+Concurrent remote edits are subject to the usual kk working-copy locking and
+operation reconciliation rules.
+
+Sync uses the hidden `bundle sync-receive` protocol endpoint. It transfers commit
+objects and LFS contents, not the `.kk` directory, configuration, bookmarks,
+tags, or operation/evolution history. Sync bundles use format V2, with multiple
+external parents and references to existing commits for LFS-only repair.
+`bundle apply` reads V1 and V2; V2 restores exact commits and rejects `--onto`.
+`bundle pack` continues to produce replayable V1 bundles.
