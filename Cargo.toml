@@ -18,6 +18,7 @@ members = [
     "local-working-copy",
     "simple-stores",
     "working-copy",
+    "remote-build",
     "vendor/gix-path",
 ]
 
@@ -174,6 +175,7 @@ jj-local-working-copy = { path = "local-working-copy", version = "0.48.0" }
 jj-local-util = { path = "local-util", version = "0.48.0" }
 jj-simple-stores = { path = "simple-stores", version = "0.48.0" }
 jj-working-copy = { path = "working-copy", version = "0.48.0" }
+kk-remote-build = { path = "remote-build", version = "0.48.0" }
 testutils = { path = "lib/testutils" }
 
 [workspace.lints.clippy]

@@ -153,7 +153,7 @@ fn select(
         .collect())
 }
 
-async fn save_states(
+pub(super) async fn save_states(
     parent: &mut WorkspaceCommandHelper,
     states: &SubmoduleStates,
 ) -> Result<(), CommandError> {
@@ -212,7 +212,7 @@ async fn unload(
     Ok(())
 }
 
-async fn create_child(
+pub(super) async fn create_child(
     ui: &Ui,
     parent: &WorkspaceCommandHelper,
     module_path: &RepoPathBuf,

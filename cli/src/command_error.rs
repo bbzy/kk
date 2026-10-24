@@ -1161,6 +1161,12 @@ fn template_parse_error_hint(err: &TemplateParseError) -> Option<String> {
     }
 }
 
+/// A command whose diagnostics have already been emitted by its child process.
+#[cfg(all(feature = "git", target_os = "linux"))]
+#[derive(Debug, Error)]
+#[error("remote-build exited with {0}")]
+pub(crate) struct RemoteBuildExit(pub u8);
+
 const BROKEN_PIPE_EXIT_CODE: u8 = 3;
 
 pub(crate) fn handle_command_result(ui: &mut Ui, result: Result<(), CommandError>) -> u8 {
@@ -1172,6 +1178,10 @@ fn try_handle_command_result(ui: &mut Ui, result: Result<(), CommandError>) -> i
         return Ok(0);
     };
     let err = &cmd_err.error;
+    #[cfg(all(feature = "git", target_os = "linux"))]
+    if let Some(exit) = err.downcast_ref::<RemoteBuildExit>() {
+        return Ok(exit.0);
+    }
     let hints = &cmd_err.hints;
     match cmd_err.kind {
         CommandErrorKind::User => {

@@ -140,6 +140,7 @@ nav: # This lists all the files that become part of the documentation
       - Divergent changes: 'guides/divergence.md'
       - Multiple remotes: 'guides/multiple-remotes.md'
       - Commit bundles and SSH synchronization: 'bundle.md'
+      - Remote builds: 'remote-build.md'
 
   - Reference:
       - Configuration: 'config.md'

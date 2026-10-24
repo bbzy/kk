@@ -1614,9 +1614,9 @@ dependencies = [
 
 [[package]]
 name = "gix-credentials"
-version = "0.41.0"
+version = "0.42.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3a9965e5bd5a1d75e835e4765e3900c0614878c9c9199272d6088640fecacb8"
+checksum = "8487f709886267337ee39231a5e68f3c6a4e28fd59e056fc9e66e9638941c633"
 dependencies = [
  "bstr",
  "gix-command",
@@ -1629,6 +1629,7 @@ dependencies = [
  "gix-sec",
  "gix-trace",
  "gix-url",
+ "percent-encoding",
 ]
 
 [[package]]
@@ -1862,9 +1863,9 @@ dependencies = [
 
 [[package]]
 name = "gix-negotiate"
-version = "0.36.0"
+version = "0.38.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72c2c0f64b64f435862c73a7f14767547781d7ca145aa9b273d12c6e55b55dd9"
+checksum = "148bee10394df68d44c245e05b4c0747edf19144405c6c36a9eee29db9bb250d"
 dependencies = [
  "bitflags 2.13.2",
  "gix-commitgraph",
@@ -1948,9 +1949,9 @@ dependencies = [
  "gix-object",
  "gix-parallel",
  "gix-path",
+ "gix-tempfile",
  "gix-trace",
  "gix-utils",
- "gix-tempfile",
  "gix-zlib",
  "memmap2",
  "parking_lot",
@@ -2014,9 +2015,9 @@ dependencies = [
 
 [[package]]
 name = "gix-prompt"
-version = "0.18.0"
+version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "057ae013425704c652a8abebc8660f45e9b0175b5b40ae72516732241ad6ba94"
+checksum = "4d9650eedebb85e55577831db217403333416573356de722a040415c416f1cec"
 dependencies = [
  "gix-command",
  "gix-config-value",
@@ -2832,6 +2833,7 @@ version = "0.48.0"
 dependencies = [
  "ansi-to-tui",
  "anstream",
+ "anyhow",
  "assert_cmd",
  "async-trait",
  "bstr",
@@ -2860,6 +2862,7 @@ dependencies = [
  "jj-frontend",
  "jj-lib",
  "jsonschema",
+ "kk-remote-build",
  "libc",
  "maplit",
  "mimalloc",
@@ -2878,6 +2881,7 @@ dependencies = [
  "scm-record",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "shlex",
  "slab",
  "tempfile",
@@ -2893,6 +2897,7 @@ dependencies = [
  "tracing-chrome",
  "tracing-subscriber",
  "unicode-width 0.2.3",
+ "walkdir",
  "whoami",
 ]
 
@@ -3253,6 +3258,24 @@ dependencies = [
  "hashbrown 0.16.1",
  "portable-atomic",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kk-remote-build"
+version = "0.48.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "globset",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml",
+ "uuid",
+ "walkdir",
 ]
 
 [[package]]

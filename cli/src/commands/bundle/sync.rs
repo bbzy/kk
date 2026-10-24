@@ -195,7 +195,7 @@ pub(super) async fn send(
             "bundle sync-to does not support --no-integrate-operation",
         ));
     }
-    let (host, path) = parse_destination(&args.destination)?;
+    parse_destination(&args.destination)?;
     let workspace = command.workspace_helper(ui).await?;
     let selection = workspace
         .parse_revset(ui, args.revisions.as_ref().unwrap_or(&RevisionArg::AT))?
@@ -251,13 +251,34 @@ pub(super) async fn send(
     )
     .await
     .map_err(user_error)?;
+    let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
+    send_plan(
+        ui,
+        workspace.repo().as_ref(),
+        &plan,
+        options,
+        &args.destination,
+        edit,
+    )
+    .await
+}
+
+/// Transfers an already captured source selection without accessing a working copy.
+pub(crate) async fn send_plan(
+    ui: &Ui,
+    repo: &dyn jj_lib::repo::Repo,
+    plan: &SyncPlan,
+    options: jj_lib::git::GitSubprocessOptions,
+    destination: &str,
+    edit: Option<String>,
+) -> Result<(), CommandError> {
+    let (host, path) = parse_destination(destination)?;
     let request = Request {
         version: PROTOCOL_VERSION,
         path: path.to_owned(),
         inventory: plan.inventory(),
         edit,
     };
-    let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
     let mut process = std::process::Command::new("ssh");
     process
         .args(["-T", "--", &host, "kk bundle sync-receive"])
@@ -293,7 +314,7 @@ pub(super) async fn send(
         let bytes = if missing.is_empty() {
             0
         } else {
-            plan.pack(workspace.repo().as_ref(), &missing, &file, options)
+            plan.pack(repo, &missing, &file, options)
                 .map_err(user_error)?;
             fs::metadata(&file)?.len()
         };
@@ -332,8 +353,7 @@ pub(super) async fn send(
     }
     writeln!(
         ui.status(),
-        "Synchronized {commits} commits and {lfs} LFS objects to {}.",
-        args.destination
+        "Synchronized {commits} commits and {lfs} LFS objects to {destination}."
     )?;
     if let Some(id) = edited {
         writeln!(ui.status(), "Remote working copy: {id}")?;

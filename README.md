@@ -43,6 +43,7 @@ repository and its registered workspaces in place.
 - [Git compatibility and migration](docs/git-compatibility.md)
 - [Shallow history](docs/shallow.md)
 - [Commit bundles and SSH synchronization](docs/bundle.md)
+- [Remote builds and shared repository pools](docs/remote-build.md)
 
 ## Upstream and license
 

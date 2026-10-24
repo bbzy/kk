@@ -63,6 +63,11 @@ Changes that have not been released yet are described in the
 
 ### New features
 
+* `kk remote-build` runs configured builds over SSH, sharing empty sparse
+  repository pools between persistent per-profile workspaces. It captures fixed
+  revisions, transfers commits and LFS contents with bundles, follows submodule
+  pins, and supports logs, status, verified downloads, and local postprocessing.
+
 * `kk bundle sync-to [user@]host:path` uses system SSH to transfer all missing
   selected commits and historical LFS contents in one bundle. It initializes
   empty destinations and saves remote work before switching revisions; `-r`

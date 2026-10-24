@@ -18,7 +18,7 @@ use crate::command_error::user_error;
 use crate::complete;
 use crate::ui::Ui;
 
-mod sync;
+pub(crate) mod sync;
 
 /// Transfer commit graphs and LFS contents through files or SSH
 #[derive(clap::Subcommand, Clone, Debug)]

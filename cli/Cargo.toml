@@ -124,6 +124,12 @@ unicode-width = { workspace = true }
 whoami = { workspace = true }
 percent-encoding = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1"
+kk-remote-build = { workspace = true }
+sha2 = "0.10"
+walkdir = "2"
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 nix = { workspace = true, features = [ "signal" ] }
