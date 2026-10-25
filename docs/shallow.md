@@ -1,12 +1,17 @@
 # Shallow history
 
-Run `kk shallow` without arguments to reclaim old Git objects. A commit is
-eligible only when its committer timestamp is strictly more than seven days
-old, it is immutable in every active workspace, and it is reachable from
-a locally recorded remote bookmark or tag. The command does not contact the
-remote. Remote coverage describes the last recorded remote state; custom
+Run `kk shallow` without arguments to reclaim all eligible old Git objects.
+A commit is eligible only when it is immutable in every active workspace and
+reachable from a locally recorded remote bookmark or tag. The command does not
+contact the remote. Remote coverage describes the last recorded remote state; custom
 immutable configuration alone does not prove publication. `--ignore-immutable`
 does not relax these checks.
+
+By default, each immutable branch keeps its topmost immutable snapshot, ready
+for `kk new`, and discards eligible ancestors. To retain more recent history,
+use `kk shallow --before "7 days ago"` or `kk shallow --before 2026-10-01`.
+Only commits with committer timestamps strictly before the cutoff are eligible.
+Dates without a time use midnight in the local time zone.
 
 Use `kk shallow --dry-run` or `kk shallow -n` to preview the same retention plan
 and workspace checks. It reports the commit and boundary counts without removing
@@ -15,10 +20,12 @@ Reclaimed byte counts are available only after actual collection. If maintenance
 was interrupted, dry run fails without resuming it; run `kk shallow` to resume.
 
 The command retains current reference targets, workspace revisions, mutable
-and unpublished history, and the immediate parents needed as complete boundary
-snapshots. All merge parents participate in the calculation; commit dates need
-not be in ancestry order. Retained commit IDs do not change. Old commits pinned
-by references can therefore prevent some space from being reclaimed.
+and unpublished history, and their required development bases as complete
+snapshots. Immutable snapshots can themselves become shallow boundaries without
+keeping an extra parent. A merge keeps all its parents if any one must remain
+connected. Commit dates need not be in ancestry order. Retained commit IDs do
+not change. Old commits pinned by references can prevent some space from being
+reclaimed.
 
 Successful maintenance resets the previous operation history, rebuilds the
 commit index, updates every active workspace's operation baseline, and collects
@@ -60,4 +67,23 @@ requesting that object could defeat the metadata-only filter.
 
 These fetch restrictions apply only to repositories with recorded history
 discarded by `kk shallow`. Ordinary shallow clones retain their existing fetch
-behavior. There is no restoration or deepening command in this initial version.
+behavior.
+
+## Restore history
+
+`kk fetch --unshallow` restores all history available from the selected remotes,
+after either a shallow clone or `kk shallow`. To restore a time window instead,
+use `kk fetch --unshallow --since "7 days ago"` or
+`kk fetch --unshallow --since 2026-10-01`. The cutoff is inclusive and uses the
+same committer timestamps and local date parsing as `--before`. Existing older
+history is preserved, including when a later request uses a shorter time window.
+History outside the window remains shallow; a shallow source may limit recovery
+further. A remote that cannot satisfy a date request reports an error without
+falling back to full restoration.
+
+Restoration honors the usual remote, branch, tag, and `--tracked` selections.
+Only verified restored commits lose their discarded-history protection. Commit
+IDs, local work, and existing operation history are preserved; previously
+discarded operations cannot be restored. Interrupted restoration requires the
+same selection and `--since` expression on retry. Relative dates keep the
+absolute cutoff recorded by the first attempt.

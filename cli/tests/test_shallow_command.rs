@@ -7,6 +7,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use itertools::Itertools as _;
+use jj_lib::object_id::ObjectId as _;
 use jj_lib::simple_workspace_store::SimpleWorkspaceStore;
 use jj_lib::workspace_store::WorkspaceStore as _;
 use test_case::test_case;
@@ -140,7 +141,7 @@ fn test_shallow_dry_run_preserves_repository_and_workspaces() {
     for option in ["--dry-run", "-n"] {
         let result = work.run_jj(["shallow", option]).success();
         assert!(
-            result.stderr.raw().contains("Would remove 2 commits;"),
+            result.stderr.raw().contains("Would remove 3 commits;"),
             "{result}"
         );
         assert!(
@@ -165,7 +166,7 @@ fn test_shallow_dry_run_preserves_repository_and_workspaces() {
     }
     let result = work.run_jj(["shallow"]).success();
     assert!(
-        result.stderr.raw().contains("Removed 2 commits;"),
+        result.stderr.raw().contains("Removed 3 commits;"),
         "{result}"
     );
 }
@@ -204,7 +205,7 @@ fn test_shallow_reclaims_objects_preserving_workspace_files_and_ids() {
     let bytes_before = jj_lib::shallow::storage_bytes(&work.git_dir().join("objects")).unwrap();
     let result = work.run_jj(["shallow"]).success();
     assert!(
-        result.stderr.raw().contains("Removed 2 commits"),
+        result.stderr.raw().contains("Removed 3 commits"),
         "{result}"
     );
     assert_eq!(current(&work), before);
@@ -220,7 +221,7 @@ fn test_shallow_reclaims_objects_preserving_workspace_files_and_ids() {
     let backing = git::open(work.git_dir());
     assert!(backing.find_object(fixture.discarded).is_err());
     assert!(backing.find_object(fixture.blob).is_err());
-    assert!(backing.find_commit(fixture.boundary).is_ok());
+    assert!(backing.find_commit(fixture.boundary).is_err());
     assert!(backing.find_commit(fixture.tip).is_ok());
     let bytes_after = jj_lib::shallow::storage_bytes(&work.git_dir().join("objects")).unwrap();
     assert!(
@@ -359,14 +360,14 @@ fn test_shallow_ignores_forgotten_workspace_registration(delete_directory: bool)
     for option in ["--dry-run", "-n"] {
         let result = work.run_jj(["shallow", option]).success();
         assert!(
-            result.stderr.raw().contains("Would remove 2 commits;"),
+            result.stderr.raw().contains("Would remove 3 commits;"),
             "{result}"
         );
         assert_eq!(metadata_files(&work.root().join(".kk")), before);
     }
     let result = work.run_jj(["shallow"]).success();
     assert!(
-        result.stderr.raw().contains("Removed 2 commits;"),
+        result.stderr.raw().contains("Removed 3 commits;"),
         "{result}"
     );
     assert!(
@@ -485,7 +486,7 @@ fn test_fetch_keeps_skipped_refs_and_accepts_known_safe_targets() {
     set_ref(&fixture.remote, "refs/heads/old", fixture.discarded);
     set_ref(&fixture.remote, "refs/tags/old", fixture.discarded);
     set_ref(&fixture.remote, "refs/heads/safe", fixture.tip);
-    set_ref(&fixture.remote, "refs/tags/safe-tag", fixture.boundary);
+    set_ref(&fixture.remote, "refs/tags/safe-tag", fixture.tip);
     let result = work.run_jj(["fetch", "--all-remotes"]).success();
     assert!(
         result.stderr.raw().contains("depends on discarded history"),
@@ -862,7 +863,7 @@ fn test_fetch_unshallow_preserves_protection_for_unrestored_history() {
     work.run_jj(["shallow"]).success();
     // The source can restore master but is itself shallow on the side branch.
     // Git may deepen all known boundaries even with a single selected ref.
-    let master_boundary = fixture.boundary.to_string();
+    let master_boundary = fixture.tip.to_string();
     let side_boundaries = fs::read_to_string(work.git_dir().join("shallow"))
         .unwrap()
         .lines()
@@ -1060,4 +1061,345 @@ fn test_fetch_unshallow_recovers_changed_boundaries_and_failed_reindex() {
             .is_empty()
     );
     assert!(!repo_path.join("unshallow-journal").exists());
+}
+
+fn setup_dated(
+    env: &TestEnvironment,
+    object_hash: &str,
+    depth: Option<&str>,
+) -> (gix::Repository, Vec<gix::ObjectId>) {
+    env.add_config("[revset-aliases]\n'immutable_heads()' = 'remote_bookmarks()'\n");
+    let remote_path = env.env_root().join("dated-remote");
+    let output = std::process::Command::new("git")
+        .args(["init", "--bare", &format!("--object-format={object_hash}")])
+        .arg(&remote_path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let remote = git::open(&remote_path);
+    let seed = git::add_commit(&remote, "refs/heads/master", "file", b"dated", "seed", &[]);
+    let mut commits: Vec<gix::ObjectId> = Vec::new();
+    for day in [1, 10, 20, 30] {
+        let mut command = std::process::Command::new("git");
+        command
+            .arg("--git-dir")
+            .arg(&remote_path)
+            .args([
+                "commit-tree",
+                &seed.tree_id.to_string(),
+                "-m",
+                &format!("day {day}"),
+            ])
+            .env("GIT_AUTHOR_NAME", "Test User")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test User")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env("GIT_AUTHOR_DATE", format!("2001-01-{day:02}T12:00:00Z"))
+            .env("GIT_COMMITTER_DATE", format!("2001-01-{day:02}T12:00:00Z"));
+        if let Some(parent) = commits.last() {
+            command.args(["-p", &parent.to_string()]);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        commits.push(gix::ObjectId::from_hex(output.stdout.trim_ascii()).unwrap());
+    }
+    set_ref(&remote, "refs/heads/master", *commits.last().unwrap());
+    let mut args = vec!["clone", "--object-hash", object_hash];
+    if let Some(depth) = depth {
+        args.extend(["--depth", depth]);
+    }
+    args.extend(["dated-remote", "repo"]);
+    env.run_jj_in(".", args).success();
+    (remote, commits)
+}
+
+fn dated_history(work: &TestWorkDir) -> String {
+    work.run_jj([
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        "::master@origin ~ root()",
+        "-T",
+        "description.first_line() ++ '\n'",
+    ])
+    .success()
+    .stdout
+    .raw()
+    .to_owned()
+}
+
+#[test]
+fn test_shallow_default_keeps_only_the_immutable_head_and_allows_new() {
+    let env = TestEnvironment::default();
+    let (_, commits) = setup_dated(&env, "sha1", None);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    assert_eq!(dated_history(&work), "day 30\n");
+    assert_eq!(target(&work, "master@origin"), commits[3].to_string());
+    work.run_jj(["new", "master@origin", "-m", "continue development"])
+        .success();
+    assert_eq!(target(&work, "@-"), commits[3].to_string());
+    work.write_file("file", "new work");
+    work.run_jj(["status"]).success();
+}
+
+#[test]
+fn test_shallow_preserves_an_old_tag_without_keeping_its_parent() {
+    let env = TestEnvironment::default();
+    let (remote, commits) = setup_dated(&env, "sha1", None);
+    let work = env.work_dir("repo");
+    set_ref(&remote, "refs/tags/older", commits[1]);
+    work.run_jj(["fetch", "--tag", "older"]).success();
+    work.run_jj(["shallow"]).success();
+    assert_eq!(dated_history(&work), "day 30\n");
+    assert_eq!(
+        target(&work, &commits[1].to_string()),
+        commits[1].to_string()
+    );
+    let backing = git::open(work.git_dir());
+    assert!(backing.find_commit(commits[0]).is_err());
+    assert!(backing.find_commit(commits[2]).is_err());
+}
+
+#[test_case("2001-01-20T12:00:00Z")]
+#[test_case("14 days ago")]
+fn test_shallow_before_keeps_the_cutoff_commit(before: &str) {
+    let env = TestEnvironment::default();
+    let (_, commits) = setup_dated(&env, "sha1", None);
+    let work = env.work_dir("repo");
+    let before_metadata = metadata_files(&work.root().join(".kk"));
+    work.run_jj_with(|command| {
+        command
+            .args(["shallow", "--before", before, "-n"])
+            .env("KK_TIMESTAMP", "2001-02-03T12:00:00Z")
+    })
+    .success();
+    assert_eq!(metadata_files(&work.root().join(".kk")), before_metadata);
+    work.run_jj_with(|command| {
+        command
+            .args(["shallow", "--before", before])
+            .env("KK_TIMESTAMP", "2001-02-03T12:00:00Z")
+    })
+    .success();
+    assert_eq!(dated_history(&work), "day 30\nday 20\n");
+    let backing = git::open(work.git_dir());
+    assert!(backing.find_commit(commits[1]).is_err());
+    assert!(backing.find_commit(commits[2]).is_ok());
+}
+
+#[test_case("sha1", false)]
+#[test_case("sha256", false)]
+#[test_case("sha1", true)]
+#[test_case("sha256", true)]
+fn test_fetch_unshallow_since_only_extends_history(object_hash: &str, collected: bool) {
+    let env = TestEnvironment::default();
+    let (_, commits) = setup_dated(&env, object_hash, (!collected).then_some("1"));
+    let work = env.work_dir("repo");
+    if collected {
+        work.run_jj(["shallow"]).success();
+    }
+    let before = current(&work);
+    work.write_file("file", "keep local edits");
+    work.run_jj(["fetch", "--unshallow", "--since", "2001-01-20T12:00:00Z"])
+        .success();
+    assert_eq!(dated_history(&work), "day 30\nday 20\n");
+    assert!(git::open(work.git_dir()).find_commit(commits[1]).is_err());
+    assert!(
+        jj_lib::shallow::ShallowState::load(&work.root().join(".kk/repo"))
+            .unwrap()
+            .discarded
+            .iter()
+            .all(|id| id.as_bytes() != commits[2].as_bytes())
+    );
+    work.run_jj(["fetch", "--unshallow", "--since", "2001-01-29"])
+        .success();
+    assert_eq!(dated_history(&work), "day 30\nday 20\n");
+    work.run_jj(["fetch", "--unshallow", "--since", "2001-01-10T12:00:00Z"])
+        .success();
+    assert_eq!(dated_history(&work), "day 30\nday 20\nday 10\n");
+    work.run_jj(["fetch", "--unshallow"]).success();
+    assert_eq!(dated_history(&work), "day 30\nday 20\nday 10\nday 1\n");
+    // Normal fetch snapshots local edits, but restoration never replaces them.
+    assert_eq!(target(&work, "@-"), commits[3].to_string());
+    assert_ne!(current(&work), before);
+    assert_eq!(
+        fs::read(work.root().join("file")).unwrap(),
+        b"keep local edits"
+    );
+}
+
+#[test]
+fn test_history_date_arguments_reject_invalid_input_without_changes() {
+    let env = TestEnvironment::default();
+    setup_dated(&env, "sha1", Some("1"));
+    let work = env.work_dir("repo");
+    let before = metadata_files(&work.root().join(".kk"));
+    for args in [
+        vec!["shallow", "--before", "not-a-date"],
+        vec!["fetch", "--unshallow", "--since", "not-a-date"],
+        vec!["fetch", "--since", "2001-01-01"],
+    ] {
+        let result = work.run_jj(args);
+        assert!(!result.status.success(), "{result}");
+        assert_eq!(metadata_files(&work.root().join(".kk")), before);
+    }
+    let result = work.run_jj(["fetch", "--unshallow", "--since", "2002-01-01"]);
+    assert!(!result.status.success(), "{result}");
+    assert!(!work.root().join(".kk/repo/unshallow-journal").exists());
+    assert_eq!(dated_history(&work), "day 30\n");
+    work.run_jj(["status"]).success();
+}
+
+#[test]
+fn test_fetch_unshallow_since_preserves_complete_history() {
+    let env = TestEnvironment::default();
+    setup_dated(&env, "sha1", None);
+    let work = env.work_dir("repo");
+    let before = dated_history(&work);
+    work.run_jj(["fetch", "--unshallow", "--since", "2001-01-29"])
+        .success();
+    assert_eq!(dated_history(&work), before);
+    assert!(!work.git_dir().join("shallow").exists());
+}
+
+#[test]
+fn test_fetch_unshallow_since_connects_a_new_merge_to_existing_parents() {
+    let env = TestEnvironment::default();
+    let (remote, commits) = setup_dated(&env, "sha1", None);
+    let work = env.work_dir("repo");
+    let tree = remote.find_commit(commits[3]).unwrap().tree().unwrap().id;
+    let side = git::write_commit(&remote, "refs/heads/side", tree, "old side", &[commits[1]]);
+    work.run_jj(["fetch", "--branch", "side"]).success();
+    let output = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(remote.path())
+        .args([
+            "commit-tree",
+            &tree.to_string(),
+            "-m",
+            "new merge",
+            "-p",
+            &commits[3].to_string(),
+            "-p",
+            &side.to_string(),
+        ])
+        .env("GIT_AUTHOR_NAME", "Test User")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test User")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .env("GIT_AUTHOR_DATE", "2001-02-20T12:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2001-02-20T12:00:00Z")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let merge = gix::ObjectId::from_hex(output.stdout.trim_ascii()).unwrap();
+    set_ref(&remote, "refs/heads/master", merge);
+    work.run_jj(["fetch", "--unshallow", "--since", "2001-02-10"])
+        .success();
+    assert_eq!(target(&work, "master@origin"), merge.to_string());
+    let history = dated_history(&work);
+    assert_eq!(history.lines().count(), 6, "{history}");
+    assert!(history.contains("old side"), "{history}");
+    assert!(!work.git_dir().join("shallow").exists());
+}
+
+#[test]
+fn test_fetch_unshallow_since_retry_freezes_relative_time() {
+    let env = TestEnvironment::default();
+    let (remote, _) = setup_dated(&env, "sha1", Some("1"));
+    let work = env.work_dir("repo");
+    work.run_jj(["remote", "add", "zz-later", "../later"])
+        .success();
+    let args = [
+        "fetch",
+        "--unshallow",
+        "--all-remotes",
+        "--since",
+        "14 days ago",
+    ];
+    let failed = work.run_jj_with(|command| {
+        command
+            .args(args)
+            .env("KK_TIMESTAMP", "2001-02-03T12:00:00Z")
+    });
+    assert!(!failed.status.success(), "{failed}");
+    let journal_path = work.root().join(".kk/repo/unshallow-journal");
+    let journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+    let cutoff = chrono::DateTime::parse_from_rfc3339("2001-01-20T12:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(journal["since"], cutoff);
+    let metadata = metadata_files(&work.root().join(".kk"));
+    let mismatched = work.run_jj([
+        "fetch",
+        "--unshallow",
+        "--all-remotes",
+        "--since",
+        "13 days ago",
+    ]);
+    assert!(!mismatched.status.success(), "{mismatched}");
+    assert_eq!(metadata_files(&work.root().join(".kk")), metadata);
+    let output = std::process::Command::new("git")
+        .args(["clone", "--bare"])
+        .arg(remote.path())
+        .arg(env.env_root().join("later"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    work.run_jj_with(|command| {
+        command
+            .args(args)
+            .env("KK_TIMESTAMP", "2001-02-20T12:00:00Z")
+    })
+    .success();
+    assert_eq!(dated_history(&work), "day 30\nday 20\n");
+    assert!(!journal_path.exists());
+}
+
+#[test]
+fn test_fetch_unshallow_since_recovers_interrupted_shortening() {
+    let env = TestEnvironment::default();
+    let (_, commits) = setup_dated(&env, "sha1", Some("2"));
+    let work = env.work_dir("repo");
+    let before = current(&work);
+    work.write_file("file", "unsnapshotted edit");
+    let journal_path = work.root().join(".kk/repo/unshallow-journal");
+    let since = chrono::DateTime::parse_from_rfc3339("2001-01-29T00:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    fs::write(
+        &journal_path,
+        serde_json::to_vec(&serde_json::json!({
+            "args": {
+                "branches": null, "tags": null, "tracked": false, "remotes": null,
+                "all_remotes": false, "unshallow": true, "since": "2001-01-29"
+            },
+            "since": since,
+            "baseline": { "heads": [before], "boundaries": [commits[2].to_string()] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(work.git_dir())
+        .args([
+            "fetch",
+            "--shallow-since=2001-01-29",
+            "--no-write-fetch-head",
+            "origin",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    work.run_jj(["fetch", "--unshallow", "--since", "2001-01-29"])
+        .success();
+    assert_eq!(dated_history(&work), "day 30\nday 20\n");
+    assert_eq!(
+        fs::read(work.root().join("file")).unwrap(),
+        b"unsnapshotted edit"
+    );
+    assert!(!journal_path.exists());
 }

@@ -1,5 +1,24 @@
 use jj_lib::backend::Timestamp;
 use jj_lib::backend::TimestampOutOfRange;
+use jj_lib::settings::UserSettings;
+use jj_lib::time_util::DatePattern;
+
+use crate::command_error::CommandError;
+use crate::command_error::user_error;
+
+/// Parses a CLI date using the same clock and local time zone as revsets.
+pub fn parse_date_argument(value: &str, settings: &UserSettings) -> Result<i64, CommandError> {
+    let now = settings
+        .commit_timestamp()
+        .unwrap_or_else(Timestamp::now)
+        .to_datetime()
+        .map_err(user_error)?
+        .with_timezone(&chrono::Local);
+    let pattern = DatePattern::from_str_kind(value, "before", now)
+        .map_err(|err| user_error(format!("Invalid date {value:?}: {err}")))?;
+    let (DatePattern::Before(cutoff) | DatePattern::AtOrAfter(cutoff)) = pattern;
+    Ok(cutoff.0)
+}
 
 /// Validates the format string by trying to format a dummy timestamp.
 pub fn validate_format(format: &str) -> Result<(), jiff::Error> {

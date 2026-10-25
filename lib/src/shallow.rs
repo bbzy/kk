@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::backend::BackendError;
 use crate::backend::BackendResult;
 use crate::backend::CommitId;
 use crate::git_backend::GitBackend;
@@ -21,9 +22,6 @@ use crate::object_id::ObjectId as _;
 use crate::op_store::OperationId;
 use crate::repo::ReadonlyRepo;
 use crate::repo::Repo as _;
-
-/// The fixed retention interval, in milliseconds.
-pub const RETENTION_MILLIS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// A commit's inputs to the retention calculation.
 #[derive(Clone, Debug)]
@@ -52,32 +50,56 @@ impl ShallowPlan {
         immutable: &BTreeSet<CommitId>,
         remote_covered: &BTreeSet<CommitId>,
         pinned: &BTreeSet<CommitId>,
-        cutoff: i64,
+        cutoff: Option<i64>,
     ) -> Self {
+        let mut immutable_heads = immutable.clone();
+        for id in immutable {
+            if let Some(entry) = history.get(id) {
+                for parent in &entry.parents {
+                    immutable_heads.remove(parent);
+                }
+            }
+        }
         let candidates: BTreeSet<_> = history
             .iter()
             .filter(|(id, entry)| {
-                entry.timestamp < cutoff && immutable.contains(*id) && remote_covered.contains(*id)
+                cutoff.is_none_or(|cutoff| entry.timestamp < cutoff)
+                    && immutable.contains(*id)
+                    && remote_covered.contains(*id)
             })
             .map(|(id, _)| id.clone())
             .collect();
         let protected: BTreeSet<_> = history
             .keys()
-            .filter(|id| !candidates.contains(*id) || pinned.contains(*id))
+            .filter(|id| {
+                !candidates.contains(*id) || pinned.contains(*id) || immutable_heads.contains(*id)
+            })
             .cloned()
             .collect();
         let mut retained = protected.clone();
         for id in &protected {
-            retained.extend(
-                history[id]
-                    .parents
-                    .iter()
-                    .filter(|p| history.contains_key(*p))
-                    .cloned(),
-            );
+            if !immutable.contains(id) || !remote_covered.contains(id) {
+                retained.extend(history[id].parents.iter().cloned());
+            }
+        }
+        // A Git shallow boundary cuts every parent edge. Preserve the whole
+        // parent group whenever one of its edges still connects retained commits.
+        loop {
+            let mut parents = BTreeSet::new();
+            for id in &retained {
+                let entry = &history[id];
+                if entry.parents.iter().any(|parent| retained.contains(parent)) {
+                    parents.extend(entry.parents.iter().cloned());
+                }
+            }
+            let old_len = retained.len();
+            retained.extend(parents);
+            if retained.len() == old_len {
+                break;
+            }
         }
         let boundaries = retained
-            .difference(&protected)
+            .iter()
             .filter(|id| {
                 history[*id]
                     .parents
@@ -148,6 +170,128 @@ pub fn ancestors(
         }
     }
     seen
+}
+
+/// The available graph before a time-limited history fetch.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreBaseline {
+    #[serde(with = "commit_ids")]
+    heads: BTreeSet<CommitId>,
+    #[serde(with = "commit_ids")]
+    boundaries: BTreeSet<CommitId>,
+}
+
+impl RestoreBaseline {
+    /// Captures visible and hidden indexed history before Git can shorten it.
+    pub fn capture(repo: &ReadonlyRepo) -> BackendResult<Self> {
+        let heads = repo
+            .index()
+            .all_heads_for_gc()
+            .map_err(|err| BackendError::Other(err.into()))?
+            .chain(repo.view().all_referenced_commit_ids().cloned())
+            .filter(|id| id != repo.store().root_commit_id())
+            .collect();
+        let backend = crate::git::get_git_backend(repo.store())
+            .map_err(|err| BackendError::Other(err.into()))?;
+        let boundaries = read_boundary_ids(backend.git_repo_path())
+            .map_err(|err| BackendError::Other(err.into()))?;
+        Ok(Self { heads, boundaries })
+    }
+
+    /// Unions the original parent edges with Git's newly fetched graph.
+    pub fn preserve(&self, backend: &GitBackend) -> BackendResult<()> {
+        let wrap = |err| BackendError::Other(err);
+        let mut boundaries =
+            read_boundary_ids(backend.git_repo_path()).map_err(|err| wrap(err.into()))?;
+        let mut introduced: BTreeSet<_> =
+            boundaries.difference(&self.boundaries).cloned().collect();
+        if introduced.is_empty() {
+            return Ok(());
+        }
+        let repo = gix::open(backend.git_repo_path()).map_err(|err| wrap(err.into()))?;
+        let mut pending: Vec<_> = self.heads.iter().cloned().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id.clone()) || self.boundaries.contains(&id) {
+                continue;
+            }
+            boundaries.remove(&id);
+            introduced.remove(&id);
+            if introduced.is_empty() {
+                break;
+            }
+            let commit = repo
+                .find_commit(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
+                .map_err(|err| wrap(err.into()))?;
+            pending.extend(
+                commit
+                    .parent_ids()
+                    .map(|id| CommitId::from_bytes(id.as_bytes())),
+            );
+        }
+        // A newly fetched commit can attach to older snapshots we already had,
+        // even though Git marked it shallow because of the requested date.
+        for id in introduced {
+            let commit = repo
+                .find_commit(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
+                .map_err(|err| wrap(err.into()))?;
+            if commit
+                .parent_ids()
+                .all(|parent| seen.contains(&CommitId::from_bytes(parent.as_bytes())))
+            {
+                boundaries.remove(&id);
+            }
+        }
+        let path = backend.git_repo_path().join("shallow");
+        if boundaries.is_empty() {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(wrap(err.into())),
+            }
+        } else {
+            let contents = boundaries
+                .iter()
+                .map(|id| id.hex() + "\n")
+                .collect::<String>();
+            atomic_write(&path, contents.as_bytes()).map_err(|err| wrap(err.into()))?;
+        }
+        Ok(())
+    }
+
+    /// Includes successful fetches in the baseline for the next remote or retry.
+    pub fn advance(&mut self, backend: &GitBackend) -> BackendResult<()> {
+        let wrap = |err| BackendError::Other(err);
+        let repo = gix::open(backend.git_repo_path()).map_err(|err| wrap(err.into()))?;
+        let refs = repo.references().map_err(|err| wrap(err.into()))?;
+        for reference in refs.all().map_err(|err| wrap(err.into()))? {
+            let mut reference = reference.map_err(|err| wrap(err.into()))?;
+            if let Ok(commit) = reference.peel_to_commit() {
+                self.heads
+                    .insert(CommitId::from_bytes(commit.id.as_bytes()));
+            }
+        }
+        self.boundaries =
+            read_boundary_ids(backend.git_repo_path()).map_err(|err| wrap(err.into()))?;
+        Ok(())
+    }
+}
+
+fn read_boundary_ids(git_path: &Path) -> io::Result<BTreeSet<CommitId>> {
+    let contents = match fs::read_to_string(git_path.join("shallow")) {
+        Ok(contents) => contents,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(err) => return Err(err),
+    };
+    contents
+        .lines()
+        .map(|line| {
+            CommitId::try_from_hex(line)
+                .filter(|id| matches!(id.as_bytes().len(), 20 | 32))
+                .ok_or_else(|| io::Error::other("Invalid shallow boundary commit ID"))
+        })
+        .collect()
 }
 
 /// Repository-wide record of history deliberately removed by this command.
@@ -293,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn protects_boundary_and_all_merge_parents() {
+    fn cuts_all_merge_parents_at_immutable_head() {
         let history = BTreeMap::from([
             (
                 id(1),
@@ -325,9 +469,9 @@ mod tests {
             ),
         ]);
         let all = history.keys().cloned().collect();
-        let plan = ShallowPlan::calculate(&history, &all, &all, &BTreeSet::from([id(4)]), 100);
-        assert_eq!(plan.discarded, BTreeSet::from([id(1)]));
-        assert_eq!(plan.boundaries, BTreeSet::from([id(2), id(3)]));
+        let plan = ShallowPlan::calculate(&history, &all, &all, &BTreeSet::from([id(4)]), None);
+        assert_eq!(plan.discarded, BTreeSet::from([id(1), id(2), id(3)]));
+        assert_eq!(plan.boundaries, BTreeSet::from([id(4)]));
     }
 
     #[test]
@@ -364,7 +508,8 @@ mod tests {
         ]);
         let immutable = BTreeSet::from([id(1), id(2), id(3)]);
         let covered = BTreeSet::from([id(1), id(2)]);
-        let plan = ShallowPlan::calculate(&history, &immutable, &covered, &BTreeSet::new(), 100);
+        let plan =
+            ShallowPlan::calculate(&history, &immutable, &covered, &BTreeSet::new(), Some(100));
         assert!(plan.discarded.is_empty());
         assert_eq!(plan.retained.len(), 4);
     }
@@ -416,10 +561,68 @@ mod tests {
             ),
         ]);
         let all = history.keys().cloned().collect();
-        let plan = ShallowPlan::calculate(&history, &all, &all, &BTreeSet::new(), 100);
-        assert_eq!(plan.discarded, BTreeSet::from([id(4)]));
-        assert_eq!(plan.boundaries, BTreeSet::from([id(5)]));
+        let plan = ShallowPlan::calculate(&history, &all, &all, &BTreeSet::new(), Some(100));
+        assert_eq!(plan.discarded, BTreeSet::from([id(2), id(4), id(5)]));
+        assert_eq!(plan.boundaries, BTreeSet::from([id(3), id(6)]));
         assert!(plan.retained.contains(&id(1)));
+    }
+
+    #[test]
+    fn default_preserves_branch_heads_pins_and_mutable_bases() {
+        let history: BTreeMap<_, _> = [
+            (1, vec![]),
+            (2, vec![id(1)]),
+            (3, vec![id(2)]),
+            (4, vec![id(3)]),
+            (5, vec![id(2)]),
+            (6, vec![id(3)]),
+        ]
+        .into_iter()
+        .map(|(n, parents)| {
+            (
+                id(n),
+                HistoryEntry {
+                    parents,
+                    timestamp: i64::MAX,
+                },
+            )
+        })
+        .collect();
+        let immutable = (1..=5).map(id).collect();
+        let pinned = BTreeSet::from([id(1)]);
+        let plan = ShallowPlan::calculate(&history, &immutable, &immutable, &pinned, None);
+        assert_eq!(plan.discarded, BTreeSet::from([id(2)]));
+        assert_eq!(plan.boundaries, BTreeSet::from([id(3), id(5)]));
+        assert!(plan.retained.contains(&id(4)));
+        assert!(plan.retained.contains(&id(6)));
+    }
+
+    #[test]
+    fn retains_whole_merge_parent_groups_until_stable() {
+        let history: BTreeMap<_, _> = [
+            (1, vec![]),
+            (2, vec![id(1)]),
+            (3, vec![id(1)]),
+            (4, vec![id(2), id(3)]),
+            (5, vec![id(4)]),
+        ]
+        .into_iter()
+        .map(|(n, parents)| {
+            (
+                id(n),
+                HistoryEntry {
+                    parents,
+                    timestamp: 1,
+                },
+            )
+        })
+        .collect();
+        let all = history.keys().cloned().collect();
+        let pinned = BTreeSet::from([id(2), id(4)]);
+        let plan = ShallowPlan::calculate(&history, &all, &all, &pinned, None);
+        assert!(plan.retained.contains(&id(3)));
+        assert_eq!(plan.discarded, BTreeSet::from([id(1)]));
+        assert_eq!(plan.boundaries, BTreeSet::from([id(2), id(3)]));
     }
 
     #[test]

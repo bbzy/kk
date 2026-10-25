@@ -2069,6 +2069,8 @@ pub enum GitFetchDepth {
     Depth(NonZeroU32),
     /// Restores the history available on the remote.
     Unshallow,
+    /// Restores history at or after a Unix timestamp in seconds.
+    UnshallowSince(i64),
 }
 
 /// Fetched reference selections that can be imported into a freshly loaded repo.
@@ -2481,7 +2483,12 @@ impl<'a> GitFetch<'a> {
             .ok_or_else(|| GitSubprocessError::External("Invalid internal Git path".to_owned()))?;
         let state = crate::shallow::ShallowState::load(repo_path)
             .map_err(|err| GitSubprocessError::External(err.to_string()))?;
-        if !state.discarded.is_empty() && depth != Some(GitFetchDepth::Unshallow) {
+        if !state.discarded.is_empty()
+            && !matches!(
+                depth,
+                Some(GitFetchDepth::Unshallow | GitFetchDepth::UnshallowSince(_))
+            )
+        {
             return self.fetch_after_shallow(remote_name, expr, &state, callback);
         }
 

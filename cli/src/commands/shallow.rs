@@ -8,7 +8,6 @@ use std::time::SystemTime;
 
 use futures::TryStreamExt as _;
 use jj_lib::backend::CommitId;
-use jj_lib::backend::Timestamp;
 use jj_lib::default_index::DefaultIndexStore;
 use jj_lib::git;
 use jj_lib::object_id::ObjectId as _;
@@ -26,9 +25,10 @@ use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
 use crate::revset_util::RevsetExpressionEvaluator;
+use crate::time_util::parse_date_argument;
 use crate::ui::Ui;
 
-/// Remove published immutable history older than seven days
+/// Remove eligible published immutable history
 ///
 /// Keeps complete boundary snapshots and all mutable or unpublished commits.
 /// Resets old operation history and protects ordinary fetches from restoring
@@ -36,6 +36,13 @@ use crate::ui::Ui;
 /// history explicitly. Does not remove LFS payloads or submodule repositories.
 #[derive(clap::Args, Clone, Debug)]
 pub struct ShallowArgs {
+    /// Only remove commits older than this date (for example, "7 days ago")
+    ///
+    /// Without this option, removes all eligible ancestors of immutable heads.
+    /// Dates use committer timestamps and the local time zone.
+    #[arg(long, value_name = "DATE")]
+    before: Option<String>,
+
     /// Show what would be removed without changing history
     #[arg(long, short = 'n')]
     dry_run: bool,
@@ -46,6 +53,11 @@ pub async fn cmd_shallow(
     command: &CommandHelper,
     args: &ShallowArgs,
 ) -> Result<(), CommandError> {
+    let cutoff = args
+        .before
+        .as_deref()
+        .map(|value| parse_date_argument(value, command.settings()))
+        .transpose()?;
     if !command.is_at_head_operation() || command.global_args().ignore_working_copy {
         return Err(user_error(
             "Shallow requires the current operation and all working-copy baselines",
@@ -136,13 +148,7 @@ pub async fn cmd_shallow(
             .flat_map(|remote_ref| remote_ref.target.present_adds().cloned());
         let covered = shallow::ancestors(&history, remote_heads);
         let pinned = repo.view().all_referenced_commit_ids().cloned().collect();
-        let plan = ShallowPlan::calculate(
-            &history,
-            &immutable,
-            &covered,
-            &pinned,
-            Timestamp::now().timestamp.0 - shallow::RETENTION_MILLIS,
-        );
+        let plan = ShallowPlan::calculate(&history, &immutable, &covered, &pinned, cutoff);
         if plan.discarded.is_empty() {
             writeln!(ui.status(), "No history can be removed.")?;
             return Ok(());

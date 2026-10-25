@@ -34,6 +34,7 @@ use jj_lib::ref_name::RefName;
 use jj_lib::ref_name::RemoteName;
 use jj_lib::repo::Repo as _;
 use jj_lib::shallow;
+use jj_lib::shallow::RestoreBaseline;
 use jj_lib::shallow::ShallowState;
 use jj_lib::str_util::StringExpression;
 
@@ -50,6 +51,7 @@ use crate::git_util::print_git_import_stats;
 use crate::revset_util::parse_remote_fetch_bookmarks;
 use crate::revset_util::parse_remote_fetch_tags;
 use crate::revset_util::parse_union_name_patterns;
+use crate::time_util::parse_date_argument;
 use crate::ui::Ui;
 
 /// Fetch from a Git remote
@@ -141,6 +143,30 @@ pub struct FetchArgs {
     /// An already complete repository is fetched normally.
     #[arg(long)]
     unshallow: bool,
+
+    /// Restore history since this date (for example, "7 days ago")
+    ///
+    /// Requires --unshallow. Uses committer timestamps and the local time zone.
+    /// Preserves existing older history. Without this option, --unshallow
+    /// restores all history available on the selected remotes.
+    #[arg(long, requires = "unshallow", value_name = "DATE")]
+    #[serde(default)]
+    since: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct UnshallowJournal {
+    args: FetchArgs,
+    since: Option<i64>,
+    baseline: Option<RestoreBaseline>,
+}
+
+impl UnshallowJournal {
+    fn save(&self, path: &Path) -> Result<(), CommandError> {
+        shallow::atomic_write(path, &serde_json::to_vec(self).map_err(user_error)?)?;
+        Ok(())
+    }
 }
 
 #[tracing::instrument(skip_all)]
@@ -154,7 +180,7 @@ pub async fn cmd_fetch(
         // into a temporary namespace.
         return Err(cli_error("--no-integrate-operation is not respected"));
     }
-    let journal_path = if args.unshallow {
+    let mut restoration = if args.unshallow {
         Some(prepare_unshallow(command, args)?)
     } else {
         None
@@ -255,13 +281,18 @@ pub async fn cmd_fetch(
     let shallow_path = get_git_backend(tx.repo().store())?
         .git_repo_path()
         .join("shallow");
-    let old_boundaries = if let Some(path) = &journal_path {
+    let old_boundaries = if let Some((path, journal)) = &mut restoration {
         let boundaries = read_boundaries(&shallow_path)?;
-        shallow::atomic_write(path, &serde_json::to_vec(args).map_err(user_error)?)?;
+        if journal.since.is_some() && journal.baseline.is_none() {
+            journal.baseline = Some(RestoreBaseline::capture(tx.base_repo())?);
+        }
+        journal.save(path)?;
         Some(boundaries)
     } else {
         None
     };
+    let store = tx.repo().store().clone();
+    let backend = get_git_backend(&store)?;
     let mut git_fetch = GitFetch::new(
         tx.repo_mut(),
         git_settings.to_subprocess_options(),
@@ -276,11 +307,28 @@ pub async fn cmd_fetch(
 
     for (remote, ref_expr) in &remote_ref_exprs {
         let mut callback = GitSubprocessUi::new(ui);
-        let depth = args.unshallow.then_some(GitFetchDepth::Unshallow);
-        if let Err(err) = git_fetch.fetch(remote, ref_expr, &mut callback, depth) {
+        let depth = restoration
+            .as_ref()
+            .map(|(_, journal)| match journal.since {
+                Some(since) => GitFetchDepth::UnshallowSince(
+                    since.div_euclid(1000) + i64::from(since.rem_euclid(1000) != 0),
+                ),
+                None => GitFetchDepth::Unshallow,
+            });
+        let result = git_fetch.fetch(remote, ref_expr, &mut callback, depth);
+        if let Some((path, journal)) = &mut restoration
+            && let Some(baseline) = &mut journal.baseline
+        {
+            baseline.preserve(backend)?;
+            if result.is_ok() {
+                baseline.advance(backend)?;
+                journal.save(path)?;
+            }
+        }
+        if let Err(err) = result {
             // Git may have published a new shallow boundary before a later
             // remote or reference failed. Keep recovery required in that case.
-            if let (Some(path), Some(before)) = (&journal_path, &old_boundaries)
+            if let (Some((path, _)), Some(before)) = (&restoration, &old_boundaries)
                 && *before == read_boundaries(&shallow_path)?
             {
                 fs::remove_file(path)?;
@@ -304,7 +352,12 @@ pub async fn cmd_fetch(
         if state.reconcile_restored(backend)? {
             state.save(workspace_command.repo_path())?;
         }
-        if !after.is_empty() {
+        if !after.is_empty() && args.since.is_some() {
+            writeln!(
+                ui.status(),
+                "Some history remains shallow after date-limited restoration."
+            )?;
+        } else if !after.is_empty() {
             writeln!(
                 ui.warning_default(),
                 "Some history remains shallow; the selected remotes did not provide all ancestors."
@@ -325,7 +378,7 @@ pub async fn cmd_fetch(
     // TODO: warn_if_tags_not_found()
     tx.finish(ui, format!("fetch from git remote(s) {remote_names}"))
         .await?;
-    if let Some(path) = journal_path {
+    if let Some((path, _)) = restoration {
         fs::remove_file(path)?;
     }
     Ok(())
@@ -339,7 +392,10 @@ fn read_boundaries(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
-fn prepare_unshallow(command: &CommandHelper, args: &FetchArgs) -> Result<PathBuf, CommandError> {
+fn prepare_unshallow(
+    command: &CommandHelper,
+    args: &FetchArgs,
+) -> Result<(PathBuf, UnshallowJournal), CommandError> {
     let workspace = command.load_workspace()?;
     // Check support before fetching or publishing a recovery record.
     workspace
@@ -348,25 +404,53 @@ fn prepare_unshallow(command: &CommandHelper, args: &FetchArgs) -> Result<PathBu
         .downcast_ref::<DefaultIndexStore>()
         .ok_or_else(|| user_error("Unshallow requires the default index store"))?;
     let path = workspace.repo_path().join("unshallow-journal");
-    match fs::read(&path) {
+    let journal = match fs::read(&path) {
         Ok(bytes) => {
-            let interrupted: FetchArgs = serde_json::from_slice(&bytes).map_err(user_error)?;
-            if interrupted != *args {
+            let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(user_error)?;
+            let interrupted: UnshallowJournal = if value.get("args").is_some() {
+                serde_json::from_value(value).map_err(user_error)?
+            } else {
+                // Older versions recorded only the arguments for full restoration.
+                UnshallowJournal {
+                    args: serde_json::from_value(value).map_err(user_error)?,
+                    since: None,
+                    baseline: None,
+                }
+            };
+            if interrupted.args != *args {
                 return Err(user_error(
                     "Interrupted history restoration; repeat the original fetch selection",
                 )
                 .hinted(
-                    "Use the same remote, branch, tag, and --tracked options with --unshallow.",
+                    "Use the same remote, branch, tag, --tracked, and --since options with \
+                     --unshallow.",
                 ));
+            }
+            if interrupted.args.since.is_some() != interrupted.since.is_some()
+                || interrupted.since.is_some() != interrupted.baseline.is_some()
+            {
+                return Err(user_error("Invalid interrupted history restoration record"));
+            }
+            if let Some(baseline) = &interrupted.baseline {
+                baseline.preserve(get_git_backend(workspace.repo_loader().store())?)?;
             }
             // A killed subprocess can leave new boundaries with old indices.
             // Invalidate them before loading any operation or snapshotting files.
             reindex_unshallow(command)?;
+            interrupted
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => UnshallowJournal {
+            args: args.clone(),
+            since: args
+                .since
+                .as_deref()
+                .map(|value| parse_date_argument(value, command.settings()))
+                .transpose()?,
+            baseline: None,
+        },
         Err(err) => return Err(err.into()),
-    }
-    Ok(path)
+    };
+    Ok((path, journal))
 }
 
 fn reindex_unshallow(command: &CommandHelper) -> Result<(), CommandError> {

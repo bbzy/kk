@@ -27,6 +27,10 @@ Changes that have not been released yet are described in the
 
 ### Breaking changes
 
+* `kk shallow` now removes all eligible ancestors of immutable heads by default,
+  keeping one immutable snapshot per branch unless references or development
+  bases require more. Use `--before "7 days ago"` for a time cutoff.
+
 * `kk bundle sync-to` now selects only `@` by default, and `-r` selects exactly
   its revset. Use `-r '::@' --no-edit` to include ancestors. SSH protocol V2
   requires matching support at both ends.
@@ -91,6 +95,8 @@ Changes that have not been released yet are described in the
 
 * `kk fetch --unshallow` restores available remote history after a shallow clone
   or `kk shallow`, refreshing the commit graph even when remote refs do not move.
+  `--since "7 days ago"` or `--since 2026-10-01` limits restoration by date
+  without shortening existing history.
 
 * Added `AnnotationLine.hunk_index()` template method for `jj file annotate`.
 
