@@ -411,6 +411,11 @@ impl GitBackend {
         self.save_extra_metadata_table(mut_table, &table_lock)
     }
 
+    pub(crate) fn shallow_boundary_ids(&self) -> BackendResult<Vec<CommitId>> {
+        let repo = self.lock_git_repo();
+        Ok(self.shallow_root_ids(&repo)?.to_vec())
+    }
+
     fn shallow_root_ids(&self, git_repo: &gix::Repository) -> BackendResult<&[CommitId]> {
         // The list of shallow roots is cached by gix, but it's still expensive
         // to stat file on every read_object() call. Refreshing shallow roots is
@@ -1135,6 +1140,14 @@ impl Debug for GitBackend {
 impl Backend for GitBackend {
     fn name(&self) -> &str {
         Self::NAME
+    }
+
+    fn merge_cache_context(&self) -> BackendResult<Option<jj_core::backend::MergeCacheContext>> {
+        let repo_path = self.git_repo_path().parent().unwrap().parent().unwrap().to_owned();
+        Ok(Some(jj_core::backend::MergeCacheContext {
+            repo_path,
+            shallow_boundary_ids: self.shallow_boundary_ids()?,
+        }))
     }
 
     fn commit_id_length(&self) -> usize {

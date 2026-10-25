@@ -12,6 +12,7 @@ mod test_bisect;
 mod test_bundle;
 mod test_commit_builder;
 mod test_commit_concurrent;
+mod test_commit_empty;
 mod test_conflicts;
 mod test_converge;
 mod test_default_revset_graph_iterator;

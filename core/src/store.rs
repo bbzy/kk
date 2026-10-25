@@ -19,6 +19,7 @@ use std::fmt::Formatter;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use futures::AsyncRead;
 use futures::stream::BoxStream;
@@ -58,6 +59,7 @@ pub struct Store {
     commit_cache: CachedLoader<CommitId, Arc<backend::Commit>>,
     tree_cache: CachedLoader<(RepoPathBuf, TreeId), Arc<backend::Tree>>,
     merge_options: MergeOptions,
+    empty_cache: OnceLock<Option<crate::commit_empty_cache::CommitEmptyCache>>,
 }
 
 impl Debug for Store {
@@ -81,6 +83,7 @@ impl Store {
             commit_cache: CachedLoader::new(COMMIT_CACHE_CAPACITY),
             tree_cache: CachedLoader::new(TREE_CACHE_CAPACITY),
             merge_options,
+                    empty_cache: OnceLock::new(),
         })
     }
 
@@ -106,6 +109,17 @@ impl Store {
 
     /// Returns the copy records between `root` and `head`. See
     /// [`Backend::get_copy_records()`].
+    /// Rebuildable merge-empty results for this Store's immutable context.
+    pub fn empty_cache(&self) -> Option<&crate::commit_empty_cache::CommitEmptyCache> {
+        self.empty_cache
+            .get_or_init(|| {
+                crate::commit_empty_cache::CommitEmptyCache::new(self)
+                    .ok()
+                    .flatten()
+            })
+            .as_ref()
+    }
+
     pub fn get_copy_records(
         &self,
         paths: Option<&[RepoPathBuf]>,

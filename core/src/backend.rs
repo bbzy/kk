@@ -789,12 +789,27 @@ pub fn make_root_commit(root_change_id: ChangeId, empty_tree_id: TreeId) -> Comm
     }
 }
 
+/// Backend-provided context for rebuildable merge caches.
+#[derive(Clone, Debug)]
+pub struct MergeCacheContext {
+    /// Shared repository directory containing the cache.
+    pub repo_path: std::path::PathBuf,
+    /// Parent-history boundaries that affect merge semantics.
+    pub shallow_boundary_ids: Vec<CommitId>,
+}
+
 /// Defines the interface for commit backends.
 #[async_trait]
 pub trait Backend: Any + Send + Sync + Debug {
     /// A unique name that identifies this backend. Written to
     /// `.kk/repo/store/type` when the repo is created.
     fn name(&self) -> &str;
+
+    /// Returns the persistent context for rebuildable merge results, if supported.
+    fn merge_cache_context(&self) -> BackendResult<Option<MergeCacheContext>> {
+        Ok(None)
+    }
+
 
     /// The length of commit IDs in bytes.
     fn commit_id_length(&self) -> usize;

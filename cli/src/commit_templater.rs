@@ -862,6 +862,25 @@ fn register_commit_methods(table: &mut CommitTemplateSymbolTable<'_>) {
         },
     );
     methods.insert(
+        "empty_status",
+        |language, _diagnostics, _build_ctx, self_property, function| {
+            function.expect_no_arguments()?;
+            let repo = language.repo;
+            let out_property = self_property.and_then(move |commit| {
+                match commit.cached_is_empty(repo).block_on()? {
+                    Some(true) => Ok("empty".to_owned()),
+                    Some(false) => Ok("nonempty".to_owned()),
+                    None => {
+                        #[cfg(feature = "git")]
+                        crate::empty_cache::request(repo, &commit);
+                        Ok("calculating".to_owned())
+                    }
+                }
+            });
+            Ok(out_property.into_dyn_wrapped())
+        },
+    );
+    methods.insert(
         "diff",
         |language, diagnostics, _build_ctx, self_property, function| {
             let ([], [files_node]) = function.expect_arguments()?;

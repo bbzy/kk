@@ -62,6 +62,7 @@ mod test_immutable_commits;
 mod test_interdiff_command;
 mod test_lfs_command;
 mod test_log_command;
+mod test_log_empty_cache;
 mod test_metaedit_command;
 mod test_migrate_command;
 mod test_new_command;

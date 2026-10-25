@@ -39,6 +39,7 @@
 "mutable divergent change_id" = "red"
 "conflict" = "red"
 "empty" = "green"
+"calculating" = { fg = "bright black" }
 "placeholder" = "red"
 "description placeholder" = "yellow"
 "empty description placeholder" = "green"

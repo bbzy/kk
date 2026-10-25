@@ -150,7 +150,7 @@ if(commit.root(),
       if(config("ui.show-cryptographic-signatures").as_boolean(),
         format_short_cryptographic_signature(commit.signature())
       ),
-      if(commit.empty(), empty_commit_marker),
+      format_empty_commit_marker(commit),
       format_commit_description_summary(commit),
     ) ++ "\n",
   )
@@ -170,7 +170,7 @@ if(commit.root(),
     concat(
       format_short_commit_header(commit) ++ "\n",
       separate(" ",
-        if(commit.empty(), empty_commit_marker),
+        format_empty_commit_marker(commit),
         format_commit_description_summary(commit),
       ) ++ "\n",
     ),
@@ -191,7 +191,7 @@ if(commit.root(),
     concat(
       format_short_commit_header_redacted(commit) ++ "\n",
       separate(" ",
-        if(commit.empty(), empty_commit_marker),
+        format_empty_commit_marker(commit),
         label("description", "(redacted)"),
       ) ++ "\n",
     ),
@@ -214,7 +214,7 @@ if(commit.root(),
     concat(
       format_short_commit_header(commit) ++ "\n",
       separate(" ",
-        if(commit.empty(), empty_commit_marker),
+        format_empty_commit_marker(commit),
         format_commit_description_full(commit),
       ) ++ "\n",
     ),
@@ -304,6 +304,12 @@ label(if(current_workspace, "current_workspace"),
 
 default_commit_description = '""'
 empty_commit_marker = 'label("empty", "(empty)")'
+'format_empty_commit_marker(commit)' = '''
+if(commit.empty_status() == "calculating",
+  label("calculating", "(calculating)"),
+  if(commit.empty_status() == "empty", empty_commit_marker),
+)
+'''
 description_placeholder = '''
 label("description placeholder", "(no description set)")
 '''
@@ -520,14 +526,14 @@ separate(" ",
 'format_commit_description_summary(commit)' = '''
 if(commit.description(),
   commit.description().first_line(),
-  label(if(commit.empty(), "empty"), description_placeholder),
+  label(if(commit.empty_status() == "empty", "empty"), description_placeholder),
 )
 '''
 
 'format_commit_description_full(commit)' = '''
 if(commit.description(),
   commit.description().trim_end(),
-  label(if(commit.empty(), "empty"), description_placeholder),
+  label(if(commit.empty_status() == "empty", "empty"), description_placeholder),
 )
 '''
 
