@@ -22,13 +22,44 @@ use jj_core::store::Store;
 use jj_git_backend::git_backend::GitBackend;
 pub use jj_git_backend::lfs::{Cache, Pointer};
 
+use std::sync::Mutex;
+use futures::{AsyncReadExt as _, StreamExt as _};
+use futures::io::AllowStdIo;
+use jj_core::backend::TreeValue;
+use jj_core::matchers::EverythingMatcher;
+use jj_core::merge::Merge;
+use jj_core::merged_tree_builder::MergedTreeBuilder;
+use crate::lfs_manifest::Manifest;
+const POINTER_LIMIT: u64 = 1024;
+
+/// Reconciles the tracked LFS manifest after paths are removed from the tree.
+pub async fn reconcile_manifest(root: &Path, tree: &MergedTree) -> io::Result<MergedTree> {
+    let mut manifest = Manifest::load(tree).await?;
+    manifest.reconcile(root, tree).await?;
+    manifest.write_tree(tree).await
+}
+
 /// Shared attribute and LFS cache state for one working-copy operation.
 pub struct WorkingCopyConversion {
     pub cache: Cache,
     pub(crate) attributes: crate::git_attributes::GitAttributes,
+    manifest: Mutex<Manifest>,
 }
 
 impl WorkingCopyConversion {
+    pub(crate) fn from_attributes(
+        store: &Store,
+        attributes: crate::git_attributes::GitAttributes,
+        manifest: Manifest,
+    ) -> io::Result<Self> {
+        let cache = Cache::from_backend(store.backend_impl::<GitBackend>().ok_or_else(|| io::Error::other("LFS requires a Git backend"))?)?;
+        Ok(Self {
+            cache,
+            attributes,
+            manifest: Mutex::new(manifest),
+        })
+    }
+
     pub async fn new(
         store: &Store,
         root: &Path,
@@ -40,16 +71,135 @@ impl WorkingCopyConversion {
         else {
             return Ok(None);
         };
-        Ok(Some(Self::from_attributes(store, attributes)?))
+        let manifest = Manifest::load(tree).await?;
+        Ok(Some(Self::from_attributes(store, attributes, manifest)?))
     }
 
-    pub(crate) fn from_attributes(store: &Store, attributes: crate::git_attributes::GitAttributes) -> io::Result<Self> {
-        let backend = store.backend_impl::<GitBackend>().ok_or_else(|| io::Error::other("LFS attributes require the Git backend"))?;
-        Ok(Self { cache: Cache::from_backend(backend)?, attributes })
+    pub(crate) async fn for_snapshot(
+        store: &Store,
+        root: &Path,
+        tree: &MergedTree,
+        attributes: crate::git_attributes::GitAttributes,
+    ) -> io::Result<Self> {
+        let mut manifest = Manifest::load_worktree(root, tree).await?;
+        manifest.files.extend(Manifest::load(tree).await?.files);
+        manifest.reconcile(root, tree).await?;
+        // Keep the recorded representation when shared rules are removed,
+        // including pointers whose payloads are absent or have become small.
+        let previous = Self::new(store, root, tree, Source::IdMapping)
+            .await?
+            .expect("Git attributes require a Git backend");
+        let mut entries = tree.entries_matching(&EverythingMatcher);
+        while let Some((path, value)) = entries.next().await {
+            let value = value.map_err(io::Error::other)?;
+            if !previous.matches(&path)? {
+                continue;
+            }
+            for value in value.adds().flatten() {
+                if let TreeValue::File { id, .. } = value {
+                    let mut bytes = Vec::new();
+                    store
+                        .read_file(&path, id)
+                        .await
+                        .map_err(io::Error::other)?
+                        .take(POINTER_LIMIT)
+                        .read_to_end(&mut bytes)
+                        .await?;
+                    if bytes.is_empty() || Pointer::parse(&bytes).is_some() {
+                        manifest.files.insert(path.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        Self::from_attributes(store, attributes, manifest)
+    }
+
+    pub(crate) fn filter(&self, path: &RepoPath) -> io::Result<Option<bool>> {
+        if crate::lfs_manifest::is_control_file(path) {
+            return Ok(Some(false));
+        }
+        Ok(self.attributes.at_path(path)?.lfs)
     }
 
     pub fn matches(&self, path: &RepoPath) -> io::Result<bool> {
-        Ok(self.attributes.at_path(path)?.lfs)
+        Ok(self.filter(path)?.unwrap_or_else(|| self.is_recorded(path)))
+    }
+
+    pub(crate) fn is_recorded(&self, path: &RepoPath) -> bool {
+        self.manifest.lock().unwrap().files.contains(path)
+    }
+
+    pub(crate) fn track_file(&self, path: &RepoPath, size: u64, limit: u64) -> io::Result<()> {
+        let filter = self.filter(path)?;
+        if filter == Some(true) || (filter.is_none() && size > limit) {
+            self.manifest.lock().unwrap().files.insert(path.to_owned());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn manifest(&self) -> Manifest {
+        self.manifest.lock().unwrap().clone()
+    }
+
+    /// Applies explicit ordinary-storage rules even to sparse-excluded pointers.
+    pub(crate) async fn restore_ordinary_files(
+        &self,
+        tree: &MergedTree,
+        eol: Option<&crate::eol::EolRules>,
+        fallback: &crate::eol::TargetEolStrategy,
+    ) -> io::Result<MergedTree> {
+        let mut builder = MergedTreeBuilder::new(tree.clone());
+        for path in &self.manifest().files {
+            if self.filter(path)? != Some(false) {
+                continue;
+            }
+            let values = tree.path_value(path).await.map_err(io::Error::other)?;
+            if !values.is_resolved() {
+                return Err(io::Error::other(format!(
+                    "Resolve the LFS conflict at {path:?} before disabling LFS"
+                )));
+            }
+            let mut restored = Vec::new();
+            for value in &values {
+                let mut value = value.clone();
+                if let Some(TreeValue::File { id, .. }) = &mut value {
+                    let mut bytes = Vec::new();
+                    tree.store()
+                        .read_file(path, id)
+                        .await
+                        .map_err(io::Error::other)?
+                        .take(POINTER_LIMIT)
+                        .read_to_end(&mut bytes)
+                        .await?;
+                    if let Some(pointer) = Pointer::parse(&bytes) {
+                        let payload = self.cache.open(&pointer)?.ok_or_else(|| {
+                            io::Error::other(format!(
+                                "LFS content for {path:?} is unavailable; fetch it before \
+                                 disabling LFS"
+                            ))
+                        })?;
+                        let contents = AllowStdIo::new(payload);
+                        let mut ordinary = if let Some(rules) = eol {
+                            rules.policy(path)?.clean(contents, tree, path).await?
+                        } else {
+                            fallback.convert_eol_for_snapshot(contents).await?
+                        };
+                        *id = tree
+                            .store()
+                            .write_file(path, &mut ordinary)
+                            .await
+                            .map_err(io::Error::other)?;
+                    }
+                }
+                restored.push(value);
+            }
+            let restored = Merge::from_vec(restored);
+            if restored != values {
+                builder.set_or_remove_merge(path.clone(), restored);
+            }
+        }
+        builder.write_tree().await.map_err(io::Error::other)
     }
 }
 

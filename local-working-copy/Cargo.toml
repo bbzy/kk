@@ -19,6 +19,7 @@ include = [
 ]
 
 [dependencies]
+toml_edit = { workspace = true, optional = true }
 gix-attributes = { workspace = true }
 gix-filter = { workspace = true }
 gix-glob = { workspace = true }
@@ -53,7 +54,7 @@ test-case = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 
 [features]
-git = ["dep:gix", "dep:jj-git-backend"]
+git = ["dep:toml_edit", "dep:gix", "dep:jj-git-backend"]
 watchman = ["dep:watchman_client", "dep:tokio"]
 
 [lints]

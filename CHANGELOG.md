@@ -71,6 +71,11 @@ Changes that have not been released yet are described in the
 
 ### New features
 
+* Files above `snapshot.max-new-file-size` automatically use LFS, including
+  unchanged tracked files. kk maintains a generated, versioned `.kklfs` list
+  without editing `.gitattributes`. Explicit filter attributes take precedence;
+  deleted paths and entries covered by repository attributes are removed.
+
 * `kk clean [FILESETS...]` recursively deletes ignored, untracked working-copy
   content without Git or snapshotting. `-n`/`--dry-run` previews the same selection.
   Tracked files, ordinary untracked files, nested repositories, and submodules

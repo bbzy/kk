@@ -89,16 +89,20 @@ a comparison with Git, including how workflows are different, see the
 
 ## Git LFS
 
-kk tracks standard Git LFS v1 pointers in its revision trees. Add patterns to
-`.gitattributes`, for example:
+kk tracks standard Git LFS v1 pointers in its revision trees. Explicitly select
+paths by adding patterns to `.gitattributes`, for example:
 
 ```text
 *.bin filter=lfs diff=lfs merge=lfs -text
 ```
 
 Ordinary snapshots store file contents in the LFS cache and record their SHA-256
-pointers in Git. LFS paths bypass the ordinary new-file size limit and preserve
-their exact bytes. Revision checkout uses available cached contents and leaves
+pointers in Git. Ordinary files above `snapshot.max-new-file-size` also use LFS
+without changing `.gitattributes`; kk records these paths in a generated,
+versioned `.kklfs` file. Explicit filter attributes take precedence, and shared
+repository attributes remove duplicate list entries. Ordinary Git clients do
+not interpret `.kklfs`, so they need their own attribute rules for automatic
+LFS filtering. LFS files preserve their exact bytes. Revision checkout uses available cached contents and leaves
 pointers when objects are missing; it never downloads payloads. `kk diff`,
 `kk file show`, and kkui continue displaying the recorded pointers. Pointer
 conflicts are merged as whole objects rather than independent text lines.

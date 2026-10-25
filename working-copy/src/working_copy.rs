@@ -213,11 +213,9 @@ pub struct SnapshotOptions<'a> {
     /// For files that match the ignore patterns or are too large, start
     /// tracking them anyway if they match this.
     pub force_tracking_matcher: &'a dyn Matcher,
-    /// The size of the largest file that should be allowed to become tracked
-    /// (already tracked files are always snapshotted). If there are larger
-    /// files in the working copy, then `LockedWorkingCopy::snapshot()` may
-    /// (depending on implementation)
-    /// return `SnapshotError::NewFileTooLarge`.
+    /// The size above which ordinary files automatically use LFS on Git
+    /// backends, unless a filter attribute explicitly selects another policy.
+    /// Other backends may leave oversized new files untracked.
     pub max_new_file_size: u64,
 }
 

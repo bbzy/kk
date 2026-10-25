@@ -1624,9 +1624,9 @@ By default, new files in the working copy are automatically tracked, so this com
 
 ###### **Options:**
 
-* `--include-ignored` — Track paths even if they're ignored or too large
+* `--include-ignored` — Track paths even if they're ignored
 
-   By default, `kk file track` will not track files that are ignored by .gitignore or exceed the maximum file size. This flag overrides those restrictions, explicitly tracking the specified paths.
+   By default, `kk file track` will not track files that are ignored by .gitignore. This flag overrides that restriction, explicitly tracking the specified paths. Large files use LFS automatically.
 
 
 

@@ -907,7 +907,7 @@
                         "integer",
                         "string"
                     ],
-                    "description": "New files with a size in bytes above this threshold are not snapshotted, unless the threshold is 0",
+                    "description": "Ordinary files above this size use LFS automatically and are recorded in .kklfs; 0 disables automatic size-based conversion. Explicit filter attributes take precedence.",
                     "default": "1MiB"
                 }
             }

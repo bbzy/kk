@@ -1486,9 +1486,9 @@ impl TreeState {
         let fingerprint = self.target_eol_strategy.fingerprint();
         #[cfg(feature = "git")]
         let fingerprint = fingerprint
-            ^ attribute_inputs
-                .as_ref()
-                .map_or(0, |inputs| inputs.fingerprint);
+            ^ attribute_inputs.as_ref().map_or(0, |inputs| {
+                inputs.fingerprint ^ max_new_file_size.rotate_left(17)
+            });
         let policies_changed = self.conversion_fingerprint != Some(fingerprint);
         if policies_changed {
             // Initializing the policy cache alone does not dirty an empty tree.
@@ -1531,21 +1531,32 @@ impl TreeState {
         }
 
         #[cfg(feature = "git")]
-        let lfs = attribute_inputs
-            .map(|inputs| {
-                let attributes = inputs.into_attributes(
-                    &self.working_copy_path,
-                    &self.tree,
-                    gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
-                    &matcher,
-                )?;
-                crate::lfs::WorkingCopyConversion::from_attributes(&self.store, attributes)
-            })
-            .transpose()
-            .map_err(|err: io::Error| SnapshotError::Other {
-                message: "Failed to read Git attributes".to_owned(),
-                err: err.into(),
-            })?;
+        let lfs = if let Some(inputs) = attribute_inputs {
+            Some(
+                async {
+                    let attributes = inputs.into_attributes(
+                        &self.working_copy_path,
+                        &self.tree,
+                        gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+                        &matcher,
+                    )?;
+                    crate::lfs::WorkingCopyConversion::for_snapshot(
+                        &self.store,
+                        &self.working_copy_path,
+                        &self.tree,
+                        attributes,
+                    )
+                    .await
+                }
+                .await
+                .map_err(|err: io::Error| SnapshotError::Other {
+                    message: "Failed to read LFS policies".to_owned(),
+                    err: err.into(),
+                })?,
+            )
+        } else {
+            None
+        };
         let eol = self
             .target_eol_strategy
             .rules(
@@ -1625,7 +1636,8 @@ impl TreeState {
                 tree_builder.set_or_remove_merge(path, tree_values).unwrap();
             }
         });
-        let deleted_files = trace_span!("process deleted tree entries").in_scope(|| {
+        #[cfg_attr(not(feature = "git"), expect(unused_mut))]
+        let mut deleted_files = trace_span!("process deleted tree entries").in_scope(|| {
             let deleted_files = HashSet::from_iter(deleted_files_rx);
             is_dirty |= !deleted_files.is_empty();
             for file in &deleted_files {
@@ -1633,23 +1645,49 @@ impl TreeState {
             }
             deleted_files
         });
-        trace_span!("process file states").in_scope(|| {
-            let changed_file_states = file_states_rx
-                .iter()
-                .sorted_unstable_by(|(path1, _), (path2, _)| path1.cmp(path2))
-                .collect_vec();
-            is_dirty |= !changed_file_states.is_empty();
-            self.file_states
-                .merge_in(changed_file_states, &deleted_files);
-        });
-        trace_span!("write tree")
-            .in_scope(async || -> Result<(), BackendError> {
-                let new_tree = tree_builder.write_tree().await?;
-                is_dirty |= new_tree.tree_ids_and_labels() != self.tree.tree_ids_and_labels();
-                self.set_tree(&new_tree).await?;
-                Ok(())
-            })
-            .await?;
+        let mut changed_file_states = file_states_rx.into_iter().collect_vec();
+        let new_tree = tree_builder.write_tree().await?;
+        #[cfg(feature = "git")]
+        let new_tree = if let Some(lfs) = &lfs {
+            let mut manifest = lfs.manifest();
+            let result = async {
+                let new_tree = lfs
+                    .restore_ordinary_files(&new_tree, eol.as_ref(), &self.target_eol_strategy)
+                    .await?;
+                manifest
+                    .reconcile(&self.working_copy_path, &new_tree)
+                    .await?;
+                let tree = manifest.write_tree(&new_tree).await?;
+                let path = crate::lfs_manifest::path();
+                if sparse_matcher.matches(path) {
+                    if let Some(metadata) = manifest.write_worktree(&self.working_copy_path)? {
+                        let state = file_state(&metadata)
+                            .map_err(io::Error::other)?
+                            .expect("generated manifest is a regular file");
+                        deleted_files.remove(path);
+                        if self.file_states.all().get(path).as_ref() != Some(&state) {
+                            changed_file_states.push((path.to_owned(), state));
+                        }
+                    } else if self.file_states.all().contains_path(path) {
+                        deleted_files.insert(path.to_owned());
+                    }
+                }
+                Ok::<_, io::Error>(tree)
+            }
+            .await;
+            result.map_err(|err| SnapshotError::Other {
+                message: "Failed to update .kklfs".to_owned(),
+                err: err.into(),
+            })?
+        } else {
+            new_tree
+        };
+        changed_file_states.sort_unstable_by(|(path1, _), (path2, _)| path1.cmp(path2));
+        is_dirty |= !changed_file_states.is_empty() || !deleted_files.is_empty();
+        self.file_states
+            .merge_in(changed_file_states, &deleted_files);
+        is_dirty |= new_tree.tree_ids_and_labels() != self.tree.tree_ids_and_labels();
+        self.set_tree(&new_tree).await?;
         if cfg!(debug_assertions) {
             let tree_paths: HashSet<_> = self
                 .tree
@@ -1729,7 +1767,7 @@ impl TreeState {
                                 let (parent, basename) = repo_path.split()?;
                                 matches!(
                                     basename.as_internal_str(),
-                                    ".gitignore" | ".gitattributes"
+                                    ".gitignore" | ".gitattributes" | ".kklfs"
                                 )
                                 .then(|| parent.to_owned())
                             })
@@ -1798,6 +1836,17 @@ struct FileSnapshotter<'a> {
 }
 
 impl FileSnapshotter<'_> {
+    fn has_lfs_conversion(&self) -> bool {
+        #[cfg(feature = "git")]
+        {
+            self.lfs.is_some()
+        }
+        #[cfg(not(feature = "git"))]
+        {
+            false
+        }
+    }
+
     fn is_lfs(&self, path: &RepoPath) -> Result<bool, SnapshotError> {
         #[cfg(feature = "git")]
         if let Some(lfs) = self.lfs {
@@ -2011,6 +2060,11 @@ impl FileSnapshotter<'_> {
             // shouldn't be touched within the current recursion step.
             Ok(Some((PresentDirEntryKind::Dir, name_string)))
         } else if self.matcher.matches(&path) {
+            #[cfg(feature = "git")]
+            if self.lfs.is_some() && path.as_ref() == crate::lfs_manifest::path() {
+                // The list is generated from the resulting tree after scanning.
+                return Ok(None);
+            }
             if let Some(progress) = self.progress {
                 progress(&path);
             }
@@ -2037,6 +2091,7 @@ impl FileSnapshotter<'_> {
                     && (metadata.len() > self.max_new_file_size
                         && !self.force_tracking_matcher.matches(&path))
                     && !self.is_lfs(&path)?
+                    && !self.has_lfs_conversion()
                 {
                     // Leave the large file untracked
                     let reason = UntrackedReason::FileTooLarge {
@@ -2069,6 +2124,10 @@ impl FileSnapshotter<'_> {
     /// Visits only paths we're already tracking.
     async fn visit_tracked_files(&self, file_states: FileStates<'_>) -> Result<(), SnapshotError> {
         for (tracked_path, current_file_state) in file_states {
+            #[cfg(feature = "git")]
+            if self.lfs.is_some() && tracked_path == crate::lfs_manifest::path() {
+                continue;
+            }
             if current_file_state.file_type == FileType::GitSubmodule {
                 continue;
             }
@@ -2112,6 +2171,14 @@ impl FileSnapshotter<'_> {
         mut new_file_state: FileState,
     ) -> Result<(), SnapshotError> {
         if matches!(new_file_state.file_type, FileType::Normal { .. }) {
+            #[cfg(feature = "git")]
+            if let Some(lfs) = self.lfs {
+                lfs.track_file(&path, new_file_state.size, self.max_new_file_size)
+                    .map_err(|err| SnapshotError::Other {
+                        message: format!("Failed to select LFS storage for {path:?}"),
+                        err: err.into(),
+                    })?;
+            }
             new_file_state.conversion_policy = if self.is_lfs(&path)? {
                 9
             } else if let Some(rules) = self.eol {
@@ -2130,6 +2197,15 @@ impl FileSnapshotter<'_> {
         let update = self
             .get_updated_tree_value(&path, disk_path, maybe_current_file_state, &new_file_state)
             .await?;
+        #[cfg(feature = "git")]
+        if let Some(lfs) = self.lfs
+            && lfs.is_recorded(&path)
+            && !self.is_lfs(&path)?
+        {
+            // Restoring a pointer placeholder may have replaced the disk file.
+            // Recheck its metadata on the next scan instead of caching old stats.
+            new_file_state.mtime = MillisSinceEpoch(0);
+        }
         // Preserve materialized conflict data for normal, non-resolved files
         if matches!(new_file_state.file_type, FileType::Normal { .. })
             && !update.as_ref().is_some_and(|update| update.is_resolved())
@@ -2400,7 +2476,8 @@ impl FileSnapshotter<'_> {
         path: &RepoPath,
         disk_path: &Path,
     ) -> Result<FileId, SnapshotError> {
-        let file = File::open(disk_path).map_err(|err| SnapshotError::Other {
+        #[cfg_attr(not(feature = "git"), expect(unused_mut))]
+        let mut file = File::open(disk_path).map_err(|err| SnapshotError::Other {
             message: format!("Failed to open file {}", disk_path.display()),
             err: err.into(),
         })?;
@@ -2420,6 +2497,49 @@ impl FileSnapshotter<'_> {
                 .store()
                 .write_file(path, &mut pointer.as_slice())
                 .await?);
+        }
+
+        #[cfg(feature = "git")]
+        if let Some(lfs) = self.lfs
+            && lfs.is_recorded(path)
+        {
+            // An explicit non-LFS rule can turn a recorded LFS file back into
+            // ordinary contents. Never record the placeholder as those contents.
+            let result = (|| -> io::Result<()> {
+                let mut prefix = Vec::new();
+                std::io::Read::by_ref(&mut file)
+                    .take(1024)
+                    .read_to_end(&mut prefix)?;
+                if let Some(pointer) = crate::lfs::Pointer::parse(&prefix) {
+                    let permissions = file.metadata()?.permissions();
+                    let mut payload = lfs.cache.open(&pointer)?.ok_or_else(|| {
+                        io::Error::other(
+                            "LFS content is unavailable; fetch it before disabling LFS",
+                        )
+                    })?;
+                    let parent = disk_path.parent().expect("working file has a parent");
+                    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+                    io::copy(&mut payload, &mut temporary)?;
+                    temporary.as_file().set_permissions(permissions)?;
+                    temporary.as_file().sync_all()?;
+                    if !fs::symlink_metadata(disk_path)?.is_file() || fs::read(disk_path)? != prefix
+                    {
+                        return Err(io::Error::other(
+                            "LFS placeholder changed while snapshotting",
+                        ));
+                    }
+                    temporary.persist(disk_path).map_err(|err| err.error)?;
+                    std::io::Seek::rewind(&mut payload)?;
+                    file = payload;
+                } else {
+                    std::io::Seek::rewind(&mut file)?;
+                }
+                Ok(())
+            })();
+            result.map_err(|err| SnapshotError::Other {
+                message: format!("Failed to restore ordinary contents at {path:?}"),
+                err: err.into(),
+            })?;
         }
 
         let mut contents = self

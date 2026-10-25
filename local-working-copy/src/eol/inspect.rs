@@ -57,9 +57,9 @@ pub struct EolInspector {
     snapshot: EolRules,
     checkout: EolRules,
     #[cfg(feature = "git")]
-    snapshot_lfs: Option<crate::git_attributes::GitAttributes>,
+    snapshot_lfs: Option<crate::lfs::WorkingCopyConversion>,
     #[cfg(feature = "git")]
-    checkout_lfs: Option<crate::git_attributes::GitAttributes>,
+    checkout_lfs: Option<crate::lfs::WorkingCopyConversion>,
 }
 
 impl EolInspector {
@@ -87,7 +87,7 @@ impl EolInspector {
         )
         .await?;
         #[cfg(feature = "git")]
-        let snapshot_lfs = crate::git_attributes::GitAttributes::new(
+        let snapshot_lfs = crate::lfs::WorkingCopyConversion::new(
             current.store(),
             root,
             current,
@@ -95,7 +95,7 @@ impl EolInspector {
         )
         .await?;
         #[cfg(feature = "git")]
-        let checkout_lfs = crate::git_attributes::GitAttributes::new(
+        let checkout_lfs = crate::lfs::WorkingCopyConversion::new(
             recorded.store(),
             root,
             recorded,
@@ -140,22 +140,28 @@ impl EolInspector {
         #[cfg(feature = "git")]
         let snapshot_lfs = match &self.snapshot_lfs {
             Some(attributes) => {
-                let rules = attributes.resolve(path, true)?;
-                if rules.values.lfs {
+                let rules = attributes.attributes.resolve(path, true)?;
+                if attributes.matches(path)? {
                     snapshot_rules.sources.extend(rules.sources);
+                    if attributes.filter(path)?.is_none() {
+                        snapshot_rules.sources.push(".kklfs".to_owned());
+                    }
                 }
-                rules.values.lfs
+                attributes.matches(path)?
             }
             None => snapshot_lfs,
         };
         #[cfg(feature = "git")]
         let checkout_lfs = match &self.checkout_lfs {
             Some(attributes) => {
-                let rules = attributes.resolve(path, true)?;
-                if rules.values.lfs {
+                let rules = attributes.attributes.resolve(path, true)?;
+                if attributes.matches(path)? {
                     checkout_rules.sources.extend(rules.sources);
+                    if attributes.filter(path)?.is_none() {
+                        checkout_rules.sources.push(".kklfs".to_owned());
+                    }
                 }
-                rules.values.lfs
+                attributes.matches(path)?
             }
             None => checkout_lfs,
         };

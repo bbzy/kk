@@ -67,7 +67,7 @@ impl Matcher for AttributesMatcher<'_> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PathAttributes {
-    pub lfs: bool,
+    pub lfs: Option<bool>,
     text: Option<eol::AttributesDigest>,
     crlf: Option<eol::AttributesDigest>,
     eol: Option<eol::Mode>,
@@ -87,7 +87,12 @@ impl PathAttributes {
             _ => None,
         };
         match name {
-            "filter" => self.lfs = state.as_bstr().is_some_and(|value| value == "lfs"),
+            "filter" => {
+                self.lfs = match state {
+                    StateRef::Unspecified => None,
+                    _ => Some(state.as_bstr().is_some_and(|value| value == "lfs")),
+                };
+            }
             "text" => self.text = text(),
             "crlf" => self.crlf = text(),
             "eol" => {

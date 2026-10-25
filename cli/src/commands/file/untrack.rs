@@ -24,6 +24,7 @@ use crate::cli_util::print_snapshot_stats;
 use crate::cli_util::print_unmatched_explicit_paths;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
+use crate::command_error::user_error_with_message;
 use crate::complete;
 use crate::ui::Ui;
 
@@ -51,6 +52,7 @@ pub(crate) async fn cmd_file_untrack(
     let auto_tracking_matcher = workspace_command.env().auto_tracking_matcher(ui)?;
     let options =
         workspace_command.snapshot_options_with_start_tracking_matcher(&auto_tracking_matcher)?;
+    let workspace_root = workspace_command.workspace_root().to_owned();
 
     let mut tx = workspace_command.start_transaction().into_inner();
     let (mut locked_ws, wc_commit) = workspace_command.start_working_copy_mutation().await?;
@@ -62,6 +64,9 @@ pub(crate) async fn cmd_file_untrack(
         tree_builder.set_or_remove(path, None);
     }
     let new_tree = tree_builder.write_tree().await?;
+    let new_tree = jj_local_working_copy::lfs::reconcile_manifest(&workspace_root, &new_tree)
+        .await
+        .map_err(|err| user_error_with_message("Failed to update .kklfs", err))?;
     let new_commit = tx
         .repo_mut()
         .rewrite_commit(&wc_commit)

@@ -57,6 +57,7 @@ pub(crate) struct GitAttributeInputs {
     local_bytes: Vec<u8>,
     case: gix::worktree::glob::pattern::Case,
     pub fingerprint: u64,
+    repository_only: bool,
 }
 
 impl GitAttributeInputs {
@@ -110,6 +111,7 @@ impl GitAttributeInputs {
             local_bytes,
             case,
             fingerprint: hash.finish(),
+            repository_only: false,
         }))
     }
 
@@ -128,6 +130,7 @@ impl GitAttributeInputs {
             local_bytes,
             case,
             fingerprint: _,
+            repository_only,
         } = self;
         let repo = repo.to_thread_local();
         let mut mappings = Vec::new();
@@ -145,7 +148,7 @@ impl GitAttributeInputs {
         mappings.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let attributes = gix::worktree::stack::state::Attributes::new(
             globals,
-            Some(local_path.clone()),
+            (!repository_only).then(|| local_path.clone()),
             source,
             collection,
         );
@@ -172,6 +175,20 @@ impl GitAttributeInputs {
 }
 
 impl GitAttributes {
+    /// Loads only versioned attribute rules, without machine-local overrides.
+    pub async fn repository_only(
+        store: &Store,
+        root: &Path,
+        tree: &MergedTree,
+    ) -> io::Result<Self> {
+        let mut inputs = GitAttributeInputs::load(store, root)?
+            .ok_or_else(|| io::Error::other("LFS requires a Git backend"))?;
+        inputs.globals = gix::attrs::Search::default();
+        inputs.local_bytes.clear();
+        inputs.repository_only = true;
+        inputs.into_attributes(root, tree, Source::IdMapping, &EverythingMatcher)
+    }
+
     pub async fn new(
         store: &Store,
         root: &Path,

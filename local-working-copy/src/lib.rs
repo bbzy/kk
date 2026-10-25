@@ -22,6 +22,8 @@ mod eol_attributes;
 mod git_attributes;
 #[cfg(feature = "git")]
 pub mod lfs;
+#[cfg(feature = "git")]
+mod lfs_manifest;
 pub mod fsmonitor;
 pub mod local_working_copy;
 pub mod protos;

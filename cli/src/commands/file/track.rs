@@ -42,11 +42,11 @@ pub(crate) struct FileTrackArgs {
     #[arg(required = true, value_name = "FILESETS", value_hint = clap::ValueHint::AnyPath)]
     paths: Vec<String>,
 
-    /// Track paths even if they're ignored or too large
+    /// Track paths even if they're ignored
     ///
     /// By default, `kk file track` will not track files that are ignored by
-    /// .gitignore or exceed the maximum file size. This flag overrides those
-    /// restrictions, explicitly tracking the specified paths.
+    /// .gitignore. This flag overrides that restriction, explicitly tracking
+    /// the specified paths. Large files use LFS automatically.
     #[arg(long)]
     include_ignored: bool,
 }
