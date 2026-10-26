@@ -351,7 +351,7 @@ pub fn fetch(directory: &Path, executable: &Path) -> Result<i32> {
 
 fn follow_local(directory: &Path, wait: bool, mut offset: u64) -> Result<i32> {
     loop {
-        // Once the lease is free, all final log writes have happened before this read.
+        // Once the lease is free, the worker's final log writes precede this read.
         let busy = util::lock_busy(&util::lock_file(&directory.join("lease"))?)?;
         if directory.join("local.log").exists() {
             let mut file = File::open(directory.join("local.log"))?;
@@ -390,12 +390,15 @@ pub fn local_worker() -> Result<()> {
         PathBuf::from(std::env::var_os("KK_REMOTE_BUILD_JOB").context("missing local worker job")?);
     let fd: i32 = std::env::var("KK_REMOTE_BUILD_LOCKS")?.parse()?;
     ensure!(fd > 2, "invalid local lease");
-    let _lease = unsafe { File::from_raw_fd(fd) };
-    finish_local(&directory)
+    let lease = unsafe { File::from_raw_fd(fd) };
+    let result = finish_local(&directory);
+    lease.unlock()?;
+    result
 }
 
 fn finish_local(directory: &Path) -> Result<()> {
     let mut job: LocalJob = util::read_json(&directory.join("job.json"))?;
+    let mut output_lock = None;
     let result = (|| -> Result<()> {
         let parent = job
             .config
@@ -403,11 +406,12 @@ fn finish_local(directory: &Path) -> Result<()> {
             .parent()
             .context("output-dir has no parent")?;
         let key = util::digest(job.config.output_dir.as_os_str().as_encoded_bytes());
-        let output_lock =
-            util::lock_file(&parent.join(format!(".kk-remote-build-output-{key}.lock")))?;
+        let output_lock = output_lock.insert(util::lock_file(
+            &parent.join(format!(".kk-remote-build-output-{key}.lock")),
+        )?);
         output_lock.lock()?;
         // Descendants retain the lease if the worker is interrupted during a local command.
-        util::inheritable(&output_lock)?;
+        util::inheritable(output_lock)?;
         job.phase = LocalPhase::Downloading;
         job.error = None;
         job.exit_code = None;
@@ -468,6 +472,9 @@ fn finish_local(directory: &Path) -> Result<()> {
         job.phase = LocalPhase::Failed;
         job.error = Some(format!("{error:#}"));
         eprintln!("kk remote-build: {error:#}");
+    }
+    if let Some(output_lock) = output_lock {
+        output_lock.unlock()?;
     }
     util::write_json(&directory.join("job.json"), &job)
 }

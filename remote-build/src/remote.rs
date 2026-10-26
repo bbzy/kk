@@ -361,7 +361,7 @@ pub fn worker(source: &impl SourceBackend) -> Result<()> {
         fds.len() == 2 && fds.iter().all(|fd| *fd > 2),
         "invalid worker leases"
     );
-    let _leases: Vec<File> = fds
+    let leases: Vec<File> = fds
         .into_iter()
         .map(|fd| unsafe { File::from_raw_fd(fd) })
         .collect();
@@ -372,7 +372,13 @@ pub fn worker(source: &impl SourceBackend) -> Result<()> {
         job.error = Some(format!("{error:#}"));
         eprintln!("kk remote-build: {error:#}");
     }
-    util::write_json(&directory.join("job.json"), &job)
+    let result = util::write_json(&directory.join("job.json"), &job);
+    // Closing our copies leaves inherited locks held by background descendants.
+    // Explicit unlock marks a completed job; abrupt worker exit retains protection.
+    for lease in &leases {
+        lease.unlock()?;
+    }
+    result
 }
 
 fn execute(source: &impl SourceBackend, directory: &Path, job: &mut RemoteJob) -> Result<()> {

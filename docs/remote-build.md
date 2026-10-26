@@ -153,6 +153,13 @@ internal task ID is deduplicated. A failed synchronization never starts the
 build. A dead worker is reported as interrupted; remote execution is not
 automatically repeated. Submit a new build when rerunning is intended.
 
+Workers explicitly release remote queue and job locks after the command and
+artifact handling finish, on success or failure. Local postprocessing similarly
+releases its job and output locks. Background descendants do not keep completed
+jobs locked. If a worker exits abruptly during execution, surviving command
+descendants retain the inherited locks until they exit, protecting in-flight
+work from a subsequent job.
+
 Before building, old files matching artifact patterns are removed. Patterns
 that would remove tracked source files are rejected. Successful artifacts are
 archived per job and verified by size and SHA-256 before publication locally.
