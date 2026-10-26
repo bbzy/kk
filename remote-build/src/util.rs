@@ -91,6 +91,23 @@ pub fn lock_busy(file: &File) -> Result<bool> {
     }
 }
 
+pub fn lock_with_progress(
+    file: &File,
+    path: &Path,
+    description: &str,
+    mut report: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    match file.try_lock() {
+        Ok(()) => return Ok(()),
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    report(&format!("Waiting for {description}: {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("acquire lock {}", path.display()))?;
+    report(&format!("Acquired {description}: {}", path.display()))
+}
+
 pub fn relative(path: &Path) -> Result<()> {
     ensure!(
         !path.is_absolute(),

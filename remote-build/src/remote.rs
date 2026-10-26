@@ -254,8 +254,22 @@ fn prepare(
     };
     util::write_json(&directory.join("job.json"), &job)?;
     // The reservation remains held while the client invokes kk sync-to. A worker inherits it.
-    let serial = util::lock_file(&state_root()?.join("serial.lock"))?;
-    serial.lock()?;
+    let serial_path = state_root()?.join("serial.lock");
+    let serial = util::lock_file(&serial_path)?;
+    util::lock_with_progress(
+        &serial,
+        &serial_path,
+        &format!("remote queue lock for job {}", job.task.id),
+        |message| {
+            eprintln!("{message}");
+            let mut log = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(directory.join("build.log"))?;
+            writeln!(log, "{message}")?;
+            Ok(())
+        },
+    )?;
     let execution = (|| -> Result<()> {
         job.work_dir = allocate(&job.task)?;
         job.pool_dir = job

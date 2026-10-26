@@ -147,11 +147,18 @@ build, and artifact archiving. Its records and lock live under
 `XDG_STATE_HOME/kk/remote-build` or `~/.local/state/kk/remote-build`.
 Use a consistent state location for that account.
 
-The command prints a job ID before submission. Accepted builds run in detached
-workers and survive a disconnected client. Repeated submission of the same
-internal task ID is deduplicated. A failed synchronization never starts the
-build. A dead worker is reported as interrupted; remote execution is not
-automatically repeated. Submit a new build when rerunning is intended.
+The command prints a job ID and remote host before submission. Lock contention
+prints the waiting job ID, lock purpose and full path immediately, then reports
+acquisition when the wait ends. Remote queue notices are also saved in the
+job's build log; local output notices are saved in its local log. A concurrent
+`fetch` reports the existing local worker's lease path before following it.
+Lock files remain on disk when unlocked; do not delete them to unblock a job.
+
+Accepted builds run in detached workers and survive a disconnected client.
+Repeated submission of the same internal task ID is deduplicated. A failed
+synchronization never starts the build. A dead worker is reported as interrupted;
+remote execution is not automatically repeated. Submit a new build when rerunning
+is intended.
 
 Workers explicitly release remote queue and job locks after the command and
 artifact handling finish, on success or failure. Local postprocessing similarly

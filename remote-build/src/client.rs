@@ -150,6 +150,7 @@ pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Re
     util::write_json(&directory.join("job.json"), &job)?;
     println!("Job: {id}");
     std::io::stdout().flush()?;
+    eprintln!("Remote host: {}", job.config.host);
     let task = Task {
         id: id.clone(),
         namespace: job.config.namespace.clone(),
@@ -342,7 +343,13 @@ pub fn fetch(directory: &Path, executable: &Path) -> Result<i32> {
             }
             command.spawn().context("start local artifact worker")?;
         }
-        Err(std::fs::TryLockError::WouldBlock) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            eprintln!(
+                "Waiting for local worker for job {} (lease: {})",
+                job.id,
+                directory.join("lease").display()
+            );
+        }
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
     drop(lease);
@@ -406,10 +413,17 @@ fn finish_local(directory: &Path) -> Result<()> {
             .parent()
             .context("output-dir has no parent")?;
         let key = util::digest(job.config.output_dir.as_os_str().as_encoded_bytes());
-        let output_lock = output_lock.insert(util::lock_file(
-            &parent.join(format!(".kk-remote-build-output-{key}.lock")),
-        )?);
-        output_lock.lock()?;
+        let output_path = parent.join(format!(".kk-remote-build-output-{key}.lock"));
+        let output_lock = output_lock.insert(util::lock_file(&output_path)?);
+        util::lock_with_progress(
+            output_lock,
+            &output_path,
+            &format!("local output lock for job {}", job.id),
+            |message| {
+                eprintln!("{message}");
+                Ok(())
+            },
+        )?;
         // Descendants retain the lease if the worker is interrupted during a local command.
         util::inheritable(output_lock)?;
         job.phase = LocalPhase::Downloading;
