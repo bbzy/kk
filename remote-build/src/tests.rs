@@ -23,7 +23,7 @@ fn flat_configuration_wins_and_nested_defaults_use_current_source_directory() {
         &["remote-build"],
     );
     assert_eq!(nested.local_dir, root);
-    assert_eq!(nested.post_dir, root.join("remote-build"));
+    assert_eq!(nested.post_dir, root);
     fs::write(
         root.join("remote-build.toml"),
         "[defaults]\nhost='flat'\ncommand='true'\n",
@@ -46,8 +46,8 @@ fn temp() -> tempfile::TempDir {
 }
 
 fn resolve(root: &Path, text: &str, args: &[&str]) -> config::Config {
-    fs::create_dir_all(root.join("remote-build")).unwrap();
-    fs::write(root.join("remote-build/config.toml"), text).unwrap();
+    fs::create_dir_all(root.join(".remote-build")).unwrap();
+    fs::write(root.join(".remote-build/remote-build.toml"), text).unwrap();
     config::resolve(&config::Cli::try_parse_from(args).unwrap(), root).unwrap()
 }
 
@@ -61,7 +61,7 @@ fn configuration_paths_overrides_and_shell_text_are_preserved() {
         r#"
 [defaults]
 host = 'bpg'
-local-dir = '..'
+local-dir = '.'
 command = 'echo "$HOME" | cat'
 artifacts = ['default/*.apk']
 [defaults.env]
@@ -90,22 +90,184 @@ A = 'profile'
         ],
     );
     assert_eq!(cfg.local_dir, root.join("other"));
-    assert_eq!(cfg.output_dir, root.join("remote-build/downloads"));
-    assert_eq!(cfg.post_dir, root.join("remote-build"));
+    assert_eq!(cfg.output_dir, root.join("downloads"));
+    assert_eq!(cfg.post_dir, root);
     assert_eq!(cfg.command, "echo '$LITERAL' && true");
     assert_eq!(cfg.artifacts, ["cli/*.apk"]);
     assert_eq!(cfg.env["A"], "cli");
     assert_eq!(cfg.env["B"], "retained");
     assert_eq!(cfg.env["C"], "a=b");
     let subdir = root.join("other");
-    assert_eq!(config::locate(&subdir), None);
+    assert_eq!(config::locate(&subdir).unwrap(), None);
+}
+
+#[test]
+fn moving_configuration_preserves_local_paths() {
+    let directory = temp();
+    let root = directory.path();
+    fs::create_dir(root.join("source")).unwrap();
+    fs::create_dir(root.join("post")).unwrap();
+    let nested = resolve(
+        root,
+        r#"
+[defaults]
+host = 'builder'
+command = 'true'
+local-dir = 'source'
+output-dir = 'downloads'
+post-dir = 'post'
+"#,
+        &["remote-build"],
+    );
+    fs::rename(
+        root.join(".remote-build/remote-build.toml"),
+        root.join("remote-build.toml"),
+    )
+    .unwrap();
+    let args = config::Cli::try_parse_from(["remote-build"]).unwrap();
+    let flat = config::resolve(&args, root).unwrap();
+    assert_eq!(flat.local_dir, root.join("source"));
+    assert_eq!(flat.output_dir, root.join("downloads"));
+    assert_eq!(flat.post_dir, root.join("post"));
+    assert_eq!(nested.local_dir, flat.local_dir);
+    assert_eq!(nested.output_dir, flat.output_dir);
+    assert_eq!(nested.post_dir, flat.post_dir);
+}
+
+#[test]
+fn obsolete_configuration_location_is_not_discovered() {
+    let directory = temp();
+    fs::create_dir(directory.path().join("remote-build")).unwrap();
+    fs::write(directory.path().join("remote-build/config.toml"), "invalid").unwrap();
+    assert_eq!(config::locate(directory.path()).unwrap(), None);
+}
+
+#[test]
+fn init_generates_a_complete_parseable_template_without_runtime_state() {
+    let directory = temp();
+    let path = config::init(directory.path()).unwrap();
+    assert_eq!(path, directory.path().join("remote-build.toml"));
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    let text = fs::read_to_string(&path).unwrap();
+    for (profile, command, artifacts) in [
+        ("debug", "./build.sh debug", "out/debug/**/*"),
+        ("release", "./build.sh release", "out/release/**/*"),
+    ] {
+        let args = config::Cli::try_parse_from(["remote-build", profile]).unwrap();
+        let cfg = config::resolve(&args, directory.path()).unwrap();
+        assert_eq!(cfg.host, "builder");
+        assert_eq!(cfg.command, command);
+        assert_eq!(cfg.artifacts, [artifacts]);
+    }
+
+    // Uncomment example settings so optional fields and environment tables are
+    // checked by the same strict parser as the active settings.
+    let complete = text
+        .lines()
+        .map(|line| match line.strip_prefix("# ") {
+            Some(example) if example.contains(" = ") => example,
+            _ => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&path, &complete).unwrap();
+    let args = config::Cli::try_parse_from(["remote-build", "release"]).unwrap();
+    let cfg = config::resolve(&args, directory.path()).unwrap();
+    assert_eq!(cfg.local_dir, directory.path());
+    assert_eq!(cfg.remote_dir, Some(PathBuf::from("/data/builds")));
+    assert_eq!(cfg.build_dir, Path::new("."));
+    assert_eq!(cfg.output_dir, directory.path().join("artifacts"));
+    assert_eq!(cfg.post_command.as_deref(), Some("./postprocess.sh"));
+    assert_eq!(cfg.post_dir, directory.path());
+    assert_eq!(cfg.env["JAVA_HOME"], "/opt/jdk-17");
+    assert_eq!(cfg.env["ANDROID_HOME"], "/opt/android-sdk");
+    assert_eq!(cfg.env["BUILD_MODE"], "release");
+}
+
+#[test]
+fn init_preserves_existing_configs_directories_and_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    for name in ["remote-build.toml", ".remote-build/remote-build.toml"] {
+        for kind in ["file", "directory", "symlink", "dangling"] {
+            let directory = temp();
+            let root = directory.path();
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let target = root.join("target");
+            match kind {
+                "file" => fs::write(&path, "invalid config to preserve").unwrap(),
+                "directory" => fs::create_dir(&path).unwrap(),
+                "symlink" => {
+                    fs::write(&target, "target to preserve").unwrap();
+                    symlink(&target, &path).unwrap();
+                }
+                "dangling" => symlink(&target, &path).unwrap(),
+                _ => unreachable!(),
+            }
+            let error = config::init(root).unwrap_err().to_string();
+            assert!(error.contains(path.to_str().unwrap()), "{error}");
+            match kind {
+                "file" => assert_eq!(
+                    fs::read_to_string(&path).unwrap(),
+                    "invalid config to preserve"
+                ),
+                "directory" => assert!(path.is_dir()),
+                "symlink" => assert_eq!(fs::read_to_string(&target).unwrap(), "target to preserve"),
+                "dangling" => assert!(!target.exists()),
+                _ => unreachable!(),
+            }
+            if name.starts_with(".remote-build/") {
+                assert!(!root.join("remote-build.toml").exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn concurrent_init_creates_one_complete_config() {
+    let directory = temp();
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    config::init(directory.path()).is_ok()
+                })
+            })
+            .collect();
+        let successes = handles
+            .into_iter()
+            .map(|handle| usize::from(handle.join().unwrap()))
+            .sum::<usize>();
+        assert_eq!(successes, 1);
+    });
+    let args = config::Cli::try_parse_from(["remote-build", "debug"]).unwrap();
+    assert!(config::resolve(&args, directory.path()).is_ok());
+}
+
+#[test]
+fn custom_ignore_rules_are_preserved() {
+    for rules in ["", "# User rules\n*\n!remote-build.toml\n!.gitignore\n"] {
+        let directory = temp();
+        let state = directory.path().join(".remote-build");
+        fs::create_dir(&state).unwrap();
+        fs::write(state.join(".gitignore"), rules).unwrap();
+        resolve(
+            directory.path(),
+            "[defaults]\nhost='builder'\ncommand='true'\n",
+            &["remote-build"],
+        );
+        assert_eq!(fs::read_to_string(state.join(".gitignore")).unwrap(), rules);
+    }
 }
 
 #[test]
 fn ten_profiles_have_stable_distinct_remote_namespaces() {
     let directory = temp();
     let mut document =
-        "[defaults]\nhost='bpg'\nlocal-dir='..'\nremote-dir='/tmp'\ncommand='true'\n".to_string();
+        "[defaults]\nhost='bpg'\nlocal-dir='.'\nremote-dir='/tmp'\ncommand='true'\n".to_string();
     for index in 0..10 {
         writeln!(document, "[profiles.p{index}]").unwrap();
     }
@@ -147,18 +309,22 @@ fn cli_without_configuration_creates_ignored_local_state() {
         fs::read_to_string(first.state_dir.join(".gitignore")).unwrap(),
         "*\n"
     );
-    assert!(!first.state_dir.join("config.toml").exists());
+    assert!(!first.state_dir.join("remote-build.toml").exists());
 }
 
 #[test]
 fn invalid_configuration_fails_before_execution() {
     let directory = temp();
-    fs::create_dir(directory.path().join("remote-build")).unwrap();
+    fs::create_dir(directory.path().join(".remote-build")).unwrap();
     for bad in [
         "[defaults]\nhost='bpg'\nlocal_dir='..'\ncommand='true'",
         "[defaults]\nhost='bpg'\ncommand=['true']",
     ] {
-        fs::write(directory.path().join("remote-build/config.toml"), bad).unwrap();
+        fs::write(
+            directory.path().join(".remote-build/remote-build.toml"),
+            bad,
+        )
+        .unwrap();
         assert!(
             config::resolve(
                 &config::Cli::try_parse_from(["remote-build"]).unwrap(),

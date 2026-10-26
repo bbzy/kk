@@ -138,6 +138,20 @@ fn tree_entries(commit: &Commit) -> Result<Vec<(PathBuf, TreeValue)>> {
     Ok(result)
 }
 
+fn check_runtime_files(root: &Path, state: &Path, entries: &[(PathBuf, TreeValue)]) -> Result<()> {
+    for (file, _) in entries {
+        let path = root.join(file);
+        if let Ok(relative) = path.strip_prefix(state) {
+            ensure!(
+                relative == Path::new("remote-build.toml") || relative == Path::new(".gitignore"),
+                "remote-build state directory contains tracked runtime file: {}",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 struct KkSource<'a> {
     ui: &'a Ui,
     command: &'a CommandHelper,
@@ -519,12 +533,7 @@ impl SourceBackend for KkSource<'_> {
                 }
                 let mut workspace = self.workspace(path).await?;
                 if let Some(commit) = workspace.get_wc_commit().await.map_err(failure)? {
-                    ensure!(
-                        !tree_entries(&commit)?
-                            .iter()
-                            .any(|(file, _)| path.join(file).starts_with(state)),
-                        "remote-build state directory contains tracked files"
-                    );
+                    check_runtime_files(path, state, &tree_entries(&commit)?)?;
                 }
                 workspace.maybe_snapshot(self.ui).await.map_err(failure)?;
                 let commit = workspace
@@ -533,6 +542,7 @@ impl SourceBackend for KkSource<'_> {
                     .map_err(failure)?
                     .context("source workspace has no revision")?;
                 let tracked = tree_entries(&commit)?;
+                check_runtime_files(path, state, &tracked)?;
                 // Formal subtrees belong to capture(), including unloaded children.
                 formal_roots.extend(
                     tracked

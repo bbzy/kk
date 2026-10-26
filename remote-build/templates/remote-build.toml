@@ -1,0 +1,67 @@
+# Remote build configuration. Start with: kk rbuild debug
+# Edit host, command and artifacts below to match your project.
+# Both hosts need Linux, compatible kk, OpenSSH, Git and rsync. The remote
+# noninteractive account shell must have the required build tools available.
+#
+# Keep this file in the invocation directory or .remote-build/; the root file
+# wins when both exist. Parent directories are not searched.
+# Local relative paths always use the invocation directory, even when this file
+# is inside .remote-build/. Tracking or ignoring this config is your choice.
+#
+# Settings merge in order: defaults -> selected profile -> command line.
+# Artifact lists replace earlier lists. Environment variables merge by key.
+# With no profile (kk rbuild), only defaults and CLI overrides apply.
+
+[defaults]
+# Required: SSH alias or user@host. Configure ports/IPv6 in your SSH config.
+host = "builder"
+
+# Source root containing one or more kk repositories. Default: invocation dir.
+# local-dir = "."
+
+# Absolute remote storage root. Default: remote TEMP_DIR, then system temp.
+# remote-dir = "/data/builds"
+
+# Build directory relative to the transferred source layout. Default: ".".
+# build-dir = "."
+
+# Required: command string interpreted by the remote account's shell.
+# Replace this illustrative script with your project's actual build command.
+command = "./build.sh debug"
+
+# File globs relative to build-dir. Every pattern must match at least one file.
+# Default: [] (no artifacts). Build success alone does not select any files.
+artifacts = ["out/debug/**/*"]
+
+# Local artifact destination. Default: .remote-build/artifacts/<configuration-id>.
+# output-dir = "artifacts"
+
+# Optional local shell command after artifacts are retrieved and verified.
+# Default: no postprocessing. Use output-dir for a stable artifact location.
+# post-command = "./postprocess.sh"
+
+# Local directory in which post-command runs. Default: invocation directory.
+# post-dir = "."
+
+# Additional remote environment variables. Default: no overrides.
+[defaults.env]
+# JAVA_HOME = "/opt/jdk-17"
+# ANDROID_HOME = "/opt/android-sdk"
+
+# Profiles inherit defaults. init, status, logs and fetch are reserved names.
+# Run: kk rbuild debug
+[profiles.debug]
+
+# Run: kk rbuild release
+# Override on the CLI: kk rbuild release --command './build.sh release --offline'
+[profiles.release]
+command = "./build.sh release"
+artifacts = ["out/release/**/*"]
+
+[profiles.release.env]
+# BUILD_MODE = "release"
+
+# Inspect or recover a job from the same invocation directory:
+#   kk rbuild status <job-id>
+#   kk rbuild logs <job-id>
+#   kk rbuild fetch <job-id>

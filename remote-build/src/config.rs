@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -11,6 +13,7 @@ use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
 use clap::Parser;
+use clap::Subcommand;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -18,37 +21,91 @@ use crate::util;
 
 #[derive(Clone, Debug, Parser)]
 #[command(about = "Build kk projects remotely and finish artifacts locally")]
+#[command(args_conflicts_with_subcommands = true, disable_help_subcommand = true)]
+#[command(after_help = "Start with 'kk rbuild init'; use --help for configuration and examples.")]
+#[command(after_long_help = r#"Getting started:
+  1. Run 'kk rbuild init' to create an annotated remote-build.toml.
+  2. Edit host, command and artifacts to match your project and build server.
+  3. Run 'kk rbuild debug' (or another configured profile).
+
+Configuration:
+  Read remote-build.toml in the current directory, otherwise
+  .remote-build/remote-build.toml. Parent directories are not searched.
+  Merge order: [defaults], [profiles.<name>], command-line options.
+  Artifact lists replace earlier lists; environment entries merge by key.
+  Without a profile, use [defaults] plus command-line options.
+
+  Local paths in TOML and CLI options are relative to the invocation directory,
+  regardless of the config location. build-dir is relative to the remote source
+  layout; artifacts are relative to build-dir. remote-dir must be absolute.
+  The general kk --config and --config-file options do not set build settings.
+
+Examples:
+  kk rbuild release --command './build.sh release --offline'
+  kk rbuild --host builder --command 'cargo build --release' \
+    --artifacts 'target/release/my-app'
+  kk rbuild status <job-id>
+  kk rbuild logs <job-id>
+  kk rbuild fetch <job-id>
+
+Run job commands from the original invocation directory. They use saved job
+settings and do not accept build overrides. init, status, logs and fetch are
+reserved names. Both hosts need Linux, compatible kk, OpenSSH, Git and rsync;
+the build toolchain must be available to the remote noninteractive shell."#)]
 pub struct Cli {
+    #[command(subcommand)]
+    pub action: Option<Action>,
     /// Profile name, or status / logs / fetch
     pub profile: Option<String>,
     /// Job ID for status / logs / fetch
     pub job_id: Option<String>,
+    /// SSH alias or user@host; required in config or CLI (ports/IPv6 via SSH config)
     #[arg(long)]
     pub host: Option<String>,
+    /// Source root containing kk repositories; defaults to the invocation directory
     #[arg(long)]
     pub local_dir: Option<PathBuf>,
-    /// Shared remote storage root; defaults to the remote temporary directory
+    /// Absolute remote storage root; defaults to remote TEMP_DIR, then system temp
     #[arg(long)]
     pub remote_dir: Option<PathBuf>,
+    /// Build directory relative to the remote source layout; defaults to '.'
     #[arg(long)]
     pub build_dir: Option<PathBuf>,
-    /// String interpreted by the remote account's shell
+    /// Required build command, interpreted by the remote account's shell
     #[arg(long)]
     pub command: Option<String>,
-    /// Artifact glob relative to build-dir; repeat to replace the configured list
+    /// Artifact glob relative to build-dir; each must match; repeat to replace the list
     #[arg(long)]
     pub artifacts: Vec<String>,
+    /// Local artifact destination; defaults to .remote-build/artifacts/<configuration-id>
     #[arg(long)]
     pub output_dir: Option<PathBuf>,
     /// String interpreted by the local account's shell after retrieval
     #[arg(long)]
     pub post_command: Option<String>,
+    /// Local postprocessing directory; defaults to the invocation directory
     #[arg(long)]
     pub post_dir: Option<PathBuf>,
     /// Remote environment KEY=VALUE; repeat to override individual keys
     #[arg(long, value_name = "KEY=VALUE")]
     pub env: Vec<String>,
 }
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum Action {
+    /// Create an annotated remote-build.toml in the current directory
+    ///
+    /// Includes every build setting and debug/release profile examples. Edit the
+    /// host, command and artifacts before running 'kk rbuild debug'.
+    ///
+    /// Refuses to overwrite a config at either remote-build.toml or
+    /// .remote-build/remote-build.toml. Does not require a repository, connect to
+    /// SSH or create runtime state. You may move the file into .remote-build/
+    /// without changing its local relative paths.
+    Init,
+}
+
+const TEMPLATE: &str = include_str!("../templates/remote-build.toml");
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -116,13 +173,38 @@ pub struct Config {
     pub namespace: String,
 }
 
-pub fn locate(cwd: &Path) -> Option<PathBuf> {
-    let flat = cwd.join("remote-build.toml");
-    if flat.exists() {
-        return Some(flat);
+pub fn locate(cwd: &Path) -> Result<Option<PathBuf>> {
+    for name in ["remote-build.toml", ".remote-build/remote-build.toml"] {
+        let path = cwd.join(name);
+        match path.symlink_metadata() {
+            Ok(_) => return Ok(Some(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("inspect {}", path.display()));
+            }
+        }
     }
-    let nested = cwd.join("remote-build/config.toml");
-    nested.exists().then_some(nested)
+    Ok(None)
+}
+
+pub fn init(cwd: &Path) -> Result<PathBuf> {
+    if let Some(path) = locate(cwd)? {
+        bail!("configuration already exists: {}", path.display());
+    }
+    let path = cwd.join("remote-build.toml");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .with_context(|| {
+            format!(
+                "create {} without overwriting an existing file",
+                path.display()
+            )
+        })?;
+    file.write_all(TEMPLATE.as_bytes())
+        .with_context(|| format!("write {}", path.display()))?;
+    Ok(path)
 }
 
 pub fn state_dir(cwd: &Path) -> PathBuf {
@@ -132,18 +214,14 @@ pub fn state_dir(cwd: &Path) -> PathBuf {
 pub fn ensure_ignored(directory: &Path) -> Result<()> {
     util::private_dir(directory)?;
     let ignore = directory.join(".gitignore");
-    if ignore.exists() {
-        let text = fs::read_to_string(&ignore)?;
-        ensure!(
-            text.lines()
-                .filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#'))
-                .collect::<Vec<_>>()
-                == vec!["*"],
-            "{} must contain only '*' (comments allowed)",
-            ignore.display()
-        );
-    } else {
-        fs::write(ignore, "*\n")?;
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&ignore)
+    {
+        Ok(mut file) => file.write_all(b"*\n")?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error).with_context(|| format!("create {}", ignore.display())),
     }
     Ok(())
 }
@@ -153,7 +231,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         cli.job_id.is_none(),
         "unexpected second positional argument"
     );
-    let path = locate(cwd);
+    let path = locate(cwd)?;
     let config_dir = path
         .as_deref()
         .and_then(Path::parent)
@@ -168,7 +246,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
     let mut fields = document.defaults;
     if let Some(profile) = &cli.profile {
         ensure!(
-            !["status", "logs", "fetch"].contains(&profile.as_str()),
+            !["init", "status", "logs", "fetch"].contains(&profile.as_str()),
             "reserved profile name"
         );
         fields.overlay(
@@ -187,7 +265,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
     .into_iter()
     .flatten()
     {
-        *value = util::absolute(&config_dir, value)?;
+        *value = util::absolute(cwd, value)?;
     }
     let mut env = BTreeMap::new();
     for value in &cli.env {
@@ -289,7 +367,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         !local_dir.starts_with(&output_dir) && !config_dir.starts_with(&output_dir),
         "output-dir cannot contain the source or config directory"
     );
-    let post_dir = fields.post_dir.unwrap_or_else(|| config_dir.clone());
+    let post_dir = fields.post_dir.unwrap_or_else(|| cwd.to_path_buf());
     if fields
         .post_command
         .as_ref()

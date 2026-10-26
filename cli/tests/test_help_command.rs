@@ -108,6 +108,37 @@ fn test_help() {
     ");
 }
 
+#[cfg(all(feature = "git", target_os = "linux"))]
+#[test]
+fn test_remote_build_setup_help() {
+    let test_env = TestEnvironment::default();
+    let help = test_env
+        .run_jj_in(".", ["remote-build", "--help"])
+        .success();
+    for args in [["rbuild", "--help"], ["help", "rbuild"]] {
+        assert_eq!(help, test_env.run_jj_in(".", args).success());
+    }
+    let text = help.stdout.raw();
+    assert!(text.contains("kk rbuild init"));
+    assert!(text.contains(".remote-build/remote-build.toml"));
+    assert!(text.contains("[defaults], [profiles.<name>], command-line options"));
+    assert!(text.contains("relative to the invocation directory"));
+    assert!(text.contains("defaults to '.'"));
+
+    let short = test_env.run_jj_in(".", ["rbuild", "-h"]).success();
+    assert!(short.stdout.raw().contains("kk rbuild init"));
+    assert!(!short.stdout.raw().contains("Getting started:"));
+
+    let init = test_env
+        .run_jj_in(".", ["remote-build", "init", "--help"])
+        .success();
+    for args in [["rbuild", "init", "--help"], ["help", "rbuild", "init"]] {
+        assert_eq!(init, test_env.run_jj_in(".", args).success());
+    }
+    assert!(init.stdout.raw().contains("Refuses to overwrite"));
+    assert!(init.stdout.raw().contains("remote-build.toml"));
+}
+
 #[test]
 fn test_help_keyword() {
     let test_env = TestEnvironment::default();

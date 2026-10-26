@@ -11,11 +11,27 @@ account's noninteractive environment.
 
 ## Configuration and commands
 
-Run from a directory containing `remote-build.toml`, or
-`remote-build/config.toml`. The first takes precedence. Discovery uses only the
-current directory; it does not search parent directories. Configuration can be
-tracked. The directory can be a kk repository or an ordinary project directory
-containing several kk repositories.
+Start in the directory from which you will submit builds:
+
+```sh
+kk rbuild init
+# Edit remote-build.toml: host, command and artifacts must match your project.
+kk rbuild debug
+```
+
+`init` creates a complete annotated template with debug/release profiles. It
+requires no repository or SSH connection and creates no runtime state. It refuses
+to overwrite an existing configuration at either supported location, even if the
+existing file is invalid. Run `kk rbuild --help` for setup and usage, or
+`kk rbuild init --help` for template generation details.
+
+Configuration is read from `remote-build.toml`, otherwise
+`.remote-build/remote-build.toml`, under the invocation directory. Discovery does
+not search parent directories. You can move the generated file to the hidden
+location without changing local relative paths. Whether to track or ignore the
+configuration is your choice. The directory can be a kk repository or an ordinary
+project directory containing several kk repositories. The old
+`remote-build/config.toml` location is no longer read or migrated automatically.
 
 For example, put this in `remote-build.toml`:
 
@@ -54,7 +70,9 @@ kk remote-build --host builder --command 'cargo build --release' \
 
 Settings are merged in this order: defaults, selected profile, command line.
 Artifact lists replace the previous list; environment entries merge by key.
-`status`, `logs`, and `fetch` are reserved names and take an existing job ID.
+`init`, `status`, `logs`, and `fetch` are reserved names. The latter three take an
+existing job ID. Without a profile, defaults and command-line options apply.
+The general kk `--config` and `--config-file` options do not set build settings.
 
 | Setting / option | Meaning |
 | --- | --- |
@@ -66,19 +84,21 @@ Artifact lists replace the previous list; environment entries merge by key.
 | `artifacts` | File globs relative to `build-dir`; every configured glob must match |
 | `output-dir` | Local artifact destination; defaults inside `.remote-build/artifacts/` |
 | `post-command` | Optional command run locally after verified retrieval |
-| `post-dir` | Local postprocessing directory; defaults to the configuration directory |
+| `post-dir` | Local postprocessing directory; defaults to the invocation directory |
 | `env` | Remote environment table; CLI accepts repeated `--env KEY=VALUE` |
 
-Local paths written in TOML are relative to the configuration file's directory.
-CLI local paths are relative to the invocation directory. For a nested config,
-an explicit `local-dir = '..'` selects its parent; leaving `local-dir` unset also
-selects the invocation directory. `build-dir` is always relative to the remote
-source layout. Shell commands are passed as strings to the account shell with
-`-c`; interactive startup configuration is not assumed.
+Local paths written in TOML or supplied through CLI options are relative to the
+invocation directory, regardless of the configuration file's location. An
+explicit `local-dir = '.'` selects the invocation directory at either location,
+as does leaving it unset. `build-dir` is always relative to the remote source
+layout. Shell commands are passed as strings to the account shell with `-c`;
+interactive startup configuration is not assumed.
 
 Local state, task records, logs, and downloads live in `.remote-build/` under the
-invocation directory. kk creates its ignore file and rejects already tracked
-runtime state. Run recovery commands from that same directory. Existing rbuild
+invocation directory. kk creates a default ignore file only if one does not
+exist; existing ignore rules remain unchanged. Configuration and `.gitignore`
+may be tracked there, but tracked runtime state is rejected before transfer.
+Run recovery commands from that same directory. Existing rbuild
 configuration and jobs are not automatically migrated.
 
 ## Shared repository storage

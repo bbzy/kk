@@ -44,6 +44,12 @@ pub fn execute(cli: &RemoteBuildArgs, cwd: &Path, source: &impl SourceBackend) -
         Err(_) => {}
     }
     let cwd = cwd.canonicalize()?;
+    if let Some(config::Action::Init) = cli.action {
+        let path = config::init(&cwd)?;
+        println!("Created {}", path.display());
+        println!("Edit host, command and artifacts, then run 'kk rbuild debug'.");
+        return Ok(0);
+    }
     let executable = std::env::current_exe()?;
     if let Some(operation @ ("status" | "logs" | "fetch")) = cli.profile.as_deref() {
         ensure!(

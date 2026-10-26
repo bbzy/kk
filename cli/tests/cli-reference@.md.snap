@@ -98,6 +98,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk remote rename`↴](#kk-remote-rename)
 * [`kk remote set-url`↴](#kk-remote-set-url)
 * [`kk remote-build`↴](#kk-remote-build)
+* [`kk remote-build init`↴](#kk-remote-build-init)
 * [`kk resolve`↴](#kk-resolve)
 * [`kk restore`↴](#kk-restore)
 * [`kk revert`↴](#kk-revert)
@@ -3118,9 +3119,44 @@ Set the URL of a Git remote
 
 Build kk projects remotely and finish artifacts locally
 
-**Usage:** `kk remote-build [OPTIONS] [PROFILE] [JOB_ID]`
+**Usage:** `kk remote-build [OPTIONS] [PROFILE] [JOB_ID]
+       remote-build <COMMAND>`
 
 **Command Alias:** `rbuild`
+
+Getting started:
+  1. Run 'kk rbuild init' to create an annotated remote-build.toml.
+  2. Edit host, command and artifacts to match your project and build server.
+  3. Run 'kk rbuild debug' (or another configured profile).
+
+Configuration:
+  Read remote-build.toml in the current directory, otherwise
+  .remote-build/remote-build.toml. Parent directories are not searched.
+  Merge order: [defaults], [profiles.<name>], command-line options.
+  Artifact lists replace earlier lists; environment entries merge by key.
+  Without a profile, use [defaults] plus command-line options.
+
+  Local paths in TOML and CLI options are relative to the invocation directory,
+  regardless of the config location. build-dir is relative to the remote source
+  layout; artifacts are relative to build-dir. remote-dir must be absolute.
+  The general kk --config and --config-file options do not set build settings.
+
+Examples:
+  kk rbuild release --command './build.sh release --offline'
+  kk rbuild --host builder --command 'cargo build --release' \
+    --artifacts 'target/release/my-app'
+  kk rbuild status <job-id>
+  kk rbuild logs <job-id>
+  kk rbuild fetch <job-id>
+
+Run job commands from the original invocation directory. They use saved job
+settings and do not accept build overrides. init, status, logs and fetch are
+reserved names. Both hosts need Linux, compatible kk, OpenSSH, Git and rsync;
+the build toolchain must be available to the remote noninteractive shell.
+
+###### **Subcommands:**
+
+* `init` — Create an annotated remote-build.toml in the current directory
 
 ###### **Arguments:**
 
@@ -3129,16 +3165,28 @@ Build kk projects remotely and finish artifacts locally
 
 ###### **Options:**
 
-* `--host <HOST>`
-* `--local-dir <LOCAL_DIR>`
-* `--remote-dir <REMOTE_DIR>` — Shared remote storage root; defaults to the remote temporary directory
-* `--build-dir <BUILD_DIR>`
-* `--command <COMMAND>` — String interpreted by the remote account's shell
-* `--artifacts <ARTIFACTS>` — Artifact glob relative to build-dir; repeat to replace the configured list
-* `--output-dir <OUTPUT_DIR>`
+* `--host <HOST>` — SSH alias or user@host; required in config or CLI (ports/IPv6 via SSH config)
+* `--local-dir <LOCAL_DIR>` — Source root containing kk repositories; defaults to the invocation directory
+* `--remote-dir <REMOTE_DIR>` — Absolute remote storage root; defaults to remote TEMP_DIR, then system temp
+* `--build-dir <BUILD_DIR>` — Build directory relative to the remote source layout; defaults to '.'
+* `--command <COMMAND>` — Required build command, interpreted by the remote account's shell
+* `--artifacts <ARTIFACTS>` — Artifact glob relative to build-dir; each must match; repeat to replace the list
+* `--output-dir <OUTPUT_DIR>` — Local artifact destination; defaults to .remote-build/artifacts/<configuration-id>
 * `--post-command <POST_COMMAND>` — String interpreted by the local account's shell after retrieval
-* `--post-dir <POST_DIR>`
+* `--post-dir <POST_DIR>` — Local postprocessing directory; defaults to the invocation directory
 * `--env <KEY=VALUE>` — Remote environment KEY=VALUE; repeat to override individual keys
+
+
+
+## `kk remote-build init`
+
+Create an annotated remote-build.toml in the current directory
+
+Includes every build setting and debug/release profile examples. Edit the host, command and artifacts before running 'kk rbuild debug'.
+
+Refuses to overwrite a config at either remote-build.toml or .remote-build/remote-build.toml. Does not require a repository, connect to SSH or create runtime state. You may move the file into .remote-build/ without changing its local relative paths.
+
+**Usage:** `kk remote-build init`
 
 
 
