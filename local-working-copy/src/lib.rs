@@ -17,9 +17,7 @@
 #![deny(unused_must_use)]
 
 pub mod eol;
-mod eol_attributes;
-#[cfg(feature = "git")]
-mod git_attributes;
+pub mod repo_attributes;
 #[cfg(feature = "git")]
 pub mod lfs;
 #[cfg(feature = "git")]

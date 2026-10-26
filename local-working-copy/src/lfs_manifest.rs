@@ -27,11 +27,13 @@ use tempfile::NamedTempFile;
 
 use jj_core::backend::CopyId;
 use jj_core::backend::TreeValue;
-use crate::git_attributes::GitAttributes;
 use crate::lfs::Pointer;
+use jj_core::matchers::EverythingMatcher;
 use jj_core::merge::Merge;
 use jj_core::merged_tree::MergedTree;
 use jj_core::merged_tree_builder::MergedTreeBuilder;
+use crate::repo_attributes::AttributeSource;
+use crate::repo_attributes::RepositoryAttributes;
 use jj_core::repo_path::RepoPath;
 use jj_core::repo_path::RepoPathBuf;
 
@@ -170,7 +172,9 @@ impl Manifest {
 
     /// Keeps pointers and empty LFS files, removing paths covered by shared rules.
     pub async fn reconcile(&mut self, root: &Path, tree: &MergedTree) -> io::Result<()> {
-        let attributes = GitAttributes::repository_only(tree.store(), root, tree).await?;
+        let attributes =
+            RepositoryAttributes::load(root, tree, AttributeSource::Revision, &EverythingMatcher)
+                .await?;
         let mut retained = BTreeSet::new();
         for file in &self.files {
             if attributes.at_path(file)?.lfs.is_some() {

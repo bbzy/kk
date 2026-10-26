@@ -27,9 +27,9 @@ use super::EolRules;
 use super::EolSettings;
 use super::TargetEolStrategy;
 use jj_core::backend::TreeValue;
-use crate::eol_attributes::AttributeSource;
 use jj_core::matchers::EverythingMatcher;
 use jj_core::merged_tree::MergedTree;
+use crate::repo_attributes::AttributeSource;
 use jj_core::repo_path::RepoPath;
 
 /// Actual content and policies for one path. Inspection does not modify files.
@@ -87,19 +87,17 @@ impl EolInspector {
         )
         .await?;
         #[cfg(feature = "git")]
-        let snapshot_lfs = crate::lfs::WorkingCopyConversion::new(
+        let snapshot_lfs = crate::lfs::WorkingCopyConversion::with_attributes(
             current.store(),
-            root,
             current,
-            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+            snapshot.attributes.clone(),
         )
         .await?;
         #[cfg(feature = "git")]
-        let checkout_lfs = crate::lfs::WorkingCopyConversion::new(
+        let checkout_lfs = crate::lfs::WorkingCopyConversion::with_attributes(
             recorded.store(),
-            root,
             recorded,
-            gix::worktree::stack::state::attributes::Source::IdMapping,
+            checkout.attributes.clone(),
         )
         .await?;
         Ok(Self {
@@ -140,28 +138,22 @@ impl EolInspector {
         #[cfg(feature = "git")]
         let snapshot_lfs = match &self.snapshot_lfs {
             Some(attributes) => {
-                let rules = attributes.attributes.resolve(path, true)?;
-                if attributes.matches(path)? {
-                    snapshot_rules.sources.extend(rules.sources);
-                    if attributes.filter(path)?.is_none() {
-                        snapshot_rules.sources.push(".kklfs".to_owned());
-                    }
+                let is_lfs = attributes.matches(path)?;
+                if is_lfs && attributes.filter(path)?.is_none() {
+                    snapshot_rules.sources.push(".kklfs".to_owned());
                 }
-                attributes.matches(path)?
+                is_lfs
             }
             None => snapshot_lfs,
         };
         #[cfg(feature = "git")]
         let checkout_lfs = match &self.checkout_lfs {
             Some(attributes) => {
-                let rules = attributes.attributes.resolve(path, true)?;
-                if attributes.matches(path)? {
-                    checkout_rules.sources.extend(rules.sources);
-                    if attributes.filter(path)?.is_none() {
-                        checkout_rules.sources.push(".kklfs".to_owned());
-                    }
+                let is_lfs = attributes.matches(path)?;
+                if is_lfs && attributes.filter(path)?.is_none() {
+                    checkout_rules.sources.push(".kklfs".to_owned());
                 }
-                attributes.matches(path)?
+                is_lfs
             }
             None => checkout_lfs,
         };

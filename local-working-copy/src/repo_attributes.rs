@@ -21,7 +21,8 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::RwLock;
 
 use bstr::BStr;
 use futures::StreamExt as _;
@@ -122,13 +123,13 @@ impl PathAttributes {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum AttributeSource {
+pub enum AttributeSource {
     Worktree,
     Revision,
 }
 
 #[derive(Clone)]
-struct DirectoryRules {
+pub(crate) struct DirectoryRules {
     search: gix_attributes::Search,
     collection: gix_attributes::search::MetadataCollection,
 }
@@ -139,14 +140,17 @@ pub(crate) struct ResolvedAttributes {
     pub sources: Vec<String>,
 }
 
-pub(crate) struct EolAttributes {
+type DirectoryCell = OnceLock<Result<Arc<DirectoryRules>, Arc<io::Error>>>;
+
+/// Rules shared by LFS and EOL for one operation and attribute source.
+pub(crate) struct RepositoryAttributes {
     root: PathBuf,
     source: AttributeSource,
     recorded: BTreeMap<RepoPathBuf, Vec<u8>>,
-    directories: Mutex<BTreeMap<RepoPathBuf, Arc<DirectoryRules>>>,
+    directories: RwLock<BTreeMap<RepoPathBuf, Arc<DirectoryCell>>>,
 }
 
-impl EolAttributes {
+impl RepositoryAttributes {
     pub async fn load(
         root: &Path,
         tree: &MergedTree,
@@ -175,20 +179,30 @@ impl EolAttributes {
             root: root.to_owned(),
             source,
             recorded,
-            directories: Mutex::new(BTreeMap::new()),
+            directories: RwLock::new(BTreeMap::new()),
         })
     }
 
-    fn directory_rules(
-        &self,
-        directory: &RepoPath,
-        cache: &mut BTreeMap<RepoPathBuf, Arc<DirectoryRules>>,
-    ) -> io::Result<Arc<DirectoryRules>> {
-        if let Some(rules) = cache.get(directory) {
-            return Ok(rules.clone());
-        }
-        let mut rules = if let Some(parent) = directory.parent() {
-            self.directory_rules(parent, cache)?.as_ref().clone()
+    pub fn directory_rules(&self, directory: &RepoPath) -> io::Result<Arc<DirectoryRules>> {
+        let cached = self.directories.read().unwrap().get(directory).cloned();
+        let cell = cached.unwrap_or_else(|| {
+            self.directories
+                .write()
+                .unwrap()
+                .entry(directory.to_owned())
+                .or_default()
+                .clone()
+        });
+        // Only this directory's first reader does I/O. Other directories and all
+        // matching proceed independently of its initialization.
+        cell.get_or_init(|| self.load_directory(directory).map_err(Arc::new))
+            .clone()
+            .map_err(|err| io::Error::new(err.kind(), err))
+    }
+
+    fn load_directory(&self, directory: &RepoPath) -> io::Result<Arc<DirectoryRules>> {
+        let inherited = if let Some(parent) = directory.parent() {
+            self.directory_rules(parent)?
         } else {
             let mut collection = gix_attributes::search::MetadataCollection::default();
             let search = gix_attributes::Search::new_globals(
@@ -196,7 +210,7 @@ impl EolAttributes {
                 &mut Vec::new(),
                 &mut collection,
             )?;
-            DirectoryRules { search, collection }
+            Arc::new(DirectoryRules { search, collection })
         };
         let path = directory.join(RepoPathComponent::new(".gitattributes").unwrap());
         let disk_path = path.to_fs_path(&self.root).map_err(io::Error::other)?;
@@ -210,6 +224,7 @@ impl EolAttributes {
             }
         }
         if let Some(bytes) = bytes.as_ref().or_else(|| self.recorded.get(&path)) {
+            let mut rules = inherited.as_ref().clone();
             rules.search.add_patterns_buffer(
                 bytes,
                 disk_path,
@@ -217,10 +232,10 @@ impl EolAttributes {
                 &mut rules.collection,
                 directory.is_root(),
             );
+            Ok(Arc::new(rules))
+        } else {
+            Ok(inherited)
         }
-        let rules = Arc::new(rules);
-        cache.insert(directory.to_owned(), rules.clone());
-        Ok(rules)
     }
 
     pub fn at_path(&self, path: &RepoPath) -> io::Result<PathAttributes> {
@@ -232,16 +247,21 @@ impl EolAttributes {
         path: &RepoPath,
         include_sources: bool,
     ) -> io::Result<ResolvedAttributes> {
-        let mut cache = self
-            .directories
-            .lock()
-            .map_err(|_| io::Error::other("EOL attribute lock poisoned"))?;
         let directory = path.parent().unwrap_or(RepoPath::root());
-        let rules = self.directory_rules(directory, &mut cache)?;
-        drop(cache);
+        let rules = self.directory_rules(directory)?;
+        Ok(rules.resolve(path, include_sources, &self.root))
+    }
+}
+
+impl DirectoryRules {
+    pub fn at_path(&self, path: &RepoPath) -> PathAttributes {
+        self.resolve(path, false, Path::new("")).values
+    }
+
+    fn resolve(&self, path: &RepoPath, include_sources: bool, root: &Path) -> ResolvedAttributes {
         let mut outcome = gix_attributes::search::Outcome::default();
-        outcome.initialize(&rules.collection);
-        rules.search.pattern_matching_relative_path(
+        outcome.initialize(&self.collection);
+        self.search.pattern_matching_relative_path(
             BStr::new(path.as_internal_file_string()),
             gix_glob::pattern::Case::Sensitive,
             Some(false),
@@ -253,10 +273,10 @@ impl EolAttributes {
             let name = attribute.assignment.name.as_str();
             values.apply(name, attribute.assignment.state);
             if include_sources
-                && matches!(name, "text" | "crlf" | "eol")
+                && matches!(name, "filter" | "text" | "crlf" | "eol")
                 && let Some(source) = attribute.location.source
             {
-                let source = source.strip_prefix(&self.root).unwrap_or(source);
+                let source = source.strip_prefix(root).unwrap_or(source);
                 sources.push(format!(
                     "{}:{} {}",
                     source.display(),
@@ -265,6 +285,72 @@ impl EolAttributes {
                 ));
             }
         }
-        Ok(ResolvedAttributes { values, sources })
+        ResolvedAttributes { values, sources }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rayon::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn concurrent_directory_rules_are_isolated_and_reused() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(
+            root.path().join(".gitattributes"),
+            "[attr]media filter=lfs -text\n*.bin media\n",
+        )?;
+        fs::create_dir(root.path().join("ordinary"))?;
+        fs::write(
+            root.path().join("ordinary/.gitattributes"),
+            "*.bin -filter text eol=lf\n",
+        )?;
+        let attributes = RepositoryAttributes {
+            root: root.path().to_owned(),
+            source: AttributeSource::Worktree,
+            recorded: BTreeMap::new(),
+            directories: RwLock::new(BTreeMap::new()),
+        };
+        (0..512)
+            .into_par_iter()
+            .try_for_each(|index| -> io::Result<()> {
+                let ordinary = index % 2 == 0;
+                let name = if ordinary {
+                    "ordinary/file.bin"
+                } else {
+                    "inherited/file.bin"
+                };
+                let path = RepoPath::from_internal_string(name).unwrap();
+                let values = attributes.at_path(path)?;
+                assert_eq!(values.lfs, Some(!ordinary));
+                assert_eq!(
+                    values.text,
+                    Some(if ordinary {
+                        eol::AttributesDigest::Text
+                    } else {
+                        eol::AttributesDigest::Binary
+                    })
+                );
+                Ok(())
+            })?;
+        let root_rules = attributes.directory_rules(RepoPath::root())?;
+        let inherited =
+            attributes.directory_rules(RepoPath::from_internal_string("inherited").unwrap())?;
+        assert!(Arc::ptr_eq(&root_rules, &inherited));
+        // Changing a file cannot change a ruleset already used by this operation.
+        fs::write(
+            root.path().join("ordinary/.gitattributes"),
+            "*.bin filter=lfs\n",
+        )?;
+        let path = RepoPath::from_internal_string("ordinary/file.bin").unwrap();
+        assert_eq!(attributes.at_path(path)?.lfs, Some(false));
+        let next = RepositoryAttributes {
+            directories: RwLock::new(BTreeMap::new()),
+            ..attributes
+        };
+        assert_eq!(next.at_path(path)?.lfs, Some(true));
+        Ok(())
     }
 }

@@ -33,8 +33,7 @@ use crate::ui::Ui;
 pub(crate) struct FileUntrackArgs {
     /// Paths to untrack. They must already be ignored.
     ///
-    /// The paths can be ignored via .gitignore or the internal Git
-    /// repository's info/exclude file.
+    /// The paths can be ignored via .gitignore or the configured global ignore file.
     #[arg(required = true, value_name = "FILESETS", value_hint = clap::ValueHint::AnyPath)]
     #[arg(add = ArgValueCompleter::new(complete::all_revision_files))]
     paths: Vec<String>,

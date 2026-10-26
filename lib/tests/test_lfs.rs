@@ -147,7 +147,7 @@ fn test_lfs_existing_files_threshold_and_attribute_handoff() -> TestResult {
 }
 
 #[test]
-fn test_lfs_local_attributes_do_not_remove_shared_manifest() -> TestResult {
+fn test_lfs_ignores_local_attributes_and_keeps_shared_manifest() -> TestResult {
     let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
     let root = workspace.workspace.workspace_root().to_owned();
     fs::write(root.join("file.bin"), b"payload".repeat(100))?;
@@ -162,7 +162,8 @@ fn test_lfs_local_attributes_do_not_remove_shared_manifest() -> TestResult {
     assert_tree_eq!(first, second);
     fs::write(root.join("small.bin"), "small")?;
     let with_small = workspace.snapshot_with_options(&automatic_options())?.0;
-    assert!(String::from_utf8(read_blob(&with_small, ".kklfs"))?.contains("small.bin"));
+    assert!(!String::from_utf8(read_blob(&with_small, ".kklfs"))?.contains("small.bin"));
+    assert_eq!(read_blob(&with_small, "small.bin"), b"small");
     assert_tree_eq!(
         with_small,
         workspace.snapshot_with_options(&automatic_options())?.0
@@ -433,7 +434,7 @@ fn test_lfs_attributes_and_large_snapshot() -> TestResult {
     assert!(stats.untracked_paths.is_empty());
     assert_eq!(
         read_blob(&with_local_attributes, "nested/file.bin"),
-        encoded
+        payload
     );
     let listed =
         list_files(test_workspace.repo.store(), &root, &with_local_attributes).block_on()?;
@@ -442,7 +443,7 @@ fn test_lfs_attributes_and_large_snapshot() -> TestResult {
             .iter()
             .map(|entry| entry.path.as_internal_file_string())
             .collect::<Vec<_>>(),
-        ["large.bin", "nested/file.bin", "raw.bin"]
+        ["large.bin", "raw.bin"]
     );
     Ok(())
 }
@@ -633,5 +634,34 @@ fn test_lfs_pointer_merges_are_atomic_and_resolutions_are_cleaned() -> TestResul
             )
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn test_lfs_only_uses_case_sensitive_project_attributes() -> TestResult {
+    use std::io::Write as _;
+
+    let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = workspace.workspace.workspace_root().to_owned();
+    let backend = get_git_backend(workspace.repo.store())?;
+    let info = backend.git_repo_path().join("info/attributes");
+    fs::create_dir_all(&info)?; // Reading this as an attribute file would fail.
+    let external = root.join("external-attributes");
+    fs::write(&external, "*.bin filter=lfs\n")?;
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(backend.git_repo_path().join("config"))?;
+    writeln!(
+        config,
+        "[core]\nignoreCase = true\nattributesFile = {}",
+        external.display()
+    )?;
+    fs::write(root.join(".gitattributes"), "*.BIN filter=lfs\n")?;
+    fs::write(root.join("upper.BIN"), "upper payload")?;
+    fs::write(root.join("lower.bin"), "lower payload")?;
+    let tree = workspace.snapshot()?;
+    assert!(Pointer::parse(&read_blob(&tree, "upper.BIN")).is_some());
+    assert_eq!(read_blob(&tree, "lower.bin"), b"lower payload");
+    assert_tree_eq!(tree, workspace.snapshot()?);
     Ok(())
 }

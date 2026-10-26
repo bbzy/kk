@@ -123,18 +123,18 @@ fn test_clean_sparse_ignores_and_recorded_files() {
 }
 
 #[test]
-fn test_clean_uses_backend_excludes_without_git() {
+fn test_clean_ignores_backend_excludes_without_git() {
     let env = TestEnvironment::default();
     env.run_jj_in(".", ["init", "repo"]).success();
     let work = env.work_dir("repo");
     fs::create_dir_all(work.git_dir().join("info")).unwrap();
     fs::write(work.git_dir().join("info/exclude"), "*.tmp\n").unwrap();
-    work.write_file("file.tmp", "remove");
+    work.write_file("file.tmp", "keep");
     work.write_file("keep.tmp", "keep");
     work.write_file(".gitignore", "!keep.tmp\n");
     work.run_jj_with(|cmd| cmd.env("PATH", "").arg("clean"))
         .success();
-    assert!(!work.root().join("file.tmp").exists());
+    assert!(work.root().join("file.tmp").exists());
     assert!(work.root().join("keep.tmp").exists());
 }
 

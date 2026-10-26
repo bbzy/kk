@@ -1640,7 +1640,7 @@ Stop tracking specified paths in the working copy
 
 * `<FILESETS>` — Paths to untrack. They must already be ignored.
 
-   The paths can be ignored via .gitignore or the internal Git repository's info/exclude file.
+   The paths can be ignored via .gitignore or the configured global ignore file.
 
 
 

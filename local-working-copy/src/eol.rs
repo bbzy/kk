@@ -15,6 +15,7 @@
 //! Working-copy EOL policies and read-only diagnostics, independent of storage.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use bstr::ByteSlice as _;
 use futures::AsyncRead;
@@ -23,11 +24,11 @@ use futures::io::Cursor;
 use gix_filter::eol;
 
 use jj_config::config::ConfigGetError;
-use crate::eol_attributes::AttributeSource;
-use crate::eol_attributes::EolAttributes;
-use crate::eol_attributes::PathAttributes;
 use jj_core::matchers::Matcher;
 use jj_core::merged_tree::MergedTree;
+use crate::repo_attributes::AttributeSource;
+use crate::repo_attributes::PathAttributes;
+use crate::repo_attributes::RepositoryAttributes;
 use jj_core::repo_path::RepoPath;
 use jj_config::settings::UserSettings;
 
@@ -85,7 +86,7 @@ impl TargetEolStrategy {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         // Recorded attributes are invalidated when TreeState changes its tree.
         // Keep this distinct from the older fingerprint that included that tree.
-        "conversion-settings".hash(&mut hash);
+        "project-conversion-settings-v2".hash(&mut hash);
         self.eol_conversion_mode.hash(&mut hash);
         self.checkout_eol.hash(&mut hash);
         (self.checkout_eol.resolve() == eol::Mode::CrLf).hash(&mut hash);
@@ -254,32 +255,29 @@ impl EolSettings {
 }
 
 impl TargetEolStrategy {
-    pub(crate) async fn rules(
+    pub(crate) fn rules_with_attributes(
         &self,
-        root: &Path,
-        tree: &MergedTree,
-        source: AttributeSource,
-        scope: &dyn Matcher,
-    ) -> std::io::Result<Option<EolRules>> {
-        if matches!(
+        attributes: Arc<RepositoryAttributes>,
+    ) -> Option<EolRules> {
+        if !matches!(
             self.mode(),
             EolConversionMode::Attributes | EolConversionMode::Auto
         ) {
-            let settings = EolSettings {
-                conversion: self.mode(),
-                checkout: self.checkout_eol,
-            };
-            Ok(Some(
-                EolRules::load(root, tree, source, settings, scope).await?,
-            ))
-        } else {
-            Ok(None)
+            return None;
         }
+        let settings = EolSettings {
+            conversion: self.mode(),
+            checkout: self.checkout_eol,
+        };
+        Some(EolRules {
+            attributes,
+            config: settings.configuration(),
+        })
     }
 }
 
 pub(crate) struct EolRules {
-    pub attributes: EolAttributes,
+    pub attributes: Arc<RepositoryAttributes>,
     config: eol::Configuration,
 }
 
@@ -291,11 +289,15 @@ impl EolRules {
         settings: EolSettings,
         scope: &dyn Matcher,
     ) -> std::io::Result<Self> {
-        let attributes = EolAttributes::load(root, tree, source, scope).await?;
+        let attributes = Arc::new(RepositoryAttributes::load(root, tree, source, scope).await?);
         Ok(Self {
             attributes,
             config: settings.configuration(),
         })
+    }
+
+    pub(crate) fn policy_for_attributes(&self, attributes: PathAttributes) -> EolPolicy {
+        EolPolicy::new(attributes, self.config)
     }
 
     pub(crate) fn policy(&self, path: &RepoPath) -> std::io::Result<EolPolicy> {

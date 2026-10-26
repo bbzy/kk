@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use futures::AsyncReadExt as _;
-use gix::worktree::stack::state::attributes::Source;
+use jj_local_working_copy::repo_attributes::AttributeSource;
 
 use crate::backend::TreeValue;
 use crate::commit::Commit;
@@ -69,7 +69,7 @@ pub async fn list_files(
     tree: &MergedTree,
 ) -> io::Result<Vec<ListEntry>> {
     get_git_backend(store).map_err(io::Error::other)?;
-    let lfs = WorkingCopyConversion::new(store, root, tree, Source::IdMapping)
+    let lfs = WorkingCopyConversion::new(store, root, tree, AttributeSource::Revision)
         .await?
         .expect("Git backend was checked above");
     let mut entries = Vec::new();
@@ -158,7 +158,7 @@ pub async fn transfer(
     let target = match operation {
         Transfer::Push => commit.id().hex(),
         Transfer::Fetch => {
-            let lfs = WorkingCopyConversion::new(repo.store(), root, &tree, Source::IdMapping)
+            let lfs = WorkingCopyConversion::new(repo.store(), root, &tree, AttributeSource::Revision)
                 .await?
                 .expect("Git backend was checked above");
             let mut manifest =

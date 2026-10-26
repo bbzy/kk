@@ -126,12 +126,15 @@ use tracing::trace_span;
 use crate::eol::CheckoutEol;
 pub use crate::eol::EolConversionMode;
 use crate::eol::TargetEolStrategy;
-use crate::eol_attributes::AttributeSource;
 use crate::fsmonitor::FsmonitorSettings;
 #[cfg(feature = "watchman")]
 use crate::fsmonitor::WatchmanConfig;
 #[cfg(feature = "watchman")]
 use crate::fsmonitor::watchman;
+use crate::repo_attributes::AttributeSource;
+use crate::repo_attributes::DirectoryRules;
+use crate::repo_attributes::PathAttributes;
+use crate::repo_attributes::RepositoryAttributes;
 
 mod clean;
 pub use clean::CleanError;
@@ -1285,9 +1288,9 @@ impl TreeState {
         // attributes outside sparse paths. Recheck policies after that fallback changes.
         if let Some(entry) = self
             .tree
-            .diff_stream(
+            .diff(
                 new_tree,
-                &crate::eol_attributes::AttributesMatcher(&EverythingMatcher),
+                &crate::repo_attributes::AttributesMatcher(&EverythingMatcher),
             )
             .next()
             .await
@@ -1476,19 +1479,8 @@ impl TreeState {
         let sparse_matcher = self.sparse_matcher();
 
         let mut is_dirty = false;
-        #[cfg(feature = "git")]
-        let attribute_inputs =
-            crate::git_attributes::GitAttributeInputs::load(&self.store, &self.working_copy_path)
-                .map_err(|err| SnapshotError::Other {
-                message: "Failed to read Git attributes".to_owned(),
-                err: err.into(),
-            })?;
-        let fingerprint = self.target_eol_strategy.fingerprint();
-        #[cfg(feature = "git")]
-        let fingerprint = fingerprint
-            ^ attribute_inputs.as_ref().map_or(0, |inputs| {
-                inputs.fingerprint ^ max_new_file_size.rotate_left(17)
-            });
+        let fingerprint =
+            self.target_eol_strategy.fingerprint() ^ max_new_file_size.rotate_left(17);
         let policies_changed = self.conversion_fingerprint != Some(fingerprint);
         if policies_changed {
             // Initializing the policy cache alone does not dirty an empty tree.
@@ -1531,25 +1523,41 @@ impl TreeState {
         }
 
         #[cfg(feature = "git")]
-        let lfs = if let Some(inputs) = attribute_inputs {
-            Some(
-                async {
-                    let attributes = inputs.into_attributes(
-                        &self.working_copy_path,
-                        &self.tree,
-                        gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
-                        &matcher,
-                    )?;
-                    crate::lfs::WorkingCopyConversion::for_snapshot(
-                        &self.store,
-                        &self.working_copy_path,
-                        &self.tree,
-                        attributes,
-                    )
-                    .await
-                }
+        let has_lfs = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>().is_some();
+        #[cfg(not(feature = "git"))]
+        let has_lfs = false;
+        let attributes = if has_lfs
+            || matches!(
+                self.target_eol_strategy.mode(),
+                crate::eol::EolConversionMode::Attributes | crate::eol::EolConversionMode::Auto
+            ) {
+            Some(Arc::new(
+                RepositoryAttributes::load(
+                    &self.working_copy_path,
+                    &self.tree,
+                    AttributeSource::Worktree,
+                    &matcher,
+                )
                 .await
-                .map_err(|err: io::Error| SnapshotError::Other {
+                .map_err(|err| SnapshotError::Other {
+                    message: "Failed to read project attributes".to_owned(),
+                    err: err.into(),
+                })?,
+            ))
+        } else {
+            None
+        };
+        #[cfg(feature = "git")]
+        let lfs = if has_lfs {
+            Some(
+                crate::lfs::WorkingCopyConversion::for_snapshot(
+                    &self.store,
+                    &self.working_copy_path,
+                    &self.tree,
+                    attributes.as_ref().expect("LFS attributes loaded").clone(),
+                )
+                .await
+                .map_err(|err| SnapshotError::Other {
                     message: "Failed to read LFS policies".to_owned(),
                     err: err.into(),
                 })?,
@@ -1557,19 +1565,10 @@ impl TreeState {
         } else {
             None
         };
-        let eol = self
-            .target_eol_strategy
-            .rules(
-                &self.working_copy_path,
-                &self.tree,
-                AttributeSource::Worktree,
-                &matcher,
-            )
-            .await
-            .map_err(|err| SnapshotError::Other {
-                message: "Failed to read EOL rules".to_owned(),
-                err: err.into(),
-            })?;
+        let eol = attributes.as_ref().and_then(|attributes| {
+            self.target_eol_strategy
+                .rules_with_attributes(attributes.clone())
+        });
 
         let (tree_entries_tx, tree_entries_rx) = channel();
         let (file_states_tx, file_states_rx) = channel();
@@ -1597,6 +1596,7 @@ impl TreeState {
                 #[cfg(feature = "git")]
                 lfs: lfs.as_ref(),
                 eol: eol.as_ref(),
+                attributes: attributes.as_deref(),
             };
             let directory_to_visit = DirectoryToVisit {
                 dir: RepoPathBuf::root(),
@@ -1833,6 +1833,13 @@ struct FileSnapshotter<'a> {
     #[cfg(feature = "git")]
     lfs: Option<&'a crate::lfs::WorkingCopyConversion>,
     eol: Option<&'a crate::eol::EolRules>,
+    attributes: Option<&'a RepositoryAttributes>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SnapshotConversion {
+    is_lfs: bool,
+    eol: Option<crate::eol::EolPolicy>,
 }
 
 impl FileSnapshotter<'_> {
@@ -1847,32 +1854,14 @@ impl FileSnapshotter<'_> {
         }
     }
 
-    fn is_lfs(&self, path: &RepoPath) -> Result<bool, SnapshotError> {
-        #[cfg(feature = "git")]
-        if let Some(lfs) = self.lfs {
-            return lfs.matches(path).map_err(|err| SnapshotError::Other {
-                message: format!(
-                    "Failed to read LFS attributes for {}",
-                    path.as_internal_file_string()
-                ),
-                err: err.into(),
-            });
-        }
-
-        let _ = path;
-        Ok(false)
-    }
-
     async fn clean_file<'a>(
         &self,
         path: &RepoPath,
         contents: impl AsyncRead + Send + Unpin + 'a,
+        conversion: SnapshotConversion,
     ) -> io::Result<Box<dyn AsyncRead + Send + Unpin + 'a>> {
-        if let Some(rules) = self.eol {
-            return rules
-                .policy(path)?
-                .clean(contents, self.current_tree, path)
-                .await;
+        if let Some(policy) = conversion.eol {
+            return policy.clean(contents, self.current_tree, path).await;
         }
         self.tree_state
             .target_eol_strategy
@@ -1932,15 +1921,30 @@ impl FileSnapshotter<'_> {
                 message: format!("Failed to read directory {}", disk_dir.display()),
                 err: err.into(),
             })?;
+        let attributes = self
+            .attributes
+            .map(|attributes| attributes.directory_rules(&dir))
+            .transpose()
+            .map_err(|err| SnapshotError::Other {
+                message: format!("Failed to read project attributes in {dir:?}"),
+                err: err.into(),
+            })?;
         let (dirs, files) = dir_entries
             .into_par_iter()
             // Don't split into too many small jobs. For a small directory,
             // sequential scan should be fast enough.
             .with_min_len(100)
             .filter_map(|entry| {
-                self.process_dir_entry(&dir, &git_ignore, file_states, &entry, scope)
-                    .block_on()
-                    .transpose()
+                self.process_dir_entry(
+                    &dir,
+                    &git_ignore,
+                    file_states,
+                    &entry,
+                    scope,
+                    attributes.as_deref(),
+                )
+                .block_on()
+                .transpose()
             })
             .map(|item| match item {
                 Ok((PresentDirEntryKind::Dir, name)) => Ok(Either::Left(name)),
@@ -1992,6 +1996,7 @@ impl FileSnapshotter<'_> {
         file_states: FileStates<'scope>,
         entry: &DirEntry,
         scope: &rayon::Scope<'scope>,
+        attributes: Option<&DirectoryRules>,
     ) -> Result<Option<(PresentDirEntryKind, String)>, SnapshotError> {
         let file_type = entry.file_type().unwrap();
         let file_name = entry.file_name();
@@ -2090,7 +2095,6 @@ impl FileSnapshotter<'_> {
                 if maybe_current_file_state.is_none()
                     && (metadata.len() > self.max_new_file_size
                         && !self.force_tracking_matcher.matches(&path))
-                    && !self.is_lfs(&path)?
                     && !self.has_lfs_conversion()
                 {
                     // Leave the large file untracked
@@ -2103,11 +2107,14 @@ impl FileSnapshotter<'_> {
                 } else if let Some(new_file_state) = file_state(&metadata)
                     .map_err(|err| snapshot_error_for_mtime_out_of_range(err, &entry.path()))?
                 {
+                    let values = attributes
+                        .map_or_else(PathAttributes::default, |rules| rules.at_path(&path));
                     self.process_present_file(
                         path,
                         &entry.path(),
                         maybe_current_file_state.as_ref(),
                         new_file_state,
+                        values,
                     )
                     .await?;
                     Ok(Some((PresentDirEntryKind::File, name_string)))
@@ -2149,11 +2156,21 @@ impl FileSnapshotter<'_> {
                 && let Some(new_file_state) = file_state(metadata)
                     .map_err(|err| snapshot_error_for_mtime_out_of_range(err, &disk_path))?
             {
+                let attributes = self
+                    .attributes
+                    .map(|attributes| attributes.at_path(tracked_path))
+                    .transpose()
+                    .map_err(|err| SnapshotError::Other {
+                        message: format!("Failed to read project attributes for {tracked_path:?}"),
+                        err: err.into(),
+                    })?
+                    .unwrap_or_default();
                 self.process_present_file(
                     tracked_path.to_owned(),
                     &disk_path,
                     Some(&current_file_state),
                     new_file_state,
+                    attributes,
                 )
                 .await?;
             } else {
@@ -2169,41 +2186,46 @@ impl FileSnapshotter<'_> {
         disk_path: &Path,
         maybe_current_file_state: Option<&FileState>,
         mut new_file_state: FileState,
+        attributes: PathAttributes,
     ) -> Result<(), SnapshotError> {
+        let mut conversion = SnapshotConversion::default();
         if matches!(new_file_state.file_type, FileType::Normal { .. }) {
             #[cfg(feature = "git")]
             if let Some(lfs) = self.lfs {
-                lfs.track_file(&path, new_file_state.size, self.max_new_file_size)
-                    .map_err(|err| SnapshotError::Other {
-                        message: format!("Failed to select LFS storage for {path:?}"),
-                        err: err.into(),
-                    })?;
+                conversion.is_lfs = lfs.track_file(
+                    &path,
+                    attributes,
+                    new_file_state.size,
+                    self.max_new_file_size,
+                );
             }
-            new_file_state.conversion_policy = if self.is_lfs(&path)? {
+            conversion.eol = self
+                .eol
+                .map(|rules| rules.policy_for_attributes(attributes));
+            new_file_state.conversion_policy = if conversion.is_lfs {
                 9
-            } else if let Some(rules) = self.eol {
-                rules
-                    .policy(&path)
-                    .map_err(|err| SnapshotError::Other {
-                        message: format!("Failed to read EOL rules for {path:?}"),
-                        err: err.into(),
-                    })?
-                    .cache_key()
+            } else if let Some(policy) = conversion.eol {
+                policy.cache_key()
             } else {
                 self.tree_state.target_eol_strategy.legacy_policy()
             };
         }
 
         let update = self
-            .get_updated_tree_value(&path, disk_path, maybe_current_file_state, &new_file_state)
+            .get_updated_tree_value(
+                &path,
+                disk_path,
+                maybe_current_file_state,
+                &new_file_state,
+                conversion,
+            )
             .await?;
         #[cfg(feature = "git")]
         if let Some(lfs) = self.lfs
             && lfs.is_recorded(&path)
-            && !self.is_lfs(&path)?
+            && !conversion.is_lfs
         {
             // Restoring a pointer placeholder may have replaced the disk file.
-            // Recheck its metadata on the next scan instead of caching old stats.
             new_file_state.mtime = MillisSinceEpoch(0);
         }
         // Preserve materialized conflict data for normal, non-resolved files
@@ -2261,6 +2283,7 @@ impl FileSnapshotter<'_> {
         disk_path: &Path,
         maybe_current_file_state: Option<&FileState>,
         new_file_state: &FileState,
+        conversion: SnapshotConversion,
     ) -> Result<Option<MergedTreeValue>, SnapshotError> {
         let clean = match maybe_current_file_state {
             None => {
@@ -2297,6 +2320,7 @@ impl FileSnapshotter<'_> {
                         &current_tree_values,
                         exec_bit,
                         maybe_current_file_state.and_then(|state| state.materialized_conflict_data),
+                        conversion,
                     )
                     .await?
                 }
@@ -2325,9 +2349,12 @@ impl FileSnapshotter<'_> {
         current_tree_values: &MergedTreeValue,
         exec_bit: ExecBit,
         materialized_conflict_data: Option<MaterializedConflictData>,
+        conversion: SnapshotConversion,
     ) -> Result<MergedTreeValue, SnapshotError> {
         if let Some(current_tree_value) = current_tree_values.as_resolved() {
-            let id = self.write_file_to_store(repo_path, disk_path).await?;
+            let id = self
+                .write_file_to_store(repo_path, disk_path, conversion)
+                .await?;
             // On Windows, we preserve the executable bit from the current tree.
             let executable = exec_bit.for_tree_value(self.tree_state.exec_policy, || {
                 if let Some(TreeValue::File {
@@ -2375,6 +2402,7 @@ impl FileSnapshotter<'_> {
                     materialized_conflict_data.map_or(MIN_CONFLICT_MARKER_LEN, |data| {
                         data.conflict_marker_len as usize
                     }),
+                    conversion,
                 )
                 .await?;
             match new_file_ids.into_resolved() {
@@ -2411,8 +2439,9 @@ impl FileSnapshotter<'_> {
         path: &RepoPath,
         disk_path: &Path,
         marker_len: usize,
+        conversion: SnapshotConversion,
     ) -> Result<Merge<Option<FileId>>, SnapshotError> {
-        let is_lfs = self.is_lfs(path)?;
+        let is_lfs = conversion.is_lfs;
         let mut file = File::open(disk_path).map_err(|err| SnapshotError::Other {
             message: format!("Failed to open file {}", disk_path.display()),
             err: err.into(),
@@ -2428,7 +2457,8 @@ impl FileSnapshotter<'_> {
                 })?;
             if prefix != vec![b'<'; marker_len] {
                 return Ok(Merge::normal(
-                    self.write_file_to_store(path, disk_path).await?,
+                    self.write_file_to_store(path, disk_path, conversion)
+                        .await?,
                 ));
             }
 
@@ -2441,7 +2471,7 @@ impl FileSnapshotter<'_> {
         let mut reader: Box<dyn AsyncRead + Send + Unpin> = if is_lfs {
             Box::new(AllowStdIo::new(file))
         } else {
-            self.clean_file(path, AllowStdIo::new(file))
+            self.clean_file(path, AllowStdIo::new(file), conversion)
                 .await
                 .map_err(|err| SnapshotError::Other {
                     message: "Failed to convert the EOL".to_owned(),
@@ -2461,7 +2491,8 @@ impl FileSnapshotter<'_> {
                 .is_none()
         {
             return Ok(Merge::normal(
-                self.write_file_to_store(path, disk_path).await?,
+                self.write_file_to_store(path, disk_path, conversion)
+                    .await?,
             ));
         }
 
@@ -2475,6 +2506,7 @@ impl FileSnapshotter<'_> {
         &self,
         path: &RepoPath,
         disk_path: &Path,
+        conversion: SnapshotConversion,
     ) -> Result<FileId, SnapshotError> {
         #[cfg_attr(not(feature = "git"), expect(unused_mut))]
         let mut file = File::open(disk_path).map_err(|err| SnapshotError::Other {
@@ -2483,7 +2515,7 @@ impl FileSnapshotter<'_> {
         })?;
         #[cfg(feature = "git")]
         if let Some(lfs) = self.lfs
-            && self.is_lfs(path)?
+            && conversion.is_lfs
         {
             let pointer = lfs
                 .cache
@@ -2543,7 +2575,7 @@ impl FileSnapshotter<'_> {
         }
 
         let mut contents = self
-            .clean_file(path, AllowStdIo::new(file))
+            .clean_file(path, AllowStdIo::new(file), conversion)
             .await
             .map_err(|err| SnapshotError::Other {
                 message: "Failed to convert the EOL".to_string(),
@@ -2726,22 +2758,13 @@ impl TreeState {
         Ok(stats)
     }
 
-    /// Changes the sparse patterns and updates the files on disk accordingly.
     #[cfg(feature = "git")]
-    async fn checkout_lfs(
-        &mut self,
-        matcher: &dyn Matcher,
-    ) -> Result<CheckoutStats, CheckoutError> {
-        let sparse_matcher = self.sparse_matcher();
-        let matcher = IntersectionMatcher::new(matcher, sparse_matcher.as_ref());
-        if matcher.visit(RepoPath::root()).is_nothing() {
-            return Ok(CheckoutStats::default());
-        }
+    async fn checkout_lfs(&mut self) -> Result<CheckoutStats, CheckoutError> {
         let lfs = crate::lfs::WorkingCopyConversion::new(
             &self.store,
             &self.working_copy_path,
             &self.tree,
-            gix::worktree::stack::state::attributes::Source::IdMapping,
+            AttributeSource::Revision,
         )
         .await
         .map_err(|err| CheckoutError::Other {
@@ -2751,10 +2774,10 @@ impl TreeState {
         let Some(lfs) = lfs else {
             return Ok(CheckoutStats::default());
         };
+        let matcher = self.sparse_matcher();
         let mut stats = CheckoutStats::default();
         let mut states = Vec::new();
-        let mut entries = self.tree.entries_matching(&matcher);
-        while let Some((path, value)) = entries.next().await {
+        for (path, value) in self.tree.entries_matching(matcher.as_ref()) {
             let value = value?;
             let Some(TreeValue::File { id, .. }) = value.as_normal() else {
                 continue;
@@ -2810,7 +2833,7 @@ impl TreeState {
                     return Ok(None);
                 };
                 let parent = disk_path.parent().expect("tracked file has a parent");
-                let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+                let mut temporary = NamedTempFile::new_in(parent)?;
                 io::copy(&mut payload, &mut temporary)?;
                 temporary
                     .as_file()
@@ -2891,32 +2914,31 @@ impl TreeState {
         let mut deleted_files = HashSet::new();
         let mut prev_created_path: RepoPathBuf = RepoPathBuf::root();
 
-        #[cfg(feature = "git")]
-        let lfs = crate::lfs::WorkingCopyConversion::new(
-            &self.store,
-            &self.working_copy_path,
-            new_tree,
-            gix::worktree::stack::state::attributes::Source::IdMapping,
-        )
-        .await
-        .map_err(|err| CheckoutError::Other {
-            message: "Failed to read LFS checkout attributes".to_owned(),
-            err: err.into(),
-        })?;
-
-        let eol = self
-            .target_eol_strategy
-            .rules(
+        let attributes = Arc::new(
+            RepositoryAttributes::load(
                 &self.working_copy_path,
                 new_tree,
                 AttributeSource::Revision,
-                matcher,
+                &EverythingMatcher,
             )
             .await
             .map_err(|err| CheckoutError::Other {
-                message: "Failed to read EOL rules".to_owned(),
+                message: "Failed to read project attributes".to_owned(),
                 err: err.into(),
-            })?;
+            })?,
+        );
+        #[cfg(feature = "git")]
+        let lfs = crate::lfs::WorkingCopyConversion::with_attributes(
+            &self.store,
+            new_tree,
+            attributes.clone(),
+        )
+        .await
+        .map_err(|err| CheckoutError::Other {
+            message: "Failed to read LFS checkout policies".to_owned(),
+            err: err.into(),
+        })?;
+        let eol = self.target_eol_strategy.rules_with_attributes(attributes);
 
         let mut process_diff_entry = async |path: RepoPathBuf,
                                             before: MergedTreeValue,
@@ -3662,7 +3684,7 @@ impl LockedLocalWorkingCopy {
         let stats = self
             .wc
             .tree_state_mut()?
-            .checkout_lfs(&EverythingMatcher)
+            .checkout_lfs()
             .await?;
         self.tree_state_dirty |= stats.updated_files != 0;
         Ok(stats)

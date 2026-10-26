@@ -201,7 +201,7 @@ fn test_fsmonitor_eol_setting_changes_without_events(backend: TestRepoBackend) -
 
 #[test_case(false; "info attributes")]
 #[test_case(true; "global attributes")]
-fn test_fsmonitor_external_lfs_changes_without_events(global: bool) -> TestResult {
+fn test_fsmonitor_ignores_external_lfs_changes_without_events(global: bool) -> TestResult {
     let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
     let attributes = if global {
         let path = work.env.root().join("global-attributes");
@@ -227,8 +227,7 @@ fn test_fsmonitor_external_lfs_changes_without_events(global: bool) -> TestResul
 
     fs::write(&attributes, "file filter=lfs\n")?;
     let state = monitored_snapshot(&work, &state_path, &settings, &[])?;
-    let pointer = Pointer::parse(&read_blob(state.current_tree(), "file")).unwrap();
-    assert_eq!(pointer.size, payload.len() as u64);
+    assert_eq!(read_blob(state.current_tree(), "file"), payload);
     fs::remove_file(&attributes)?;
     let state = monitored_snapshot(&work, &state_path, &settings, &[])?;
     assert_eq!(read_blob(state.current_tree(), "file"), payload);
@@ -666,7 +665,7 @@ fn test_eol_inspection_uses_actual_working_tree_for_auto_protection(
 }
 
 #[test]
-fn test_eol_lfs_external_override_remains_separate() -> TestResult {
+fn test_eol_and_lfs_ignore_external_overrides() -> TestResult {
     let mut work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
     let root = work.workspace.workspace_root().to_owned();
     fs::write(root.join(".gitattributes"), "file filter=lfs text eol=lf\n")?;
@@ -676,8 +675,8 @@ fn test_eol_lfs_external_override_remains_separate() -> TestResult {
     fs::create_dir_all(&info)?;
     fs::write(info.join("attributes"), "file -filter -text\n")?;
     fs::write(root.join("file"), b"a\r\n")?;
-    // The external filter disables LFS, but its -text cannot disable native EOL.
-    assert_eq!(read_blob(&work.snapshot()?, "file"), b"a\n");
+    // Hidden filters cannot override the project's LFS selection.
+    assert!(Pointer::parse(&read_blob(&work.snapshot()?, "file")).is_some());
     fs::write(info.join("attributes"), "file filter=lfs text\n")?;
     let tree = work.snapshot()?;
     assert!(jj_lib::lfs::Pointer::parse(&read_blob(&tree, "file")).is_some());

@@ -20,7 +20,6 @@ a comparison with Git, including how workflows are different, see the
     are respected when branches are not explicitly specified on the CLI.
     (`git` is used for remote operations)
   * `core.excludesFile`
-  * `core.attributesFile` for native LFS rules. EOL uses kk configuration.
   * `lfs.storage` for native LFS conversion. LFS
     transfer configuration and credential settings are delegated to git-lfs.
 * **Authentication: Yes.** `git` is used for remote operations under the hood.
@@ -31,8 +30,9 @@ a comparison with Git, including how workflows are different, see the
   either annotated or lightweight tags). You can also create lightweight tags,
   but you cannot create annotated tags.
 * **.gitignore: Yes.** Patterns in `.gitignore` files are supported. So are
-  ignores in `.git/info/exclude` or configured via Git's `core.excludesFile`
-  config. Since working-copy files are snapshotted by almost every `jj` command,
+  global ignores configured via Git's `core.excludesFile` config. Hidden
+  `info/exclude` files are ignored. Since working-copy files are snapshotted by
+  almost every `jj` command,
   you might need to run `jj file untrack` to exclude newly ignored files from the
   working-copy commit. It's recommended to set up the ignore patterns earlier.
   The `.gitignore` support uses a native implementation, so please report a bug
@@ -40,7 +40,9 @@ a comparison with Git, including how workflows are different, see the
 * **.gitattributes: Partial.** kk recognizes `filter=lfs`, `text`, and `eol`
   including nested files and root attribute macros. EOL uses kk settings and
   repository attributes only; Git config and external/info EOL attributes are
-  ignored. LFS retains its Git attribute sources. Explicit legacy EOL settings
+  ignored. LFS also uses project attributes only; `core.attributesFile` and
+  global/system attributes are ignored. Attribute patterns are case-sensitive,
+  independent of Git `core.ignoreCase`. Explicit legacy EOL settings
   override repository EOL rules. Other Git filters,
   encoding conversion, and `core.safecrlf` are not implemented.
 * **Hooks: No.** There's [#405](https://github.com/jj-vcs/jj/issues/405)

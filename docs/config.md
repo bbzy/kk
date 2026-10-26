@@ -2323,9 +2323,8 @@ an unavailable pointer to ordinary contents requires its cached LFS payload.
 The effective `filter` attribute takes precedence: `filter=lfs` selects LFS,
 while `-filter` or another explicit filter value selects ordinary storage even
 above the threshold. Attributes such as `text` and `eol` do not disable automatic
-LFS. Versioned `.gitattributes` rules replace duplicate `.kklfs` records;
-machine-local attribute files do not remove shared records. When a repository
-LFS rule is removed, existing pointers are retained through `.kklfs`.
+LFS. Versioned `.gitattributes` rules replace duplicate `.kklfs` records. When a
+repository LFS rule is removed, existing pointers are retained through `.kklfs`.
 
 The generated list and policy files (`.gitattributes`, `.gitignore` and
 `.lfsconfig`) remain ordinary files. `.kklfs` is included with automatically
@@ -2379,7 +2378,10 @@ kk does not read Git `core.autocrlf`, `core.eol`, global/system attributes, or
 `info/attributes` for EOL policy. Clone and migration do not import these
 settings. The old `eol-conversion = "git"` spelling remains an alias for
 `attributes`; it no longer enables Git configuration inheritance.
-This does not change Git remote settings, ignore rules, or LFS attribute sources.
+LFS also uses project attributes only, together with the generated `.kklfs`
+manifest. Git global/system attributes, `core.attributesFile`, and
+`info/attributes` do not affect LFS. Existing hidden files are not deleted or
+imported. Existing `.kklfs` records continue to preserve LFS storage.
 
 Explicit legacy modes retain their behavior and override EOL attributes and
 `checkout-eol`:

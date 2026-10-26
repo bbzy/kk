@@ -184,18 +184,20 @@ fn test_bundle_cli_sha256_and_hash_mismatch() -> TestResult {
 }
 
 #[test]
-fn test_bundle_lfs_uses_sender_attribute_decisions() -> TestResult {
+fn test_bundle_lfs_uses_recorded_manifest() -> TestResult {
     let env = TestEnvironment::default();
     env.run_jj_in(".", ["init", "source"]).success();
     let source = env.work_dir("source");
     fs::create_dir_all(source.git_dir().join("info"))?;
-    fs::write(
-        source.git_dir().join("info/attributes"),
-        "*.bin filter=lfs\n",
-    )?;
-    source.write_file("data.bin", "payload selected by sender info attributes\n");
+    fs::write(source.git_dir().join("info/attributes"), "*.bin -filter\n")?;
+    source.write_file("data.bin", "payload selected by sender size policy\n");
     source
-        .run_jj(["describe", "-m", "LFS from local rules"])
+        .run_jj([
+            "describe",
+            "-m",
+            "Automatic LFS",
+            "--config=snapshot.max-new-file-size=1",
+        ])
         .success();
     let id = revision(&source, "@", "commit_id");
     let encoded = source
@@ -223,7 +225,7 @@ fn test_bundle_lfs_uses_sender_attribute_decisions() -> TestResult {
         .join(&hash);
     assert_eq!(
         fs::read(cached)?,
-        b"payload selected by sender info attributes\n"
+        b"payload selected by sender size policy\n"
     );
     assert!(!target.git_dir().join("info/attributes").exists());
     Ok(())

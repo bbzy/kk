@@ -40,7 +40,7 @@ fn test_gitignores() -> TestResult {
         "file1\nfile2\nfile3",
     )?;
 
-    // Say in .git/info/exclude that we actually do want file2 and file3
+    // Hidden info/exclude overrides are ignored by kk.
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(work_dir.git_dir().join("info").join("exclude"))?;
@@ -61,7 +61,6 @@ fn test_gitignores() -> TestResult {
     insta::assert_snapshot!(output, @"
     A .gitignore
     A file0
-    A file3
     [EOF]
     ");
     Ok(())
@@ -123,7 +122,7 @@ fn test_gitignores_symlinked_ignore_files() -> TestResult {
     symlink_file(ignores_target_path, test_env.home_dir().join("my-ignores"))?;
 
     // Make .git/info/exclude a symlink to a file that ignores file2. Git
-    // follows symlinks here too, so file2 should be ignored.
+    // ignores info/exclude entirely, so file2 remains unignored.
     let exclude_path = work_dir.git_dir().join("info").join("exclude");
     let exclude_target_path = test_env.env_root().join("exclude-target");
     std::fs::write(&exclude_target_path, "file2\n")?;
@@ -143,12 +142,13 @@ fn test_gitignores_symlinked_ignore_files() -> TestResult {
     work_dir.write_file("file3", "contents");
     sub_dir.write_file("file4", "contents");
 
-    // file1/file2 are ignored via the followed symlinks, file3 is not because
+    // Only file1 is ignored via the global file. file3 is not because
     // the in-tree .gitignore symlink isn't followed. The dangling symlink is
     // skipped without an error.
     let output = work_dir.run_jj(["diff", "-s"]);
     insta::assert_snapshot!(output.normalize_backslash(), @"
     A .gitignore
+    A file2
     A file3
     A gitignore-target
     A sub/.gitignore
