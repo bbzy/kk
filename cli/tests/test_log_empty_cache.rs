@@ -162,6 +162,35 @@ fn test_log_empty_cache_worker_uses_effective_command_configuration() {
 
 #[test_case(false; "empty")]
 #[test_case(true; "nonempty")]
+fn test_log_empty_cache_uses_changed_path_index(extra: bool) {
+    let test_env = TestEnvironment::default();
+    prepare_merge(&test_env, extra);
+    let work = test_env.work_dir("repo");
+    work.run_jj(["debug", "index-changed-paths"]).success();
+    let cache = work.root().join(".kk/repo/empty-cache");
+    assert!(!cache.exists());
+
+    let output = work
+        .run_jj(["log", "-r", "@", "-G", "-T", "empty"])
+        .success();
+    assert_eq!(output.stdout.raw(), if extra { "false" } else { "true" });
+    assert!(!cache.exists());
+
+    let output = work
+        .run_jj(["log", "-r", "@", "-G", "-T", "empty_status"])
+        .success();
+    assert_eq!(
+        output.stdout.raw(),
+        if extra { "nonempty" } else { "empty" }
+    );
+    let output = work.run_jj(["log", "-r", "@", "-G"]).success();
+    assert!(!output.stdout.raw().contains("(calculating)"), "{output}");
+    assert_eq!(output.stdout.raw().contains("(empty)"), !extra, "{output}");
+    assert!(!cache.exists());
+}
+
+#[test_case(false; "empty")]
+#[test_case(true; "nonempty")]
 fn test_log_empty_cache_preserves_exact_queries(extra: bool) {
     let test_env = TestEnvironment::default();
     prepare_merge(&test_env, extra);

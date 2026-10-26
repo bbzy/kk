@@ -168,6 +168,9 @@ impl Commit {
     /// Returns whether commit's content is empty. Commit description is not
     /// taken into consideration.
     pub async fn is_empty(&self, index: &dyn Index) -> BackendResult<bool> {
+        if let Some(empty) = is_commit_empty_by_index(index, &self.id).await? {
+            return Ok(empty);
+        }
         if self.parent_ids().len() > 1 {
             if let Some(cache) = self.store.empty_cache() {
                 if let Some(empty) = cache.get(self.id()) {
@@ -182,22 +185,23 @@ impl Commit {
             return is_backend_commit_empty(index, &self.store, &self.data).await;
         }
 
-        if let Some(empty) = is_commit_empty_by_index(index, &self.id).await? {
-            return Ok(empty);
-        }
 
         is_backend_commit_empty(index, &self.store, &self.data).await
     }
 
     /// Returns an exact cached result, or `None` when a merge needs calculation.
     pub async fn cached_is_empty(&self, index: &dyn Index) -> BackendResult<Option<bool>> {
+        if let Some(empty) = is_commit_empty_by_index(index, &self.id).await? {
+            return Ok(Some(empty));
+        }
+
         if self.parent_ids().len() > 1
             && let Some(cache) = self.store.empty_cache()
         {
             return Ok(cache.get(self.id()));
         }
 
-        self.is_empty(index).await.map(Some)
+        is_backend_commit_empty(index, &self.store, &self.data).await.map(Some)
     }
 
     /// Returns whether the commit's root tree has conflicts.
