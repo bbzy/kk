@@ -122,13 +122,20 @@ build workspace gets a private child change of its input commit, so build-time
 file edits cannot rewrite the shared input. Later local changes do not enter an
 already queued job.
 
-Formal submodules use the exact pins recorded by their parent, recursively.
+Formal submodules follow the local working copy's loaded state, recursively.
+Unloaded children are excluded, even when their storage or working-copy cache
+is present locally. This allows platform-specific builds without downloading
+submodules for other platforms. Loaded children use the exact pins recorded by
+their parent.
 Child working copies are not snapshotted to update those pins. Existing kk
 parent snapshot rules still apply: a child with a new change ID may update the
-parent pin, while a rewrite of the same change does not. Pinned objects and LFS
-contents must be locally available, including for unloaded children; missing
-content stops the build. Remote child repositories retain kk's owner-managed
-submodule storage rather than becoming independent top-level pools.
+parent pin, while a rewrite of the same change does not. Loaded children's pinned
+objects and LFS contents must be locally available; missing content or invalid
+loaded metadata stops the build. Reused remote workspaces unload children omitted
+from the current job and restore their cached working copies when selected again,
+preserving repository storage and build caches. Remote child repositories retain
+kk's owner-managed submodule storage rather than becoming independent top-level
+pools.
 
 ## Execution and recovery
 

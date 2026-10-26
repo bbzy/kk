@@ -279,19 +279,24 @@ impl KkSource<'_> {
                 .iter()
                 .find(|module| Path::new(module.path.as_internal_file_string()) == path)
                 .with_context(|| format!("submodule {} has no declaration", path.display()))?;
+            let child_root = submodule::child_path(root, &module.path)?;
+            if !child_root.join(".kk").is_dir() {
+                continue;
+            }
+
             let child_store = submodule::repository_path(root, &module.path)?;
             ensure!(
                 child_store.is_dir(),
-                "submodule {} has no local stored repository; load it before building",
+                "loaded submodule {} has no local stored repository",
                 root.join(&path).display()
             );
-            let live = submodule::child_path(root, &module.path)?;
-            let child_root = if live.join(".kk").is_dir() {
-                live
-            } else {
-                submodule::working_copy_cache_path(root, &module.path)?
-            };
-            let child_repo = self.stored_repo(&child_root, &child_store).await?;
+            let child_workspace = self.workspace(&child_root).await?;
+            ensure!(
+                fs::canonicalize(child_workspace.repo_path())? == fs::canonicalize(&child_store)?,
+                "loaded submodule {} points to a different repository",
+                child_root.display()
+            );
+            let child_repo = child_workspace.repo().clone();
             child_repo
                 .store()
                 .get_commit_async(&pin)
@@ -449,6 +454,36 @@ impl KkSource<'_> {
         }
         Ok(workspace)
     }
+
+    async fn unload_unused_submodules(
+        &self,
+        workspace: &WorkspaceCommandHelper,
+        descriptor: &Repository,
+        repositories: &[Repository],
+    ) -> Result<()> {
+        for path in SubmoduleStates::load(workspace.workspace_root())?
+            .modules
+            .keys()
+        {
+            if repositories.iter().any(|child| {
+                child.parent.as_ref() == Some(&descriptor.path)
+                    && child.path == descriptor.path.join(path)
+            }) {
+                continue;
+            }
+
+            let path = submodule::validate_path(path)?;
+            let disk = submodule::child_path(workspace.workspace_root(), &path)?;
+            if disk.join(".kk").is_dir() {
+                workspace
+                    .child_workspace_helper_readonly(self.ui, &disk)
+                    .await
+                    .map_err(failure)?;
+                submodule::unload_working_copy(workspace.workspace_root(), &path)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl SourceBackend for KkSource<'_> {
@@ -474,23 +509,13 @@ impl SourceBackend for KkSource<'_> {
                     .iter()
                     .filter(|(parent, _)| path.starts_with(parent))
                     .max_by_key(|(parent, _)| parent.components().count());
-                let mut formal = false;
                 if let Some((parent, tracked)) = owner {
                     let relative = path.strip_prefix(parent)?;
-                    formal = tracked.iter().any(|(path, value)| {
-                        path == relative && matches!(value, TreeValue::GitSubmodule(_))
-                    });
                     ensure!(
-                        formal || !tracked.iter().any(|(path, _)| path.starts_with(relative)),
+                        !tracked.iter().any(|(path, _)| path.starts_with(relative)),
                         "nested repository overlaps tracked parent files: {}",
                         path.display()
                     );
-                }
-                if formal {
-                    // capture() already walked the pinned tree. Live descendants may differ
-                    // or contain conflicts and must not become extra independent inputs.
-                    formal_roots.push(path.to_owned());
-                    continue;
                 }
                 let mut workspace = self.workspace(path).await?;
                 if let Some(commit) = workspace.get_wc_commit().await.map_err(failure)? {
@@ -507,7 +532,15 @@ impl SourceBackend for KkSource<'_> {
                     .await
                     .map_err(failure)?
                     .context("source workspace has no revision")?;
-                known.insert(path.to_owned(), tree_entries(&commit)?);
+                let tracked = tree_entries(&commit)?;
+                // Formal subtrees belong to capture(), including unloaded children.
+                formal_roots.extend(
+                    tracked
+                        .iter()
+                        .filter(|(_, value)| matches!(value, TreeValue::GitSubmodule(_)))
+                        .map(|(file, _)| path.join(file)),
+                );
+                known.insert(path.to_owned(), tracked);
                 let repository = Repository {
                     path: path.strip_prefix(root)?.to_path_buf(),
                     key: self.identity(workspace.repo(), path)?,
@@ -547,13 +580,16 @@ impl SourceBackend for KkSource<'_> {
         self.runtime.block_on(async {
             let mut destinations = Vec::new();
             for descriptor in repositories {
-                if let Some(parent_path) = &descriptor.parent {
-                    let parent = self.workspace(&contained(work, parent_path)?).await?;
+                let workspace = if let Some(parent_path) = &descriptor.parent {
+                    let mut parent = self.workspace(&contained(work, parent_path)?).await?;
                     submodule::ensure_storage(parent.workspace_root())?;
                     let module_path = RepoPathBuf::from_relative_path(
                         descriptor.path.strip_prefix(parent_path)?,
                     )?;
                     let root = contained(work, &descriptor.path)?;
+                    if !root.join(".kk").is_dir() {
+                        submodule::restore_working_copy(parent.workspace_root(), &module_path)?;
+                    }
                     let child = if root.join(".kk").is_dir() {
                         parent
                             .child_workspace_helper_readonly(self.ui, &root)
@@ -578,11 +614,32 @@ impl SourceBackend for KkSource<'_> {
                             == descriptor.object_format,
                         "submodule object format mismatch"
                     );
+                    // Register placement before synchronization, which may fail before checkout.
+                    let mut states = SubmoduleStates::load(parent.workspace_root())?;
+                    if !states
+                        .modules
+                        .contains_key(module_path.as_internal_file_string())
+                    {
+                        states.modules.insert(
+                            module_path.as_internal_file_string().to_owned(),
+                            SubmoduleState {
+                                url: descriptor.url.clone().context("missing child URL")?,
+                                ..SubmoduleState::default()
+                            },
+                        );
+                        super::submodule::save_states(&mut parent, &states)
+                            .await
+                            .map_err(failure)?;
+                    }
                     destinations.push(root);
+                    child
                 } else {
-                    self.build_workspace(descriptor, pool, work).await?;
+                    let workspace = self.build_workspace(descriptor, pool, work).await?;
                     destinations.push(pool.join(&descriptor.key));
-                }
+                    workspace
+                };
+                self.unload_unused_submodules(&workspace, descriptor, repositories)
+                    .await?;
             }
             Ok(destinations)
         })
