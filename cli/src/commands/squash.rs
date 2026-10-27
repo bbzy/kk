@@ -400,7 +400,7 @@ pub(crate) async fn cmd_squash(
                 &commit_builder,
             )
             .await?;
-            // It's weird that commit.description() contains "KK: " lines, but works.
+            // It's weird that commit.description() contains "# " lines, but works.
             commit_builder.set_description(combined);
             let temp_commit = commit_builder.write_hidden().await?;
             let intro = "Enter a description for the combined commit.";

@@ -1386,21 +1386,21 @@ fn test_squash_description() -> TestResult {
     ");
     let editor0 = std::fs::read_to_string(test_env.env_root().join("editor0"))?;
     insta::assert_snapshot!(
-        editor0, @r#"
-    KK: Enter a description for the combined commit.
-    KK: Description from the destination commit:
+        editor0, @r##"
+    # Enter a description for the combined commit.
+    # Description from the destination commit:
     destination
 
-    KK: Description from source commit:
+    # Description from source commit:
     source
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // An explicit description on the command-line overrides prevents launching an
     // editor
@@ -1459,26 +1459,26 @@ fn test_squash_description() -> TestResult {
         .success();
     let editor0 = std::fs::read_to_string(test_env.env_root().join("editor0"))?;
     insta::assert_snapshot!(
-        editor0, @r#"
-    KK: Enter a description for the combined commit.
-    KK: Description from the destination commit:
+        editor0, @r##"
+    # Enter a description for the combined commit.
+    # Description from the destination commit:
     destination
 
-    KK: Description from source commit:
+    # Description from source commit:
     source
 
     foo: bar
 
-    KK: Trailers not found in the squashed commits:
+    # Trailers not found in the squashed commits:
     CC: alice@example.com
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // No complaints when commits have identical trailers, order irrelevant
     work_dir.run_jj(["op", "restore", &setup_opid3]).success();
@@ -1494,24 +1494,24 @@ fn test_squash_description() -> TestResult {
         ])
         .success();
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r#"
-    KK: Enter a description for the combined commit.
-    KK: Description from the destination commit:
+        std::fs::read_to_string(test_env.env_root().join("editor0")).unwrap(), @r##"
+    # Enter a description for the combined commit.
+    # Description from the destination commit:
     destination
 
-    KK: Description from source commit:
+    # Description from source commit:
     source
 
     foo: bar
     baz: quux
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // If the destination description is non-empty and the source's description is
     // empty, the resulting description is from the destination, with additional
@@ -2148,22 +2148,22 @@ fn test_squash_to_new_commit() -> TestResult {
 
     let editor1 = std::fs::read_to_string(test_env.env_root().join("editor1"))?;
     insta::assert_snapshot!(
-        editor1, @r#"
-    KK: Enter a description for the combined commit.
+        editor1, @r##"
+    # Enter a description for the combined commit.
 
-    KK: Description from source commit:
+    # Description from source commit:
     file3
 
-    KK: Description from source commit:
+    # Description from source commit:
     file4
 
-    KK: Change ID: pkstwlsy
-    KK: This commit contains the following changes:
-    KK:     A file3
-    KK:     A file4
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: pkstwlsy
+    # This commit contains the following changes:
+    #     A file3
+    #     A file4
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     insta::assert_snapshot!(get_log_with_summary(&work_dir), @"
     @  mzvwutvlkqwt
@@ -2475,20 +2475,20 @@ fn test_squash_with_editor_combine_messages() -> TestResult {
     // Verify editor was opened once with combined messages
     let editor = std::fs::read_to_string(test_env.env_root().join("editor"))?;
     insta::assert_snapshot!(
-        editor, @r#"
-    KK: Enter a description for the combined commit.
-    KK: Description from the destination commit:
+        editor, @r##"
+    # Enter a description for the combined commit.
+    # Description from the destination commit:
     destination
 
-    KK: Description from source commit:
+    # Description from source commit:
     source
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     insta::assert_snapshot!(get_description(&work_dir, "@-"), @"
     final description from editor
@@ -2517,15 +2517,15 @@ fn test_squash_with_editor_and_message_args() -> TestResult {
     // Verify editor was opened with the message from command line
     let editor = std::fs::read_to_string(test_env.env_root().join("editor"))?;
     insta::assert_snapshot!(
-        editor, @r#"
+        editor, @r##"
     message from command line
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_description(&work_dir, "@-"), @"
     message from command line
     [EOF]
@@ -2562,17 +2562,17 @@ fn test_squash_with_editor_and_empty_message() -> TestResult {
     // Verify editor was opened with trailers added to the empty message
     let editor = std::fs::read_to_string(test_env.env_root().join("editor"))?;
     insta::assert_snapshot!(
-        editor, @r#"
+        editor, @r##"
 
 
     Trailer: value
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_description(&work_dir, "@-"), @"
     Trailer: value
     [EOF]

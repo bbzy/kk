@@ -1610,7 +1610,7 @@ fn test_config_unset() {
     [EOF]
     "#);
 
-    test_env.add_config(indoc! {r#"
+    test_env.add_config(indoc! {r##"
         [ui]
         editor = "nvim"
         default-command = ["log", "--stat"]
@@ -1629,14 +1629,14 @@ fn test_config_unset() {
         concat(
           coalesce(description, "\n"),
           surround(
-            "\nKK: This commit contains the following changes:\n", "",
-            indent("KK:     ", diff.stat(72)),
+            "\n# This commit contains the following changes:\n", "",
+            indent("#     ", diff.stat(72)),
           ),
-          "\nKK: ignore-rest\n",
+          "\n# ------------------------ >8 ------------------------\n",
           diff.git(),
         )
         '''
-    "#});
+    "##});
 
     // Matching config options are completed, including aliases
     let output = test_env.complete_fish(["config", "unset", "alias"]);
@@ -1659,10 +1659,10 @@ fn test_config_unset() {
 
     // Multiline config values are squeezed onto a single line
     let output = test_env.complete_fish(["config", "unset", "templates"]);
-    insta::assert_snapshot!(output, @r#"
-    templates.draft_commit_description	user: ''' concat( coalesce(description, "\n"), surround( "\nKK: This commit contains the following changes:\n", "", indent("KK:     ", diff.stat(72)), ), "\nKK: ignore-rest\n", diff.git(), ) '''
+    insta::assert_snapshot!(output, @r##"
+    templates.draft_commit_description	user: ''' concat( coalesce(description, "\n"), surround( "\n# This commit contains the following changes:\n", "", indent("#     ", diff.stat(72)), ), "\n# ------------------------ >8 ------------------------\n", diff.git(), ) '''
     [EOF]
-    "#);
+    "##);
 
     // If no config source is specified yet, options from all sources are completed
     let output = repo_dir.complete_fish(["config", "unset", "ui"]);

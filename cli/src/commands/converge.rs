@@ -503,11 +503,7 @@ impl<'a> Converge<'a> {
         writeln!(self.ui.status(), "\n")?;
         let description = if merge_in_text_editor {
             self.text_editor()?
-                .edit_str(
-                    conflicted_description,
-                    Some(".jj-converge-description"),
-                    LineNumber::MIN,
-                )
+                .edit_commit_message(conflicted_description, LineNumber::MIN)
                 .map_err(|err| err.with_name("description"))?
         } else {
             conflicted_description

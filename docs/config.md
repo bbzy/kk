@@ -258,6 +258,14 @@ default-command = ["log", "--reversed"]
 
 ### Default description
 
+Commit descriptions open as `COMMIT_EDITMSG`, using the editor's existing Git
+commit message highlighting. Lines starting with `#` are comments. The standard
+`# ------------------------ >8 ------------------------` scissors line excludes
+the remaining text from that description. In bulk editing, `# describe` lines
+separate commits and each scissors line applies only to its own description.
+Descriptions supplied directly with `--message` or `--stdin` retain literal
+`#` lines. Custom editor templates should use these markers instead of `KK:`.
+
 The editor content of a commit description can be populated by the
 `draft_commit_description` template. `self` is a [`Commit`
 object](templates.md#commit-type).
@@ -267,7 +275,7 @@ object](templates.md#commit-type).
 draft_commit_description = '''
 concat(
   builtin_draft_commit_description,
-  "\nKK: ignore-rest\n",
+  "\n# ------------------------ >8 ------------------------\n",
   diff.git(),
 )
 '''

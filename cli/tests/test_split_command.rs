@@ -69,8 +69,8 @@ fn test_split_by_paths() -> TestResult {
 
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
-        KK: describe ************ -------
+        # describe ************ -------
+        # describe ************ -------
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
     let output = work_dir.run_jj([
@@ -88,35 +88,35 @@ fn test_split_by_paths() -> TestResult {
     ");
     // Trailers should be added to the editor template
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe 75d98a03733d -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 75d98a03733d -------
+    # Enter a description for the selected changes.
 
 
     Trailer: value
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: describe 12afeee3a9cc -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # describe 12afeee3a9cc -------
+    # Enter a description for the remaining changes.
 
 
     Trailer: value
 
-    KK: Change ID: zsuskuln
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:     A file3
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: zsuskuln
+    # This commit contains the following changes:
+    #     A file1
+    #     A file3
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  zsuskulnrvyr false
@@ -237,9 +237,9 @@ fn test_split_with_non_empty_description() -> TestResult {
     work_dir.run_jj(["describe", "-m", "test"]).success();
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         part 1
-        KK: describe ************ -------
+        # describe ************ -------
         part 2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -254,30 +254,30 @@ fn test_split_with_non_empty_description() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe 2671a19fa813 -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 2671a19fa813 -------
+    # Enter a description for the selected changes.
     test
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe 6a758f874bda -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 6a758f874bda -------
+    # Enter a description for the remaining changes.
     test
 
-    KK: Change ID: kkmpptxz
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false part 2
     ○  qpvuntsmwlqt false part 1
@@ -313,34 +313,34 @@ fn test_split_with_default_description() -> TestResult {
     // prompted to add a description. Both the first and second commits will use
     // the default value we set.
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe c664a51bff8c -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe c664a51bff8c -------
+    # Enter a description for the selected changes.
 
 
     TESTED=TODO
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe 7e5d65b1755b -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 7e5d65b1755b -------
+    # Enter a description for the remaining changes.
 
 
     TESTED=TODO
 
-    KK: Change ID: rlvkpnrz
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: rlvkpnrz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  rlvkpnrzqnoo false TESTED=TODO
     ○  qpvuntsmwlqt false TESTED=TODO
@@ -381,9 +381,9 @@ fn test_split_with_descendants() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         Add file1
-        KK: describe ************ -------
+        # describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -409,30 +409,30 @@ fn test_split_with_descendants() -> TestResult {
     // The commit we're splitting has a description, so the user will be
     // prompted to enter a description for each of the commits.
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe 96d63cfea6ac -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 96d63cfea6ac -------
+    # Enter a description for the selected changes.
     Add file1 & file2
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe 564fe2e7f813 -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 564fe2e7f813 -------
+    # Enter a description for the remaining changes.
     Add file1 & file2
 
-    KK: Change ID: royxmykx
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: royxmykx
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // Check the evolog for the first commit. It shows four entries:
     // - The initial empty commit.
@@ -505,9 +505,9 @@ fn test_split_with_merge_child() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         Add file1
-        KK: describe ************ -------
+        # describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, [edit_instr].join("\0"))?;
@@ -577,34 +577,34 @@ fn test_split_parallel_no_descendants() -> TestResult {
     // prompted to add a description. Both the first and second commits will use
     // the default value we set.
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe 94b062264b80 -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 94b062264b80 -------
+    # Enter a description for the selected changes.
 
 
     TESTED=TODO
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe 431886f6d6ce -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 431886f6d6ce -------
+    # Enter a description for the remaining changes.
 
 
     TESTED=TODO
 
-    KK: Change ID: kkmpptxz
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     // Check the evolog for the first commit. It shows three entries:
     // - The initial empty commit.
@@ -677,9 +677,9 @@ fn test_split_parallel_with_descendants() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         Add file1
-        KK: describe ************ -------
+        # describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -708,30 +708,30 @@ fn test_split_parallel_with_descendants() -> TestResult {
     // The commit we're splitting has a description, so the user will be
     // prompted to enter a description for each of the sibling commits.
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe a364ede727a0 -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe a364ede727a0 -------
+    # Enter a description for the selected changes.
     Add file1 & file2
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe 2d2750c8c3f7 -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 2d2750c8c3f7 -------
+    # Enter a description for the remaining changes.
     Add file1 & file2
 
-    KK: Change ID: vruxwmqv
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: vruxwmqv
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     Ok(())
 }
 
@@ -763,9 +763,9 @@ fn test_split_parallel_with_merge_child() -> TestResult {
     // Set up the editor and do the split.
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         Add file1
-        KK: describe ************ -------
+        # describe ************ -------
         Add file2
     "};
     std::fs::write(edit_script, [edit_instr].join("\0"))?;
@@ -981,30 +981,30 @@ fn test_split_interactive() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe c664a51bff8c -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe c664a51bff8c -------
+    # Enter a description for the selected changes.
 
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe 7e5d65b1755b -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 7e5d65b1755b -------
+    # Enter a description for the remaining changes.
 
 
-    KK: Change ID: rlvkpnrz
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: rlvkpnrz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     let output = work_dir.run_jj(["log", "--summary"]);
     insta::assert_snapshot!(output, @"
@@ -1062,31 +1062,31 @@ fn test_split_interactive_with_paths() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe cdc9960af442 -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe cdc9960af442 -------
+    # Enter a description for the selected changes.
 
 
-    KK: Change ID: rlvkpnrz
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe 7255f07037e1 -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: rlvkpnrz
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 7255f07037e1 -------
+    # Enter a description for the remaining changes.
 
 
-    KK: Change ID: kkmpptxz
-    KK: This commit contains the following changes:
-    KK:     M file2
-    KK:     M file3
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     M file2
+    #     M file3
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
 
     let output = work_dir.run_jj(["log", "--summary"]);
     insta::assert_snapshot!(output, @"
@@ -1144,9 +1144,9 @@ fn test_split_with_multiple_workspaces_same_working_copy() -> TestResult {
     // Do the split in the default workspace.
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         first-commit
-        KK: describe ************ -------
+        # describe ************ -------
         second-commit
     "};
     std::fs::write(&edit_script, [edit_instr].join("\0"))?;
@@ -1204,9 +1204,9 @@ fn test_split_with_multiple_workspaces_different_working_copy() -> TestResult {
     // Do the split in the default workspace.
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         first-commit
-        KK: describe ************ -------
+        # describe ************ -------
         second-commit
     "};
     std::fs::write(&edit_script, [edit_instr].join("\0"))?;
@@ -1250,9 +1250,9 @@ fn test_split_with_non_empty_description_and_trailers() -> TestResult {
     work_dir.run_jj(["describe", "-m", "test"]).success();
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         part 1
-        KK: describe ************ -------
+        # describe ************ -------
         part 2
     "};
     std::fs::write(edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1272,34 +1272,34 @@ fn test_split_with_non_empty_description_and_trailers() -> TestResult {
     ");
 
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe 4f1d1ad5ab54 -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 4f1d1ad5ab54 -------
+    # Enter a description for the selected changes.
     test
 
     Signed-off-by: test.user@example.com
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe 02820ad72233 -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 02820ad72233 -------
+    # Enter a description for the remaining changes.
     test
 
     Signed-off-by: test.user@example.com
 
-    KK: Change ID: kkmpptxz
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false part 2
     ○  qpvuntsmwlqt false part 1
@@ -1672,9 +1672,9 @@ fn test_split_with_bookmarks(bookmark_behavior: BookmarkBehavior) -> TestResult 
     // Do the split.
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         first-commit
-        KK: describe ************ -------
+        # describe ************ -------
         second-commit
     "};
     std::fs::write(&edit_script, [edit_instr].join("\0"))?;
@@ -1768,9 +1768,9 @@ fn test_split_with_editor_and_message_args() -> TestResult {
 
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         edited message 1
-        KK: describe ************ -------
+        # describe ************ -------
         edited message 2
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1788,30 +1788,30 @@ fn test_split_with_editor_and_message_args() -> TestResult {
     // - the first commit with message from command line
     // - the second commit with the original description
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe 80efb1f15c2d -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe 80efb1f15c2d -------
+    # Enter a description for the selected changes.
     message from command line
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe d89f256f76ff -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe d89f256f76ff -------
+    # Enter a description for the remaining changes.
     original description
 
-    KK: Change ID: kkmpptxz
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false edited message 2
     ○  qpvuntsmwlqt false edited message 1
@@ -1838,9 +1838,9 @@ fn test_split_with_editor_and_empty_message() -> TestResult {
     // the editor will be opened.
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         first commit
-        KK: describe ************ -------
+        # describe ************ -------
         second commit
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1860,34 +1860,34 @@ fn test_split_with_editor_and_empty_message() -> TestResult {
     // - the first commit with trailers added to the empty message
     // - the second commit with the original description
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe fbbee0833887 -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe fbbee0833887 -------
+    # Enter a description for the selected changes.
 
 
     Trailer: value
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe e35b501c1340 -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe e35b501c1340 -------
+    # Enter a description for the remaining changes.
     original description
 
     Trailer: value
 
-    KK: Change ID: kkmpptxz
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false second commit
     ○  qpvuntsmwlqt false first commit
@@ -1913,9 +1913,9 @@ fn test_split_with_editor_without_message() -> TestResult {
     // --editor without -m should behave the same as without --editor (normal flow)
     let edit_instr = indoc! {"
         update-describe
-        KK: describe ************ -------
+        # describe ************ -------
         from editor1
-        KK: describe ************ -------
+        # describe ************ -------
         from editor2
     "};
     std::fs::write(&edit_script, ["dump editor", edit_instr].join("\0"))?;
@@ -1923,30 +1923,30 @@ fn test_split_with_editor_without_message() -> TestResult {
 
     // Verify editor was opened
     insta::assert_snapshot!(
-        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r#"
-    KK: Enter or edit commit descriptions after the `KK: describe` lines.
-    KK: Warning:
-    KK: - The text you enter will be lost on a syntax error.
-    KK: - The syntax of the separator lines may change in the future.
-    KK:
-    KK: describe da8f283497e2 -------
-    KK: Enter a description for the selected changes.
+        std::fs::read_to_string(test_env.env_root().join("editor"))?, @r##"
+    # Enter or edit commit descriptions after the `# describe` lines.
+    # Warning:
+    # - The text you enter will be lost on a syntax error.
+    # - The syntax of the separator lines may change in the future.
+    #
+    # describe da8f283497e2 -------
+    # Enter a description for the selected changes.
     original description
 
-    KK: Change ID: qpvuntsm
-    KK: This commit contains the following changes:
-    KK:     A file1
-    KK:
-    KK: describe 0e6f9c32af0f -------
-    KK: Enter a description for the remaining changes.
+    # Change ID: qpvuntsm
+    # This commit contains the following changes:
+    #     A file1
+    #
+    # describe 0e6f9c32af0f -------
+    # Enter a description for the remaining changes.
     original description
 
-    KK: Change ID: kkmpptxz
-    KK: This commit contains the following changes:
-    KK:     A file2
-    KK:
-    KK: Lines starting with "KK:" (like this one) will be removed.
-    "#);
+    # Change ID: kkmpptxz
+    # This commit contains the following changes:
+    #     A file2
+    #
+    # Lines starting with "#" (like this one) will be removed.
+    "##);
     insta::assert_snapshot!(get_log_output(&work_dir), @"
     @  kkmpptxzrspx false from editor2
     ○  qpvuntsmwlqt false from editor1
