@@ -20,9 +20,18 @@ use crate::command_error::cli_error;
 use crate::command_error::user_error;
 use crate::ui::Ui;
 
-/// Migrate a colocated Jujutsu repository and all its workspaces to kk
+/// Migrate a Git or colocated Jujutsu repository to kk
 ///
-/// Renames .jj metadata to .kk, converts the shared Git storage to internal bare
+/// An ordinary Git repository must have one working directory and a .git
+/// directory. Local branches become same-name bookmarks; lightweight tags and
+/// real remote refs are imported. HEAD becomes the parent of a new empty working
+/// change. Pending files remain untouched until a subsequent snapshot. Staged
+/// changes, stash entries, annotated tags, and upstream mappings that cannot be
+/// represented by same-name kk tracking must be resolved first. Linked worktrees,
+/// sparse checkout, partial clones, and configuration includes are unsupported.
+///
+/// For a colocated Jujutsu repository, migration
+/// renames .jj metadata to .kk, converts the shared Git storage to internal bare
 /// storage, and disconnects secondary Git worktrees. Run from any workspace,
 /// or select one with -R.
 /// Commits, bookmarks, remotes, workspace revisions, sparse patterns, and local

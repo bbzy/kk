@@ -391,8 +391,7 @@ fn test_no_workspace_directory() {
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Error: There is no kk repo in "."
-    Hint: It looks like this is a git repo. You can create a jj repo backed by it by running this:
-    kk init
+    Hint: It looks like this is a Git repository. Run `kk migrate` to convert it in place, or use `kk clone` for a separate workspace.
     [EOF]
     [exit status: 1]
     "#);

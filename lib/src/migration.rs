@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! In-place migration of a colocated repository and its shared workspaces.
+//! In-place migration of Git and colocated Jujutsu repositories.
 
 mod git_cleanup;
 mod journal_bytes;
+mod plain_git;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -803,7 +804,7 @@ fn journal_path(repo: &Path) -> PathBuf {
 
 /// Whether ordinary repository loading must wait for migration recovery.
 pub fn is_incomplete(repo: &Path) -> bool {
-    journal_path(repo).exists()
+    journal_path(repo).exists() || plain_git::is_incomplete(repo)
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -1023,13 +1024,19 @@ async fn recover(repo: &Path) -> Result<()> {
     finish_journal(repo)
 }
 
-/// Migrate all workspaces of a colocated repository without snapshotting files.
+/// Migrate a Git or colocated Jujutsu repository without snapshotting files.
 ///
 /// Concurrent Git/Jujutsu writers must be stopped. An interrupted migration is
 /// recovered before inspection; incompatible or unreachable workspaces fail
 /// preflight without changing the repository.
 pub async fn migrate(settings: &UserSettings, selected: &Path) -> Result<MigrationSummary> {
-    migrate_with_hook(settings, selected, |_| Ok(())).await
+    let imported = plain_git::prepare(settings, selected).await?;
+    let mut result = migrate_with_hook(settings, selected, |_| Ok(())).await?;
+    if let Some(imported) = imported {
+        imported.finish()?;
+        result.changed = true;
+    }
+    Ok(result)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

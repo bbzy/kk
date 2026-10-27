@@ -300,7 +300,7 @@ impl GitBackend {
         Self::init_with_repo(store_path, git_repo, settings)
     }
 
-    fn init_with_repo(
+    pub(crate) fn init_with_repo(
         store_path: &Path,
         repo: gix::ThreadSafeRepository,
         settings: &GitBackendSettings,

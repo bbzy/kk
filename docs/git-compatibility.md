@@ -288,8 +288,46 @@ your choice by adding `--remote <remote name>` to the `kk clone` command.
 
 ## <a name="colocated-jujutsugit-repos"></a>Repository layout and Git interoperability
 
-kk supports internal bare Git storage only. Use `kk migrate` to convert a
-colocated Jujutsu repository in place, including all its shared workspaces. Run it
+kk supports internal bare Git storage only. Use `kk migrate` to convert an
+ordinary Git or colocated Jujutsu repository in place. Run it from the repository
+or select it with `kk -R <workspace> migrate`. Stop concurrent Git/Jujutsu writers
+first. Migration never snapshots or checks out files and does not collect objects.
+Rerun the command to recover an interruption.
+
+### Ordinary Git repositories
+
+An ordinary Git repository must have one working directory and a `.git`
+directory. Migration moves that directory into `.kk/repo/store/git`, imports
+local branches as same-name kk bookmarks, lightweight tags, and real remote
+refs, and preserves remote configuration, Git objects, shallow boundaries, and
+cached LFS payloads. Missing LFS payloads do not prevent migration. SHA-1 and
+SHA-256 repositories are supported.
+
+Git HEAD becomes the parent of a new empty working change, including for a
+detached HEAD. An unborn repository starts at the root. Working files, including
+pending edits, untracked files, and ignored files, remain unchanged. Their edits
+are recorded only by a subsequent normal snapshot. Existing branch upstreams
+become tracked remote bookmarks when the local and remote branch names match;
+other remote records remain untracked.
+
+Staged changes (including intent-to-add), stash entries, annotated tags, unknown
+reference namespaces, and upstream mappings that kk cannot represent stop
+migration before changes. Preserve or resolve these states first. Linked Git
+worktrees, sparse checkout, partial clones, external object storage, per-worktree
+configuration, explicit `core.worktree`, configuration includes, and the reserved
+remote name `git` are unsupported. Loaded Git submodules and retained Git submodule
+storage must be resolved as described below; unloaded submodule pins are preserved.
+
+Migration removes the Git index, reflogs, local branch/tag mirrors, and obsolete
+bookkeeping after importing their retained history. It leaves no `.git` backup;
+the Git objects and LFS cache are in the internal bare store. Failures before
+the import is committed restore the original Git configuration and storage.
+After that point, rerunning finishes cleanup. Ordinary kk commands reject an
+incomplete migration. A successful rerun makes no further operation.
+
+### Colocated Jujutsu repositories
+
+Migration converts all shared Jujutsu workspaces. Run it
 from any workspace, or select one with `kk -R <workspace> migrate`. No Jujutsu
 executable is needed for migration itself. Migration renames every workspace's
 `.jj` directory to `.kk` and updates shared repository pointers. Ordinary kk
@@ -359,7 +397,7 @@ using the earlier integer-array encoding remain recoverable.
 External backing, Git-only worktrees, locked Git worktrees, Git submodule
 storage, per-worktree Git configuration, explicit `core.worktree`, and
 conditional Git configuration includes are unsupported by migration. Regular
-KK commands continue rejecting colocated and external-backed layouts. Use Jujutsu
+KK commands continue rejecting colocated and external-backed layouts. Use Git or Jujutsu
 to access unsupported repositories or clone their Git history into a new KK
 workspace; cloning does not retain Jujutsu's full operation or workspace state.
 

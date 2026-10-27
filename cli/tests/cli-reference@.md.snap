@@ -195,7 +195,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `lfs` — Manage the contents referenced by LFS pointers
 * `log` — Show revision history
 * `metaedit` — Modify the metadata of a revision without changing its content
-* `migrate` — Migrate a colocated Jujutsu repository and all its workspaces to kk
+* `migrate` — Migrate a Git or colocated Jujutsu repository to kk
 * `new` — Create a new, empty change and (by default) edit it in the working copy
 * `next` — Move the working-copy commit to the child revision
 * `operation` — Commands for working with the operation log
@@ -2194,9 +2194,11 @@ Whenever any metadata is updated, the committer name, email, and timestamp are a
 
 ## `kk migrate`
 
-Migrate a colocated Jujutsu repository and all its workspaces to kk
+Migrate a Git or colocated Jujutsu repository to kk
 
-Renames .jj metadata to .kk, converts the shared Git storage to internal bare storage, and disconnects secondary Git worktrees. Run from any workspace, or select one with -R. Commits, bookmarks, remotes, workspace revisions, sparse patterns, and local files are preserved. Migration never snapshots or checks out files. Obsolete Git HEAD, local mirror-ref, and @git bookkeeping is removed in one new operation; earlier operations remain accessible. Git indexes, reflogs, local branch/tag mirrors, stale fetch/merge metadata, and rerere caches are removed. HEAD remains valid without pointing to a commit. Staged content and reference targets must be retained in kk's history; tag annotations must have a retaining remote tag. Otherwise migration stops before changing files so the Git-only information can be preserved first.
+An ordinary Git repository must have one working directory and a .git directory. Local branches become same-name bookmarks; lightweight tags and real remote refs are imported. HEAD becomes the parent of a new empty working change. Pending files remain untouched until a subsequent snapshot. Staged changes, stash entries, annotated tags, and upstream mappings that cannot be represented by same-name kk tracking must be resolved first. Linked worktrees, sparse checkout, partial clones, and configuration includes are unsupported.
+
+For a colocated Jujutsu repository, migration renames .jj metadata to .kk, converts the shared Git storage to internal bare storage, and disconnects secondary Git worktrees. Run from any workspace, or select one with -R. Commits, bookmarks, remotes, workspace revisions, sparse patterns, and local files are preserved. Migration never snapshots or checks out files. Obsolete Git HEAD, local mirror-ref, and @git bookkeeping is removed in one new operation; earlier operations remain accessible. Git indexes, reflogs, local branch/tag mirrors, stale fetch/merge metadata, and rerere caches are removed. HEAD remains valid without pointing to a commit. Staged content and reference targets must be retained in kk's history; tag annotations must have a retaining remote tag. Otherwise migration stops before changing files so the Git-only information can be preserved first.
 
 Stop concurrent Git/Jujutsu writers first. Every affected workspace must be accessible. Jujutsu defines the migrated workspace revisions, bookmarks, and tags; Git HEAD and local refs do not need to match Jujutsu's synchronization records. External backing, Git-only worktrees, per-worktree Git configuration, and Git submodule storage, explicit core.worktree, and conditional Git includes are unsupported. Rerunning also cleans leftover metadata in already migrated repositories; a clean repository succeeds without changes. Rerun this command to recover an interruption.
 

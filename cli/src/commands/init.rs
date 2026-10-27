@@ -68,7 +68,8 @@ pub async fn cmd_init(
     if wc_path.join(".git").symlink_metadata().is_ok() {
         return Err(
             user_error("Cannot initialize kk in a directory containing .git.").hinted(
-                "Clone the existing Git repository into a separate directory with `kk clone`.",
+                "Run `kk migrate` to convert the Git repository in place, or use `kk clone` for a \
+                 separate directory.",
             ),
         );
     }

@@ -310,6 +310,26 @@ pub(super) async fn collect(
     store: &SimpleOpStore,
     operation: &OperationId,
 ) -> Result<Vec<FileChange>> {
+    let retained = retained_history(store, operation).await?;
+    collect_retained(settings, git, destination, &retained)
+}
+
+pub(super) fn inspect_git_import(
+    settings: &UserSettings,
+    git: &gix::Repository,
+    heads: BTreeSet<CommitId>,
+    refs: BTreeMap<String, BTreeSet<CommitId>>,
+) -> Result<()> {
+    collect_retained(settings, git, git.path(), &RetainedHistory { heads, refs })?;
+    Ok(())
+}
+
+fn collect_retained(
+    settings: &UserSettings,
+    git: &gix::Repository,
+    destination: &Path,
+    retained: &RetainedHistory,
+) -> Result<Vec<FileChange>> {
     let source = git.path();
     let mut files = Vec::new();
     for directory in ["logs", "refs/heads", "refs/tags", "rr-cache"] {
@@ -383,7 +403,6 @@ pub(super) async fn collect(
         return Ok(files);
     }
 
-    let retained = retained_history(store, operation).await?;
     let references = git.references().map_err(wrap)?;
     let references = references
         .all()

@@ -3316,8 +3316,8 @@ fn map_workspace_load_error(err: WorkspaceLoadError, user_wc_path: Option<&str>)
             let git_dir = wc_path.join(".git");
             if git_dir.is_dir() {
                 user_error(message).hinted(
-                    "It looks like this is a Git repository. Clone it into a separate kk workspace \
-                     with `kk clone`.",
+                    "It looks like this is a Git repository. Run `kk migrate` to convert it in \
+                     place, or use `kk clone` for a separate workspace.",
                 )
             } else {
                 user_error(message)
