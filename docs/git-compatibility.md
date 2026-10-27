@@ -169,6 +169,12 @@ repository's `lfs/objects/` directory, respecting `lfs.storage`. Transfer settin
 and authentication are delegated to git-lfs; the selected revision's
 `.lfsconfig` is used, with Git configuration taking precedence.
 
+Push preparation reuses repository-local object summaries and pointer manifests.
+Repeated pushes still check every selected remote for missing historical payloads.
+When lock checks or client compatibility require it, git-lfs scans the original
+history. See [derived repository data](technical/derived-data.md) for cache
+invalidation, transfer eligibility and storage tradeoffs.
+
 LFS stream-extension pointers remain intact and are not natively materialized.
 kk does not migrate existing history or automatically prune LFS objects. Each
 loaded submodule uses its own repository and LFS cache; commands do not recurse.

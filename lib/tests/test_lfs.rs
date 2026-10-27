@@ -19,6 +19,7 @@ use jj_lib::files;
 use jj_lib::git::get_git_backend;
 use jj_lib::lfs::Cache;
 use jj_lib::lfs::Pointer;
+use jj_lib::lfs::PushScanner;
 use jj_lib::lfs::has_push_objects;
 use jj_lib::lfs::list_files;
 use jj_lib::local_working_copy::LockedLocalWorkingCopy;
@@ -100,6 +101,90 @@ fn test_push_objects_follow_selected_history_and_shallow_boundaries() -> TestRes
         format!("{}\n", child.id().hex()),
     )?;
     assert!(!has_push_objects(repo.as_ref(), &child)?);
+    fs::remove_file(backend.git_repo_path().join("shallow"))?;
+    assert!(has_push_objects(repo.as_ref(), &child)?);
+    Ok(())
+}
+
+#[test]
+fn test_push_cache_rebuilds_missing_blocks_and_preserves_source_errors() -> TestResult {
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &workspace.repo;
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 100\n",
+        "b".repeat(64)
+    );
+    let tree = create_tree(repo, &[(repo_path("asset"), &pointer)]);
+    let parent = commit_with_tree(repo.store(), tree);
+    assert!(PushScanner::load(repo.as_ref())?.scan(&parent)?.is_needed());
+    let backend = get_git_backend(repo.store())?;
+    let root = backend.git_repo_path().parent().unwrap().parent().unwrap();
+    let blocks = root.join("derived-data/blocks");
+    fs::remove_dir_all(&blocks)?;
+    // Index checksums still match, but every referenced block has disappeared.
+    assert!(PushScanner::load(repo.as_ref())?.scan(&parent)?.is_needed());
+    let mut tx = repo.start_transaction();
+    let child = tx
+        .repo_mut()
+        .new_commit(vec![parent.id().clone()], repo.store().empty_merged_tree())
+        .write()
+        .block_on()?;
+    // The historical blob can disappear after caching without affecting an
+    // already-complete manifest. Recovery must report its absence if needed.
+    let oid = backend
+        .git_repo()
+        .write_blob(pointer.as_bytes())?
+        .detach()
+        .to_string();
+    fs::remove_file(
+        backend
+            .git_repo_path()
+            .join("objects")
+            .join(&oid[..2])
+            .join(&oid[2..]),
+    )?;
+    assert!(PushScanner::load(repo.as_ref())?.scan(&parent)?.is_needed());
+    assert!(PushScanner::load(repo.as_ref())?.scan(&child)?.is_needed());
+    fs::remove_dir_all(&blocks)?;
+    assert!(PushScanner::load(repo.as_ref())?.scan(&child).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_push_cache_is_optional_and_shared_between_scanners() -> TestResult {
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &workspace.repo;
+    let ordinary = commit_with_tree(
+        repo.store(),
+        create_tree(repo, &[(repo_path("plain"), "ordinary")]),
+    );
+    let mut first = PushScanner::load(repo.as_ref())?;
+    let mut second = PushScanner::load(repo.as_ref())?;
+    assert!(!first.scan(&ordinary)?.is_needed());
+    assert!(!second.scan(&ordinary)?.is_needed());
+    let backend = get_git_backend(repo.store())?;
+    let root = backend.git_repo_path().parent().unwrap().parent().unwrap();
+    for name in ["lfs-objects", "lfs-history", "lfs-targets", "derived-data"] {
+        let path = root.join(name);
+        if path.exists() {
+            fs::remove_dir_all(&path)?;
+        }
+        fs::write(path, b"unwritable cache directory")?;
+    }
+    assert!(
+        !PushScanner::load(repo.as_ref())?
+            .scan(&ordinary)?
+            .is_needed()
+    );
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 1\n",
+        "a".repeat(64)
+    );
+    let lfs = commit_with_tree(
+        repo.store(),
+        create_tree(repo, &[(repo_path("asset"), &pointer)]),
+    );
+    assert!(PushScanner::load(repo.as_ref())?.scan(&lfs)?.is_needed());
     Ok(())
 }
 

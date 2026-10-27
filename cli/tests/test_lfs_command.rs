@@ -363,9 +363,11 @@ fn test_redundant_lfs_commands_are_removed() {
     }
 }
 
-#[test]
+#[test_case::test_case("false"; "cached_pointer_tree")]
+#[test_case::test_case("true"; "locked_ordinary_file")]
+#[test_case::test_case(""; "unknown_locking")]
 #[ignore = "requires git-lfs and a local HTTP listener"]
-fn test_push_allows_missing_local_content_already_on_http_remote() -> TestResult {
+fn test_push_allows_missing_local_content_already_on_http_remote(locks: &str) -> TestResult {
     use std::io::BufRead as _;
     use std::io::Read as _;
     use std::io::Write as _;
@@ -376,7 +378,8 @@ fn test_push_allows_missing_local_content_already_on_http_remote() -> TestResult
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
-    let test_env = TestEnvironment::default();
+    let mut test_env = TestEnvironment::default();
+    test_env.add_env_var("KK_LOG", "jj_lib::lfs=debug");
     test_env.run_jj_in(".", ["init", "origin"]).success();
     test_env.run_jj_in(".", ["init", "local"]).success();
     let work = test_env.work_dir("local");
@@ -389,6 +392,7 @@ fn test_push_allows_missing_local_content_already_on_http_remote() -> TestResult
     .success();
     work.write_file(".gitattributes", "*.bin filter=lfs -text\n");
     work.write_file("asset.bin", "remote contents");
+    work.write_file("ordinary.txt", "also check locks on ordinary files");
     work.run_jj(["describe", "-m", "Publish existing remote contents"])
         .success();
     work.run_jj(["bookmark", "create", "main"]).success();
@@ -403,6 +407,15 @@ fn test_push_allows_missing_local_content_already_on_http_remote() -> TestResult
             .join(&oid),
     )?;
     work.write_file("asset.bin", encoded.stdout.raw());
+    // git-lfs accepts leading blank lines that the native pointer parser rejects.
+    // A cached transfer must carry the original candidate, not re-encode only
+    // pointers recognized by kk. The server already has both payloads.
+    let alternate_oid = "c".repeat(64);
+    let alternate = format!(
+        "\nversion https://git-lfs.github.com/spec/v1\noid sha256:{alternate_oid}\nsize 5\n"
+    );
+    assert!(Pointer::parse(alternate.as_bytes()).is_none());
+    work.write_file("alternate-pointer", alternate);
     let mut config = fs::OpenOptions::new()
         .append(true)
         .open(work.git_dir().join("config"))?;
@@ -410,11 +423,16 @@ fn test_push_allows_missing_local_content_already_on_http_remote() -> TestResult
         config,
         "\n[lfs]\nurl = http://{address}/lfs\n[lfs \"transfer\"]\nmaxretries = 0"
     )?;
+    if !locks.is_empty() {
+        writeln!(config, "\n[lfs]\nlocksverify = {locks}")?;
+    }
+    work.run_jj(["status"]).success();
     let before = recorded_commit(&work);
     let stopped = AtomicBool::new(false);
     let (output, batches) = std::thread::scope(|scope| {
-        let server = scope.spawn(|| -> std::io::Result<usize> {
-            let mut batches = 0;
+        let server = scope.spawn(|| -> std::io::Result<(Vec<serde_json::Value>, usize)> {
+            let mut batches = Vec::new();
+            let mut lock_requests = 0;
             while !stopped.load(Ordering::Relaxed) {
                 let (mut stream, _) = match listener.accept() {
                     Ok(connection) => connection,
@@ -440,6 +458,14 @@ fn test_push_allows_missing_local_content_already_on_http_remote() -> TestResult
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body)?;
+                if request.contains("/locks/") {
+                    lock_requests += 1;
+                }
+                if request.starts_with("POST /lfs/locks/verify ") && locks == "true" {
+                    let response = serde_json::json!({"ours": [], "theirs": [{"id": "1", "path": "ordinary.txt", "owner": {"name": "Another user"}}]}).to_string();
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.git-lfs+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())?;
+                    continue;
+                }
                 if !request.starts_with("POST /lfs/objects/batch ") {
                     stream.write_all(
                         b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -447,8 +473,6 @@ fn test_push_allows_missing_local_content_already_on_http_remote() -> TestResult
                     continue;
                 }
                 let body: serde_json::Value = serde_json::from_slice(&body)?;
-                assert_eq!(body["operation"], "upload");
-                assert_eq!(body["objects"][0]["oid"], oid);
                 let response = serde_json::json!({
                     "transfer": "basic",
                     "objects": body["objects"],
@@ -461,16 +485,58 @@ fn test_push_allows_missing_local_content_already_on_http_remote() -> TestResult
                      close\r\n\r\n{response}",
                     response.len()
                 )?;
-                batches += 1;
+                batches.push(body);
             }
-            Ok(batches)
+            Ok((batches, lock_requests))
         });
         let output = work.run_jj(["push", "--bookmark", "main"]);
         stopped.store(true, Ordering::Relaxed);
         (output, server.join().unwrap())
     });
+    let (batches, lock_requests) = batches?;
+    assert_eq!(lock_requests == 0, locks == "false");
+    if locks != "false" {
+        assert!(
+            output
+                .stderr
+                .raw()
+                .contains("using full-history LFS transfer")
+        );
+    } else if std::process::Command::new("git")
+        .args(["lfs", "version"])
+        .output()?
+        .stdout
+        .starts_with(b"git-lfs/3.4.1 ")
+    {
+        assert!(
+            output
+                .stderr
+                .raw()
+                .contains("using cached LFS pointer tree")
+        );
+    }
+    if locks == "true" {
+        assert!(!output.status.success());
+        assert!(output.stderr.raw().contains("ordinary.txt"));
+        assert!(
+            !test_env
+                .work_dir("origin")
+                .git_dir()
+                .join("refs/heads/main")
+                .exists()
+        );
+        return Ok(());
+    }
     output.success();
-    assert!(batches? > 0);
+    assert!(!batches.is_empty());
+    for body in batches {
+        assert_eq!(body["operation"], "upload");
+        let objects = body["objects"].as_array().unwrap();
+        assert_eq!(objects.len(), 2);
+        assert!(objects.iter().any(|object| object["oid"] == oid));
+        assert!(objects.iter().any(|object| object["oid"] == alternate_oid));
+        assert_eq!(body["ref"]["name"], before);
+    }
     assert_eq!(
         work.run_jj(["log", "--no-graph", "-r", "main@origin", "-T", "commit_id"])
             .success()

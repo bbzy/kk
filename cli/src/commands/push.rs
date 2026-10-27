@@ -642,19 +642,21 @@ pub async fn cmd_push(
     // Complete every content transfer before publishing any references, including
     // when multiple remotes are selected. An upload failure can then abort safely.
     if !args.dry_run {
-        let mut has_objects = HashMap::new();
+        let mut scanner = lfs::PushScanner::load(tx.repo())
+            .map_err(|err| user_error_with_message("Failed to inspect large-file contents", err))?;
+        let mut objects = HashMap::new();
         for (remote, plan) in &by_remote {
             for id in plan.upload_targets() {
                 let commit = tx.repo().store().get_commit_async(&id).await?;
-                let needed = match has_objects.entry(id) {
-                    std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                let objects = match objects.entry(id) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        *entry.insert(lfs::has_push_objects(tx.repo(), &commit).map_err(|err| {
+                        entry.insert(scanner.scan(&commit).map_err(|err| {
                             user_error_with_message("Failed to inspect large-file contents", err)
                         })?)
                     }
                 };
-                if !needed {
+                if !objects.is_needed() {
                     continue;
                 }
                 writeln!(
@@ -666,7 +668,7 @@ pub async fn cmd_push(
                     tx.repo(),
                     tx.base_workspace_helper().workspace_root(),
                     &commit,
-                    lfs::Transfer::Push(remote),
+                    lfs::Transfer::Push(remote, objects),
                     git_settings.to_subprocess_options(),
                     &mut GitSubprocessUi::new(ui),
                 )

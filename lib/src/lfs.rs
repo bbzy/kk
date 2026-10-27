@@ -46,6 +46,11 @@ pub use jj_git_backend::lfs::{Cache, Pointer};
 use jj_local_working_copy::lfs::WorkingCopyConversion;
 const POINTER_LIMIT: u64 = 1024;
 
+mod push;
+mod push_transfer;
+pub use push::PushObjects;
+pub use push::PushScanner;
+
 /// An LFS pointer recorded at a path in a revision.
 #[derive(Clone, Debug)]
 pub struct ListEntry {
@@ -115,7 +120,7 @@ pub enum Transfer<'a> {
     /// Download current-revision payloads into the local cache.
     Fetch,
     /// Upload the selected revision and its history to the push destination.
-    Push(&'a RemoteName),
+    Push(&'a RemoteName, &'a PushObjects),
 }
 
 /// Checks the selected Git history for pointers without requiring git-lfs.
@@ -123,55 +128,7 @@ pub enum Transfer<'a> {
 /// Uses the same blob-based scope as git-lfs push, stopping at shallow boundaries
 /// and never following gitlinks. Large blobs are skipped without reading contents.
 pub fn has_push_objects(repo: &dyn Repo, commit: &Commit) -> io::Result<bool> {
-    if commit.id() == repo.store().root_commit_id() {
-        return Ok(false);
-    }
-    let backend = get_git_backend(repo.store()).map_err(io::Error::other)?;
-    let git = backend.git_repo();
-    let shallow = git.shallow_commits().map_err(io::Error::other)?;
-    let mut pending = vec![gix::ObjectId::from_bytes_or_panic(commit.id().as_bytes())];
-    let mut seen = HashSet::new();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        let header = git.find_header(id).map_err(io::Error::other)?;
-        if header.kind() == gix::objs::Kind::Blob && header.size() >= POINTER_LIMIT {
-            continue;
-        }
-        let object = git.find_object(id).map_err(io::Error::other)?;
-        match object.kind {
-            gix::objs::Kind::Commit => {
-                let commit = gix::objs::CommitRef::from_bytes(&object.data, git.object_hash())
-                    .map_err(io::Error::other)?;
-                if !shallow.as_ref().is_some_and(|ids| ids.contains(&id)) {
-                    pending.extend(commit.parents());
-                }
-                pending.push(commit.tree());
-            }
-            gix::objs::Kind::Tree => {
-                let tree = gix::objs::TreeRef::from_bytes(&object.data, git.object_hash())
-                    .map_err(io::Error::other)?;
-                pending.extend(
-                    tree.entries
-                        .into_iter()
-                        .filter(|entry| !entry.mode.is_commit())
-                        .map(|entry| entry.oid.to_owned()),
-                );
-            }
-            gix::objs::Kind::Blob => {
-                if Pointer::parse(&object.data).is_some() {
-                    return Ok(true);
-                }
-            }
-            gix::objs::Kind::Tag => {
-                return Err(io::Error::other(format!(
-                    "Unexpected tag object in commit history: {id}"
-                )));
-            }
-        }
-    }
-    Ok(false)
+    Ok(PushScanner::load(repo)?.scan(commit)?.is_needed())
 }
 
 /// Runs git-lfs against the backing repository without updating refs or files.
@@ -194,7 +151,7 @@ pub async fn transfer(
     let config = git_repo.config_snapshot();
     let remote = match operation {
         Transfer::Fetch => config.string("remote.lfsdefault"),
-        Transfer::Push(remote) => Some(remote.as_str().into()),
+        Transfer::Push(remote, _) => Some(remote.as_str().into()),
     };
     let remote = match remote {
         Some(name) => String::from_utf8(name.into()).map_err(io::Error::other)?,
@@ -209,8 +166,8 @@ pub async fn transfer(
         }
     };
     let tree = commit.tree();
-    let target = match operation {
-        Transfer::Push(_) => commit.id().hex(),
+    let mut target = match operation {
+        Transfer::Push(_, _) => commit.id().hex(),
         Transfer::Fetch => {
             let lfs = WorkingCopyConversion::new(repo.store(), root, &tree, AttributeSource::Revision)
                 .await?
@@ -286,17 +243,36 @@ pub async fn transfer(
         .arg("--work-tree")
         .arg(context_directory.path())
         .args(["-c", "core.bare=false", "-c", "lfs.fetchrecentalways=false"]);
-    if matches!(operation, Transfer::Push(_)) {
+    if matches!(operation, Transfer::Push(_, _)) {
         command.args(["-c", "lfs.allowincompletepush=false"]);
+    }
+    if let Transfer::Push(_, objects) = operation {
+        if git_repo.object_hash() == gix::hash::Kind::Sha1
+            && let Some(upload_ref) =
+                push_transfer::upload_ref(&context, context_directory.path(), &remote, &target)
+        {
+            target = objects.write_tree(&git_repo)?;
+            // RefUpdate in git-lfs uses the tracking ref for its batch request.
+            // Override only this subprocess: no temporary ref or commit is made.
+            command.args([
+                "-c",
+                "push.default=upstream",
+                "-c",
+                &format!("branch.{target}.merge={upload_ref}"),
+            ]);
+            tracing::debug!(%target, "using cached LFS pointer tree");
+        } else {
+            tracing::debug!(%target, "using full-history LFS transfer");
+        }
     }
     command.args([
         "lfs",
         match operation {
             Transfer::Fetch => "fetch",
-            Transfer::Push(_) => "push",
+            Transfer::Push(_, _) => "push",
         },
     ]);
-    if matches!(operation, Transfer::Push(_)) {
+    if matches!(operation, Transfer::Push(_, _)) {
         // Remote Git refs do not guarantee that their LFS payloads were uploaded.
         command.arg("--all");
     }

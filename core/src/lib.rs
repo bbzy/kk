@@ -41,6 +41,7 @@ pub mod content_hash;
 pub mod copies;
 pub mod dag_walk;
 pub mod dag_walk_async;
+pub mod derived_data;
 pub mod diff;
 pub mod files;
 pub mod fileset_backend;

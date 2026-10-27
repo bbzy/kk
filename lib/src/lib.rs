@@ -39,6 +39,7 @@ pub use jj_core::dag_walk_async;
 pub mod default_backend_factories;
 pub use jj_default_index as default_index;
 pub mod default_submodule_store;
+pub use jj_core::derived_data;
 pub use jj_core::diff;
 pub mod diff_presentation;
 pub use jj_dsl::dsl_util;

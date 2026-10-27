@@ -14,19 +14,18 @@
 
 //! Rebuildable, context-specific results of exact merge-empty checks.
 
-use std::collections::BTreeMap;
-use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use blake2::Blake2b512;
 use blake2::Digest as _;
 
 use crate::backend::BackendResult;
 use crate::backend::CommitId;
+use crate::derived_data::DerivedData;
+use crate::derived_data::DerivedDataStore;
 use crate::hex_util;
 use crate::object_id::ObjectId as _;
 use crate::store::Store;
@@ -36,16 +35,9 @@ use crate::store::Store;
 #[derive(Debug)]
 pub struct CommitEmptyCache {
     repo_path: PathBuf,
-    directory: PathBuf,
     context: String,
     boundaries: Vec<CommitId>,
-    shards: Mutex<HashMap<String, BTreeMap<String, bool>>>,
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-struct Shard {
-    entries: BTreeMap<String, bool>,
-    checksum: String,
+    data: DerivedData<bool>,
 }
 
 impl CommitEmptyCache {
@@ -66,10 +58,11 @@ impl CommitEmptyCache {
         let context = hex_util::encode_hex(&hash.finalize());
         Ok(Some(Self {
             repo_path: repo_path.to_owned(),
-            directory: repo_path.join("empty-cache").join(&context),
+            data: DerivedDataStore::new(repo_path.to_owned())
+                .namespace("empty-cache", &context)
+                .expect("literal namespace and hex context are valid"),
             context,
             boundaries,
-            shards: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -105,74 +98,13 @@ impl CommitEmptyCache {
 
     /// Looks up an answer without reading or merging the commit's trees.
     pub fn get(&self, id: &CommitId) -> Option<bool> {
-        let key = id.hex();
-        let shard = &key[..2];
-        let mut shards = self.shards.lock().unwrap();
-        let entries = shards
-            .entry(shard.to_owned())
-            .or_insert_with(|| read_shard(&self.directory.join(shard)).unwrap_or_default());
-        entries.get(&key).copied()
+        self.data.get(id.as_bytes())
     }
 
     /// Records a successful exact answer. Persistence failures are harmless.
     pub fn put(&self, id: &CommitId, empty: bool) {
-        let key = id.hex();
-        let shard = &key[..2];
-        self.shards
-            .lock()
-            .unwrap()
-            .entry(shard.to_owned())
-            .or_insert_with(|| read_shard(&self.directory.join(shard)).unwrap_or_default())
-            .insert(key.clone(), empty);
-        if let Err(err) = self.persist(shard, &key, empty) {
+        if let Err(err) = self.data.put(id.as_bytes(), empty) {
             tracing::debug!(%err, "could not persist merge-empty cache");
         }
     }
-
-    fn persist(&self, shard: &str, key: &str, empty: bool) -> io::Result<()> {
-        // Do not recreate repository ancestors if a background task outlives
-        // deletion or relocation of its repository.
-        for directory in [self.directory.parent().unwrap(), &self.directory] {
-            match fs::create_dir(directory) {
-                Ok(()) => {}
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(err) => return Err(err),
-            }
-        }
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.directory.join(format!("{shard}.lock")))?;
-        lock.lock()?;
-        let path = self.directory.join(shard);
-        let mut entries = read_shard(&path).unwrap_or_default();
-        entries.insert(key.to_owned(), empty);
-        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
-        let checksum = checksum(&entries);
-        serde_json::to_writer(file.as_file_mut(), &Shard { entries, checksum })?;
-        file.persist(path).map_err(|err| err.error)?;
-        Ok(())
-    }
-}
-
-fn read_shard(path: &Path) -> io::Result<BTreeMap<String, bool>> {
-    let shard: Shard = serde_json::from_slice(&fs::read(path)?)?;
-    if checksum(&shard.entries) != shard.checksum {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid empty-cache checksum",
-        ));
-    }
-    Ok(shard.entries)
-}
-
-fn checksum(entries: &BTreeMap<String, bool>) -> String {
-    let mut hash = Blake2b512::new();
-    for (id, empty) in entries {
-        hash.update(id.as_bytes());
-        hash.update([u8::from(*empty)]);
-    }
-    hex_util::encode_hex(&hash.finalize())
 }

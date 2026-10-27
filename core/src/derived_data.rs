@@ -1,0 +1,402 @@
+// Copyright 2026 The kk Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Rebuildable repository data, independent of the algorithms that produce it.
+//!
+//! A namespace identifies one value type and one immutable semantic context.
+//! Missing or damaged data is never an authoritative negative answer. Callers
+//! own dependency fingerprints, computation, and publication of complete results.
+
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::io::Write as _;
+use std::path::Component;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use blake2::Blake2b512;
+use blake2::Digest as _;
+use serde::Deserialize;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::content_hash::ContentHash;
+use crate::hex_util;
+
+/// Location of derived data shared by all workspaces of a repository.
+#[derive(Clone, Debug)]
+pub struct DerivedDataStore {
+    repo_path: PathBuf,
+}
+
+/// A typed, sharded map of completed results in one semantic context.
+#[derive(Debug)]
+pub struct DerivedData<V> {
+    repo_path: PathBuf,
+    directory: PathBuf,
+    shards: Mutex<HashMap<String, BTreeMap<String, V>>>,
+}
+
+/// Content address of an immutable derived-data block.
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize, ContentHash,
+)]
+pub struct DataId(String);
+
+/// Exclusive ownership of a computation key, released even after a crash.
+#[derive(Debug)]
+pub struct ComputationGuard {
+    _file: fs::File,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Shard<V> {
+    entries: BTreeMap<String, V>,
+    checksum: String,
+}
+
+impl DerivedDataStore {
+    /// Creates a handle without accessing or creating directories.
+    pub fn new(repo_path: PathBuf) -> Self {
+        Self { repo_path }
+    }
+
+    /// Opens a namespace without creating it. Names and contexts are components.
+    ///
+    /// The caller must change the context when the value format or meaning
+    /// changes. Separate namespaces must not share a directory across value types.
+    /// Keys must be nonempty and have a fixed width within a namespace.
+    pub fn namespace<V>(&self, name: &str, context: &str) -> io::Result<DerivedData<V>> {
+        for component in [name, context] {
+            if component.is_empty()
+                || Path::new(component).components().count() != 1
+                || !matches!(
+                    Path::new(component).components().next(),
+                    Some(Component::Normal(_))
+                )
+            {
+                return Err(io::Error::other("invalid derived-data namespace component"));
+            }
+        }
+        Ok(DerivedData {
+            repo_path: self.repo_path.clone(),
+            directory: self.repo_path.join(name).join(context),
+            shards: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Publishes a complete immutable block before indexes may reference it.
+    pub fn write_block(&self, bytes: &[u8]) -> io::Result<DataId> {
+        let id = DataId::for_bytes(bytes);
+        let path = self.block_path(&id)?;
+        if fs::read(&path).is_ok_and(|existing| existing == bytes) {
+            return Ok(id);
+        }
+        let directory = path.parent().expect("block path has a parent");
+        create_directories(&self.repo_path, directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        file.write_all(bytes)?;
+        file.persist(path).map_err(|err| err.error)?;
+        Ok(id)
+    }
+
+    /// Reads and verifies a block. Any failure is a cache miss.
+    pub fn read_block(&self, id: &DataId) -> Option<Vec<u8>> {
+        let bytes = fs::read(self.block_path(id).ok()?).ok()?;
+        (DataId::for_bytes(&bytes) == *id).then_some(bytes)
+    }
+
+    fn block_path(&self, id: &DataId) -> io::Result<PathBuf> {
+        if id.0.len() != 128
+            || !id
+                .0
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
+            return Err(io::Error::other("invalid derived-data block ID"));
+        }
+        Ok(self
+            .repo_path
+            .join("derived-data")
+            .join("blocks")
+            .join(&id.0[..2])
+            .join(&id.0))
+    }
+}
+
+impl DataId {
+    /// Computes a block's identity without requiring successful persistence.
+    pub fn for_bytes(bytes: &[u8]) -> Self {
+        Self(hex_util::encode_hex(&Blake2b512::digest(bytes)))
+    }
+}
+
+impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
+    /// Reads a completed result, or returns `None` if it must be computed.
+    pub fn get(&self, key: &[u8]) -> Option<V> {
+        let key = hex_util::encode_hex(key);
+        let shard = key.get(..2)?;
+        self.shards
+            .lock()
+            .unwrap()
+            .entry(shard.to_owned())
+            .or_insert_with(|| read_shard(&self.directory.join(shard)).unwrap_or_default())
+            .get(&key)
+            .cloned()
+    }
+
+    /// Reads keys in input order, loading each shard at most once per handle.
+    pub fn get_many<'a>(&self, keys: impl IntoIterator<Item = &'a [u8]>) -> Vec<Option<V>> {
+        let mut shards = self.shards.lock().unwrap();
+        keys.into_iter()
+            .map(|key| {
+                let key = hex_util::encode_hex(key);
+                let shard = key.get(..2)?;
+                shards
+                    .entry(shard.to_owned())
+                    .or_insert_with(|| read_shard(&self.directory.join(shard)).unwrap_or_default())
+                    .get(&key)
+                    .cloned()
+            })
+            .collect()
+    }
+
+    /// Drops the read snapshot, for example after waiting for another producer.
+    pub fn refresh(&self) {
+        self.shards.lock().unwrap().clear();
+    }
+
+    /// Publishes one result immediately. A failed write still updates memory.
+    pub fn put(&self, key: &[u8], value: V) -> io::Result<()> {
+        self.put_many([(key, value)])
+    }
+
+    /// Merges a batch with concurrent publications, writing each shard once.
+    ///
+    /// Only call after all blocks referenced by these values were published.
+    /// Persistence errors are reported to the caller, who may continue with its
+    /// already-computed result. Neither calculation nor transport runs under a lock.
+    pub fn put_many<'a>(&self, entries: impl IntoIterator<Item = (&'a [u8], V)>) -> io::Result<()> {
+        let mut updates: BTreeMap<String, BTreeMap<String, V>> = BTreeMap::new();
+        for (key, value) in entries {
+            let key = hex_util::encode_hex(key);
+            let shard = key
+                .get(..2)
+                .ok_or_else(|| io::Error::other("empty derived-data key"))?;
+            updates
+                .entry(shard.to_owned())
+                .or_default()
+                .insert(key, value);
+        }
+        {
+            let mut shards = self.shards.lock().unwrap();
+            for (shard, entries) in &updates {
+                shards
+                    .entry(shard.clone())
+                    .or_insert_with(|| read_shard(&self.directory.join(shard)).unwrap_or_default())
+                    .extend(entries.clone());
+            }
+        }
+        if updates.is_empty() {
+            return Ok(());
+        }
+        create_directories(&self.repo_path, &self.directory)?;
+        for (shard, updates) in updates {
+            let lock = open_lock(&self.directory.join(format!("{shard}.lock")))?;
+            lock.lock()?;
+            let path = self.directory.join(shard);
+            let mut entries = read_shard(&path).unwrap_or_default();
+            entries.extend(updates);
+            let checksum = checksum(&entries);
+            let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
+            serde_json::to_writer(file.as_file_mut(), &Shard { entries, checksum })?;
+            file.persist(path).map_err(|err| err.error)?;
+        }
+        Ok(())
+    }
+
+    /// Waits for exclusive computation ownership. Refresh and recheck afterward.
+    ///
+    /// This is independent of shard publication locks. Callers must not acquire
+    /// nested claims or hold publication locks while computing dependencies.
+    pub fn claim(&self, key: &[u8]) -> io::Result<ComputationGuard> {
+        if key.is_empty() {
+            return Err(io::Error::other("empty derived-data key"));
+        }
+        let directory = self.directory.join("computations");
+        create_directories(&self.repo_path, &directory)?;
+        let file = open_lock(&directory.join(hex_util::encode_hex(key)))?;
+        file.lock()?;
+        Ok(ComputationGuard { _file: file })
+    }
+}
+
+fn create_directories(repo_path: &Path, directory: &Path) -> io::Result<()> {
+    let relative = directory
+        .strip_prefix(repo_path)
+        .map_err(io::Error::other)?;
+    let mut path = repo_path.to_owned();
+    // Never recreate repository ancestors if a task outlives a moved repository.
+    for component in relative.components() {
+        path.push(component);
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+fn open_lock(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+}
+
+fn read_shard<V: DeserializeOwned + ContentHash>(path: &Path) -> io::Result<BTreeMap<String, V>> {
+    let shard: Shard<V> = serde_json::from_slice(&fs::read(path)?)?;
+    if checksum(&shard.entries) != shard.checksum {
+        return Err(io::Error::other("invalid derived-data checksum"));
+    }
+    Ok(shard.entries)
+}
+
+fn checksum<V: ContentHash>(entries: &BTreeMap<String, V>) -> String {
+    let mut hash = Blake2b512::new();
+    // Keys have a fixed width within each namespace. Keep the original empty
+    // cache's byte encoding so old workers and existing shards remain compatible.
+    for (key, value) in entries {
+        blake2::Digest::update(&mut hash, key.as_bytes());
+        value.hash(&mut hash);
+    }
+    hex_util::encode_hex(&hash.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_bool_encoding_and_batch_merge() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        let first = store.namespace::<bool>("empty-cache", "context")?;
+        let second = store.namespace::<bool>("empty-cache", "context")?;
+        let key = [0x12, 0x34];
+        assert_eq!(second.get(&key), None);
+        first.put(&key, false)?;
+        second.put(&[0x12, 0x35], true)?;
+        let bytes = fs::read(temp.path().join("empty-cache/context/12"))?;
+        let shard: Shard<bool> = serde_json::from_slice(&bytes)?;
+        assert_eq!(
+            shard.checksum,
+            hex_util::encode_hex(&Blake2b512::digest(b"1234\x001235\x01"))
+        );
+        second.refresh();
+        assert_eq!(
+            second.get_many([key.as_slice(), &[0x12, 0x35]]),
+            [Some(false), Some(true)]
+        );
+        // Valid JSON with an altered answer must also be rejected.
+        fs::write(
+            temp.path().join("empty-cache/context/12"),
+            String::from_utf8(bytes).unwrap().replace("false", "true"),
+        )?;
+        second.refresh();
+        assert_eq!(second.get(&key), None);
+        Ok(())
+    }
+
+    #[test]
+    fn blocks_are_verified_and_do_not_recreate_repository() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("repo");
+        fs::create_dir(&path)?;
+        let store = DerivedDataStore::new(path.clone());
+        let id = store.write_block(b"complete")?;
+        assert_eq!(
+            store.read_block(&id).as_deref(),
+            Some(b"complete".as_slice())
+        );
+        fs::write(store.block_path(&id)?, b"broken")?;
+        assert_eq!(store.read_block(&id), None);
+        store.write_block(b"complete")?;
+        fs::rename(&path, temp.path().join("moved"))?;
+        let data = store.namespace::<bool>("cache", "v1")?;
+        assert!(data.put(&[1], false).is_err());
+        assert_eq!(data.get(&[1]), Some(false));
+        assert!(store.write_block(b"complete").is_err());
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn computation_claim_serializes_producers() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let store = &store;
+                scope.spawn(move || {
+                    let data = store.namespace::<u64>("compute", "v1").unwrap();
+                    let _guard = data.claim(&[1]).unwrap();
+                    data.refresh();
+                    data.put(&[1], data.get(&[1]).unwrap_or(0) + 1).unwrap();
+                });
+            }
+        });
+        assert_eq!(store.namespace::<u64>("compute", "v1")?.get(&[1]), Some(8));
+        Ok(())
+    }
+
+    #[test]
+    fn process_writer() -> io::Result<()> {
+        let Some(path) = std::env::var_os("KK_DERIVED_DATA_TEST_REPO") else {
+            return Ok(());
+        };
+        let store = DerivedDataStore::new(path.into());
+        let data = store.namespace::<u64>("process", "v1")?;
+        let _guard = data.claim(&[1])?;
+        data.refresh();
+        data.put(&[1], data.get(&[1]).unwrap_or(0) + 1)
+    }
+
+    #[test]
+    fn computation_claim_serializes_processes() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut children = Vec::new();
+        for _ in 0..4 {
+            children.push(
+                std::process::Command::new(std::env::current_exe()?)
+                    .args(["--exact", "derived_data::tests::process_writer"])
+                    .env("KK_DERIVED_DATA_TEST_REPO", temp.path())
+                    .stdout(std::process::Stdio::null())
+                    .spawn()?,
+            );
+        }
+        for mut child in children {
+            assert!(child.wait()?.success());
+        }
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        assert_eq!(store.namespace::<u64>("process", "v1")?.get(&[1]), Some(4));
+        Ok(())
+    }
+}
