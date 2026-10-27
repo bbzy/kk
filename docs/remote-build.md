@@ -182,6 +182,12 @@ job's build log; local output notices are saved in its local log. A concurrent
 `fetch` reports the existing local worker's lease path before following it.
 Lock files remain on disk when unlocked; do not delete them to unblock a job.
 
+Repository progress and failures identify the operation and full workspace path.
+Synchronization failures include both the local source and remote destination.
+Underlying error causes and recovery hints are preserved. If a source working
+copy is stale, update the reported directory with
+`kk -R <workspace-path> workspace update-stale`, then retry the build.
+
 Accepted builds run in detached workers and survive a disconnected client.
 Repeated submission of the same internal task ID is deduplicated. A failed
 synchronization never starts the build. A dead worker is reported as interrupted;

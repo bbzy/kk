@@ -1153,7 +1153,18 @@ pub(crate) async fn observe_submodules(
             continue;
         }
 
-        let child = parent.child_workspace_helper_readonly(ui, &disk).await?;
+        let child = parent
+            .child_workspace_helper_readonly(ui, &disk)
+            .await
+            .map_err(|err| {
+                let mut contextual = CommandError::with_message(
+                    err.kind,
+                    format!("Failed to load submodule repository {}", disk.display()),
+                    err.error,
+                );
+                contextual.hints = err.hints;
+                contextual
+            })?;
         let Some(actual) = child.get_wc_commit_id() else {
             continue;
         };

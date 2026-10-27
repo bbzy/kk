@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write as _;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -44,6 +45,7 @@ use walkdir::WalkDir;
 use crate::cli_util::CommandHelper;
 use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
+use crate::command_error::ErrorHint;
 use crate::command_error::RemoteBuildExit;
 use crate::command_error::user_error;
 use crate::ui::Ui;
@@ -74,7 +76,23 @@ pub(crate) fn cmd_remote_build(
 }
 
 fn failure(error: CommandError) -> anyhow::Error {
-    anyhow!("{}", error.error)
+    let mut message = error.error.to_string();
+    let mut source = error.error.source();
+    while let Some(cause) = source {
+        message.push_str("\nCaused by: ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    for hint in error.hints {
+        message.push_str("\nHint: ");
+        match hint {
+            ErrorHint::PlainText(text) => message.push_str(&text),
+            ErrorHint::Formatted(recorded) => {
+                message.push_str(String::from_utf8_lossy(recorded.data()).trim_end());
+            }
+        }
+    }
+    anyhow!(message)
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -170,6 +188,12 @@ impl Drop for RepositoryLocks<'_> {
 
 impl KkSource<'_> {
     async fn workspace(&self, root: &Path) -> Result<WorkspaceCommandHelper> {
+        self.load_workspace(root)
+            .await
+            .with_context(|| format!("load repository {}", root.display()))
+    }
+
+    async fn load_workspace(&self, root: &Path) -> Result<WorkspaceCommandHelper> {
         let (settings, _) = self
             .command
             .settings_for_new_workspace(self.ui, root)
@@ -321,7 +345,7 @@ impl KkSource<'_> {
                     format!(
                         "missing pinned submodule commit {} at {}",
                         pin.hex(),
-                        path.display()
+                        child_root.display()
                     )
                 })?;
             let url = submodule::resolve_url(root, repo.as_ref(), &module.url)?;
@@ -335,7 +359,11 @@ impl KkSource<'_> {
                 parent: Some(descriptor.path.clone()),
                 url: Some(url),
             };
-            Box::pin(self.capture(&child_root, &child_store, child_repo, child, sources)).await?;
+            Box::pin(self.capture(&child_root, &child_store, child_repo, child, sources))
+                .await
+                .with_context(|| {
+                    format!("capture submodule repository {}", child_root.display())
+                })?;
         }
         Ok(())
     }
@@ -437,7 +465,12 @@ impl KkSource<'_> {
         pool: &Path,
         work: &Path,
     ) -> Result<WorkspaceCommandHelper> {
-        let owner = self.pool(descriptor, pool).await?;
+        let owner = self.pool(descriptor, pool).await.with_context(|| {
+            format!(
+                "prepare repository pool {}",
+                pool.join(&descriptor.key).display()
+            )
+        })?;
         let root = contained(work, &descriptor.path)?;
         if !root.join(".kk").exists() {
             fs::create_dir_all(&root)?;
@@ -533,44 +566,54 @@ impl SourceBackend for KkSource<'_> {
                         path.display()
                     );
                 }
-                let mut workspace = self.workspace(path).await?;
-                if let Some(commit) = workspace.get_wc_commit().await.map_err(failure)? {
-                    check_runtime_files(path, state, &tree_entries(&commit)?)?;
+                writeln!(
+                    self.ui.status(),
+                    "Snapshotting source repository {}.",
+                    path.display()
+                )?;
+                async {
+                    let mut workspace = self.workspace(path).await?;
+                    if let Some(commit) = workspace.get_wc_commit().await.map_err(failure)? {
+                        check_runtime_files(path, state, &tree_entries(&commit)?)?;
+                    }
+                    workspace.maybe_snapshot(self.ui).await.map_err(failure)?;
+                    let commit = workspace
+                        .get_wc_commit()
+                        .await
+                        .map_err(failure)?
+                        .context("source workspace has no revision")?;
+                    let tracked = tree_entries(&commit)?;
+                    check_runtime_files(path, state, &tracked)?;
+                    // Formal subtrees belong to capture(), including unloaded children.
+                    formal_roots.extend(
+                        tracked
+                            .iter()
+                            .filter(|(_, value)| matches!(value, TreeValue::GitSubmodule(_)))
+                            .map(|(file, _)| path.join(file)),
+                    );
+                    known.insert(path.to_owned(), tracked);
+                    let repository = Repository {
+                        path: path.strip_prefix(root)?.to_path_buf(),
+                        key: self.identity(workspace.repo(), path)?,
+                        commit: commit.id().hex(),
+                        object_format: git::get_git_repo(workspace.repo().store())?
+                            .object_hash()
+                            .to_string(),
+                        parent: None,
+                        url: None,
+                    };
+                    self.capture(
+                        path,
+                        workspace.repo_path(),
+                        workspace.repo().clone(),
+                        repository,
+                        &mut sources,
+                    )
+                    .await?;
+                    Ok::<_, anyhow::Error>(())
                 }
-                workspace.maybe_snapshot(self.ui).await.map_err(failure)?;
-                let commit = workspace
-                    .get_wc_commit()
-                    .await
-                    .map_err(failure)?
-                    .context("source workspace has no revision")?;
-                let tracked = tree_entries(&commit)?;
-                check_runtime_files(path, state, &tracked)?;
-                // Formal subtrees belong to capture(), including unloaded children.
-                formal_roots.extend(
-                    tracked
-                        .iter()
-                        .filter(|(_, value)| matches!(value, TreeValue::GitSubmodule(_)))
-                        .map(|(file, _)| path.join(file)),
-                );
-                known.insert(path.to_owned(), tracked);
-                let repository = Repository {
-                    path: path.strip_prefix(root)?.to_path_buf(),
-                    key: self.identity(workspace.repo(), path)?,
-                    commit: commit.id().hex(),
-                    object_format: git::get_git_repo(workspace.repo().store())?
-                        .object_hash()
-                        .to_string(),
-                    parent: None,
-                    url: None,
-                };
-                self.capture(
-                    path,
-                    workspace.repo_path(),
-                    workspace.repo().clone(),
-                    repository,
-                    &mut sources,
-                )
-                .await?;
+                .await
+                .with_context(|| format!("snapshot source repository {}", path.display()))?;
             }
             ensure!(
                 !sources.is_empty(),
@@ -592,66 +635,81 @@ impl SourceBackend for KkSource<'_> {
         self.runtime.block_on(async {
             let mut destinations = Vec::new();
             for descriptor in repositories {
-                let workspace = if let Some(parent_path) = &descriptor.parent {
-                    let mut parent = self.workspace(&contained(work, parent_path)?).await?;
-                    submodule::ensure_storage(parent.workspace_root())?;
-                    let module_path = RepoPathBuf::from_relative_path(
-                        descriptor.path.strip_prefix(parent_path)?,
-                    )?;
-                    let root = contained(work, &descriptor.path)?;
-                    if !root.join(".kk").is_dir() {
-                        submodule::restore_working_copy(parent.workspace_root(), &module_path)?;
-                    }
-                    let child = if root.join(".kk").is_dir() {
-                        parent
-                            .child_workspace_helper_readonly(self.ui, &root)
+                writeln!(
+                    self.ui.status(),
+                    "Preparing remote repository {}.",
+                    work.join(&descriptor.path).display()
+                )?;
+                async {
+                    let workspace = if let Some(parent_path) = &descriptor.parent {
+                        let mut parent = self.workspace(&contained(work, parent_path)?).await?;
+                        submodule::ensure_storage(parent.workspace_root())?;
+                        let module_path = RepoPathBuf::from_relative_path(
+                            descriptor.path.strip_prefix(parent_path)?,
+                        )?;
+                        let root = contained(work, &descriptor.path)?;
+                        if !root.join(".kk").is_dir() {
+                            submodule::restore_working_copy(parent.workspace_root(), &module_path)?;
+                        }
+                        let child = if root.join(".kk").is_dir() {
+                            parent
+                                .child_workspace_helper_readonly(self.ui, &root)
+                                .await
+                                .map_err(failure)?
+                        } else {
+                            super::submodule::create_child(
+                                self.ui,
+                                &parent,
+                                &module_path,
+                                &root,
+                                descriptor.url.as_deref().context("missing child URL")?,
+                            )
                             .await
                             .map_err(failure)?
-                    } else {
-                        super::submodule::create_child(
-                            self.ui,
-                            &parent,
-                            &module_path,
-                            &root,
-                            descriptor.url.as_deref().context("missing child URL")?,
-                        )
-                        .await
-                        .map_err(failure)?
-                        .0
-                    };
-                    ensure!(
-                        git::get_git_repo(child.repo().store())?
-                            .object_hash()
-                            .to_string()
-                            == descriptor.object_format,
-                        "submodule object format mismatch"
-                    );
-                    // Register placement before synchronization, which may fail before checkout.
-                    let mut states = SubmoduleStates::load(parent.workspace_root())?;
-                    if !states
-                        .modules
-                        .contains_key(module_path.as_internal_file_string())
-                    {
-                        states.modules.insert(
-                            module_path.as_internal_file_string().to_owned(),
-                            SubmoduleState {
-                                url: descriptor.url.clone().context("missing child URL")?,
-                                ..SubmoduleState::default()
-                            },
+                            .0
+                        };
+                        ensure!(
+                            git::get_git_repo(child.repo().store())?
+                                .object_hash()
+                                .to_string()
+                                == descriptor.object_format,
+                            "submodule object format mismatch"
                         );
-                        super::submodule::save_states(&mut parent, &states)
-                            .await
-                            .map_err(failure)?;
-                    }
-                    destinations.push(root);
-                    child
-                } else {
-                    let workspace = self.build_workspace(descriptor, pool, work).await?;
-                    destinations.push(pool.join(&descriptor.key));
-                    workspace
-                };
-                self.unload_unused_submodules(&workspace, descriptor, repositories)
-                    .await?;
+                        // Register placement before synchronization, which may fail before checkout.
+                        let mut states = SubmoduleStates::load(parent.workspace_root())?;
+                        if !states
+                            .modules
+                            .contains_key(module_path.as_internal_file_string())
+                        {
+                            states.modules.insert(
+                                module_path.as_internal_file_string().to_owned(),
+                                SubmoduleState {
+                                    url: descriptor.url.clone().context("missing child URL")?,
+                                    ..SubmoduleState::default()
+                                },
+                            );
+                            super::submodule::save_states(&mut parent, &states)
+                                .await
+                                .map_err(failure)?;
+                        }
+                        destinations.push(root);
+                        child
+                    } else {
+                        let workspace = self.build_workspace(descriptor, pool, work).await?;
+                        destinations.push(pool.join(&descriptor.key));
+                        workspace
+                    };
+                    self.unload_unused_submodules(&workspace, descriptor, repositories)
+                        .await?;
+                    Ok::<_, anyhow::Error>(())
+                }
+                .await
+                .with_context(|| {
+                    format!(
+                        "prepare remote repository {}",
+                        work.join(&descriptor.path).display()
+                    )
+                })?;
             }
             Ok(destinations)
         })
@@ -663,25 +721,39 @@ impl SourceBackend for KkSource<'_> {
             destination.is_absolute(),
             "remote synchronization destination is not absolute"
         );
-        self.runtime.block_on(async {
-            let repo = self.stored_repo(&source.root, &source.store).await?;
-            let id = CommitId::try_from_hex(&source.repository.commit)
-                .context("invalid source commit")?;
-            let commits = vec![repo.store().get_commit_async(&id).await?];
-            let mut plan = SyncPlan::prepare(repo.as_ref(), &commits, &source.root).await?;
-            plan.retain_available_lfs(repo.as_ref())?;
-            let options = GitSettings::from_settings(repo.settings())?.to_subprocess_options();
-            super::bundle::sync::send_plan(
-                self.ui,
-                repo.as_ref(),
-                &plan,
-                options,
-                &format!("{host}:{}", destination.display()),
-                None,
-            )
-            .await
-            .map_err(failure)
-        })
+        writeln!(
+            self.ui.status(),
+            "Synchronizing repository {} to {host}:{}.",
+            source.root.display(),
+            destination.display()
+        )?;
+        self.runtime
+            .block_on(async {
+                let repo = self.stored_repo(&source.root, &source.store).await?;
+                let id = CommitId::try_from_hex(&source.repository.commit)
+                    .context("invalid source commit")?;
+                let commits = vec![repo.store().get_commit_async(&id).await?];
+                let mut plan = SyncPlan::prepare(repo.as_ref(), &commits, &source.root).await?;
+                plan.retain_available_lfs(repo.as_ref())?;
+                let options = GitSettings::from_settings(repo.settings())?.to_subprocess_options();
+                super::bundle::sync::send_plan(
+                    self.ui,
+                    repo.as_ref(),
+                    &plan,
+                    options,
+                    &format!("{host}:{}", destination.display()),
+                    None,
+                )
+                .await
+                .map_err(failure)
+            })
+            .with_context(|| {
+                format!(
+                    "synchronize repository {} to {host}:{}",
+                    source.root.display(),
+                    destination.display()
+                )
+            })
     }
 
     fn checkout(
@@ -698,96 +770,106 @@ impl SourceBackend for KkSource<'_> {
             let mut warnings = Vec::new();
             for descriptor in repositories.iter().rev() {
                 let root = contained(work, &descriptor.path)?;
-                let mut workspace = if descriptor.parent.is_none() {
-                    self.build_workspace(descriptor, pool, work).await?
-                } else {
-                    self.workspace(&root).await?
-                };
-                let id =
-                    CommitId::try_from_hex(&descriptor.commit).context("invalid input commit")?;
-                let input = workspace.repo().store().get_commit_async(&id).await?;
-                workspace.maybe_snapshot(self.ui).await.map_err(failure)?;
-                if let Some(parent_path) = &descriptor.parent {
-                    workspace
-                        .check_out_submodule(&input)
-                        .await
-                        .map_err(failure)?;
-                    submodule::retain_commit(workspace.repo().as_ref(), &id)?;
-                    submodule::write_atomic(
-                        &workspace.repo_path().join("submodule_initialized"),
-                        b"",
-                    )?;
-                    let mut parent = self.workspace(&contained(work, parent_path)?).await?;
-                    let mut states = SubmoduleStates::load(parent.workspace_root())?;
-                    let path = descriptor
-                        .path
-                        .strip_prefix(parent_path)?
-                        .to_str()
-                        .context("submodule path is not UTF-8")?;
-                    states.modules.insert(
-                        path.to_owned(),
-                        SubmoduleState {
-                            url: descriptor.url.clone().context("missing submodule URL")?,
-                            checkout: Some(id.hex()),
-                            recorded: Some(id.hex()),
-                            observed_change: Some(input.change_id().reverse_hex()),
-                        },
-                    );
-                    super::submodule::save_states(&mut parent, &states)
-                        .await
-                        .map_err(failure)?;
-                } else {
-                    let mut tx = workspace.start_transaction();
-                    let build = tx
-                        .repo_mut()
-                        .new_commit(vec![id], input.tree())
-                        .write()
-                        .await?;
-                    tx.edit(&build)?;
-                    let stats = tx
-                        .finish_with_checkout_stats(self.ui, "prepare remote build workspace")
-                        .await
-                        .map_err(failure)?;
-                    ensure!(
-                        stats.skipped_files == 0,
-                        "build checkout blocked by existing files"
-                    );
-                }
-                let op_id = workspace.repo().op_id().clone();
-                let (mut locked, _) = workspace
-                    .start_working_copy_mutation()
-                    .await
-                    .map_err(failure)?;
-                let wc = locked
-                    .locked_wc()
-                    .downcast_mut::<LockedLocalWorkingCopy>()
-                    .context("remote build requires a local working copy")?;
-                wc.checkout_lfs().await?;
-                locked.finish(op_id).await?;
-
-                let cache =
-                    lfs::Cache::from_backend(git::get_git_backend(workspace.repo().store())?)?;
-                let mut unavailable = Vec::new();
-                for entry in lfs::list_files(
-                    workspace.repo().store(),
-                    workspace.workspace_root(),
-                    &input.tree(),
-                )
-                .await?
-                {
-                    if cache.open(&entry.pointer)?.is_none() {
-                        unavailable.push(entry.path.as_internal_file_string().to_owned());
+                writeln!(
+                    self.ui.status(),
+                    "Checking out remote repository {}.",
+                    root.display()
+                )?;
+                async {
+                    let mut workspace = if descriptor.parent.is_none() {
+                        self.build_workspace(descriptor, pool, work).await?
+                    } else {
+                        self.workspace(&root).await?
+                    };
+                    let id = CommitId::try_from_hex(&descriptor.commit)
+                        .context("invalid input commit")?;
+                    let input = workspace.repo().store().get_commit_async(&id).await?;
+                    workspace.maybe_snapshot(self.ui).await.map_err(failure)?;
+                    if let Some(parent_path) = &descriptor.parent {
+                        workspace
+                            .check_out_submodule(&input)
+                            .await
+                            .map_err(failure)?;
+                        submodule::retain_commit(workspace.repo().as_ref(), &id)?;
+                        submodule::write_atomic(
+                            &workspace.repo_path().join("submodule_initialized"),
+                            b"",
+                        )?;
+                        let mut parent = self.workspace(&contained(work, parent_path)?).await?;
+                        let mut states = SubmoduleStates::load(parent.workspace_root())?;
+                        let path = descriptor
+                            .path
+                            .strip_prefix(parent_path)?
+                            .to_str()
+                            .context("submodule path is not UTF-8")?;
+                        states.modules.insert(
+                            path.to_owned(),
+                            SubmoduleState {
+                                url: descriptor.url.clone().context("missing submodule URL")?,
+                                checkout: Some(id.hex()),
+                                recorded: Some(id.hex()),
+                                observed_change: Some(input.change_id().reverse_hex()),
+                            },
+                        );
+                        super::submodule::save_states(&mut parent, &states)
+                            .await
+                            .map_err(failure)?;
+                    } else {
+                        let mut tx = workspace.start_transaction();
+                        let build = tx
+                            .repo_mut()
+                            .new_commit(vec![id], input.tree())
+                            .write()
+                            .await?;
+                        tx.edit(&build)?;
+                        let stats = tx
+                            .finish_with_checkout_stats(self.ui, "prepare remote build workspace")
+                            .await
+                            .map_err(failure)?;
+                        ensure!(
+                            stats.skipped_files == 0,
+                            "build checkout blocked by existing files"
+                        );
                     }
+                    let op_id = workspace.repo().op_id().clone();
+                    let (mut locked, _) = workspace
+                        .start_working_copy_mutation()
+                        .await
+                        .map_err(failure)?;
+                    let wc = locked
+                        .locked_wc()
+                        .downcast_mut::<LockedLocalWorkingCopy>()
+                        .context("remote build requires a local working copy")?;
+                    wc.checkout_lfs().await?;
+                    locked.finish(op_id).await?;
+
+                    let cache =
+                        lfs::Cache::from_backend(git::get_git_backend(workspace.repo().store())?)?;
+                    let mut unavailable = Vec::new();
+                    for entry in lfs::list_files(
+                        workspace.repo().store(),
+                        workspace.workspace_root(),
+                        &input.tree(),
+                    )
+                    .await?
+                    {
+                        if cache.open(&entry.pointer)?.is_none() {
+                            unavailable.push(entry.path.as_internal_file_string().to_owned());
+                        }
+                    }
+                    if !unavailable.is_empty() {
+                        warnings.push(format!(
+                            "{} LFS files in {} remain pointers because their contents are \
+                             unavailable: {}. Continuing the build.",
+                            unavailable.len(),
+                            root.display(),
+                            unavailable.join(", ")
+                        ));
+                    }
+                    Ok::<_, anyhow::Error>(())
                 }
-                if !unavailable.is_empty() {
-                    warnings.push(format!(
-                        "{} LFS files in {} remain pointers because their contents are \
-                         unavailable: {}. Continuing the build.",
-                        unavailable.len(),
-                        root.display(),
-                        unavailable.join(", ")
-                    ));
-                }
+                .await
+                .with_context(|| format!("check out remote repository {}", root.display()))?;
             }
             Ok(warnings)
         })
@@ -800,21 +882,54 @@ impl SourceBackend for KkSource<'_> {
             for entry in repository_walk(root) {
                 let entry = entry?;
                 if entry.file_type().is_dir() && entry.path().join(".kk").is_dir() {
-                    let workspace = self.workspace(entry.path()).await?;
-                    let commit = workspace
-                        .get_wc_commit()
-                        .await
-                        .map_err(failure)?
-                        .context("build workspace has no revision")?;
-                    files.extend(
-                        tree_entries(&commit)?
-                            .into_iter()
-                            .filter(|(_, value)| !matches!(value, TreeValue::GitSubmodule(_)))
-                            .map(|(path, _)| entry.path().join(path)),
-                    );
+                    async {
+                        let workspace = self.workspace(entry.path()).await?;
+                        let commit = workspace
+                            .get_wc_commit()
+                            .await
+                            .map_err(failure)?
+                            .context("build workspace has no revision")?;
+                        files.extend(
+                            tree_entries(&commit)?
+                                .into_iter()
+                                .filter(|(_, value)| !matches!(value, TreeValue::GitSubmodule(_)))
+                                .map(|(path, _)| entry.path().join(path)),
+                        );
+                        Ok::<_, anyhow::Error>(())
+                    }
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "list protected files in repository {}",
+                            entry.path().display()
+                        )
+                    })?;
                 }
             }
             Ok(files)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+    use crate::command_error::user_error_with_message;
+
+    #[test]
+    fn source_failure_preserves_causes_and_hints() {
+        let mut error = user_error_with_message(
+            "load revision",
+            io::Error::new(io::ErrorKind::NotFound, "missing object"),
+        )
+        .hinted("restore the object");
+        error.add_formatted_hint_with(|formatter| writeln!(formatter, "check the repository"));
+        assert_eq!(
+            failure(error).to_string(),
+            "load revision\nCaused by: missing object\nHint: restore the object\nHint: check the \
+             repository"
+        );
     }
 }
