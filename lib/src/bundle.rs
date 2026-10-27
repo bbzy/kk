@@ -316,24 +316,61 @@ fn copy_exact(
     Ok(())
 }
 
+struct ChecksumWriter<W> {
+    inner: W,
+    hash: gix::hash::Hasher,
+}
+
+impl<W> ChecksumWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hash: gix::hash::hasher(gix::hash::Kind::Sha256),
+        }
+    }
+
+    fn finish(self) -> io::Result<gix::ObjectId> {
+        self.hash.try_finalize().map_err(io::Error::other)
+    }
+}
+
+impl<W: io::Write> io::Write for ChecksumWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(bytes)?;
+        self.hash.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// Collects complete tree/blob closures without following gitlinks or commit parents.
 fn tree_objects(
     git_repo: &gix::Repository,
     roots: impl IntoIterator<Item = gix::ObjectId>,
 ) -> Result<BTreeSet<gix::ObjectId>> {
-    let mut objects = BTreeSet::new();
+    let mut objects = BTreeMap::new();
     let mut pending: Vec<_> = roots
         .into_iter()
         .map(|id| (id, gix::objs::Kind::Tree))
         .collect();
     while let Some((id, kind)) = pending.pop() {
+        if let Some(previous_kind) = objects.get(&id) {
+            if *previous_kind != kind {
+                return Err(invalid(format!("Unexpected object type for {id}")));
+            }
+            continue;
+        }
         let object = git_repo
             .find_object(id)
             .map_err(|err| invalid(err.to_string()))?;
         if object.kind != kind {
             return Err(invalid(format!("Unexpected object type for {id}")));
         }
-        if !objects.insert(id) || kind != gix::objs::Kind::Tree {
+        objects.insert(id, kind);
+        if kind != gix::objs::Kind::Tree {
             continue;
         }
         let tree = gix::objs::TreeRef::from_bytes(&object.data, git_repo.object_hash())
@@ -357,7 +394,7 @@ fn tree_objects(
             pending.push((entry.oid.to_owned(), child_kind));
         }
     }
-    Ok(objects)
+    Ok(objects.into_keys().collect())
 }
 
 async fn payload_pointers(
@@ -555,22 +592,21 @@ fn write_bundle(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut result = NamedTempFile::new_in(output_parent)?;
-    result.write_all(magic)?;
-    result.write_all(&(manifest_bytes.len() as u64).to_le_bytes())?;
-    result.write_all(&manifest_bytes)?;
+    let mut writer = ChecksumWriter::new(&mut result);
+    writer.write_all(magic)?;
+    writer.write_all(&(manifest_bytes.len() as u64).to_le_bytes())?;
+    writer.write_all(&manifest_bytes)?;
     let mut packed = File::open(&pack_path)?;
-    result.write_all(&packed.metadata()?.len().to_le_bytes())?;
-    io::copy(&mut packed, &mut result)?;
+    writer.write_all(&packed.metadata()?.len().to_le_bytes())?;
+    io::copy(&mut packed, &mut writer)?;
     for source in pointers.values() {
         let pointer = &source.pointer;
         let mut payload = cache
             .open(pointer)?
             .ok_or_else(|| invalid("LFS payload disappeared during packing"))?;
-        copy_exact(&mut payload, &mut result, pointer.size)?;
+        copy_exact(&mut payload, &mut writer, pointer.size)?;
     }
-    let length = result.as_file().metadata()?.len();
-    result.rewind()?;
-    let hash = hash_bytes(&mut result, length)?;
+    let hash = writer.finish()?;
     result.write_all(hash.as_bytes())?;
     result.as_file().sync_all()?;
     result.persist_noclobber(output).map_err(|err| err.error)?;
@@ -939,4 +975,86 @@ pub async fn apply(
         heads,
         conflicts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct ShortWriter {
+        bytes: Vec<u8>,
+        fail: bool,
+    }
+
+    impl io::Write for ShortWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.fail {
+                return Err(io::Error::other("write failed"));
+            }
+            let written = bytes.len().min(2);
+            self.bytes.extend_from_slice(&bytes[..written]);
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail {
+                return Err(io::Error::other("flush failed"));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn checksum_writer_handles_short_writes_and_errors() -> io::Result<()> {
+        let mut writer = ChecksumWriter::new(ShortWriter::default());
+        writer.write_all(b"hello")?;
+        writer.flush()?;
+        assert_eq!(writer.inner.bytes, b"hello");
+        writer.inner.fail = true;
+        assert!(writer.write_all(b"not written").is_err());
+        assert!(writer.flush().is_err());
+        assert_eq!(
+            writer.finish()?.to_string(),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tree_objects_preserves_type_checks_after_deduplication() -> testutils::TestResult {
+        let directory = tempfile::tempdir()?;
+        let git = gix::init_bare(directory.path())?;
+        let blob = git.write_blob(b"shared contents")?.detach();
+        let entry = |name: &str, kind: gix::object::tree::EntryKind| gix::objs::tree::Entry {
+            mode: kind.into(),
+            filename: name.into(),
+            oid: blob,
+        };
+        let tree = git
+            .write_object(gix::objs::Tree {
+                entries: vec![
+                    entry("a", gix::object::tree::EntryKind::Blob),
+                    entry("b", gix::object::tree::EntryKind::Blob),
+                ],
+            })?
+            .detach();
+        assert_eq!(
+            tree_objects(&git, [tree, tree])?,
+            BTreeSet::from([tree, blob])
+        );
+
+        let invalid_tree = git
+            .write_object(gix::objs::Tree {
+                entries: vec![
+                    entry("a", gix::object::tree::EntryKind::Tree),
+                    entry("b", gix::object::tree::EntryKind::Blob),
+                ],
+            })?
+            .detach();
+        // The stack visits b first, so a must still be rejected after the blob is known.
+        let error = tree_objects(&git, [invalid_tree]).unwrap_err();
+        assert!(error.to_string().contains("Unexpected object type"));
+        Ok(())
+    }
 }

@@ -22,7 +22,6 @@ use jj_lib::commit::Commit;
 use jj_lib::git;
 use jj_lib::git::GitSettings;
 use jj_lib::lfs;
-use jj_lib::local_working_copy::LockedLocalWorkingCopy;
 use jj_lib::matchers::EverythingMatcher;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::ref_name::WorkspaceNameBuf;
@@ -132,7 +131,9 @@ fn contained(root: &Path, path: &Path) -> Result<PathBuf> {
     Ok(result)
 }
 
-fn repository_walk(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
+fn repository_walk(
+    root: &Path,
+) -> walkdir::FilterEntry<walkdir::IntoIter, impl FnMut(&walkdir::DirEntry) -> bool> {
     WalkDir::new(root)
         .follow_links(false)
         .sort_by_file_name()
@@ -286,11 +287,9 @@ impl KkSource<'_> {
         store: &Path,
         repo: Arc<ReadonlyRepo>,
         descriptor: Repository,
+        entries: &[(PathBuf, TreeValue)],
         sources: &mut Vec<Source>,
     ) -> Result<()> {
-        let id = CommitId::try_from_hex(&descriptor.commit).context("invalid source commit")?;
-        let commit = repo.store().get_commit_async(&id).await?;
-        let entries = tree_entries(&commit)?;
         let modules_path = RepoPathBuf::from_internal_string(".gitmodules")?;
         let modules = if let Some((_, TreeValue::File { id, .. })) = entries
             .iter()
@@ -328,7 +327,7 @@ impl KkSource<'_> {
             ensure!(
                 child_store.is_dir(),
                 "loaded submodule {} has no local stored repository",
-                root.join(&path).display()
+                root.join(path).display()
             );
             let child_workspace = self.workspace(&child_root).await?;
             ensure!(
@@ -337,9 +336,9 @@ impl KkSource<'_> {
                 child_root.display()
             );
             let child_repo = child_workspace.repo().clone();
-            child_repo
+            let child_commit = child_repo
                 .store()
-                .get_commit_async(&pin)
+                .get_commit_async(pin)
                 .await
                 .with_context(|| {
                     format!(
@@ -350,7 +349,7 @@ impl KkSource<'_> {
                 })?;
             let url = submodule::resolve_url(root, repo.as_ref(), &module.url)?;
             let child = Repository {
-                path: descriptor.path.join(&path),
+                path: descriptor.path.join(path),
                 key: descriptor.key.clone(),
                 commit: pin.hex(),
                 object_format: git::get_git_repo(child_repo.store())?
@@ -359,11 +358,19 @@ impl KkSource<'_> {
                 parent: Some(descriptor.path.clone()),
                 url: Some(url),
             };
-            Box::pin(self.capture(&child_root, &child_store, child_repo, child, sources))
-                .await
-                .with_context(|| {
-                    format!("capture submodule repository {}", child_root.display())
-                })?;
+            let child_entries = tree_entries(&child_commit).with_context(|| {
+                format!("capture submodule repository {}", child_root.display())
+            })?;
+            Box::pin(self.capture(
+                &child_root,
+                &child_store,
+                child_repo,
+                child,
+                &child_entries,
+                sources,
+            ))
+            .await
+            .with_context(|| format!("capture submodule repository {}", child_root.display()))?;
         }
         Ok(())
     }
@@ -542,9 +549,10 @@ impl SourceBackend for KkSource<'_> {
             let mut known: BTreeMap<PathBuf, Vec<(PathBuf, TreeValue)>> = BTreeMap::new();
             let mut formal_roots = Vec::new();
             let mut sources = Vec::new();
-            for entry in repository_walk(root) {
+            let mut walk = repository_walk(root);
+            while let Some(entry) = walk.next() {
                 let entry = entry?;
-                if !entry.file_type().is_dir() || !entry.path().join(".kk").is_dir() {
+                if !entry.file_type().is_dir() {
                     continue;
                 }
                 let path = entry.path();
@@ -552,6 +560,10 @@ impl SourceBackend for KkSource<'_> {
                     .iter()
                     .any(|root: &PathBuf| path.starts_with(root))
                 {
+                    walk.skip_current_dir();
+                    continue;
+                }
+                if !path.join(".kk").is_dir() {
                     continue;
                 }
                 let owner = known
@@ -584,14 +596,13 @@ impl SourceBackend for KkSource<'_> {
                         .context("source workspace has no revision")?;
                     let tracked = tree_entries(&commit)?;
                     check_runtime_files(path, state, &tracked)?;
-                    // Formal subtrees belong to capture(), including unloaded children.
+                    // Only capture() decides which formal submodules are loaded.
                     formal_roots.extend(
                         tracked
                             .iter()
                             .filter(|(_, value)| matches!(value, TreeValue::GitSubmodule(_)))
                             .map(|(file, _)| path.join(file)),
                     );
-                    known.insert(path.to_owned(), tracked);
                     let repository = Repository {
                         path: path.strip_prefix(root)?.to_path_buf(),
                         key: self.identity(workspace.repo(), path)?,
@@ -607,9 +618,11 @@ impl SourceBackend for KkSource<'_> {
                         workspace.repo_path(),
                         workspace.repo().clone(),
                         repository,
+                        &tracked,
                         &mut sources,
                     )
                     .await?;
+                    known.insert(path.to_owned(), tracked);
                     Ok::<_, anyhow::Error>(())
                 }
                 .await
@@ -831,18 +844,6 @@ impl SourceBackend for KkSource<'_> {
                             "build checkout blocked by existing files"
                         );
                     }
-                    let op_id = workspace.repo().op_id().clone();
-                    let (mut locked, _) = workspace
-                        .start_working_copy_mutation()
-                        .await
-                        .map_err(failure)?;
-                    let wc = locked
-                        .locked_wc()
-                        .downcast_mut::<LockedLocalWorkingCopy>()
-                        .context("remote build requires a local working copy")?;
-                    wc.checkout_lfs().await?;
-                    locked.finish(op_id).await?;
-
                     let cache =
                         lfs::Cache::from_backend(git::get_git_backend(workspace.repo().store())?)?;
                     let mut unavailable = Vec::new();
