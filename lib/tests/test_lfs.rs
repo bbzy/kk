@@ -30,6 +30,7 @@ use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::Repo as _;
 use jj_lib::working_copy::SnapshotOptions;
 use pollster::FutureExt as _;
+use prost::Message as _;
 use testutils::TestRepoBackend;
 use testutils::TestResult;
 use testutils::TestWorkspace;
@@ -687,6 +688,13 @@ fn test_lfs_snapshot_materializes_cache_without_fsmonitor_changes() -> TestResul
         assert!(state.snapshot(&automatic_options()).block_on()?.0);
         assert_tree_eq!(tree, state.current_tree().clone());
         assert_eq!(fs::read(root.join("file.bin"))?, payload);
+        state.save()?;
+        let mut state = TreeState::load(
+            workspace.repo.store().clone(),
+            root.clone(),
+            root.join(".kk/working_copy"),
+            &settings,
+        )?;
         assert!(!state.snapshot(&automatic_options()).block_on()?.0);
         assert_tree_eq!(tree, state.current_tree().clone());
 
@@ -707,6 +715,240 @@ fn test_lfs_snapshot_materializes_cache_without_fsmonitor_changes() -> TestResul
             1
         );
         locked.finish(repo.op_id().clone()).block_on()?;
+        assert_eq!(fs::read(root.join("file.bin"))?, payload);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_lfs_pending_state_bootstrap_and_recovery() -> TestResult {
+    use jj_local_working_copy::protos::local_working_copy as proto;
+
+    let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = workspace.workspace.workspace_root().to_owned();
+    let payload = b"pending content".repeat(100);
+    fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n")?;
+    fs::write(root.join("file.bin"), &payload)?;
+    let tree = workspace.snapshot()?;
+    let encoded = read_blob(&tree, "file.bin");
+    let pointer = Pointer::parse(&encoded).unwrap();
+    let cache = Cache::from_backend(get_git_backend(workspace.repo.store())?)?;
+    fs::remove_file(cache.object_path(&pointer))?;
+    fs::write(root.join("file.bin"), &encoded)?;
+    assert_tree_eq!(tree, workspace.snapshot()?);
+    let settings = TreeStateSettings {
+        fsmonitor_settings: jj_lib::fsmonitor::FsmonitorSettings::Test {
+            changed_files: Vec::new(),
+        },
+        ..TreeStateSettings::try_from_user_settings(workspace.repo.settings())?
+    };
+    let state_path = root.join(".kk/working_copy/tree_state");
+    let saved = proto::TreeState::decode(fs::read(&state_path)?.as_slice())?;
+    assert_eq!(saved.pending_lfs_checkout.as_ref().unwrap().files.len(), 1);
+    for pending in [
+        None,
+        Some(proto::PendingLfsCheckout {
+            files: vec![proto::PendingLfsFile {
+                path: "file.bin".to_owned(),
+                pointer: b"invalid cached pointer".to_vec(),
+            }],
+        }),
+        Some(proto::PendingLfsCheckout {
+            files: vec![proto::PendingLfsFile {
+                path: "../outside".to_owned(),
+                pointer: encoded.clone(),
+            }],
+        }),
+    ] {
+        let mut old = saved.clone();
+        old.pending_lfs_checkout = pending;
+        fs::write(&state_path, old.encode_to_vec())?;
+        let mut state = TreeState::load(
+            workspace.repo.store().clone(),
+            root.clone(),
+            root.join(".kk/working_copy"),
+            &settings,
+        )?;
+        assert!(state.snapshot(&empty_snapshot_options()).block_on()?.0);
+        state.save()?;
+        let rebuilt = proto::TreeState::decode(fs::read(&state_path)?.as_slice())?;
+        assert_eq!(rebuilt.pending_lfs_checkout, saved.pending_lfs_checkout);
+        assert_eq!(fs::read(root.join("file.bin"))?, encoded);
+        let mut state = TreeState::load(
+            workspace.repo.store().clone(),
+            root.clone(),
+            root.join(".kk/working_copy"),
+            &settings,
+        )?;
+        assert!(!state.snapshot(&empty_snapshot_options()).block_on()?.0);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_lfs_pending_state_tracks_working_files() -> TestResult {
+    use jj_local_working_copy::protos::local_working_copy as proto;
+
+    let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = workspace.workspace.workspace_root().to_owned();
+    let payload = b"pending content".repeat(100);
+    fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n")?;
+    fs::write(root.join("file.bin"), &payload)?;
+    let tree = workspace.snapshot()?;
+    let encoded = read_blob(&tree, "file.bin");
+    let pointer = Pointer::parse(&encoded).unwrap();
+    let cache = Cache::from_backend(get_git_backend(workspace.repo.store())?)?;
+    fs::remove_file(cache.object_path(&pointer))?;
+    let pending_paths = || -> TestResult<Vec<String>> {
+        let state = proto::TreeState::decode(
+            fs::read(root.join(".kk/working_copy/tree_state"))?.as_slice(),
+        )?;
+        Ok(state
+            .pending_lfs_checkout
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect())
+    };
+    assert!(pending_paths()?.is_empty());
+    fs::write(root.join("literal.txt"), &encoded)?;
+    fs::write(root.join("file.bin"), &encoded)?;
+    workspace.snapshot()?;
+    assert_eq!(pending_paths()?, vec!["file.bin"]);
+
+    fs::write(root.join("file.bin"), b"user edit")?;
+    workspace.snapshot()?;
+    assert!(pending_paths()?.is_empty());
+    fs::write(root.join("file.bin"), &encoded)?;
+    workspace.snapshot()?;
+    assert_eq!(pending_paths()?, vec!["file.bin"]);
+    fs::remove_file(root.join("file.bin"))?;
+    workspace.snapshot()?;
+    assert!(pending_paths()?.is_empty());
+
+    fs::write(root.join("file.bin"), &encoded)?;
+    workspace.snapshot()?;
+    assert_eq!(pending_paths()?, vec!["file.bin"]);
+    cache.clean(&mut payload.as_slice()).block_on()?;
+    workspace.snapshot()?;
+    assert!(pending_paths()?.is_empty());
+    assert_eq!(fs::read(root.join("file.bin"))?, payload);
+    assert_eq!(fs::read(root.join("literal.txt"))?, encoded);
+    Ok(())
+}
+
+#[test]
+fn test_lfs_pending_state_preserves_external_edits_without_notifications() -> TestResult {
+    for deleted in [false, true] {
+        let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+        let root = workspace.workspace.workspace_root().to_owned();
+        let payload = b"cached content".repeat(100);
+        fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n")?;
+        fs::write(root.join("file.bin"), &payload)?;
+        let tree = workspace.snapshot()?;
+        let encoded = read_blob(&tree, "file.bin");
+        let pointer = Pointer::parse(&encoded).unwrap();
+        let cache = Cache::from_backend(get_git_backend(workspace.repo.store())?)?;
+        fs::remove_file(cache.object_path(&pointer))?;
+        fs::write(root.join("file.bin"), &encoded)?;
+        assert_tree_eq!(tree, workspace.snapshot()?);
+        cache.clean(&mut payload.as_slice()).block_on()?;
+        if deleted {
+            fs::remove_file(root.join("file.bin"))?;
+        } else {
+            fs::write(root.join("file.bin"), b"external edit")?;
+        }
+        let settings = TreeStateSettings {
+            fsmonitor_settings: jj_lib::fsmonitor::FsmonitorSettings::Test {
+                changed_files: Vec::new(),
+            },
+            ..TreeStateSettings::try_from_user_settings(workspace.repo.settings())?
+        };
+        let mut state = TreeState::load(
+            workspace.repo.store().clone(),
+            root.clone(),
+            root.join(".kk/working_copy"),
+            &settings,
+        )?;
+        // Pruning the list must be saved even though no tree or file changed.
+        assert!(state.snapshot(&empty_snapshot_options()).block_on()?.0);
+        state.save()?;
+        let mut state = TreeState::load(
+            workspace.repo.store().clone(),
+            root.clone(),
+            root.join(".kk/working_copy"),
+            &settings,
+        )?;
+        assert!(!state.snapshot(&empty_snapshot_options()).block_on()?.0);
+        if deleted {
+            assert!(!root.join("file.bin").exists());
+        } else {
+            assert_eq!(fs::read(root.join("file.bin"))?, b"external edit");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_lfs_pending_state_follows_sparse_reset_and_recover() -> TestResult {
+    let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = workspace.workspace.workspace_root().to_owned();
+    let payload = b"cached content".repeat(100);
+    fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n")?;
+    fs::write(root.join("file.bin"), &payload)?;
+    let tree = workspace.snapshot()?;
+    let encoded = read_blob(&tree, "file.bin");
+    let pointer = Pointer::parse(&encoded).unwrap();
+    let cache = Cache::from_backend(get_git_backend(workspace.repo.store())?)?;
+    fs::remove_file(cache.object_path(&pointer))?;
+    fs::write(root.join("file.bin"), &encoded)?;
+    assert_tree_eq!(tree, workspace.snapshot()?);
+    let settings = TreeStateSettings::try_from_user_settings(workspace.repo.settings())?;
+    let mut state = TreeState::load(
+        workspace.repo.store().clone(),
+        root.clone(),
+        root.join(".kk/working_copy"),
+        &settings,
+    )?;
+    state.set_sparse_patterns(vec![repo_path(".gitattributes").to_owned()])?;
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    state.save()?;
+    let saved = jj_local_working_copy::protos::local_working_copy::TreeState::decode(
+        fs::read(root.join(".kk/working_copy/tree_state"))?.as_slice(),
+    )?;
+    assert!(saved.pending_lfs_checkout.unwrap().files.is_empty());
+    cache.clean(&mut payload.as_slice()).block_on()?;
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    assert!(!root.join("file.bin").exists());
+    state.set_sparse_patterns(vec![repo_path("").to_owned()])?;
+    assert_eq!(fs::read(root.join("file.bin"))?, payload);
+
+    for recover in [false, true] {
+        fs::remove_file(cache.object_path(&pointer))?;
+        fs::write(root.join("file.bin"), &encoded)?;
+        state.snapshot(&empty_snapshot_options()).block_on()?;
+        if recover {
+            state.recover(&tree).block_on()?;
+        } else {
+            state.reset(&tree).block_on()?;
+        }
+        state.snapshot(&empty_snapshot_options()).block_on()?;
+        state.save()?;
+        cache.clean(&mut payload.as_slice()).block_on()?;
+        let no_changes = TreeStateSettings {
+            fsmonitor_settings: jj_lib::fsmonitor::FsmonitorSettings::Test {
+                changed_files: Vec::new(),
+            },
+            ..settings.clone()
+        };
+        let mut reloaded = TreeState::load(
+            workspace.repo.store().clone(),
+            root.clone(),
+            root.join(".kk/working_copy"),
+            &no_changes,
+        )?;
+        assert!(reloaded.snapshot(&empty_snapshot_options()).block_on()?.0);
         assert_eq!(fs::read(root.join("file.bin"))?, payload);
     }
     Ok(())

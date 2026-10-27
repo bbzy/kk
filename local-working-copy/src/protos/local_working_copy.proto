@@ -48,6 +48,15 @@ message SparsePatterns {
   repeated string prefixes = 1;
 }
 
+message PendingLfsFile {
+  string path = 1;
+  bytes pointer = 2;
+}
+
+message PendingLfsCheckout {
+  repeated PendingLfsFile files = 1;
+}
+
 message TreeState {
   bytes legacy_tree_id = 1 [deprecated = true];
   // Alternating positive and negative terms if there's a conflict, otherwise a
@@ -61,6 +70,8 @@ message TreeState {
   WatchmanClock watchman_clock = 4;
   // External attribute/configuration inputs, for filesystem-monitor invalidation.
   optional uint64 conversion_fingerprint = 8;
+  // Absent means discovery is required; present with no files means none pending.
+  PendingLfsCheckout pending_lfs_checkout = 9;
 }
 
 message WatchmanClock {

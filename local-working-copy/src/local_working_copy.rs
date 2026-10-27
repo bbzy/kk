@@ -137,8 +137,12 @@ use crate::repo_attributes::PathAttributes;
 use crate::repo_attributes::RepositoryAttributes;
 
 mod clean;
+#[cfg(feature = "git")]
+mod lfs_checkout;
 pub use clean::CleanError;
 pub use clean::CleanOptions;
+#[cfg(feature = "git")]
+use lfs_checkout::PendingLfsCheckout;
 
 async fn read_gitignore(
     store: &Store,
@@ -1121,6 +1125,8 @@ pub struct TreeState {
     fsmonitor_settings: FsmonitorSettings,
     target_eol_strategy: TargetEolStrategy,
     conversion_fingerprint: Option<u64>,
+    #[cfg(feature = "git")]
+    pending_lfs_checkout: Option<PendingLfsCheckout>,
 }
 
 /// Error when reading or writing the [`TreeState`].
@@ -1243,6 +1249,8 @@ impl TreeState {
             fsmonitor_settings: fsmonitor_settings.clone(),
             target_eol_strategy,
             conversion_fingerprint: None,
+            #[cfg(feature = "git")]
+            pending_lfs_checkout: Some(PendingLfsCheckout::default()),
         }
     }
 
@@ -1297,6 +1305,16 @@ impl TreeState {
         {
             entry.values?;
             self.conversion_fingerprint = None;
+            #[cfg(feature = "git")]
+            {
+                self.pending_lfs_checkout = None;
+            }
+        }
+        #[cfg(feature = "git")]
+        if self.tree.path_value(crate::lfs_manifest::path()).await?
+            != new_tree.path_value(crate::lfs_manifest::path()).await?
+        {
+            self.pending_lfs_checkout = None;
         }
         self.tree = new_tree.clone();
         Ok(())
@@ -1339,6 +1357,12 @@ impl TreeState {
         self.sparse_patterns = sparse_patterns_from_proto(proto.sparse_patterns.as_ref());
         self.watchman_clock = proto.watchman_clock;
         self.conversion_fingerprint = proto.conversion_fingerprint;
+        #[cfg(feature = "git")]
+        {
+            self.pending_lfs_checkout = proto
+                .pending_lfs_checkout
+                .and_then(PendingLfsCheckout::from_proto);
+        }
         Ok(())
     }
 
@@ -1365,6 +1389,13 @@ impl TreeState {
         proto.sparse_patterns = Some(sparse_patterns);
         proto.watchman_clock = self.watchman_clock.clone();
         proto.conversion_fingerprint = self.conversion_fingerprint;
+        #[cfg(feature = "git")]
+        {
+            proto.pending_lfs_checkout = self
+                .pending_lfs_checkout
+                .as_ref()
+                .map(PendingLfsCheckout::to_proto);
+        }
 
         let wrap_write_err = |source| TreeStateError::WriteTreeState {
             path: self.state_path.clone(),
@@ -1472,22 +1503,28 @@ impl TreeState {
         let mut is_dirty = is_dirty;
         #[cfg(feature = "git")]
         {
-            // A cache can be filled by another workspace without any filesystem
-            // notification here. Recheck even after an empty fsmonitor result,
-            // but use the refreshed file states to avoid reading large files.
-            let candidates =
-                FilesMatcher::new(self.file_states.all().iter().filter_map(|(path, state)| {
-                    (state.size <= 1024 && matches!(state.file_type, FileType::Normal { .. }))
-                        .then_some(path)
-                }));
-            let materialized =
-                self.checkout_lfs(&candidates)
-                    .await
-                    .map_err(|err| SnapshotError::Other {
-                        message: "Failed to restore cached LFS contents".to_owned(),
-                        err: err.into(),
-                    })?;
-            is_dirty |= materialized.updated_files != 0;
+            let result = async {
+                let mut changed = false;
+                if self.pending_lfs_checkout.is_none() {
+                    let candidates = FilesMatcher::new(self.file_states.all().iter().filter_map(
+                        |(path, state)| {
+                            (state.size <= 1024
+                                && matches!(state.file_type, FileType::Normal { .. }))
+                            .then_some(path)
+                        },
+                    ));
+                    changed |= self.refresh_pending_lfs(&candidates).await?;
+                }
+                // Shared caches can change without a working-copy notification.
+                // Only pending pointers need to be checked after discovery.
+                changed |= self.materialize_pending_lfs().await?.1;
+                Ok::<_, CheckoutError>(changed)
+            }
+            .await;
+            is_dirty |= result.map_err(|err| SnapshotError::Other {
+                message: "Failed to restore cached LFS contents".to_owned(),
+                err: err.into(),
+            })?;
         }
         Ok((is_dirty, stats))
     }
@@ -1712,11 +1749,30 @@ impl TreeState {
             new_tree
         };
         changed_file_states.sort_unstable_by(|(path1, _), (path2, _)| path1.cmp(path2));
+        #[cfg(feature = "git")]
+        let lfs_changed_paths = FilesMatcher::new(
+            changed_file_states
+                .iter()
+                .map(|(path, _)| path)
+                .chain(deleted_files.iter()),
+        );
         is_dirty |= !changed_file_states.is_empty() || !deleted_files.is_empty();
         self.file_states
             .merge_in(changed_file_states, &deleted_files);
         is_dirty |= new_tree.tree_ids_and_labels() != self.tree.tree_ids_and_labels();
         self.set_tree(&new_tree).await?;
+        #[cfg(feature = "git")]
+        if self.pending_lfs_checkout.is_some()
+            && !lfs_changed_paths.visit(RepoPath::root()).is_nothing()
+        {
+            is_dirty |= self
+                .refresh_pending_lfs(&lfs_changed_paths)
+                .await
+                .map_err(|err| SnapshotError::Other {
+                    message: "Failed to update pending LFS contents".to_owned(),
+                    err: err.into(),
+                })?;
+        }
         if cfg!(debug_assertions) {
             let tree_paths: HashSet<_> = self
                 .tree
@@ -2788,125 +2844,6 @@ impl TreeState {
         Ok(stats)
     }
 
-    #[cfg(feature = "git")]
-    async fn checkout_lfs(
-        &mut self,
-        matcher: &dyn Matcher,
-    ) -> Result<CheckoutStats, CheckoutError> {
-        let sparse_matcher = self.sparse_matcher();
-        let matcher = IntersectionMatcher::new(matcher, sparse_matcher.as_ref());
-        if matcher.visit(RepoPath::root()).is_nothing() {
-            return Ok(CheckoutStats::default());
-        }
-        let lfs = crate::lfs::WorkingCopyConversion::new(
-            &self.store,
-            &self.working_copy_path,
-            &self.tree,
-            AttributeSource::Revision,
-        )
-        .await
-        .map_err(|err| CheckoutError::Other {
-            message: "Failed to read LFS checkout attributes".to_owned(),
-            err: err.into(),
-        })?;
-        let Some(lfs) = lfs else {
-            return Ok(CheckoutStats::default());
-        };
-        let mut stats = CheckoutStats::default();
-        let mut states = Vec::new();
-        for (path, value) in self.tree.entries_matching(&matcher) {
-            let value = value?;
-            let Some(TreeValue::File { id, .. }) = value.as_normal() else {
-                continue;
-            };
-            if !lfs.matches(&path).map_err(|err| CheckoutError::Other {
-                message: "Failed to match LFS attributes".to_owned(),
-                err: err.into(),
-            })? {
-                continue;
-            }
-
-            let reader = self.store.read_file(&path, id).await?;
-            let mut bytes = Vec::new();
-            reader
-                .take(1024)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|err| CheckoutError::Other {
-                    message: "Failed to read an LFS pointer".to_owned(),
-                    err: err.into(),
-                })?;
-            let Some(pointer) = crate::lfs::Pointer::parse(&bytes) else {
-                continue;
-            };
-            let disk_path = path.to_fs_path(&self.working_copy_path)?;
-            reject_reserved_existing_path(&disk_path)?;
-            let materialize = || -> io::Result<Option<Metadata>> {
-                // Validate every component before opening anything. A workspace
-                // file lock does not prevent external edits or symlink changes.
-                for component in disk_path
-                    .ancestors()
-                    .take_while(|path| *path != self.working_copy_path)
-                {
-                    let metadata = match component.symlink_metadata() {
-                        Ok(metadata) => metadata,
-                        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-                        Err(err) => return Err(err),
-                    };
-                    if metadata.is_symlink() {
-                        return Ok(None);
-                    }
-                }
-
-                let metadata = disk_path.symlink_metadata()?;
-                if !metadata.is_file()
-                    || metadata.len() != bytes.len() as u64
-                    || fs::read(&disk_path)? != bytes
-                {
-                    return Ok(None);
-                }
-
-                let Some(mut payload) = lfs.cache.open(&pointer)? else {
-                    return Ok(None);
-                };
-                let parent = disk_path.parent().expect("tracked file has a parent");
-                let mut temporary = NamedTempFile::new_in(parent)?;
-                io::copy(&mut payload, &mut temporary)?;
-                temporary
-                    .as_file()
-                    .set_permissions(metadata.permissions())?;
-                // Recheck immediately before the atomic replacement.
-                if !disk_path.symlink_metadata()?.is_file() || fs::read(&disk_path)? != bytes {
-                    return Ok(None);
-                }
-
-                let file = temporary.persist(&disk_path).map_err(|err| err.error)?;
-                Ok(Some(file.metadata()?))
-            };
-            if let Some(metadata) = materialize().map_err(|err| CheckoutError::Other {
-                message: format!(
-                    "Failed to materialize LFS content at {}",
-                    disk_path.display()
-                ),
-                err: err.into(),
-            })? {
-                let state = FileState::for_file(
-                    ExecBit::new_from_disk(&metadata),
-                    metadata.len(),
-                    &metadata,
-                )
-                .map_err(|err| checkout_error_for_mtime_out_of_range(err, &disk_path))?;
-                states.push((path, state));
-                stats.updated_files += 1;
-            } else {
-                stats.skipped_files += 1;
-            }
-        }
-
-        self.file_states.merge_in(states, &HashSet::new());
-        Ok(stats)
-    }
-
     pub async fn set_sparse_patterns(
         &mut self,
         sparse_patterns: Vec<RepoPathBuf>,
@@ -3332,6 +3269,10 @@ impl TreeState {
 
         self.file_states
             .merge_in(changed_file_states, &deleted_files);
+        #[cfg(feature = "git")]
+        {
+            self.pending_lfs_checkout = None;
+        }
         Ok(stats)
     }
 
@@ -3341,6 +3282,10 @@ impl TreeState {
     /// Changed files get a zero mtime so they will be rechecked on the next
     /// snapshot.
     pub async fn reset(&mut self, new_tree: &MergedTree) -> Result<(), ResetError> {
+        #[cfg(feature = "git")]
+        {
+            self.pending_lfs_checkout = None;
+        }
         let matcher = self.sparse_matcher();
         let mut changed_file_states = Vec::new();
         let mut deleted_files = HashSet::new();
@@ -3715,18 +3660,6 @@ pub struct LockedLocalWorkingCopy {
 }
 
 impl LockedLocalWorkingCopy {
-    /// Materializes cached payloads for unchanged LFS pointers.
-    #[cfg(feature = "git")]
-    pub async fn checkout_lfs(&mut self) -> Result<CheckoutStats, CheckoutError> {
-        let stats = self
-            .wc
-            .tree_state_mut()?
-            .checkout_lfs(&EverythingMatcher)
-            .await?;
-        self.tree_state_dirty |= stats.updated_files != 0;
-        Ok(stats)
-    }
-
     /// Replaces the filesystem monitor setting used by snapshots and returns
     /// the previous setting.
     pub fn replace_fsmonitor_settings(
@@ -3741,6 +3674,18 @@ impl LockedLocalWorkingCopy {
             tree_state.fsmonitor_settings = fsmonitor_settings;
         }
         old_settings
+    }
+
+    /// Materializes cached LFS payloads without changing the recorded tree.
+    #[cfg(feature = "git")]
+    pub async fn checkout_lfs(&mut self) -> Result<CheckoutStats, CheckoutError> {
+        let (stats, changed) = self
+            .wc
+            .tree_state_mut()?
+            .checkout_lfs(&EverythingMatcher)
+            .await?;
+        self.tree_state_dirty |= changed;
+        Ok(stats)
     }
 }
 
