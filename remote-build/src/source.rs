@@ -37,6 +37,11 @@ pub trait SourceBackend {
         work: &Path,
     ) -> Result<Vec<PathBuf>>;
     fn sync_to(&self, source: &Source, host: &str, destination: &Path) -> Result<()>;
-    fn checkout(&self, repositories: &[Repository], pool: &Path, work: &Path) -> Result<()>;
+    fn checkout(
+        &self,
+        repositories: &[Repository],
+        pool: &Path,
+        work: &Path,
+    ) -> Result<Vec<String>>;
     fn protected_files(&self, root: &Path) -> Result<Vec<PathBuf>>;
 }

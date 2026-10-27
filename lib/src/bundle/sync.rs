@@ -214,6 +214,23 @@ impl SyncPlan {
         })
     }
 
+    /// Offers only locally available LFS contents, leaving other pointers intact.
+    /// Corrupt or unreadable cache entries still fail synchronization.
+    pub fn retain_available_lfs(&mut self, repo: &dyn Repo) -> Result<()> {
+        let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
+        let cache = lfs::Cache::from_backend(backend)?;
+        let mut unavailable = Vec::new();
+        for (oid, source) in &self.pointers {
+            if cache.open(&source.pointer)?.is_none() {
+                unavailable.push(oid.clone());
+            }
+        }
+        for oid in unavailable {
+            self.pointers.remove(&oid);
+        }
+        Ok(())
+    }
+
     /// Offers exact commit IDs plus the deduplicated snapshot object closure.
     pub fn inventory(&self) -> Inventory {
         Inventory {

@@ -20,6 +20,8 @@ use jj_lib::bundle::sync::SyncPlan;
 use jj_lib::commit::Commit;
 use jj_lib::git;
 use jj_lib::git::GitSettings;
+use jj_lib::lfs;
+use jj_lib::local_working_copy::LockedLocalWorkingCopy;
 use jj_lib::matchers::EverythingMatcher;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::ref_name::WorkspaceNameBuf;
@@ -666,7 +668,8 @@ impl SourceBackend for KkSource<'_> {
             let id = CommitId::try_from_hex(&source.repository.commit)
                 .context("invalid source commit")?;
             let commits = vec![repo.store().get_commit_async(&id).await?];
-            let plan = SyncPlan::prepare(repo.as_ref(), &commits, &source.root).await?;
+            let mut plan = SyncPlan::prepare(repo.as_ref(), &commits, &source.root).await?;
+            plan.retain_available_lfs(repo.as_ref())?;
             let options = GitSettings::from_settings(repo.settings())?.to_subprocess_options();
             super::bundle::sync::send_plan(
                 self.ui,
@@ -681,12 +684,18 @@ impl SourceBackend for KkSource<'_> {
         })
     }
 
-    fn checkout(&self, repositories: &[Repository], pool: &Path, work: &Path) -> Result<()> {
+    fn checkout(
+        &self,
+        repositories: &[Repository],
+        pool: &Path,
+        work: &Path,
+    ) -> Result<Vec<String>> {
         let _locks = RepositoryLocks(self.command);
         Self::validate(repositories)?;
         self.runtime.block_on(async {
             // Prepare children before their owners. The owner's normal checkout then sees
             // initialized pins, including newly added descendants created during synchronization.
+            let mut warnings = Vec::new();
             for descriptor in repositories.iter().rev() {
                 let root = contained(work, &descriptor.path)?;
                 let mut workspace = if descriptor.parent.is_none() {
@@ -744,8 +753,43 @@ impl SourceBackend for KkSource<'_> {
                         "build checkout blocked by existing files"
                     );
                 }
+                let op_id = workspace.repo().op_id().clone();
+                let (mut locked, _) = workspace
+                    .start_working_copy_mutation()
+                    .await
+                    .map_err(failure)?;
+                let wc = locked
+                    .locked_wc()
+                    .downcast_mut::<LockedLocalWorkingCopy>()
+                    .context("remote build requires a local working copy")?;
+                wc.checkout_lfs().await?;
+                locked.finish(op_id).await?;
+
+                let cache =
+                    lfs::Cache::from_backend(git::get_git_backend(workspace.repo().store())?)?;
+                let mut unavailable = Vec::new();
+                for entry in lfs::list_files(
+                    workspace.repo().store(),
+                    workspace.workspace_root(),
+                    &input.tree(),
+                )
+                .await?
+                {
+                    if cache.open(&entry.pointer)?.is_none() {
+                        unavailable.push(entry.path.as_internal_file_string().to_owned());
+                    }
+                }
+                if !unavailable.is_empty() {
+                    warnings.push(format!(
+                        "{} LFS files in {} remain pointers because their contents are \
+                         unavailable: {}. Continuing the build.",
+                        unavailable.len(),
+                        root.display(),
+                        unavailable.join(", ")
+                    ));
+                }
             }
-            Ok(())
+            Ok(warnings)
         })
     }
 

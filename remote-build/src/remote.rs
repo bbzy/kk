@@ -310,7 +310,17 @@ fn prepare(
             matches!(protocol::receive::<Request>(reader)?, Request::Start),
             "expected Start after synchronization"
         );
-        source.checkout(&job.task.repositories, &job.pool_dir, &job.work_dir)?;
+        let warnings = source.checkout(&job.task.repositories, &job.pool_dir, &job.work_dir)?;
+        if !warnings.is_empty() {
+            let mut log = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(directory.join("build.log"))?;
+            for warning in warnings {
+                eprintln!("Warning: {warning}");
+                writeln!(log, "Warning: {warning}")?;
+            }
+        }
         job.phase = RemotePhase::Running;
         util::write_json(&directory.join("job.json"), &job)?;
         spawn_worker(&directory, &serial, &lease)?;

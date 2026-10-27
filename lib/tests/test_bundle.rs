@@ -926,6 +926,77 @@ fn test_bundle_sync_repairs_only_missing_historical_lfs() -> TestResult {
 }
 
 #[test]
+fn test_snapshot_available_lfs_preserves_pointers_and_allows_later_repair() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let cache = lfs::Cache::from_backend(get_git_backend(source.repo.store())?)?;
+    let bytes = b"content fetched later\0";
+    let encoded = cache
+        .clean(&mut futures::io::Cursor::new(bytes))
+        .block_on()?;
+    let pointer = lfs::Pointer::parse(&encoded).unwrap();
+    fs::remove_file(cache.object_path(&pointer))?;
+    let mut tx = source.repo.start_transaction();
+    let input = commit(
+        tx.repo_mut(),
+        &[&source.repo.store().root_commit().block_on()],
+        &[
+            (".gitattributes", "*.bin filter=lfs\n"),
+            ("data.bin", std::str::from_utf8(&encoded)?),
+        ],
+    );
+    let repo = tx.commit("missing payload").block_on()?;
+    let mut plan = bundle::sync::SyncPlan::prepare(
+        repo.as_ref(),
+        std::slice::from_ref(&input),
+        source.env.root(),
+    )
+    .block_on()?;
+    let missing = bundle::sync::missing(receiver.repo.as_ref(), &plan.inventory()).block_on()?;
+    let strict = source.env.root().join("strict.kkbundle");
+    assert!(
+        plan.pack(repo.as_ref(), &missing, &strict, options())
+            .is_err()
+    );
+    plan.retain_available_lfs(repo.as_ref())?;
+    assert!(plan.inventory().lfs.is_empty());
+    let missing = bundle::sync::missing(receiver.repo.as_ref(), &plan.inventory()).block_on()?;
+    let file = source.env.root().join("available.kkbundle");
+    plan.pack(repo.as_ref(), &missing, &file, options())?;
+    let (target, result) = apply_snapshot(&receiver, &receiver.repo, &file)?;
+    assert_eq!(result.payloads, 0);
+    assert_eq!(result.heads.as_slice(), std::slice::from_ref(&input));
+    assert_eq!(
+        target.store().get_commit(input.id())?.tree_ids(),
+        input.tree_ids()
+    );
+
+    cache
+        .clean(&mut futures::io::Cursor::new(bytes))
+        .block_on()?;
+    let mut plan = bundle::sync::SyncPlan::prepare(
+        repo.as_ref(),
+        std::slice::from_ref(&input),
+        source.env.root(),
+    )
+    .block_on()?;
+    plan.retain_available_lfs(repo.as_ref())?;
+    let missing = bundle::sync::missing(target.as_ref(), &plan.inventory()).block_on()?;
+    assert!(missing.commits.is_empty());
+    assert!(missing.objects.is_empty());
+    assert_eq!(missing.lfs, [pointer.oid.to_string()]);
+    let file = source.env.root().join("repair.kkbundle");
+    plan.pack(repo.as_ref(), &missing, &file, options())?;
+    let (repaired, result) = apply_snapshot(&receiver, &target, &file)?;
+    assert_eq!(result.payloads, 1);
+    let target_cache = lfs::Cache::from_backend(get_git_backend(repaired.store())?)?;
+    assert_eq!(fs::read(target_cache.object_path(&pointer))?, bytes);
+    fs::write(cache.object_path(&pointer), b"corrupt")?;
+    assert!(plan.retain_available_lfs(repo.as_ref()).is_err());
+    Ok(())
+}
+
+#[test]
 fn test_bundle_sync_rejects_requests_outside_offer() -> TestResult {
     let source = TestRepo::init_with_backend(TestRepoBackend::Git);
     let mut tx = source.repo.start_transaction();

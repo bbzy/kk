@@ -121,7 +121,7 @@ normalization.
 
 The pool is initialized locally on the remote host and populated with kk
 bundles from the submitting machine. Each repository transfers only its captured
-input commit, its complete file tree, and the LFS contents referenced there;
+input commit, its complete file tree, and locally available LFS contents;
 formal submodules transfer only their captured pins. Missing parents form shallow
 boundaries while original commit IDs remain intact. No ancestor history or
 historical LFS download is required. It does not clone from an upstream server
@@ -144,6 +144,13 @@ build workspace gets a private child change of its input commit, so build-time
 file edits cannot rewrite the shared input. Later local changes do not enter an
 already queued job.
 
+Unavailable LFS contents do not block synchronization. Remote caches are reused;
+files missing from both sides remain LFS pointers. The build log lists these
+paths and the build command decides whether their contents are needed. Corrupt
+or unreadable cached objects still fail. No automatic LFS download is performed.
+After contents become available locally, another build transfers and materializes
+them even when the input commit has not changed.
+
 Formal submodules follow the local working copy's loaded state, recursively.
 Unloaded children are excluded, even when their storage or working-copy cache
 is present locally. This allows platform-specific builds without downloading
@@ -152,8 +159,9 @@ their parent.
 Child working copies are not snapshotted to update those pins. Existing kk
 parent snapshot rules still apply: a child with a new change ID may update the
 parent pin, while a rewrite of the same change does not. Loaded children's pinned
-objects and LFS contents must be locally available; missing content or invalid
-loaded metadata stops the build. Reused remote workspaces unload children omitted
+Git objects must be locally available; missing commits or invalid loaded metadata
+stop the build. LFS contents follow the same optional transfer policy as parent
+repositories. Reused remote workspaces unload children omitted
 from the current job and restore their cached working copies when selected again,
 preserving repository storage and build caches. Remote child repositories retain
 kk's owner-managed submodule storage rather than becoming independent top-level
