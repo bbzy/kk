@@ -37,7 +37,7 @@ fn recorded_commit(work: &TestWorkDir) -> String {
 }
 
 #[test]
-fn test_lfs_checkout_keeps_the_revision_and_user_edits() -> TestResult {
+fn test_lfs_automatic_materialization_keeps_the_revision_and_user_edits() -> TestResult {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work = test_env.work_dir("repo");
@@ -56,8 +56,7 @@ fn test_lfs_checkout_keeps_the_revision_and_user_edits() -> TestResult {
     work.write_file("file.bin", &encoded);
     work.run_jj([
         "--config=git.executable-path='missing-git-binary'",
-        "lfs",
-        "checkout",
+        "status",
     ])
     .success();
     assert_eq!(fs::read(work.root().join("file.bin"))?, payload);
@@ -73,21 +72,19 @@ fn test_lfs_checkout_keeps_the_revision_and_user_edits() -> TestResult {
     );
     assert_eq!(recorded_commit(&work), before);
     work.write_file("file.bin", "edited actual contents");
-    work.run_jj(["lfs", "checkout"]).success();
+    work.run_jj(["status"]).success();
     assert_eq!(
         fs::read(work.root().join("file.bin"))?,
         b"edited actual contents"
     );
-    assert_eq!(recorded_commit(&work), before);
     fs::remove_file(work.root().join("file.bin"))?;
-    work.run_jj(["lfs", "checkout"]).success();
+    work.run_jj(["status"]).success();
     assert!(!work.root().join("file.bin").exists());
-    assert_eq!(recorded_commit(&work), before);
     Ok(())
 }
 
 #[test]
-fn test_lfs_missing_cache_sparse_and_read_only_checkout() -> TestResult {
+fn test_lfs_missing_cache_sparse_and_read_only_commands() -> TestResult {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work = test_env.work_dir("repo");
@@ -109,14 +106,14 @@ fn test_lfs_missing_cache_sparse_and_read_only_checkout() -> TestResult {
         .join(&oid);
     fs::remove_file(&object)?;
     work.write_file("file.bin", &encoded);
-    work.run_jj(["lfs", "checkout"]).success();
+    work.run_jj(["status"]).success();
     assert_eq!(fs::read(work.root().join("file.bin"))?, encoded.as_bytes());
     fs::write(&object, b"payload")?;
-    let failure = work.run_jj(["--ignore-working-copy", "lfs", "checkout"]);
-    assert!(!failure.status.success());
+    work.run_jj(["--ignore-working-copy", "status"]).success();
+    work.run_jj(["lfs", "list"]).success();
     assert_eq!(fs::read(work.root().join("file.bin"))?, encoded.as_bytes());
     work.run_jj(["sparse", "set", "--clear"]).success();
-    work.run_jj(["lfs", "checkout"]).success();
+    work.run_jj(["status"]).success();
     assert!(!work.root().join("file.bin").exists());
     work.run_jj(["sparse", "set", "--add", "."]).success();
     assert_eq!(fs::read(work.root().join("file.bin"))?, b"payload");
@@ -268,7 +265,7 @@ fn test_lfs_list_uses_theme_labels_and_color_choice() -> TestResult {
 fn test_lfs_commands_are_argument_free() {
     let test_env = TestEnvironment::default();
     let help = test_env.run_jj_in(".", ["lfs", "--help"]).success();
-    for command in ["list", "fetch", "checkout", "pull"] {
+    for command in ["list", "fetch"] {
         assert!(help.stdout.raw().contains(command));
         assert_eq!(
             test_env
@@ -299,7 +296,7 @@ fn test_lfs_completion_lists_all_commands() {
                 .args(["--", "kk", "lfs", ""])
         })
         .success();
-    for name in ["list", "fetch", "checkout", "pull"] {
+    for name in ["list", "fetch"] {
         assert!(
             output.stdout.raw().lines().any(|line| line == name),
             "{output}"
@@ -308,16 +305,18 @@ fn test_lfs_completion_lists_all_commands() {
 }
 
 #[test]
-fn test_standalone_lfs_push_is_removed() {
+fn test_redundant_lfs_commands_are_removed() {
     let test_env = TestEnvironment::default();
-    let output = test_env.run_jj_in(".", ["lfs", "push"]);
-    assert!(!output.status.success());
-    assert!(
-        output
-            .stderr
-            .raw()
-            .contains("unrecognized subcommand 'push'")
-    );
+    for command in ["checkout", "pull", "push"] {
+        let output = test_env.run_jj_in(".", ["lfs", command]);
+        assert!(!output.status.success());
+        assert!(
+            output
+                .stderr
+                .raw()
+                .contains(&format!("unrecognized subcommand '{command}'"))
+        );
+    }
 }
 
 #[test]

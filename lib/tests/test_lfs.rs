@@ -22,6 +22,8 @@ use jj_lib::lfs::Pointer;
 use jj_lib::lfs::has_push_objects;
 use jj_lib::lfs::list_files;
 use jj_lib::local_working_copy::LockedLocalWorkingCopy;
+use jj_lib::local_working_copy::TreeState;
+use jj_lib::local_working_copy::TreeStateSettings;
 use jj_lib::merge::Merge;
 use jj_lib::merged_tree::MergedTree;
 use jj_lib::object_id::ObjectId as _;
@@ -498,7 +500,7 @@ fn test_lfs_attributes_and_large_snapshot() -> TestResult {
 }
 
 #[test]
-fn test_lfs_checkout_missing_cache_and_explicit_materialization() -> TestResult {
+fn test_lfs_checkout_missing_cache_and_same_revision_materialization() -> TestResult {
     let mut test_workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
     let root = test_workspace.workspace.workspace_root().to_owned();
     let payload = b"keep\r\nexact\0bytes";
@@ -528,16 +530,11 @@ fn test_lfs_checkout_missing_cache_and_explicit_materialization() -> TestResult 
     assert_eq!(fs::read(root.join("file.bin"))?, encoded);
 
     cache.clean(&mut payload.as_slice()).block_on()?;
-    let mut locked = test_workspace
+    let stats = test_workspace
         .workspace
-        .start_working_copy_mutation()
+        .check_out(repo.op_id().clone(), None, &commit)
         .block_on()?;
-    let wc = locked
-        .locked_wc()
-        .downcast_mut::<LockedLocalWorkingCopy>()
-        .unwrap();
-    assert_eq!(wc.checkout_lfs().block_on()?.updated_files, 1);
-    locked.finish(repo.op_id().clone()).block_on()?;
+    assert_eq!(stats.updated_files, 1);
     assert_eq!(fs::read(root.join("file.bin"))?, payload);
     #[cfg(unix)]
     {
@@ -584,6 +581,71 @@ fn test_lfs_checkout_missing_cache_and_explicit_materialization() -> TestResult 
     );
     drop(locked);
     assert_eq!(fs::read(root.join("file.bin"))?, encoded);
+    Ok(())
+}
+
+#[test]
+fn test_lfs_snapshot_materializes_cache_without_fsmonitor_changes() -> TestResult {
+    for automatic in [false, true] {
+        let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+        let root = workspace.workspace.workspace_root().to_owned();
+        let payload = b"exact\r\n\0bytes".repeat(100);
+        if !automatic {
+            fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n")?;
+        }
+        fs::write(root.join("file.bin"), &payload)?;
+        let tree = workspace.snapshot_with_options(&automatic_options())?.0;
+        let encoded = read_blob(&tree, "file.bin");
+        let pointer = Pointer::parse(&encoded).unwrap();
+        let cache = Cache::from_backend(get_git_backend(workspace.repo.store())?)?;
+        fs::remove_file(cache.object_path(&pointer))?;
+        fs::write(root.join("file.bin"), &encoded)?;
+        assert_tree_eq!(
+            tree,
+            workspace.snapshot_with_options(&automatic_options())?.0
+        );
+        assert_eq!(fs::read(root.join("file.bin"))?, encoded);
+
+        // Simulate another workspace filling the shared cache, without changing
+        // this workspace's files or the fsmonitor's list of changed paths.
+        cache.clean(&mut payload.as_slice()).block_on()?;
+        let settings = TreeStateSettings {
+            fsmonitor_settings: jj_lib::fsmonitor::FsmonitorSettings::Test {
+                changed_files: Vec::new(),
+            },
+            ..TreeStateSettings::try_from_user_settings(workspace.repo.settings())?
+        };
+        let mut state = TreeState::load(
+            workspace.repo.store().clone(),
+            root.clone(),
+            root.join(".kk/working_copy"),
+            &settings,
+        )?;
+        assert!(state.snapshot(&automatic_options()).block_on()?.0);
+        assert_tree_eq!(tree, state.current_tree().clone());
+        assert_eq!(fs::read(root.join("file.bin"))?, payload);
+        assert!(!state.snapshot(&automatic_options()).block_on()?.0);
+        assert_tree_eq!(tree, state.current_tree().clone());
+
+        // An unchanged sparse selection also refreshes cached pointers.
+        fs::write(root.join("file.bin"), &encoded)?;
+        let repo = workspace.repo.clone();
+        let mut locked = workspace
+            .workspace
+            .start_working_copy_mutation()
+            .block_on()?;
+        let patterns = locked.locked_wc().sparse_patterns()?.to_vec();
+        assert_eq!(
+            locked
+                .locked_wc()
+                .set_sparse_patterns(patterns)
+                .block_on()?
+                .updated_files,
+            1
+        );
+        locked.finish(repo.op_id().clone()).block_on()?;
+        assert_eq!(fs::read(root.join("file.bin"))?, payload);
+    }
     Ok(())
 }
 

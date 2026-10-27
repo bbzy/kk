@@ -1467,6 +1467,35 @@ impl TreeState {
         &mut self,
         options: &SnapshotOptions<'_>,
     ) -> Result<(bool, SnapshotStats), SnapshotError> {
+        let (is_dirty, stats) = self.snapshot_files(options).await?;
+        #[cfg(feature = "git")]
+        let mut is_dirty = is_dirty;
+        #[cfg(feature = "git")]
+        {
+            // A cache can be filled by another workspace without any filesystem
+            // notification here. Recheck even after an empty fsmonitor result,
+            // but use the refreshed file states to avoid reading large files.
+            let candidates =
+                FilesMatcher::new(self.file_states.all().iter().filter_map(|(path, state)| {
+                    (state.size <= 1024 && matches!(state.file_type, FileType::Normal { .. }))
+                        .then_some(path)
+                }));
+            let materialized =
+                self.checkout_lfs(&candidates)
+                    .await
+                    .map_err(|err| SnapshotError::Other {
+                        message: "Failed to restore cached LFS contents".to_owned(),
+                        err: err.into(),
+                    })?;
+            is_dirty |= materialized.updated_files != 0;
+        }
+        Ok((is_dirty, stats))
+    }
+
+    async fn snapshot_files(
+        &mut self,
+        options: &SnapshotOptions<'_>,
+    ) -> Result<(bool, SnapshotStats), SnapshotError> {
         let SnapshotOptions {
             submodule_updates,
             base_ignores,
@@ -2759,7 +2788,15 @@ impl TreeState {
     }
 
     #[cfg(feature = "git")]
-    async fn checkout_lfs(&mut self) -> Result<CheckoutStats, CheckoutError> {
+    async fn checkout_lfs(
+        &mut self,
+        matcher: &dyn Matcher,
+    ) -> Result<CheckoutStats, CheckoutError> {
+        let sparse_matcher = self.sparse_matcher();
+        let matcher = IntersectionMatcher::new(matcher, sparse_matcher.as_ref());
+        if matcher.visit(RepoPath::root()).is_nothing() {
+            return Ok(CheckoutStats::default());
+        }
         let lfs = crate::lfs::WorkingCopyConversion::new(
             &self.store,
             &self.working_copy_path,
@@ -2774,10 +2811,9 @@ impl TreeState {
         let Some(lfs) = lfs else {
             return Ok(CheckoutStats::default());
         };
-        let matcher = self.sparse_matcher();
         let mut stats = CheckoutStats::default();
         let mut states = Vec::new();
-        for (path, value) in self.tree.entries_matching(matcher.as_ref()) {
+        for (path, value) in self.tree.entries_matching(&matcher) {
             let value = value?;
             let Some(TreeValue::File { id, .. }) = value.as_normal() else {
                 continue;
@@ -3684,7 +3720,7 @@ impl LockedLocalWorkingCopy {
         let stats = self
             .wc
             .tree_state_mut()?
-            .checkout_lfs()
+            .checkout_lfs(&EverythingMatcher)
             .await?;
         self.tree_state_dirty |= stats.updated_files != 0;
         Ok(stats)
@@ -3732,13 +3768,19 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
         // continue an interrupted update if we find such a file.
         let new_tree = commit.tree();
         let tree_state = self.wc.tree_state_mut()?;
-        if tree_state.tree.tree_ids_and_labels() != new_tree.tree_ids_and_labels() {
+        let stats = if tree_state.tree.tree_ids_and_labels() != new_tree.tree_ids_and_labels() {
             let stats = tree_state.check_out(&new_tree).await?;
             self.tree_state_dirty = true;
-            Ok(stats)
+            stats
         } else {
-            Ok(CheckoutStats::default())
-        }
+            CheckoutStats::default()
+        };
+        #[cfg(feature = "git")]
+        let stats = CheckoutStats {
+            updated_files: stats.updated_files + self.checkout_lfs().await?.updated_files,
+            ..stats
+        };
+        Ok(stats)
     }
 
     fn rename_workspace(&mut self, new_name: WorkspaceNameBuf) {
@@ -3775,6 +3817,11 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
             .set_sparse_patterns(new_sparse_patterns)
             .await?;
         self.tree_state_dirty = true;
+        #[cfg(feature = "git")]
+        let stats = CheckoutStats {
+            updated_files: stats.updated_files + self.checkout_lfs().await?.updated_files,
+            ..stats
+        };
         Ok(stats)
     }
 

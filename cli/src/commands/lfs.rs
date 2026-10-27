@@ -41,12 +41,13 @@ pub enum LfsCommand {
     /// Lists the recorded current revision, including sparse exclusions, without
     /// snapshotting working files or downloading objects.
     List,
-    /// Download current-revision LFS objects without updating working files
+    /// Download current-revision LFS objects and restore unchanged working files
+    ///
+    /// Available contents replace unchanged pointers automatically. Local edits,
+    /// deletions, conflicts, and sparse exclusions are preserved. Downloads do
+    /// not snapshot or rewrite the revision. With --ignore-working-copy or a
+    /// historical operation, only the cache is updated.
     Fetch,
-    /// Replace unchanged current-revision pointers with cached file contents
-    Checkout,
-    /// Download current-revision LFS objects and materialize working files
-    Pull,
 }
 
 pub async fn cmd_lfs(
@@ -94,41 +95,33 @@ pub async fn cmd_lfs(
 
         return Ok(());
     }
-    let materialize = matches!(subcommand, LfsCommand::Checkout | LfsCommand::Pull);
-    if materialize {
-        workspace_command.check_working_copy_writable()?;
-    }
+    writeln!(
+        ui.status(),
+        "Fetching LFS objects for the recorded current revision."
+    )?;
+    let options = GitSubprocessOptions::from_settings(workspace_command.settings())?;
+    let transfer_result = lfs::transfer(
+        repo.as_ref(),
+        workspace_command.workspace_root(),
+        &commit,
+        lfs::Transfer::Fetch,
+        options,
+        &mut GitSubprocessUi::new(ui),
+    )
+    .await
+    .map_err(|err| user_error_with_message("LFS transfer failed", err));
 
-    let transfer_result = if matches!(subcommand, LfsCommand::Fetch | LfsCommand::Pull) {
-        writeln!(
-            ui.status(),
-            "Fetching LFS objects for the recorded current revision."
-        )?;
-        let options = GitSubprocessOptions::from_settings(workspace_command.settings())?;
-        lfs::transfer(
-            repo.as_ref(),
-            workspace_command.workspace_root(),
-            &commit,
-            lfs::Transfer::Fetch,
-            options,
-            &mut GitSubprocessUi::new(ui),
-        )
-        .await
-        .map_err(|err| user_error_with_message("LFS transfer failed", err))
-    } else {
-        Ok(())
-    };
-
-    if materialize {
+    // Also restore successful downloads when another object failed to transfer.
+    if workspace_command.check_working_copy_writable().is_ok() {
         let (mut locked_workspace, _) = workspace_command.start_working_copy_mutation().await?;
         let working_copy = locked_workspace
             .locked_wc()
             .downcast_mut::<LockedLocalWorkingCopy>()
-            .ok_or_else(|| user_error("LFS checkout requires a local working copy"))?;
+            .ok_or_else(|| user_error("Restoring LFS contents requires a local working copy"))?;
         let stats = working_copy
             .checkout_lfs()
             .await
-            .map_err(|err| user_error_with_message("LFS checkout failed", err))?;
+            .map_err(|err| user_error_with_message("Failed to restore LFS contents", err))?;
         locked_workspace.finish(repo.op_id().clone()).await?;
         writeln!(
             ui.status(),

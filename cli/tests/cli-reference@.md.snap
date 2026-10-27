@@ -70,8 +70,6 @@ This document contains the help content for the `kk` command-line program.
 * [`kk lfs`↴](#kk-lfs)
 * [`kk lfs list`↴](#kk-lfs-list)
 * [`kk lfs fetch`↴](#kk-lfs-fetch)
-* [`kk lfs checkout`↴](#kk-lfs-checkout)
-* [`kk lfs pull`↴](#kk-lfs-pull)
 * [`kk log`↴](#kk-log)
 * [`kk metaedit`↴](#kk-metaedit)
 * [`kk migrate`↴](#kk-migrate)
@@ -2018,9 +2016,7 @@ Manage the contents referenced by LFS pointers
 ###### **Subcommands:**
 
 * `list` — List current-revision LFS files, object IDs, sizes, and cache presence
-* `fetch` — Download current-revision LFS objects without updating working files
-* `checkout` — Replace unchanged current-revision pointers with cached file contents
-* `pull` — Download current-revision LFS objects and materialize working files
+* `fetch` — Download current-revision LFS objects and restore unchanged working files
 
 
 
@@ -2038,25 +2034,11 @@ Lists the recorded current revision, including sparse exclusions, without snapsh
 
 ## `kk lfs fetch`
 
-Download current-revision LFS objects without updating working files
+Download current-revision LFS objects and restore unchanged working files
+
+Available contents replace unchanged pointers automatically. Local edits, deletions, conflicts, and sparse exclusions are preserved. Downloads do not snapshot or rewrite the revision. With --ignore-working-copy or a historical operation, only the cache is updated.
 
 **Usage:** `kk lfs fetch`
-
-
-
-## `kk lfs checkout`
-
-Replace unchanged current-revision pointers with cached file contents
-
-**Usage:** `kk lfs checkout`
-
-
-
-## `kk lfs pull`
-
-Download current-revision LFS objects and materialize working files
-
-**Usage:** `kk lfs pull`
 
 
 

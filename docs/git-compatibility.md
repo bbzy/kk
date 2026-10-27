@@ -104,8 +104,10 @@ without changing `.gitattributes`; kk records these paths in a generated,
 versioned `.kklfs` file. Explicit filter attributes take precedence, and shared
 repository attributes remove duplicate list entries. Ordinary Git clients do
 not interpret `.kklfs`, so they need their own attribute rules for automatic
-LFS filtering. LFS files preserve their exact bytes. Revision checkout uses available cached contents and leaves
-pointers when objects are missing; it never downloads payloads. `kk diff`,
+LFS filtering. LFS files preserve their exact bytes. Normal snapshots and
+revision/sparse checkouts automatically replace unchanged pointers with available
+cached contents, including when the revision has not changed. Missing contents
+remain pointers; these operations never download payloads. `kk diff`,
 `kk file show`, and kkui continue displaying the recorded pointers. Pointer
 conflicts are merged as whole objects rather than independent text lines.
 
@@ -116,11 +118,9 @@ Push publishes tracked revisions together with their LFS contents:
 | `kk clone`, `fetch` | Transfer Git data, including pointer blobs. |
 | `kk push` | Upload selected targets' LFS contents and history, then push Git refs. |
 | `kk lfs list` | List current-revision LFS files, object IDs, sizes, and cache presence. |
-| `kk lfs fetch` | Download current-revision payloads to the LFS cache. |
-| `kk lfs checkout` | Natively replace unchanged pointers with cached contents. |
-| `kk lfs pull` | Download payloads and immediately materialize available contents. |
+| `kk lfs fetch` | Download current-revision payloads and automatically restore unchanged working pointers. |
 
-The four LFS commands have no command-specific arguments or options. They use
+The two LFS commands have no command-specific arguments or options. They use
 the recorded current working-copy revision without snapshotting or rewriting it.
 Select revisions with ordinary kk commands. Download remotes follow
 `remote.lfsdefault`, then the single remote or `origin`. Uploads use the remote
@@ -141,7 +141,7 @@ markers red. It respects the global color setting; use `kk --color=always lfs
 list` to force colors. Cache presence describes the local object cache, not
 whether the working file has been materialized or the remote has the object.
 
-After cloning or selecting a fetched revision, run `kk lfs pull`. Before
+After cloning or selecting a fetched revision, run `kk lfs fetch`. Before
 publishing edits, use `kk push`: it uploads the selected bookmarks' and tags'
 current and historical contents before updating any remote refs. Selecting an
 unchanged bookmark or tag also checks and repairs missing remote contents.
@@ -152,13 +152,17 @@ For HTTP LFS endpoints, objects already present remotely do not require local
 copies. The git-lfs standalone adapter for `file://` endpoints can still require
 local copies even when the destination already contains them.
 
-LFS fetch leaves working files unchanged. Checkout and pull preserve edited
-files, user deletions, conflicts, and sparse exclusions. If a download fails,
-pull materializes successful downloads, leaves unavailable
-objects as pointers, and reports failure.
+Automatic restoration preserves edited files, user deletions, conflicts, and
+sparse exclusions. `kk lfs fetch` immediately restores successfully downloaded
+contents even if another download fails, leaves unavailable objects as pointers,
+and reports failure. `--ignore-working-copy`, `--no-integrate-operation`, and
+historical operation selection allow cache downloads without updating working
+files. `kk lfs list` remains read-only. When another workspace fills the shared
+cache, the next normal working-copy synchronization restores available contents;
+no background process or separate checkout/pull command is needed.
 
-Install the external `git-lfs` client for fetch, pull, and push. Local conversion
-and checkout do not require it, and no Git hooks or global filter installation
+Install the external `git-lfs` client for `kk lfs fetch` and LFS-enabled `kk push`.
+Local conversion and checkout do not require it, and no Git hooks or global filter installation
 are needed. The cache is shared with git-lfs under the actual backing bare
 repository's `lfs/objects/` directory, respecting `lfs.storage`. Transfer settings
 and authentication are delegated to git-lfs; the selected revision's
