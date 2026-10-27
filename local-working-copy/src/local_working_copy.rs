@@ -2226,6 +2226,7 @@ impl FileSnapshotter<'_> {
                     attributes,
                     new_file_state.size,
                     self.max_new_file_size,
+                    maybe_current_file_state.is_none(),
                 );
             }
             conversion.eol = self

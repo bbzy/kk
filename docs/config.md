@@ -2302,9 +2302,10 @@ tracked again.
 
 ### Maximum size for new files
 
-On Git-backed repositories, ordinary files larger than the configured threshold
-are automatically stored as LFS pointers. The default threshold is 1MiB. This
-includes already tracked files, even when their contents have not changed.
+On Git-backed repositories, newly tracked ordinary files larger than the
+configured threshold are automatically stored as LFS pointers. The default
+threshold is 1MiB. Already tracked ordinary files keep their storage format,
+including when they grow beyond the threshold or the threshold is lowered.
 Only paths participating in the snapshot are considered; ignore, auto-track and
 sparse rules still apply.
 

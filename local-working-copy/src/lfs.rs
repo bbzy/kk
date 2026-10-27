@@ -149,13 +149,14 @@ impl WorkingCopyConversion {
         attributes: PathAttributes,
         size: u64,
         limit: u64,
+        is_new_file: bool,
     ) -> bool {
         if crate::lfs_manifest::is_control_file(path) {
             return false;
         }
         let filter = attributes.lfs;
         let mut manifest = self.manifest.lock().unwrap();
-        if filter == Some(true) || (filter.is_none() && size > limit) {
+        if filter == Some(true) || (filter.is_none() && is_new_file && size > limit) {
             manifest.files.insert(path.to_owned());
         }
         filter.unwrap_or_else(|| manifest.files.contains(path))

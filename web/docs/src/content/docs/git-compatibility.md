@@ -94,10 +94,13 @@ kk tracks standard Git LFS v1 pointers in its revision trees. Add patterns to
 ```
 
 Ordinary snapshots store file contents in the LFS cache and record their SHA-256
-pointers in Git. LFS paths bypass the ordinary new-file size limit and preserve
-their exact bytes. Normal snapshots and revision/sparse checkouts automatically
-replace unchanged pointers with available cached contents, including when the
-revision has not changed. Missing contents remain pointers; these operations
+pointers in Git. Newly tracked ordinary files above `snapshot.max-new-file-size`
+also use LFS without changing `.gitattributes`; kk records these paths in a
+generated, versioned `.kklfs` file. Already tracked ordinary files are not
+converted based on size. Explicit filter attributes take precedence. LFS files
+preserve their exact bytes. Normal snapshots and revision/sparse checkouts
+automatically replace unchanged pointers with available cached contents, including
+when the revision has not changed. Missing contents remain pointers; these operations
 never download payloads. `kk diff`,
 `kk file show`, and kkui continue displaying the recorded pointers. Pointer
 conflicts are merged as whole objects rather than independent text lines.

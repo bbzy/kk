@@ -213,8 +213,8 @@ pub struct SnapshotOptions<'a> {
     /// For files that match the ignore patterns or are too large, start
     /// tracking them anyway if they match this.
     pub force_tracking_matcher: &'a dyn Matcher,
-    /// The size above which ordinary files automatically use LFS on Git
-    /// backends, unless a filter attribute explicitly selects another policy.
+    /// The size above which newly tracked ordinary files automatically use LFS
+    /// on Git backends, unless a filter attribute explicitly selects another policy.
     /// Other backends may leave oversized new files untracked.
     pub max_new_file_size: u64,
 }

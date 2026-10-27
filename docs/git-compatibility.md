@@ -99,9 +99,10 @@ paths by adding patterns to `.gitattributes`, for example:
 ```
 
 Ordinary snapshots store file contents in the LFS cache and record their SHA-256
-pointers in Git. Ordinary files above `snapshot.max-new-file-size` also use LFS
-without changing `.gitattributes`; kk records these paths in a generated,
-versioned `.kklfs` file. Explicit filter attributes take precedence, and shared
+pointers in Git. Newly tracked ordinary files above `snapshot.max-new-file-size`
+also use LFS without changing `.gitattributes`; kk records these paths in a
+generated, versioned `.kklfs` file. Already tracked ordinary files are not
+converted based on size. Explicit filter attributes take precedence, and shared
 repository attributes remove duplicate list entries. Ordinary Git clients do
 not interpret `.kklfs`, so they need their own attribute rules for automatic
 LFS filtering. LFS files preserve their exact bytes. Normal snapshots and

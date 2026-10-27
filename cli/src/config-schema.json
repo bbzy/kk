@@ -907,7 +907,7 @@
                         "integer",
                         "string"
                     ],
-                    "description": "Ordinary files above this size use LFS automatically and are recorded in .kklfs; 0 disables automatic size-based conversion. Explicit filter attributes take precedence.",
+                    "description": "Newly tracked ordinary files above this size use LFS automatically and are recorded in .kklfs; already tracked ordinary files keep their storage format. 0 disables automatic size-based conversion. Explicit filter attributes take precedence.",
                     "default": "1MiB"
                 }
             }

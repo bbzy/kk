@@ -37,6 +37,50 @@ fn recorded_commit(work: &TestWorkDir) -> String {
 }
 
 #[test]
+fn test_lfs_size_threshold_only_converts_new_files() -> TestResult {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work = test_env.work_dir("repo");
+    let payload = vec![b'x'; 1024 * 1024 + 1];
+    work.write_file("existing.bin", &payload);
+    work.write_file("growing.bin", b"small");
+    work.run_jj(["--config=snapshot.max-new-file-size=0", "status"])
+        .success();
+    let before = recorded_commit(&work);
+    let operation = work.current_operation_id();
+    work.run_jj(["status"]).success();
+    assert_eq!(recorded_commit(&work), before);
+    assert_eq!(work.current_operation_id(), operation);
+    assert!(!work.root().join(".kklfs").exists());
+
+    work.write_file("growing.bin", &payload);
+    work.write_file("new.bin", &payload);
+    work.run_jj(["status"]).success();
+    for name in ["existing.bin", "growing.bin"] {
+        assert!(
+            work.run_jj(["file", "show", name])
+                .success()
+                .stdout
+                .raw()
+                .as_bytes()
+                == payload
+        );
+    }
+    let encoded = work
+        .run_jj(["file", "show", "new.bin"])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    let pointer = Pointer::parse(encoded.as_bytes()).unwrap();
+    assert_eq!(
+        work.run_jj(["lfs", "list"]).success().stdout.raw(),
+        format!("{} {} present new.bin\n", pointer.oid, payload.len())
+    );
+    Ok(())
+}
+
+#[test]
 fn test_lfs_automatic_materialization_keeps_the_revision_and_user_edits() -> TestResult {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
