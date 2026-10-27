@@ -100,22 +100,23 @@ pointers when objects are missing; it never downloads payloads. `kk diff`,
 `kk file show`, and kkui continue displaying the recorded pointers. Pointer
 conflicts are merged as whole objects rather than independent text lines.
 
-Git operations transfer the tracked revisions separately from LFS contents:
+Push publishes tracked revisions together with their LFS contents:
 
 | Command | Effect |
 | --- | --- |
-| `kk clone`, `fetch`, `push` | Transfer Git data, including pointer blobs. |
+| `kk clone`, `fetch` | Transfer Git data, including pointer blobs. |
+| `kk push` | Upload selected targets' LFS contents and history, then push Git refs. |
 | `kk lfs list` | List current-revision LFS files, object IDs, sizes, and cache presence. |
 | `kk lfs fetch` | Download current-revision payloads to the LFS cache. |
 | `kk lfs checkout` | Natively replace unchanged pointers with cached contents. |
 | `kk lfs pull` | Download payloads and immediately materialize available contents. |
-| `kk lfs push` | Upload current-revision payloads and history without pushing Git refs. |
 
-The five LFS commands have no command-specific arguments or options. They use
+The four LFS commands have no command-specific arguments or options. They use
 the recorded current working-copy revision without snapshotting or rewriting it.
-Select revisions with ordinary kk commands. Transfer remotes follow git-lfs
-defaults: `remote.lfsdefault` for downloads, `remote.lfspushdefault` or
-`remote.pushdefault` for uploads, then the single remote or `origin`.
+Select revisions with ordinary kk commands. Download remotes follow
+`remote.lfsdefault`, then the single remote or `origin`. Uploads use the remote
+selected by `kk push`, including its push URL and configured LFS endpoint;
+independent LFS push-remote defaults are ignored.
 
 `kk lfs list` prints one line per recorded LFS file, including paths excluded by
 sparse checkout: SHA-256 object ID, size in bytes, `present` or `missing` in the
@@ -132,10 +133,19 @@ list` to force colors. Cache presence describes the local object cache, not
 whether the working file has been materialized or the remote has the object.
 
 After cloning or selecting a fetched revision, run `kk lfs pull`. Before
-publishing edits, record them through normal kk commands, run `kk lfs push`,
-then `kk push`. LFS fetch leaves working files unchanged. Checkout and pull
-preserve edited files, user deletions, conflicts, and sparse exclusions. If a
-download fails, pull materializes successful downloads, leaves unavailable
+publishing edits, use `kk push`: it uploads the selected bookmarks' and tags'
+current and historical contents before updating any remote refs. Selecting an
+unchanged bookmark or tag also checks and repairs missing remote contents.
+Upload failure prevents reference updates; already uploaded contents remain
+available for retry. `--dry-run` and deletion-only pushes do not upload.
+Repositories without selected LFS contents do not require `git-lfs`.
+For HTTP LFS endpoints, objects already present remotely do not require local
+copies. The git-lfs standalone adapter for `file://` endpoints can still require
+local copies even when the destination already contains them.
+
+LFS fetch leaves working files unchanged. Checkout and pull preserve edited
+files, user deletions, conflicts, and sparse exclusions. If a download fails,
+pull materializes successful downloads, leaves unavailable
 objects as pointers, and reports failure.
 
 Install the external `git-lfs` client for fetch, pull, and push. Local conversion

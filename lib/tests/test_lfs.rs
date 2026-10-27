@@ -19,10 +19,12 @@ use jj_lib::files;
 use jj_lib::git::get_git_backend;
 use jj_lib::lfs::Cache;
 use jj_lib::lfs::Pointer;
+use jj_lib::lfs::has_push_objects;
 use jj_lib::lfs::list_files;
 use jj_lib::local_working_copy::LockedLocalWorkingCopy;
 use jj_lib::merge::Merge;
 use jj_lib::merged_tree::MergedTree;
+use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::Repo as _;
 use jj_lib::working_copy::SnapshotOptions;
 use pollster::FutureExt as _;
@@ -32,6 +34,7 @@ use testutils::TestWorkspace;
 use testutils::assert_tree_eq;
 use testutils::commit_with_tree;
 use testutils::create_tree;
+use testutils::create_tree_with;
 use testutils::empty_snapshot_options;
 use testutils::repo_path;
 
@@ -49,6 +52,52 @@ fn automatic_options() -> SnapshotOptions<'static> {
         max_new_file_size: 128,
         ..empty_snapshot_options()
     }
+}
+
+#[test]
+fn test_push_objects_follow_selected_history_and_shallow_boundaries() -> TestResult {
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &workspace.repo;
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 100\n",
+        "a".repeat(64)
+    );
+    let tree = create_tree(repo, &[(repo_path("asset.bin"), &pointer)]);
+    let parent = commit_with_tree(repo.store(), tree);
+    assert!(has_push_objects(repo.as_ref(), &parent)?);
+
+    let mut tx = repo.start_transaction();
+    let child = tx
+        .repo_mut()
+        .new_commit(vec![parent.id().clone()], repo.store().empty_merged_tree())
+        .write()
+        .block_on()?;
+    assert!(has_push_objects(repo.as_ref(), &child)?);
+    let ordinary = commit_with_tree(
+        repo.store(),
+        create_tree(repo, &[(repo_path("ordinary"), &"x".repeat(8192))]),
+    );
+    assert!(!has_push_objects(repo.as_ref(), &ordinary)?);
+    let gitlink = commit_with_tree(
+        repo.store(),
+        create_tree_with(repo, |builder| {
+            builder.submodule(repo_path("child"), parent.id().clone());
+        }),
+    );
+    assert!(!has_push_objects(repo.as_ref(), &gitlink)?);
+    assert!(!has_push_objects(
+        repo.as_ref(),
+        &repo.store().root_commit().block_on()
+    )?);
+
+    // The historical pointer must not be visited beyond an explicit boundary.
+    let backend = get_git_backend(repo.store())?;
+    fs::write(
+        backend.git_repo_path().join("shallow"),
+        format!("{}\n", child.id().hex()),
+    )?;
+    assert!(!has_push_objects(repo.as_ref(), &child)?);
+    Ok(())
 }
 
 #[test]

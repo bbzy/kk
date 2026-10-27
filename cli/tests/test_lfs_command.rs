@@ -268,7 +268,7 @@ fn test_lfs_list_uses_theme_labels_and_color_choice() -> TestResult {
 fn test_lfs_commands_are_argument_free() {
     let test_env = TestEnvironment::default();
     let help = test_env.run_jj_in(".", ["lfs", "--help"]).success();
-    for command in ["list", "fetch", "checkout", "pull", "push"] {
+    for command in ["list", "fetch", "checkout", "pull"] {
         assert!(help.stdout.raw().contains(command));
         assert_eq!(
             test_env
@@ -299,10 +299,150 @@ fn test_lfs_completion_lists_all_commands() {
                 .args(["--", "kk", "lfs", ""])
         })
         .success();
-    for name in ["list", "fetch", "checkout", "pull", "push"] {
+    for name in ["list", "fetch", "checkout", "pull"] {
         assert!(
             output.stdout.raw().lines().any(|line| line == name),
             "{output}"
         );
     }
+}
+
+#[test]
+fn test_standalone_lfs_push_is_removed() {
+    let test_env = TestEnvironment::default();
+    let output = test_env.run_jj_in(".", ["lfs", "push"]);
+    assert!(!output.status.success());
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("unrecognized subcommand 'push'")
+    );
+}
+
+#[test]
+#[ignore = "requires git-lfs and a local HTTP listener"]
+fn test_push_allows_missing_local_content_already_on_http_remote() -> TestResult {
+    use std::io::BufRead as _;
+    use std::io::Read as _;
+    use std::io::Write as _;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "local"]).success();
+    let work = test_env.work_dir("local");
+    work.run_jj([
+        "remote",
+        "add",
+        "origin",
+        test_env.work_dir("origin").git_dir().to_str().unwrap(),
+    ])
+    .success();
+    work.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    work.write_file("asset.bin", "remote contents");
+    work.run_jj(["describe", "-m", "Publish existing remote contents"])
+        .success();
+    work.run_jj(["bookmark", "create", "main"]).success();
+    let encoded = work.run_jj(["file", "show", "asset.bin"]).success();
+    let pointer = Pointer::parse(encoded.stdout.raw().as_bytes()).unwrap();
+    let oid = pointer.oid.to_string();
+    fs::remove_file(
+        work.git_dir()
+            .join("lfs/objects")
+            .join(&oid[..2])
+            .join(&oid[2..4])
+            .join(&oid),
+    )?;
+    work.write_file("asset.bin", encoded.stdout.raw());
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(work.git_dir().join("config"))?;
+    writeln!(
+        config,
+        "\n[lfs]\nurl = http://{address}/lfs\n[lfs \"transfer\"]\nmaxretries = 0"
+    )?;
+    let before = recorded_commit(&work);
+    let stopped = AtomicBool::new(false);
+    let (output, batches) = std::thread::scope(|scope| {
+        let server = scope.spawn(|| -> std::io::Result<usize> {
+            let mut batches = 0;
+            while !stopped.load(Ordering::Relaxed) {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                let mut reader = std::io::BufReader::new(&mut stream);
+                let mut request = String::new();
+                reader.read_line(&mut request)?;
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body)?;
+                if !request.starts_with("POST /lfs/objects/batch ") {
+                    stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )?;
+                    continue;
+                }
+                let body: serde_json::Value = serde_json::from_slice(&body)?;
+                assert_eq!(body["operation"], "upload");
+                assert_eq!(body["objects"][0]["oid"], oid);
+                let response = serde_json::json!({
+                    "transfer": "basic",
+                    "objects": body["objects"],
+                })
+                .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: \
+                     application/vnd.git-lfs+json\r\nContent-Length: {}\r\nConnection: \
+                     close\r\n\r\n{response}",
+                    response.len()
+                )?;
+                batches += 1;
+            }
+            Ok(batches)
+        });
+        let output = work.run_jj(["push", "--bookmark", "main"]);
+        stopped.store(true, Ordering::Relaxed);
+        (output, server.join().unwrap())
+    });
+    output.success();
+    assert!(batches? > 0);
+    assert_eq!(
+        work.run_jj(["log", "--no-graph", "-r", "main@origin", "-T", "commit_id"])
+            .success()
+            .stdout
+            .raw(),
+        before
+    );
+    assert!(
+        !work
+            .git_dir()
+            .join("lfs/objects")
+            .join(&oid[..2])
+            .join(&oid[2..4])
+            .join(&oid)
+            .exists()
+    );
+    Ok(())
 }

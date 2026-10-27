@@ -35,6 +35,7 @@ use jj_lib::git::GitPushOptions;
 use jj_lib::git::GitPushRefTargets;
 use jj_lib::git::GitSettings;
 use jj_lib::index::IndexResult;
+use jj_lib::lfs;
 use jj_lib::merge::Diff;
 use jj_lib::op_store::RefTarget;
 use jj_lib::operation::Operation;
@@ -100,8 +101,13 @@ use crate::ui::Ui;
 /// similar to `git push --force-with-lease` - the remote is updated only if its
 /// current state matches what kk last fetched.
 ///
+/// Large-file contents are uploaded before updating any remote references. This
+/// includes historical contents reachable from the selected targets. Explicitly
+/// selecting an unchanged bookmark or tag also repairs missing remote contents.
+///
 /// Unlike in Git, the remote to push to is not derived from the tracked remote
-/// bookmarks. Use `--remote` to select the remote Git repositories.
+/// bookmarks. Use `--remote` to select the remote Git repository by name.
+/// Multiple remote names or patterns may be selected.
 ///
 /// Before the command actually moves, creates, or deletes a remote bookmark, it
 /// makes several [safety checks]. If there is a problem, you may need to run
@@ -276,6 +282,25 @@ enum BookmarkMoveDirection {
     Sideways,
 }
 
+#[derive(Default)]
+struct PushPlan {
+    updates: GitPushRefTargets,
+    unchanged: IndexSet<CommitId>,
+}
+
+impl PushPlan {
+    fn is_unchanged(&self) -> bool {
+        self.updates.bookmarks.is_empty() && self.updates.tags.is_empty()
+    }
+
+    fn upload_targets(&self) -> IndexSet<CommitId> {
+        itertools::chain(&self.updates.bookmarks, &self.updates.tags)
+            .filter_map(|(_, update)| update.after.clone())
+            .chain(self.unchanged.iter().cloned())
+            .collect()
+    }
+}
+
 pub async fn cmd_push(
     ui: &mut Ui,
     command: &CommandHelper,
@@ -334,7 +359,7 @@ pub async fn cmd_push(
             let mut commits_validator =
                 CommitsValidator::new(ui, workspace_helper, remote, args).await?;
 
-            let ref_updates = classify_tags_and_bookmark_updates(
+            let plan = classify_tags_and_bookmark_updates(
                 ui,
                 workspace_helper,
                 &mut commits_validator,
@@ -348,7 +373,7 @@ pub async fn cmd_push(
             )
             .await?;
 
-            by_remote.push((remote, ref_updates));
+            by_remote.push((remote, plan));
         }
     } else {
         // --change and --named don't move existing bookmarks. If they did, be
@@ -379,7 +404,7 @@ pub async fn cmd_push(
         for remote in matching_remotes {
             let mut seen_bookmarks: HashSet<&RefName> = HashSet::new();
             let mut seen_tags: HashSet<&RefName> = HashSet::new();
-            let mut ref_updates = GitPushRefTargets::default();
+            let mut plan = PushPlan::default();
             let created_bookmarks = change_bookmark_names
                 .iter()
                 .chain(named_bookmark_commits.iter().map(|(name, _)| name))
@@ -401,12 +426,16 @@ pub async fn cmd_push(
                     allow_delete: false, // doesn't matter
                 };
                 match classify_bookmark_update(remote_symbol, targets, params) {
-                    Ok(Some(update)) => ref_updates.bookmarks.push((name.to_owned(), update)),
-                    Ok(None) => writeln!(
-                        ui.status(),
-                        "Bookmark {remote_symbol} already matches {name}",
-                        name = name.as_symbol()
-                    )?,
+                    Ok(Some(update)) => plan.updates.bookmarks.push((name.to_owned(), update)),
+                    Ok(None) => {
+                        plan.unchanged
+                            .extend(targets.local_target.as_normal().cloned());
+                        writeln!(
+                            ui.status(),
+                            "Bookmark {remote_symbol} already matches {name}",
+                            name = name.as_symbol()
+                        )?;
+                    }
                     Err(reason) => return Err(reason.into()),
                 }
             }
@@ -426,12 +455,16 @@ pub async fn cmd_push(
                     allow_delete: true, // named explicitly, allow delete without --delete
                 };
                 match classify_bookmark_update(remote_symbol, targets, params) {
-                    Ok(Some(update)) => ref_updates.bookmarks.push((name.to_owned(), update)),
-                    Ok(None) => writeln!(
-                        ui.status(),
-                        "Bookmark {remote_symbol} already matches {name}",
-                        name = name.as_symbol()
-                    )?,
+                    Ok(Some(update)) => plan.updates.bookmarks.push((name.to_owned(), update)),
+                    Ok(None) => {
+                        plan.unchanged
+                            .extend(targets.local_target.as_normal().cloned());
+                        writeln!(
+                            ui.status(),
+                            "Bookmark {remote_symbol} already matches {name}",
+                            name = name.as_symbol()
+                        )?;
+                    }
                     Err(reason) => return Err(reason.into()),
                 }
             }
@@ -448,12 +481,16 @@ pub async fn cmd_push(
                     allow_delete: true,
                 };
                 match classify_tag_update(remote_symbol, targets, params) {
-                    Ok(Some(update)) => ref_updates.tags.push((name.to_owned(), update)),
-                    Ok(None) => writeln!(
-                        ui.status(),
-                        "Tag {remote_symbol} already matches {name}",
-                        name = name.as_symbol()
-                    )?,
+                    Ok(Some(update)) => plan.updates.tags.push((name.to_owned(), update)),
+                    Ok(None) => {
+                        plan.unchanged
+                            .extend(targets.local_target.as_normal().cloned());
+                        writeln!(
+                            ui.status(),
+                            "Tag {remote_symbol} already matches {name}",
+                            name = name.as_symbol()
+                        )?;
+                    }
                     Err(reason) => return Err(reason.into()),
                 }
             }
@@ -462,7 +499,7 @@ pub async fn cmd_push(
                 CommitsValidator::new(ui, tx.base_workspace_helper(), remote, args).await?;
             // Error out if explicitly-specified targets can't be pushed.
             commits_validator
-                .validate_updates(&ref_updates)
+                .validate_updates(&plan.updates)
                 .await?
                 .map_err(|reason| reason.to_command_error(tx.base_workspace_helper()))?;
 
@@ -483,12 +520,15 @@ pub async fn cmd_push(
                 let remote_symbol = name.to_remote_symbol(remote);
                 match classify_bookmark_update(remote_symbol, targets, params) {
                     Ok(Some(update)) => match commits_validator.validate_update(&update).await? {
-                        Ok(()) => ref_updates.bookmarks.push((name.to_owned(), update)),
+                        Ok(()) => plan.updates.bookmarks.push((name.to_owned(), update)),
                         Err(reason) => {
                             reason.print_bookmark(ui, tx.base_workspace_helper(), name)?;
                         }
                     },
-                    Ok(None) => {}
+                    Ok(None) => {
+                        plan.unchanged
+                            .extend(targets.local_target.as_normal().cloned());
+                    }
                     Err(reason) => reason.print(ui)?,
                 }
             }
@@ -500,26 +540,26 @@ pub async fn cmd_push(
 
                 match classify_tag_update(remote_symbol, targets, params) {
                     Ok(Some(update)) => match commits_validator.validate_update(&update).await? {
-                        Ok(()) => ref_updates.tags.push((name.to_owned(), update)),
+                        Ok(()) => plan.updates.tags.push((name.to_owned(), update)),
                         Err(reason) => reason.print_tag(ui, tx.base_workspace_helper(), name)?,
                     },
-                    Ok(None) => {}
+                    Ok(None) => {
+                        plan.unchanged
+                            .extend(targets.local_target.as_normal().cloned());
+                    }
                     Err(reason) => reason.print(ui)?,
                 }
             }
-            by_remote.push((remote, ref_updates));
+            by_remote.push((remote, plan));
         }
     }
 
-    // Suppress status messages for remotes with no changes.
-    by_remote.retain(|(_, ref_updates)| {
-        !ref_updates.bookmarks.is_empty() || !ref_updates.tags.is_empty()
-    });
+    let has_updates = by_remote.iter().any(|(_, plan)| !plan.is_unchanged());
 
-    if !args.dry_run {
+    if has_updates && !args.dry_run {
         let to_push_exprs = by_remote
             .iter()
-            .map(|(remote, ref_updates)| ready_to_push_revset_expression(&tx, remote, ref_updates))
+            .map(|(remote, plan)| ready_to_push_revset_expression(&tx, remote, &plan.updates))
             .collect_vec();
 
         let (signed_by_remote, num_signed) = sign_commits_before_push(
@@ -561,7 +601,11 @@ pub async fn cmd_push(
     }
 
     let mut total_ref_updates = 0;
-    for (remote, ref_updates) in &by_remote {
+    for (remote, plan) in &by_remote {
+        if plan.is_unchanged() {
+            continue;
+        }
+        let ref_updates = &plan.updates;
         if let Some(mut formatter) = ui.status_formatter() {
             writeln!(
                 formatter,
@@ -594,18 +638,76 @@ pub async fn cmd_push(
     }
 
     let git_settings = GitSettings::from_settings(tx.settings())?;
+    let mut uploaded = false;
+    // Complete every content transfer before publishing any references, including
+    // when multiple remotes are selected. An upload failure can then abort safely.
+    if !args.dry_run {
+        let mut has_objects = HashMap::new();
+        for (remote, plan) in &by_remote {
+            for id in plan.upload_targets() {
+                let commit = tx.repo().store().get_commit_async(&id).await?;
+                let needed = match has_objects.entry(id) {
+                    std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        *entry.insert(lfs::has_push_objects(tx.repo(), &commit).map_err(|err| {
+                            user_error_with_message("Failed to inspect large-file contents", err)
+                        })?)
+                    }
+                };
+                if !needed {
+                    continue;
+                }
+                writeln!(
+                    ui.status(),
+                    "Uploading large-file contents to {}.",
+                    remote.as_symbol()
+                )?;
+                lfs::transfer(
+                    tx.repo(),
+                    tx.base_workspace_helper().workspace_root(),
+                    &commit,
+                    lfs::Transfer::Push(remote),
+                    git_settings.to_subprocess_options(),
+                    &mut GitSubprocessUi::new(ui),
+                )
+                .await
+                .map_err(|err| {
+                    user_error_with_message(
+                        format!(
+                            "Failed to upload large-file contents to {}",
+                            remote.as_symbol()
+                        ),
+                        err,
+                    )
+                })?;
+                uploaded = true;
+            }
+        }
+    }
+    if !has_updates {
+        if uploaded {
+            writeln!(ui.status(), "Remote references are unchanged.")?;
+        } else {
+            writeln!(ui.status(), "Nothing changed.")?;
+        }
+        return Ok(());
+    }
+
     let options = GitPushOptions {
         remote_push_options: args.option.clone(),
     };
     let mut all_ok = true;
     let mut some_pushed = false;
 
-    for (remote, ref_updates) in &by_remote {
+    for (remote, plan) in &by_remote {
+        if plan.is_unchanged() {
+            continue;
+        }
         let push_stats = git::push_refs(
             tx.repo_mut(),
             git_settings.to_subprocess_options(),
             remote,
-            ref_updates,
+            &plan.updates,
             &mut GitSubprocessUi::new(ui),
             &options,
         )?;
@@ -638,7 +740,7 @@ pub async fn cmd_push(
             } else if args.deleted {
                 format!("{TX_DESC_PUSH}all deleted bookmarks/tags to {remotes}")
             } else {
-                let combined_ref_updates = by_remote.iter().map(|(_, ref_updates)| ref_updates);
+                let combined_ref_updates = by_remote.iter().map(|(_, plan)| &plan.updates);
 
                 format!(
                     "{TX_DESC_PUSH}{names} to {remotes}",
@@ -685,9 +787,9 @@ async fn classify_tags_and_bookmark_updates(
     remote: &RemoteName,
     predicate: impl Fn(LocalAndRemoteRef<'_>) -> bool,
     params: ClassifyParams,
-) -> Result<GitPushRefTargets, CommandError> {
+) -> Result<PushPlan, CommandError> {
     let view = workspace_helper.repo().view();
-    let mut ref_updates = GitPushRefTargets::default();
+    let mut plan = PushPlan::default();
     for (name, targets) in view
         .local_remote_bookmarks(remote)
         .filter(|(_, targets)| predicate(*targets))
@@ -695,10 +797,13 @@ async fn classify_tags_and_bookmark_updates(
         let remote_symbol = name.to_remote_symbol(remote);
         match classify_bookmark_update(remote_symbol, targets, params) {
             Ok(Some(update)) => match commits_validator.validate_update(&update).await? {
-                Ok(()) => ref_updates.bookmarks.push((name.to_owned(), update)),
+                Ok(()) => plan.updates.bookmarks.push((name.to_owned(), update)),
                 Err(reason) => reason.print_bookmark(ui, workspace_helper, name)?,
             },
-            Ok(None) => {}
+            Ok(None) => {
+                plan.unchanged
+                    .extend(targets.local_target.as_normal().cloned());
+            }
             Err(reason) => reason.print(ui)?,
         }
     }
@@ -709,14 +814,17 @@ async fn classify_tags_and_bookmark_updates(
         let remote_symbol = name.to_remote_symbol(remote);
         match classify_tag_update(remote_symbol, targets, params) {
             Ok(Some(update)) => match commits_validator.validate_update(&update).await? {
-                Ok(()) => ref_updates.tags.push((name.to_owned(), update)),
+                Ok(()) => plan.updates.tags.push((name.to_owned(), update)),
                 Err(reason) => reason.print_tag(ui, workspace_helper, name)?,
             },
-            Ok(None) => {}
+            Ok(None) => {
+                plan.unchanged
+                    .extend(targets.local_target.as_normal().cloned());
+            }
             Err(reason) => reason.print(ui)?,
         }
     }
-    Ok(ref_updates)
+    Ok(plan)
 }
 
 #[derive(Clone, Debug)]
@@ -927,8 +1035,8 @@ async fn sign_commits_before_push<'a>(
     ui: &Ui,
     tx: &mut WorkspaceCommandTransaction<'_>,
     commits_to_push: Arc<UserRevsetExpression>,
-    by_remote: Vec<(&'a RemoteName, GitPushRefTargets)>,
-) -> Result<(Vec<(&'a RemoteName, GitPushRefTargets)>, usize), CommandError> {
+    by_remote: Vec<(&'a RemoteName, PushPlan)>,
+) -> Result<(Vec<(&'a RemoteName, PushPlan)>, usize), CommandError> {
     let workspace_helper = tx.base_workspace_helper();
     let settings = tx.settings();
     let sign_on_push = workspace_helper.parse_revset(
@@ -1020,12 +1128,12 @@ async fn sign_commits_before_push<'a>(
     };
     let by_remote = by_remote
         .into_iter()
-        .map(|(name, ref_updates)| {
-            let ref_updates = GitPushRefTargets {
-                bookmarks: map_to_new_commits(ref_updates.bookmarks),
-                tags: map_to_new_commits(ref_updates.tags),
+        .map(|(name, mut plan)| {
+            plan.updates = GitPushRefTargets {
+                bookmarks: map_to_new_commits(plan.updates.bookmarks),
+                tags: map_to_new_commits(plan.updates.tags),
             };
-            (name, ref_updates)
+            (name, plan)
         })
         .collect();
 

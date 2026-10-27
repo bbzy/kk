@@ -47,8 +47,6 @@ pub enum LfsCommand {
     Checkout,
     /// Download current-revision LFS objects and materialize working files
     Pull,
-    /// Upload current-revision LFS objects and history without pushing Git refs
-    Push,
 }
 
 pub async fn cmd_lfs(
@@ -101,26 +99,17 @@ pub async fn cmd_lfs(
         workspace_command.check_working_copy_writable()?;
     }
 
-    let transfer = match subcommand {
-        LfsCommand::Fetch | LfsCommand::Pull => Some(lfs::Transfer::Fetch),
-        LfsCommand::Push => Some(lfs::Transfer::Push),
-        LfsCommand::List | LfsCommand::Checkout => None,
-    };
-    let transfer_result = if let Some(operation) = transfer {
+    let transfer_result = if matches!(subcommand, LfsCommand::Fetch | LfsCommand::Pull) {
         writeln!(
             ui.status(),
-            "{} LFS objects for the recorded current revision.",
-            match operation {
-                lfs::Transfer::Fetch => "Fetching",
-                lfs::Transfer::Push => "Uploading",
-            }
+            "Fetching LFS objects for the recorded current revision."
         )?;
         let options = GitSubprocessOptions::from_settings(workspace_command.settings())?;
         lfs::transfer(
             repo.as_ref(),
             workspace_command.workspace_root(),
             &commit,
-            operation,
+            lfs::Transfer::Fetch,
             options,
             &mut GitSubprocessUi::new(ui),
         )
