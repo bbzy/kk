@@ -37,6 +37,7 @@ use jj_lib::op_walk::OpsetEvaluationError;
 use jj_lib::op_walk::OpsetResolutionError;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo;
+use jj_lib::transaction::TransactionCommitError;
 use pollster::FutureExt as _;
 use testutils::CommitBuilderExt as _;
 use testutils::TestRepo;
@@ -85,6 +86,69 @@ fn test_unpublished_operation() -> TestResult {
     assert_eq!(list_dir(&op_heads_dir), vec![op_id0.hex()]);
     unpublished_op.publish().block_on()?;
     assert_eq!(list_dir(&op_heads_dir), vec![op_id1.hex()]);
+    Ok(())
+}
+
+#[test]
+fn test_publish_if_current() -> TestResult {
+    let test_repo = TestRepo::init();
+    let repo = &test_repo.repo;
+    let mut tx = repo.start_transaction();
+    write_random_commit(tx.repo_mut());
+    let prepared = tx.write("prepared").block_on()?;
+    let expected = prepared.operation().id().clone();
+    let published = prepared.publish_if_current().block_on()?;
+    assert_eq!(published.op_id(), &expected);
+    assert_eq!(repo.reload_at_head().block_on()?.op_id(), &expected);
+    Ok(())
+}
+
+#[test]
+fn test_publish_if_current_rejects_concurrent_operation() -> TestResult {
+    let test_repo = TestRepo::init();
+    let repo = &test_repo.repo;
+    let mut tx = repo.start_transaction();
+    let prepared_commit = write_random_commit(tx.repo_mut());
+    let prepared = tx.write("prepared").block_on()?;
+    let mut concurrent_tx = repo.start_transaction();
+    let concurrent_commit = write_random_commit(concurrent_tx.repo_mut());
+    let concurrent = concurrent_tx.commit("concurrent").block_on()?;
+
+    assert_matches!(
+        prepared.publish_if_current().block_on(),
+        Err(TransactionCommitError::ConcurrentOperation)
+    );
+    let current = repo.reload_at_head().block_on()?;
+    assert_eq!(current.op_id(), concurrent.op_id());
+    assert!(current.view().heads().contains(concurrent_commit.id()));
+    assert!(!current.view().heads().contains(prepared_commit.id()));
+    Ok(())
+}
+
+#[test]
+fn test_publish_if_current_rejects_divergent_heads() -> TestResult {
+    let test_repo = TestRepo::init();
+    let repo = &test_repo.repo;
+    let mut tx = repo.start_transaction();
+    write_random_commit(tx.repo_mut());
+    let first = tx.commit("first").block_on()?;
+    let mut tx = first.start_transaction();
+    write_random_commit(tx.repo_mut());
+    let prepared = tx.write("prepared").block_on()?;
+    let mut tx = repo.start_transaction();
+    write_random_commit(tx.repo_mut());
+    let second = tx.commit("second").block_on()?;
+    let heads_dir = test_repo.repo_path().join("op_heads").join("heads");
+    let expected = [first.op_id().hex(), second.op_id().hex()]
+        .into_iter()
+        .sorted()
+        .collect_vec();
+    assert_eq!(list_dir(&heads_dir), expected);
+    assert_matches!(
+        prepared.publish_if_current().block_on(),
+        Err(TransactionCommitError::ConcurrentOperation)
+    );
+    assert_eq!(list_dir(&heads_dir), expected);
     Ok(())
 }
 

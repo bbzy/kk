@@ -76,6 +76,7 @@ mod simplify_parents;
 mod sparse;
 mod split;
 mod squash;
+mod squash_range;
 mod status;
 #[cfg(feature = "git")]
 pub(crate) mod submodule;
@@ -198,6 +199,7 @@ enum Command {
     Sparse(sparse::SparseCommand),
     Split(split::SplitArgs),
     Squash(squash::SquashArgs),
+    SquashRange(squash_range::SquashRangeArgs),
     Status(status::StatusArgs),
     #[cfg(feature = "git")]
     #[command(subcommand)]
@@ -287,6 +289,9 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Sparse(args) => sparse::cmd_sparse(ui, command_helper, args).await,
         Command::Split(args) => split::cmd_split(ui, command_helper, args).await,
         Command::Squash(args) => squash::cmd_squash(ui, command_helper, args).await,
+        Command::SquashRange(args) => {
+            squash_range::cmd_squash_range(ui, command_helper, args).await
+        }
         Command::Status(args) => status::cmd_status(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::Submodule(args) => submodule::cmd_submodule(ui, command_helper, args).await,

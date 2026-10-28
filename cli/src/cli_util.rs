@@ -1978,6 +1978,7 @@ impl WorkspaceCommandHelper {
         mut tx: Transaction,
         description: impl Into<String>,
         #[cfg_attr(not(feature = "git"), expect(unused_variables))] checkout_requested: bool,
+        require_current: bool,
     ) -> Result<CheckoutStats, CommandError> {
         if !tx.repo().has_changes() {
             CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
@@ -2070,7 +2071,7 @@ impl WorkspaceCommandHelper {
 
         let repo = self.runner
             .options
-            .maybe_commit_transaction(tx, description)
+            .maybe_commit_transaction_checked(tx, description, require_current)
             .await?;
         self.runner.user_repo = ReadonlyUserRepo::new(repo, self.runner.env.new_id_prefix_context());
 
@@ -3260,8 +3261,27 @@ impl WorkspaceCommandTransaction<'_> {
         ui: &Ui,
         description: impl Into<String>,
     ) -> Result<CheckoutStats, CommandError> {
+        self.finish_with_options(ui, description, false).await
+    }
+
+    pub(crate) async fn finish_if_current(
+        self,
+        ui: &Ui,
+        description: impl Into<String>,
+    ) -> Result<(), CommandError> {
+        self.finish_with_options(ui, description, true)
+            .await
+            .map(|_| ())
+    }
+
+    async fn finish_with_options(
+        self,
+        ui: &Ui,
+        description: impl Into<String>,
+        require_current: bool,
+    ) -> Result<CheckoutStats, CommandError> {
         let Self { helper, tx, checkout_requested, .. } = self;
-        helper.finish_transaction(ui, tx, description, checkout_requested).await
+        helper.finish_transaction(ui, tx, description, checkout_requested, require_current).await
     }
 
     /// Returns the wrapped [`Transaction`] for circumstances where

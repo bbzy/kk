@@ -568,7 +568,10 @@ impl From<ResetError> for CommandError {
 
 impl From<TransactionCommitError> for CommandError {
     fn from(err: TransactionCommitError) -> Self {
-        internal_error(err)
+        match err {
+            TransactionCommitError::ConcurrentOperation => user_error(err),
+            _ => internal_error(err),
+        }
     }
 }
 

@@ -87,6 +87,7 @@ mod test_simplify_parents_command;
 mod test_sparse_command;
 mod test_split_command;
 mod test_squash_command;
+mod test_squash_range_command;
 mod test_status_command;
 mod test_submodule_command;
 mod test_tag_command;

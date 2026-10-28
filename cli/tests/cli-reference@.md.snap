@@ -112,6 +112,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk sparse set`↴](#kk-sparse-set)
 * [`kk split`↴](#kk-split)
 * [`kk squash`↴](#kk-squash)
+* [`kk squash-range`↴](#kk-squash-range)
 * [`kk status`↴](#kk-status)
 * [`kk submodule`↴](#kk-submodule)
 * [`kk submodule add`↴](#kk-submodule-add)
@@ -215,6 +216,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `sparse` — Manage which paths from the working-copy commit are present in the working copy
 * `split` — Split a revision in two
 * `squash` — Move changes from a revision into another revision
+* `squash-range` — Move a file or selected lines from a linear range into an existing commit
 * `status` — Show high-level repo status [default alias: st]
 * `submodule` — Manage Git-compatible submodules using kk child repositories
 * `tag` — Manage tags
@@ -3634,6 +3636,37 @@ An alternative squashing UI is available via the `-o`, `-A`, and `-B` options. U
 * `-i`, `--interactive` — Interactively choose which parts to squash
 * `--tool <NAME>` — The diff editor to use (implies --interactive)
 * `-k`, `--keep-emptied` — Do not abandon source revisions that become empty
+
+
+
+## `kk squash-range`
+
+Move a file or selected lines from a linear range into an existing commit
+
+Select from the aggregate diff between the oldest source's parent and the newest source. The destination must be outside the range on the same linear ancestry of the working copy. Source and destination descriptions and change IDs are preserved, including emptied commits. The working-copy content and outside descendant snapshots do not change.
+
+Line numbers start at 1 and include both endpoints. The default side is the newest source (modified); use --side original to select deleted lines in the oldest source's parent. Omit --begin and --end to move the complete file, including its existence and executable bit. Detected renames use the destination path; detected renames and copies require whole-file selection. Binary and LFS files also require whole-file selection. Unresolved conflicts, merge commits, immutable history, and ambiguous projections are rejected. Moving across a rename or copy preceding the source range is unsupported.
+
+The rewrite is published as one operation. Concurrent repository changes before publication cause an error rather than reinterpreting the selection. Normal working-copy snapshotting happens before this transaction; object writes and working-copy metadata updates are not rolled back on failure.
+
+**Usage:** `kk squash-range [OPTIONS] --from <REVSET> --into <REV> <FILE>`
+
+###### **Arguments:**
+
+* `<FILE>` — Exact file path; omit line numbers to select the whole file
+
+###### **Options:**
+
+* `--from <REVSET>` — Nonempty, continuous linear source range, for example 'BASE..HEAD'
+* `--into <REV>` — Existing destination before or after the source range
+* `--begin <N>` — First selected line (1-based, inclusive)
+* `--end <M>` — Last selected line (1-based, inclusive)
+* `--side <SIDE>` — Side of the aggregate diff whose line numbers are selected
+
+  Default value: `modified`
+
+  Possible values: `original`, `modified`
+
 
 
 

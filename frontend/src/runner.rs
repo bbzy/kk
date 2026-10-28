@@ -131,13 +131,28 @@ impl RunnerOptions {
         tx: Transaction,
         description: impl Into<String>,
     ) -> Result<Arc<ReadonlyRepo>, TransactionCommitError> {
+        self.maybe_commit_transaction_checked(tx, description, false).await
+    }
+
+    /// Publishes only against the transaction's original head when required.
+    pub async fn maybe_commit_transaction_checked(
+        &self,
+        tx: Transaction,
+        description: impl Into<String>,
+        require_current: bool,
+    ) -> Result<Arc<ReadonlyRepo>, TransactionCommitError> {
         let unpublished_op = tx.write(description).await?;
         if self.integrate_operation {
-            unpublished_op.publish().await
+            if require_current {
+                unpublished_op.publish_if_current().await
+            } else {
+                unpublished_op.publish().await
+            }
         } else {
             Ok(unpublished_op.leave_unpublished())
         }
     }
+
 }
 
 /// Something noteworthy that happened while snapshotting the working copy,
