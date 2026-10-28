@@ -17,6 +17,7 @@ use std::io::Write as _;
 use jj_lib::file_util;
 use jj_lib::ref_name::WorkspaceName;
 use jj_lib::workspace::Workspace;
+use jj_lib::workspace::has_git_repository;
 
 use crate::git_util::ObjectHash;
 use crate::cli_util::CommandHelper;
@@ -34,7 +35,7 @@ pub struct InitArgs {
     /// If no directory is given, the current directory is used.
     ///
     /// Git data is stored in `$destination/.kk/repo/store/git`.
-    /// The destination must not contain a `.git` directory or worktree file.
+    /// The destination must not contain a `.git` file or a `.git` directory with `HEAD`.
     #[arg(default_value = ".", value_hint = clap::ValueHint::DirPath)]
     destination: String,
 
@@ -65,7 +66,7 @@ pub async fn cmd_init(
 
     let cwd = command.cwd();
     let wc_path = cwd.join(&args.destination);
-    if wc_path.join(".git").symlink_metadata().is_ok() {
+    if has_git_repository(&wc_path) {
         return Err(
             user_error("Cannot initialize kk in a directory containing .git.").hinted(
                 "Run `kk migrate` to convert the Git repository in place, or use `kk clone` for a \

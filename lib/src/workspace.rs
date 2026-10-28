@@ -162,8 +162,18 @@ pub struct Workspace {
     working_copy: Box<dyn WorkingCopy>,
 }
 
+/// Whether a workspace contains Git metadata that prevents kk initialization or loading.
+pub fn has_git_repository(workspace_root: &Path) -> bool {
+    let git_path = workspace_root.join(".git");
+    if git_path.is_dir() {
+        return git_path.join("HEAD").symlink_metadata().is_ok();
+    }
+
+    git_path.symlink_metadata().is_ok()
+}
+
 fn create_metadata_dir(workspace_root: &Path) -> Result<PathBuf, WorkspaceInitError> {
-    if workspace_root.join(".git").symlink_metadata().is_ok() {
+    if has_git_repository(workspace_root) {
         return Err(WorkspaceInitError::GitWorkingDirectory);
     }
 
@@ -289,7 +299,7 @@ impl Workspace {
         workspace_name: &WorkspaceName,
         object_hash: gix::hash::Kind,
     ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
-        if workspace_root.join(".git").symlink_metadata().is_ok() {
+        if has_git_repository(workspace_root) {
             return Err(WorkspaceInitError::GitWorkingDirectory);
         }
 
@@ -315,7 +325,7 @@ impl Workspace {
         repository_path: &Path,
         object_hash: gix::hash::Kind,
     ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
-        if workspace_root.join(".git").symlink_metadata().is_ok() {
+        if has_git_repository(workspace_root) {
             return Err(WorkspaceInitError::GitWorkingDirectory);
         }
         let backend = git_backend_initializer(|settings, store_path| {
@@ -456,7 +466,7 @@ impl Workspace {
         workspace_name: WorkspaceNameBuf,
         operation_workspace_name: Option<&WorkspaceName>,
     ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
-        if workspace_root.join(".git").symlink_metadata().is_ok() {
+        if has_git_repository(workspace_root) {
             return Err(WorkspaceInitError::GitWorkingDirectory);
         }
 
@@ -506,7 +516,7 @@ impl Workspace {
         working_copy_factory: &dyn WorkingCopyFactory,
         workspace_name: WorkspaceNameBuf,
     ) -> Result<Self, WorkspaceInitError> {
-        if workspace_root.join(".git").symlink_metadata().is_ok() {
+        if has_git_repository(workspace_root) {
             return Err(WorkspaceInitError::GitWorkingDirectory);
         }
         let metadata_dir = create_metadata_dir(workspace_root)?;
@@ -814,7 +824,7 @@ impl WorkspaceLoader for DefaultWorkspaceLoader {
             }));
         }
 
-        if self.workspace_root.join(".git").symlink_metadata().is_ok() {
+        if has_git_repository(&self.workspace_root) {
             return Err(WorkspaceLoadError::GitWorkingDirectory);
         }
 
