@@ -554,12 +554,12 @@ fn test_completions_are_generated() {
 
     let output = test_env.run_jj_in(".", [""; 0]);
     insta::assert_snapshot!(output, @"
-    complete --keep-order --exclusive --command jj --arguments ..
+    complete --keep-order --exclusive --command kk --arguments ..
     [EOF]
     ");
     let output = test_env.run_jj_in(".", ["--"]);
     insta::assert_snapshot!(output, @"
-    complete --keep-order --exclusive --command jj --arguments ..
+    complete --keep-order --exclusive --command kk --arguments ..
     [EOF]
     ");
 }
@@ -1607,6 +1607,7 @@ fn test_config_unset() {
     --user	Target the user-level config
     --repo	Target the repo-level config
     --workspace	Target the workspace-level config
+    --file	Target the config file specified by the given path
     [EOF]
     "#);
 

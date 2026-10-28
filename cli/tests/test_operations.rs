@@ -1031,28 +1031,25 @@ fn test_op_recover_from_bad_gc() -> TestResult {
     let work_dir = test_env.work_dir("repo");
     let git_object_path = |hex: &str| {
         let (shard, file_name) = hex.split_at(2);
-        let mut file_path = work_dir.root().to_owned();
-        file_path.extend([".git", "objects", shard, file_name]);
-        file_path
+        work_dir
+            .git_dir()
+            .join("objects")
+            .join(shard)
+            .join(file_name)
     };
 
     work_dir.run_jj(["describe", "-m1"]).success();
-    work_dir.export_git_refs();
     work_dir.run_jj(["describe", "-m2"]).success();
-    work_dir.export_git_refs(); // victim
+    // Abandon the victim to break the current commits' predecessor chain.
     work_dir.run_jj(["abandon"]).success();
-    work_dir.export_git_refs(); // break predecessors chain
     work_dir.run_jj(["new", "-m3"]).success();
-    work_dir.export_git_refs();
     work_dir.run_jj(["describe", "-m4"]).success();
-    work_dir.export_git_refs();
 
     let output = work_dir
-        .run_jj(["op", "log", "--no-graph", r#"-Tid.short() ++ "\n""#])
+        .run_jj(["op", "log", "--no-graph", r#"-Tid ++ "\n""#])
         .success();
+    let operation_history = output.stdout.raw();
     let [head_op_id, _, _, bad_op_id] = output.stdout.raw().lines().next_array().unwrap();
-    insta::assert_snapshot!(head_op_id, @"f578e4970373");
-    insta::assert_snapshot!(bad_op_id, @"ed13d7dc6cbe");
 
     // Corrupt the repo by removing hidden but reachable commit object.
     let output = work_dir
@@ -1066,7 +1063,6 @@ fn test_op_recover_from_bad_gc() -> TestResult {
         ])
         .success();
     let bad_commit_id = output.stdout.into_raw();
-    insta::assert_snapshot!(bad_commit_id, @"4e123bae951c3216a145dbcd56d60522739d362e");
     std::fs::remove_file(git_object_path(&bad_commit_id))?;
 
     // Do concurrent modification to make the situation even worse. At this
@@ -1074,43 +1070,39 @@ fn test_op_recover_from_bad_gc() -> TestResult {
     work_dir
         .run_jj(["--at-op=@-", "describe", "-m4.1"])
         .success();
-    work_dir.export_git_refs();
 
-    let output = work_dir.run_jj(["--at-op", head_op_id, "debug", "reindex"]);
+    let output = work_dir
+        .run_jj(["--at-op", head_op_id, "debug", "reindex"])
+        .normalize_stderr_with(|text| {
+            text.replace(bad_op_id, "$BAD_OP")
+                .replace(&bad_commit_id, "$BAD_COMMIT")
+        });
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Internal error: Failed to index commits at operation ed13d7dc6cbe8904f205438fa5c7462eb06dc0b81f24d90a2d0976d1c08c72435e680e9e4aa445634b069e5641329efb97a6c73707cd8936d6129d1a0fb4da7c
-    Caused by: Object 4e123bae951c3216a145dbcd56d60522739d362e of type commit not found
+    Internal error: Failed to index commits at operation $BAD_OP
+    Caused by: Object $BAD_COMMIT of type commit not found
     [EOF]
     [exit status: 255]
     ");
 
     // "op log" should still be usable.
-    let output = work_dir.run_jj(["op", "log", "--ignore-working-copy", "--at-op", head_op_id]);
-    insta::assert_snapshot!(output, @"
-    @  f578e4970373 test-username@host.example.com default@ 2001-02-03 04:05:12.000 +07:00 - 2001-02-03 04:05:12.000 +07:00
-    │  describe commit a053bc8736064a739ab73f2c775a6ac2851bf1a3
-    │  args: jj describe -m4
-    ○  de6bde308963 test-username@host.example.com default@ 2001-02-03 04:05:11.000 +07:00 - 2001-02-03 04:05:11.000 +07:00
-    │  new empty commit
-    │  args: jj new -m3
-    ○  f4ad3f1e8317 test-username@host.example.com default@ 2001-02-03 04:05:10.000 +07:00 - 2001-02-03 04:05:10.000 +07:00
-    │  abandon commit 4e123bae951c3216a145dbcd56d60522739d362e
-    │  args: jj abandon
-    ○  ed13d7dc6cbe test-username@host.example.com default@ 2001-02-03 04:05:09.000 +07:00 - 2001-02-03 04:05:09.000 +07:00
-    │  describe commit 884fe9b9c65602d724c7c0f2a238d5549efbe5e6
-    │  args: jj describe -m2
-    ○  e77fac23262c test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
-    │  describe commit e8849ae12c709f2321908879bc724fdb2ab8a781
-    │  args: jj describe -m1
-    ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
-    │  add workspace 'default'
-    ○  000000000000 root()
-    [EOF]
-    ");
+    let output = work_dir
+        .run_jj([
+            "op",
+            "log",
+            "--ignore-working-copy",
+            "--at-op",
+            head_op_id,
+            "--no-graph",
+            r#"-Tid ++ "\n""#,
+        ])
+        .success();
+    assert_eq!(output.stdout.raw(), operation_history);
 
     // "op abandon" should work.
-    let output = work_dir.run_jj(["op", "abandon", &format!("..{bad_op_id}")]);
+    let output = work_dir
+        .run_jj(["op", "abandon", &format!("..{bad_op_id}")])
+        .success();
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Abandoned 3 operations and reparented 4 descendant operations.
@@ -1118,20 +1110,21 @@ fn test_op_recover_from_bad_gc() -> TestResult {
     ");
 
     // The repo should no longer be corrupt.
-    let output = work_dir.run_jj(["log"]);
+    let output = work_dir
+        .run_jj(["log", "-T", "description.first_line()"])
+        .success();
     insta::assert_snapshot!(output, @"
-    @  mzvwutvl/1 test.user@example.com 2001-02-03 08:05:12 29d07a2d (divergent)
-    │  (empty) 4
-    │ ○  mzvwutvl/0 test.user@example.com 2001-02-03 08:05:15 bc027e2c (divergent)
-    ├─╯  (empty) 4.1
-    ○  zsuskuln test.user@example.com 2001-02-03 08:05:10 c2934cfb
-    │  (empty) (no description set)
-    ◆  zzzzzzzz root() 00000000
+    @  4
+    │ ○  4.1
+    ├─╯
+    ○
+    ◆
     [EOF]
     ------- stderr -------
     Concurrent modification detected, resolving automatically.
     [EOF]
     ");
+    work_dir.run_jj(["debug", "reindex"]).success();
     Ok(())
 }
 

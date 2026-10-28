@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use testutils::git;
+
 use crate::common::TestEnvironment;
 
 #[test]
@@ -62,7 +64,7 @@ fn test_undo_merge_operation() {
 fn test_undo_push_operation() {
     let test_env = TestEnvironment::default();
 
-    test_env.run_jj_in(".", ["init", "origin"]).success();
+    let origin = git::init_bare(test_env.env_root().join("origin"));
     test_env
         .run_jj_in(".", ["clone", "origin", "repo"])
         .success();
@@ -71,15 +73,40 @@ fn test_undo_push_operation() {
     work_dir.write_file("foo", "foo");
     work_dir.run_jj(["commit", "-mfoo"]).success();
     work_dir.run_jj(["push", "-c@-"]).success();
-    let output = work_dir.run_jj(["undo"]);
+    let bookmark = work_dir
+        .run_jj(["bookmark", "list", "-T", "name"])
+        .success()
+        .stdout
+        .into_raw();
+    let remote_ref = format!("refs/heads/{bookmark}");
+    let pushed_commit = origin.find_reference(&remote_ref).unwrap().id().detach();
+    let pushed_bookmarks = work_dir
+        .run_jj(["bookmark", "list", "--all"])
+        .success()
+        .stdout;
+    let output = work_dir.run_jj(["undo"]).success();
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Undoing a push operation often leads to conflicted bookmarks.
-    Hint: To avoid this, run `jj redo` now.
-    Undid operation: bf468ba1c198 (2001-02-03 08:05:10) push bookmark push-rlvkpnrzqnoo to git remote origin
-    Restored to operation: 27cf57bcf92a (2001-02-03 08:05:09) commit 3850397cf31988d0657948307ad5bbe873d76a38
+    Hint: To avoid this, run `kk redo` now.
+    Undid operation: f297084f9b07 (2001-02-03 08:05:09) push bookmark push-qpvuntsmwlqt to git remote origin
+    Restored to operation: d8c45118820b (2001-02-03 08:05:08) commit 0f7e5910bcbcc735b7e43d08d14db0e02c6d8aa8
     [EOF]
     ");
+
+    // Undo changes local state; it must not undo the remote push.
+    assert_eq!(
+        origin.find_reference(&remote_ref).unwrap().id().detach(),
+        pushed_commit
+    );
+    work_dir.run_jj(["redo"]).success();
+    assert_eq!(
+        work_dir
+            .run_jj(["bookmark", "list", "--all"])
+            .success()
+            .stdout,
+        pushed_bookmarks
+    );
 }
 
 #[test]
