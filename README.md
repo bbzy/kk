@@ -31,6 +31,11 @@ kk help
 kk help -k tutorial
 ```
 
+Run `kk` with no subcommand to open the built-in terminal UI, preserving kkui's
+layout, shortcuts, configuration and Lua actions. It is compiled into `kk` and
+does not require a separate `kkui` executable or Go runtime. See
+[Terminal UI](docs/tui.md) for configuration and common shortcuts.
+
 Git commands are available directly as `kk clone`, `kk fetch`, `kk init`,
 `kk push`, and `kk remote`. Use `kk migrate` to convert an existing colocated Jujutsu
 repository and its registered workspaces in place.
@@ -39,6 +44,7 @@ repository and its registered workspaces in place.
 
 - [Tutorial](docs/tutorial.md)
 - [Configuration](docs/config.md)
+- [Terminal UI](docs/tui.md)
 - [Command reference](docs/cli-reference.md)
 - [Git compatibility and migration](docs/git-compatibility.md)
 - [Shallow history](docs/shallow.md)
@@ -50,5 +56,7 @@ repository and its registered workspaces in place.
 kk is derived from [Jujutsu](https://github.com/jj-vcs/jj). Upstream links,
 compatibility identifiers, and copyright notices retain their original names.
 The project is licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE).
+The native TUI includes code and assets ported from kkui/jjui and other projects;
+their license notices are retained in [cli/src/tui/assets](cli/src/tui/assets).
 The inherited logo's attribution and license are in
 [docs/images/LICENSE](docs/images/LICENSE). This is not a supported Google product.

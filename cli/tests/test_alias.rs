@@ -44,7 +44,7 @@ fn test_alias_bad_name() {
     ------- stderr -------
     error: unrecognized subcommand 'foo.'
 
-    Usage: kk [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -57,41 +57,22 @@ fn test_alias_calls_empty_command() {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-
     test_env.add_config(
         r#"
-    ui.default-command = []
-    aliases.empty = []
-    aliases.empty_command_with_opts = ["--no-pager"]
+        aliases.empty = []
+        aliases.empty_command_with_opts = ["--no-pager"]
     "#,
     );
-
-    let output = work_dir.run_jj(["empty"]);
-    insta::assert_snapshot!(
-        output.normalize_stderr_with(|s| s.split_inclusive('\n').take(3).collect()), @"
-    ------- stderr -------
-    kk (An experimental VCS)
-
-    Usage: kk [OPTIONS] <COMMAND>
-    [EOF]
-    [exit status: 2]
-    ");
-    let output = work_dir.run_jj(["empty", "--no-pager"]);
-    insta::assert_snapshot!(
-        output.normalize_stderr_with(|s| s.split_inclusive('\n').take(1).collect()), @"
-    ------- stderr -------
-    error: 'kk' requires a subcommand but one was not provided
-    [EOF]
-    [exit status: 2]
-    ");
-    let output = work_dir.run_jj(["empty_command_with_opts"]);
-    insta::assert_snapshot!(
-        output.normalize_stderr_with(|s| s.split_inclusive('\n').take(1).collect()), @"
-    ------- stderr -------
-    error: 'kk' requires a subcommand but one was not provided
-    [EOF]
-    [exit status: 2]
-    ");
+    let expected = work_dir.run_jj([""; 0]);
+    assert_eq!(work_dir.run_jj(["empty"]), expected);
+    assert_eq!(work_dir.run_jj(["empty", "--no-pager"]), expected);
+    assert_eq!(work_dir.run_jj(["empty_command_with_opts"]), expected);
+    assert!(
+        expected
+            .stderr
+            .normalized()
+            .contains("The TUI requires an interactive terminal")
+    );
 }
 
 #[test]
@@ -108,7 +89,7 @@ fn test_alias_calls_unknown_command() {
 
       tip: a similar subcommand exists: 'next'
 
-    Usage: kk [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -153,7 +134,7 @@ fn test_alias_calls_help() {
 
     [tutorial]: https://docs.jj-vcs.dev/latest/tutorial/
 
-    Usage: kk [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] [COMMAND]
     [EOF]
     ");
 }
@@ -300,7 +281,7 @@ fn test_alias_invalid_definition() {
 
     error: unrecognized subcommand 'non-list'
 
-    Usage: kk [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -321,7 +302,7 @@ fn test_alias_invalid_definition() {
 
     error: unrecognized subcommand 'non-string-list'
 
-    Usage: kk [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -360,7 +341,7 @@ fn test_alias_disabled() {
 
       tip: a similar subcommand exists: 'describe'
 
-    Usage: kk [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -376,7 +357,7 @@ fn test_alias_disabled() {
 
     error: unrecognized subcommand 'ci'
 
-    Usage: kk [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -392,7 +373,7 @@ fn test_alias_disabled() {
 
     error: unrecognized subcommand 'my_alias'
 
-    Usage: kk [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -408,7 +389,7 @@ fn test_alias_disabled() {
 
     error: unrecognized subcommand 'invalid'
 
-    Usage: kk [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -538,7 +519,7 @@ fn test_alias_in_config_arg() {
     Warning: Command aliases cannot be loaded from -R/--repository path or --config/--config-file arguments.
     error: unrecognized subcommand 'this-command-not-exist'
 
-    Usage: kk [OPTIONS] <COMMAND>
+    Usage: kk [OPTIONS] [COMMAND]
 
     For more information, try '--help'.
     [EOF]
@@ -578,18 +559,6 @@ fn test_aliases_overriding_friendly_errors() {
 }
 
 #[test]
-fn test_default_command_is_alias() {
-    let test_env = TestEnvironment::default();
-    test_env.add_config(
-        r#"
-        ui.default-command = ["my-version"]
-        aliases.my-version = ["version"]
-        "#,
-    );
-    test_env.run_jj_in(".", [""; 0]).success();
-}
-
-#[test]
 fn test_alias_recursion_check() {
     let test_env = TestEnvironment::default();
     test_env.add_config(
@@ -617,26 +586,22 @@ fn test_alias_recursion_check() {
 }
 
 #[test]
-fn test_alias_falls_back_to_default_command() {
+fn test_empty_alias_starts_tui_and_flags_do_not_imply_log() {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config(
         r#"
-        ui.default-command = ["log", "-Tbuiltin_log_oneline"]
         aliases.jj = []
         aliases.log-root = ["-r=root()"]
-        "#,
+    "#,
     );
-    let output = work_dir.run_jj(["jj"]);
-    insta::assert_snapshot!(output, @"
-    @  qpvuntsm test.user 2001-02-03 08:05:07 e8849ae1 (empty) (no description set)
-    ◆  zzzzzzzz root() 00000000
-    [EOF]
-    ");
+    assert_eq!(work_dir.run_jj(["jj"]), work_dir.run_jj([""; 0]));
     let output = work_dir.run_jj(["log-root"]);
-    insta::assert_snapshot!(output, @"
-    ◆  zzzzzzzz root() 00000000
-    [EOF]
-    ");
+    assert!(
+        output
+            .stderr
+            .normalized()
+            .contains("unexpected argument '-r'")
+    );
 }

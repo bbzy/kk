@@ -70,132 +70,67 @@ fn test_no_subcommand() {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
+    let operation = work_dir.run_jj([
+        "op",
+        "log",
+        "--limit=1",
+        "--no-graph",
+        "-T",
+        "id",
+        "--ignore-working-copy",
+    ]);
+    work_dir.write_file("file.txt", "unsnapshotted");
 
-    // Outside of a repo.
-    let output = test_env.run_jj_in(".", [""; 0]);
-    insta::assert_snapshot!(output, @r#"
+    let expected = test_env.run_jj_in(".", [""; 0]);
+    insta::assert_snapshot!(expected, @"
     ------- stderr -------
-    Hint: Use `kk -h` for a list of available commands.
-    Run `kk config set --user ui.default-command log` to disable this message.
-    Error: There is no kk repo in "."
+    Error: The TUI requires an interactive terminal
+    Hint: Specify a subcommand, for example: kk log
     [EOF]
     [exit status: 1]
-    "#);
-
-    test_env.add_config(r#"ui.default-command="log""#);
-    let output = test_env.run_jj_in(".", [""; 0]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Error: There is no kk repo in "."
-    [EOF]
-    [exit status: 1]
-    "#);
-
-    let output = test_env.run_jj_in(".", ["--help"]).success();
-    insta::assert_snapshot!(
-        output.stdout.normalized().lines().next().unwrap(),
-        @"kk (An experimental VCS)");
-    insta::assert_snapshot!(output.stderr, @"");
-
-    let output = test_env.run_jj_in(".", ["-R", "repo"]).success();
-    assert_eq!(output, work_dir.run_jj(["log"]));
-
-    // Inside of a repo.
-    let output = work_dir.run_jj([""; 0]).success();
-    assert_eq!(output, work_dir.run_jj(["log"]));
-
-    // Command argument that looks like a command name.
-    work_dir
-        .run_jj(["bookmark", "create", "-r@", "help"])
-        .success();
-    work_dir
-        .run_jj(["bookmark", "create", "-r@", "log"])
-        .success();
-    work_dir
-        .run_jj(["bookmark", "create", "-r@", "show"])
-        .success();
-    // TODO: test_env.run_jj(["-r", "help"]).success()
-    insta::assert_snapshot!(work_dir.run_jj(["-r", "log"]), @"
-    @  qpvuntsm test.user@example.com 2001-02-03 08:05:07 help log show e8849ae1
-    │  (empty) (no description set)
-    ~
-    [EOF]
     ");
-    insta::assert_snapshot!(work_dir.run_jj(["-r", "show"]), @"
-    @  qpvuntsm test.user@example.com 2001-02-03 08:05:07 help log show e8849ae1
-    │  (empty) (no description set)
-    ~
-    [EOF]
-    ");
+    assert_eq!(work_dir.run_jj([""; 0]), expected);
+    assert_eq!(test_env.run_jj_in(".", ["-R", "repo"]), expected);
+    assert_eq!(work_dir.run_jj(["--no-pager"]), expected);
 
-    // Multiple default command strings work.
-    test_env.add_config(r#"ui.default-command=["commit", "-m", "foo"]"#);
-    work_dir.run_jj(["new"]).success();
-    work_dir.write_file("file.txt", "file");
-    let output = work_dir.run_jj([""; 0]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Working copy  (@) now at: kxryzmor 8db1ba9a (empty) (no description set)
-    Parent commit (@-)      : lylxulpl 19f3adb2 foo
-    [EOF]
-    ");
+    // Legacy defaults cannot run a command or mutate the repository.
+    for value in [r#""log""#, r#"["commit", "-m", "foo"]"#, "[]", "42"] {
+        test_env.add_config(&format!("ui.default-command = {value}"));
+        assert_eq!(work_dir.run_jj([""; 0]), expected);
+        test_env.run_jj_in(".", ["--help"]).success();
+        test_env.run_jj_in(".", ["--version"]).success();
+    }
+    assert_eq!(
+        work_dir.run_jj([
+            "op",
+            "log",
+            "--limit=1",
+            "--no-graph",
+            "-T",
+            "id",
+            "--ignore-working-copy"
+        ]),
+        operation
+    );
+    work_dir.run_jj(["status"]).success();
+    work_dir.run_jj(["log", "-r", "@"]).success();
 
-    // We get a warning if the default command isn't recognized and looks like
-    // it should have been specified as an array.
-    test_env.add_config(r#"ui.default-command="log -n 10""#);
-    let output = work_dir.run_jj([""; 0]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Warning: To include flags/arguments in `ui.default-command`, use an array instead of a string: `ui.default-command = ["log", "-n", "10"]`
-    error: unrecognized subcommand 'log -n 10'
-
-      tip: a similar subcommand exists: 'log'
-
-    Usage: kk [OPTIONS] <COMMAND>
-
-    For more information, try '--help'.
-    [EOF]
-    [exit status: 2]
-    "#);
-
-    // Hint isn't printed for explicit subcommands.
-    let output = work_dir.run_jj(["foobar"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    error: unrecognized subcommand 'foobar'
-
-      tip: a similar subcommand exists: 'bookmark'
-
-    Usage: kk [OPTIONS] <COMMAND>
-
-    For more information, try '--help'.
-    [EOF]
-    [exit status: 2]
-    ");
-
-    // Hint isn't printed for explicit subcommands with spaces.
-    let output = work_dir.run_jj(["log -n 10"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    error: unrecognized subcommand 'log -n 10'
-
-      tip: a similar subcommand exists: 'log'
-
-    Usage: kk [OPTIONS] <COMMAND>
-
-    For more information, try '--help'.
-    [EOF]
-    [exit status: 2]
-    ");
-
-    // While the default command is invalid, explicit subcommands still work.
-    let output = work_dir.run_jj(["status"]);
-    insta::assert_snapshot!(output, @"
-    The working copy has no changes.
-    Working copy  (@) : kxryzmor 8db1ba9a (empty) (no description set)
-    Parent commit (@-): lylxulpl 19f3adb2 foo
-    [EOF]
-    ");
+    // Flags belonging to a subcommand require that explicit subcommand.
+    let output = work_dir.run_jj(["-r", "@"]);
+    assert!(
+        output
+            .stderr
+            .normalized()
+            .contains("unexpected argument '-r'")
+    );
+    assert!(!output.stderr.normalized().contains("interactive terminal"));
+    let output = work_dir.run_jj(["unknown-command"]);
+    assert!(
+        output
+            .stderr
+            .normalized()
+            .contains("unrecognized subcommand")
+    );
 }
 
 #[test]
@@ -695,9 +630,8 @@ fn test_color_ui_messages() {
     let output = test_env.run_jj_in(".", ["-R."]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    [1m[38;5;6mHint: [0m[39mUse `kk -h` for a list of available commands.[39m
-    [39mRun `kk config set --user ui.default-command log` to disable this message.[39m
-    [1m[38;5;1mError: [39mThere is no kk repo in "."[0m
+    [1m[38;5;1mError: [39mThe TUI requires an interactive terminal[0m
+    [1m[38;5;6mHint: [0m[39mSpecify a subcommand, for example: kk log[39m
     [EOF]
     [exit status: 1]
     "#);
@@ -878,13 +812,13 @@ fn test_early_args() {
     let output = test_env.run_jj_in(".", ["-h", "--color=always"]).success();
     insta::assert_snapshot!(
         output.stdout.normalized().lines().find(|l| l.contains("Usage:")).unwrap(),
-        @"[1m[33mUsage:[0m [1m[32mjj[0m [32m[OPTIONS][0m [32m<COMMAND>[0m");
+        @"[1m[33mUsage:[0m [1m[32mkk[0m [32m[OPTIONS][0m [32m[COMMAND][0m");
     let output = test_env
         .run_jj_in(".", ["log", "--help", "--color=always"])
         .success();
     insta::assert_snapshot!(
         output.stdout.normalized().lines().find(|l| l.contains("Usage:")).unwrap(),
-        @"[1m[33mUsage:[0m [1m[32mjj log[0m [32m[OPTIONS][0m [32m[FILESETS]...[0m");
+        @"[1m[33mUsage:[0m [1m[32mkk log[0m [32m[OPTIONS][0m [32m[FILESETS]...[0m");
 
     // Early args are parsed with clap's ignore_errors(), but there is a known
     // bug that causes defaults to be unpopulated. Test that the early args are

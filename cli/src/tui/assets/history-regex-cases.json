@@ -1,0 +1,2558 @@
+[
+  {
+    "query": "a|abc",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 2,
+        "offsets": [
+          3,
+          4,
+          5
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          5
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "界|界界",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 3,
+        "offsets": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "^show$",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 1,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "[[:alpha:]]+",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 0,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 1,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 2,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 18,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "[^a]+",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 0,
+        "offsets": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "score": 0
+      },
+      {
+        "index": 1,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 2,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 3,
+        "offsets": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          1
+        ],
+        "score": 0
+      },
+      {
+        "index": 14,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 17,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 18,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "a+?",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 0,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 1,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 2,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 3,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 14,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 16,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 17,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 18,
+        "offsets": [],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "a*?",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 0,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 1,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 2,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 3,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 14,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 16,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 17,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 18,
+        "offsets": [],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "a??",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 0,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 1,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 2,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 3,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 14,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 16,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 17,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 18,
+        "offsets": [],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "a{1,2}?",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 0,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 1,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 2,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 3,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 14,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 16,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 17,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 18,
+        "offsets": [],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "(?i)abc",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": []
+  },
+  {
+    "query": "\\w+",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": []
+  },
+  {
+    "query": "\\d+",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": []
+  },
+  {
+    "query": "[a\u0026\u0026b]+",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 2,
+        "offsets": [
+          3,
+          4
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          4,
+          5
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "[a~~b]+",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 2,
+        "offsets": [
+          3,
+          4
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          4,
+          5
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "[a[b]",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 2,
+        "offsets": [
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          4
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "[]ab]+",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 2,
+        "offsets": [
+          3,
+          4
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          4,
+          5
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "a\\_b",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": []
+  },
+  {
+    "query": "\\141",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 2,
+        "offsets": [
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          5
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "\\1",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": []
+  },
+  {
+    "query": "\\x61",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 2,
+        "offsets": [
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          5
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "\\x{3bb}",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 3,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "a$",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          3
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "^b",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 4,
+        "offsets": [
+          2
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": ".",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 0,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 1,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 2,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 3,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 14,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 17,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      },
+      {
+        "index": 18,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": ".*",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 0,
+        "offsets": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "score": 0
+      },
+      {
+        "index": 1,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 2,
+        "offsets": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "score": 0
+      },
+      {
+        "index": 3,
+        "offsets": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0,
+          1
+        ],
+        "score": 0
+      },
+      {
+        "index": 14,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0,
+          1,
+          2
+        ],
+        "score": 0
+      },
+      {
+        "index": 16,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 17,
+        "offsets": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "score": 0
+      },
+      {
+        "index": 18,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "a|",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": [
+      {
+        "index": 0,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 1,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 2,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 3,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 4,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 5,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 6,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 7,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 8,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 9,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 10,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 11,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 12,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 13,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 14,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 15,
+        "offsets": [
+          0
+        ],
+        "score": 0
+      },
+      {
+        "index": 16,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 17,
+        "offsets": [],
+        "score": 0
+      },
+      {
+        "index": 18,
+        "offsets": [],
+        "score": 0
+      }
+    ]
+  },
+  {
+    "query": "[",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": []
+  },
+  {
+    "query": "a{3,2}",
+    "values": [
+      "log -r @",
+      "show",
+      "xx abc ab",
+      "λ界界",
+      "a\nb",
+      "a\u0026b",
+      "a~b",
+      "a-b",
+      "foo_bar",
+      "a[b",
+      "a]b",
+      "a",
+      "aaaa",
+      "ab",
+      "123",
+      "abc",
+      "",
+      "αβ",
+      "x"
+    ],
+    "matches": []
+  }
+]

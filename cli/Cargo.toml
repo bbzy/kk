@@ -72,6 +72,7 @@ harness = false
 [dependencies]
 ansi-to-tui = { workspace = true }
 async-trait = { workspace = true }
+vte = { workspace = true }
 bstr = { workspace = true }
 clap = { workspace = true }
 clap-markdown = { workspace = true }
@@ -84,6 +85,7 @@ ctrlc = { workspace = true }
 dunce = { workspace = true }
 erased-serde = { workspace = true }
 etcetera = { workspace = true }
+fancy-regex = { workspace = true }
 futures = { workspace = true }
 gix = { workspace = true, optional = true }
 globset = { workspace = true }
@@ -96,12 +98,14 @@ jj-lib = { workspace = true }
 jj-local-working-copy = { workspace = true }
 maplit = { workspace = true }
 mimalloc = { workspace = true }
+mlua = { workspace = true }
 once_cell = { workspace = true }
 pest = { workspace = true }
 pollster = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
 regex = { workspace = true }
+regex-automata = { workspace = true }
 ratatui = { workspace = true }
 rpassword = { workspace = true }
 sapling-renderdag = { workspace = true }
@@ -133,7 +137,7 @@ walkdir = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-nix = { workspace = true, features = [ "signal" ] }
+nix = { workspace = true, features = [ "signal", "term" ] }
 
 [dev-dependencies]
 anstream = { workspace = true }

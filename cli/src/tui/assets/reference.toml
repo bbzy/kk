@@ -1,0 +1,25 @@
+reference = "50aa1079"
+
+[[assets]]
+name = "KKUI-LICENSE"
+sha256 = "287dc795228e18d40fe378a70b577d9fd019b638841af5f3d26c1170cb1ed4df"
+
+[[assets]]
+name = "actions.toml"
+sha256 = "1f83d66a46191a5ba64bc064abf22908231a848d83b12bf24747998929e57753"
+
+[[assets]]
+name = "bindings.toml"
+sha256 = "23ddcc95c94e10e3c13a6696bdbb9aed6e5ac7fec690d4be063fdac2f1580de9"
+
+[[assets]]
+name = "config.toml"
+sha256 = "bbef91913972dde36e3a0b31ab7af150f83622875546e048c9dbaaf40985ccf8"
+
+[[assets]]
+name = "default.toml"
+sha256 = "fbd6a4e576fd742e68e4182e40ef61e70bb6304caecdb40e5a18a67c12eddd27"
+
+[[assets]]
+name = "types.lua"
+sha256 = "ea85ebeae54942e292b79f7a78535d76455f38caa9e7f7e887ed797fd6d869a7"

@@ -1,0 +1,610 @@
+[
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────┐\n│ ✓  kk    │\n│ new -m   │\n│ message  │\n│ Working  │\n│ copy now │\n│ at: abc  │\n└──────────┘",
+    "mode": "message",
+    "text": "Working copy now at: abc",
+    "width": 8
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────┐\n│ ✓  kk    │\n│ new -m   │\n│ message  │\n│ Working  │\n│ copy now │\n│ at: abc  │\n└──────────┘",
+    "mode": "selected",
+    "text": "Working copy now at: abc",
+    "width": 8
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────┐\n│ ✓  kk    │\n│ new -m   │\n│ message  │\n└──────────┘",
+    "mode": "unselected",
+    "text": "Working copy now at: abc",
+    "width": 8
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────┐\n│ ⣾  kk    │\n│ new -m   │\n│ message  │\n└──────────┘",
+    "mode": "running",
+    "text": "Working copy now at: abc",
+    "width": 8
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────┐\n│ ✓  kk new -m │\n│ message      │\n│ Working copy │\n│ now at: abc  │\n└──────────────┘",
+    "mode": "message",
+    "text": "Working copy now at: abc",
+    "width": 12
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────┐\n│ ✓  kk new -m │\n│ message      │\n│ Working copy │\n│ now at: abc  │\n└──────────────┘",
+    "mode": "selected",
+    "text": "Working copy now at: abc",
+    "width": 12
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────┐\n│ ✓  kk new -m │\n│ message      │\n└──────────────┘",
+    "mode": "unselected",
+    "text": "Working copy now at: abc",
+    "width": 12
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────┐\n│ ⣾  kk new -m │\n│ message      │\n└──────────────┘",
+    "mode": "running",
+    "text": "Working copy now at: abc",
+    "width": 12
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────────────────┐\n│ ✓  kk new -m message     │\n│ Working copy now at: abc │\n└──────────────────────────┘",
+    "mode": "message",
+    "text": "Working copy now at: abc",
+    "width": 24
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────────────────┐\n│ ✓  kk new -m message     │\n│ Working copy now at: abc │\n└──────────────────────────┘",
+    "mode": "selected",
+    "text": "Working copy now at: abc",
+    "width": 24
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────────────┐\n│ ✓  kk new -m message │\n└──────────────────────┘",
+    "mode": "unselected",
+    "text": "Working copy now at: abc",
+    "width": 24
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────────────┐\n│ ⣾  kk new -m message │\n└──────────────────────┘",
+    "mode": "running",
+    "text": "Working copy now at: abc",
+    "width": 24
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────────────────┐\n│ ✓  kk new -m message     │\n│ Working copy now at: abc │\n└──────────────────────────┘",
+    "mode": "message",
+    "text": "Working copy now at: abc",
+    "width": 80
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────────────────┐\n│ ✓  kk new -m message     │\n│ Working copy now at: abc │\n└──────────────────────────┘",
+    "mode": "selected",
+    "text": "Working copy now at: abc",
+    "width": 80
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────────────┐\n│ ✓  kk new -m message │\n└──────────────────────┘",
+    "mode": "unselected",
+    "text": "Working copy now at: abc",
+    "width": 80
+  },
+  {
+    "command": "kk new -m message",
+    "error": "",
+    "expected": "┌──────────────────────┐\n│ ⣾  kk new -m message │\n└──────────────────────┘",
+    "mode": "running",
+    "text": "Working copy now at: abc",
+    "width": 80
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌──────────┐\n│ ✗  kk    │\n│ push     │\n│ git:     │\n│ second   │\n│ fatal:   │\n│ failed   │\n└──────────┘",
+    "mode": "message",
+    "text": "",
+    "width": 8
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌──────────┐\n│ ✗  kk    │\n│ push     │\n│ git:     │\n│ second   │\n│ fatal:   │\n│ failed   │\n└──────────┘",
+    "mode": "selected",
+    "text": "",
+    "width": 8
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌──────────┐\n│ ✗  kk    │\n│ push     │\n└──────────┘",
+    "mode": "unselected",
+    "text": "",
+    "width": 8
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌──────────┐\n│ ⣾  kk    │\n│ push     │\n└──────────┘",
+    "mode": "running",
+    "text": "",
+    "width": 8
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌──────────────┐\n│ ✗  kk push   │\n│ git: second  │\n│ fatal:       │\n│ failed       │\n└──────────────┘",
+    "mode": "message",
+    "text": "",
+    "width": 12
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌──────────────┐\n│ ✗  kk push   │\n│ git: second  │\n│ fatal:       │\n│ failed       │\n└──────────────┘",
+    "mode": "selected",
+    "text": "",
+    "width": 12
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌────────────┐\n│ ✗  kk push │\n└────────────┘",
+    "mode": "unselected",
+    "text": "",
+    "width": 12
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌────────────┐\n│ ⣾  kk push │\n└────────────┘",
+    "mode": "running",
+    "text": "",
+    "width": 12
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌───────────────┐\n│ ✗  kk push    │\n│ git: second   │\n│ fatal: failed │\n└───────────────┘",
+    "mode": "message",
+    "text": "",
+    "width": 24
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌───────────────┐\n│ ✗  kk push    │\n│ git: second   │\n│ fatal: failed │\n└───────────────┘",
+    "mode": "selected",
+    "text": "",
+    "width": 24
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌────────────┐\n│ ✗  kk push │\n└────────────┘",
+    "mode": "unselected",
+    "text": "",
+    "width": 24
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌────────────┐\n│ ⣾  kk push │\n└────────────┘",
+    "mode": "running",
+    "text": "",
+    "width": 24
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌───────────────┐\n│ ✗  kk push    │\n│ git: second   │\n│ fatal: failed │\n└───────────────┘",
+    "mode": "message",
+    "text": "",
+    "width": 80
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌───────────────┐\n│ ✗  kk push    │\n│ git: second   │\n│ fatal: failed │\n└───────────────┘",
+    "mode": "selected",
+    "text": "",
+    "width": 80
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌────────────┐\n│ ✗  kk push │\n└────────────┘",
+    "mode": "unselected",
+    "text": "",
+    "width": 80
+  },
+  {
+    "command": "kk push",
+    "error": "git: first\rgit: second\r\nfatal: failed",
+    "expected": "┌────────────┐\n│ ⣾  kk push │\n└────────────┘",
+    "mode": "running",
+    "text": "",
+    "width": 80
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌───────────┐\n│ ✓  kk     │\n│ describe  │\n│ -m        │\n│ 中文⏎🙂   │\n│ 界é🙂     │\n│ second    │\n│ line      │\n└───────────┘",
+    "mode": "message",
+    "text": "界é🙂\nsecond line",
+    "width": 8
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌───────────┐\n│ ✓  kk     │\n│ describe  │\n│ -m        │\n│ 中文⏎🙂   │\n│ 界é🙂     │\n│ second    │\n│ line      │\n└───────────┘",
+    "mode": "selected",
+    "text": "界é🙂\nsecond line",
+    "width": 8
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌───────────┐\n│ ✓  kk     │\n│ describe  │\n│ -m        │\n│ 中文⏎🙂   │\n└───────────┘",
+    "mode": "unselected",
+    "text": "界é🙂\nsecond line",
+    "width": 8
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌───────────┐\n│ ⣾  kk     │\n│ describe  │\n│ -m        │\n│ 中文⏎🙂   │\n└───────────┘",
+    "mode": "running",
+    "text": "界é🙂\nsecond line",
+    "width": 8
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌──────────────┐\n│ ✓  kk        │\n│ describe -m  │\n│ 中文⏎🙂      │\n│ 界é🙂        │\n│ second line  │\n└──────────────┘",
+    "mode": "message",
+    "text": "界é🙂\nsecond line",
+    "width": 12
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌──────────────┐\n│ ✓  kk        │\n│ describe -m  │\n│ 中文⏎🙂      │\n│ 界é🙂        │\n│ second line  │\n└──────────────┘",
+    "mode": "selected",
+    "text": "界é🙂\nsecond line",
+    "width": 12
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌──────────────┐\n│ ✓  kk        │\n│ describe -m  │\n│ 中文⏎🙂      │\n└──────────────┘",
+    "mode": "unselected",
+    "text": "界é🙂\nsecond line",
+    "width": 12
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌──────────────┐\n│ ⣾  kk        │\n│ describe -m  │\n│ 中文⏎🙂      │\n└──────────────┘",
+    "mode": "running",
+    "text": "界é🙂\nsecond line",
+    "width": 12
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌──────────────────────────┐\n│ ✓  kk describe -m        │\n│ 中文⏎🙂                  │\n│ 界é🙂                    │\n│ second line              │\n└──────────────────────────┘",
+    "mode": "message",
+    "text": "界é🙂\nsecond line",
+    "width": 24
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌──────────────────────────┐\n│ ✓  kk describe -m        │\n│ 中文⏎🙂                  │\n│ 界é🙂                    │\n│ second line              │\n└──────────────────────────┘",
+    "mode": "selected",
+    "text": "界é🙂\nsecond line",
+    "width": 24
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌──────────────────────────┐\n│ ✓  kk describe -m        │\n│ 中文⏎🙂                  │\n└──────────────────────────┘",
+    "mode": "unselected",
+    "text": "界é🙂\nsecond line",
+    "width": 24
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌──────────────────────────┐\n│ ⣾  kk describe -m        │\n│ 中文⏎🙂                  │\n└──────────────────────────┘",
+    "mode": "running",
+    "text": "界é🙂\nsecond line",
+    "width": 24
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌───────────────────────────┐\n│ ✓  kk describe -m 中文⏎🙂 │\n│ 界é🙂                     │\n│ second line               │\n└───────────────────────────┘",
+    "mode": "message",
+    "text": "界é🙂\nsecond line",
+    "width": 80
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌───────────────────────────┐\n│ ✓  kk describe -m 中文⏎🙂 │\n│ 界é🙂                     │\n│ second line               │\n└───────────────────────────┘",
+    "mode": "selected",
+    "text": "界é🙂\nsecond line",
+    "width": 80
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌───────────────────────────┐\n│ ✓  kk describe -m 中文⏎🙂 │\n└───────────────────────────┘",
+    "mode": "unselected",
+    "text": "界é🙂\nsecond line",
+    "width": 80
+  },
+  {
+    "command": "kk describe -m 中文\n🙂",
+    "error": "",
+    "expected": "┌───────────────────────────┐\n│ ⣾  kk describe -m 中文⏎🙂 │\n└───────────────────────────┘",
+    "mode": "running",
+    "text": "界é🙂\nsecond line",
+    "width": 80
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌──────────┐\n│ A fairly │\n│ long-    │\n│ word     │\n│ with     │\n│ several  │\n│ words    │\n│ and  two │\n│ spaces.  │\n└──────────┘",
+    "mode": "message",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 8
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌──────────┐\n│ A fairly │\n│ long-    │\n│ word     │\n│ with     │\n│ several  │\n│ words    │\n│ and  two │\n│ spaces.  │\n└──────────┘",
+    "mode": "selected",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 8
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌──┐\n│  │\n└──┘",
+    "mode": "unselected",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 8
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌──────────────┐\n│ A fairly     │\n│ long-word    │\n│ with several │\n│ words and    │\n│ two spaces.  │\n└──────────────┘",
+    "mode": "message",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 12
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌──────────────┐\n│ A fairly     │\n│ long-word    │\n│ with several │\n│ words and    │\n│ two spaces.  │\n└──────────────┘",
+    "mode": "selected",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 12
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌──┐\n│  │\n└──┘",
+    "mode": "unselected",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 12
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌──────────────────────────┐\n│ A fairly long-word with  │\n│ several words and  two   │\n│ spaces.                  │\n└──────────────────────────┘",
+    "mode": "message",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 24
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌──────────────────────────┐\n│ A fairly long-word with  │\n│ several words and  two   │\n│ spaces.                  │\n└──────────────────────────┘",
+    "mode": "selected",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 24
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌──┐\n│  │\n└──┘",
+    "mode": "unselected",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 24
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌────────────────────────────────────────────────────────┐\n│ A fairly long-word with several words and  two spaces. │\n└────────────────────────────────────────────────────────┘",
+    "mode": "message",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 80
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌────────────────────────────────────────────────────────┐\n│ A fairly long-word with several words and  two spaces. │\n└────────────────────────────────────────────────────────┘",
+    "mode": "selected",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 80
+  },
+  {
+    "command": "",
+    "error": "",
+    "expected": "┌──┐\n│  │\n└──┘",
+    "mode": "unselected",
+    "text": "A fairly long-word with several words and  two spaces.",
+    "width": 80
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌──────────┐\n│ ✓  kk    │\n│ push     │\n│ short    │\n│ line     │\n│ last     │\n└──────────┘",
+    "mode": "message",
+    "text": "first line        \rshort\nlast",
+    "width": 8
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌──────────┐\n│ ✓  kk    │\n│ push     │\n│ short    │\n│ line     │\n│ last     │\n└──────────┘",
+    "mode": "selected",
+    "text": "first line        \rshort\nlast",
+    "width": 8
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌──────────┐\n│ ✓  kk    │\n│ push     │\n└──────────┘",
+    "mode": "unselected",
+    "text": "first line        \rshort\nlast",
+    "width": 8
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌──────────┐\n│ ⣾  kk    │\n│ push     │\n└──────────┘",
+    "mode": "running",
+    "text": "first line        \rshort\nlast",
+    "width": 8
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌──────────────┐\n│ ✓  kk push   │\n│ short line   │\n│ last         │\n└──────────────┘",
+    "mode": "message",
+    "text": "first line        \rshort\nlast",
+    "width": 12
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌──────────────┐\n│ ✓  kk push   │\n│ short line   │\n│ last         │\n└──────────────┘",
+    "mode": "selected",
+    "text": "first line        \rshort\nlast",
+    "width": 12
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌────────────┐\n│ ✓  kk push │\n└────────────┘",
+    "mode": "unselected",
+    "text": "first line        \rshort\nlast",
+    "width": 12
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌────────────┐\n│ ⣾  kk push │\n└────────────┘",
+    "mode": "running",
+    "text": "first line        \rshort\nlast",
+    "width": 12
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌────────────────────┐\n│ ✓  kk push         │\n│ short line         │\n│ last               │\n└────────────────────┘",
+    "mode": "message",
+    "text": "first line        \rshort\nlast",
+    "width": 24
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌────────────────────┐\n│ ✓  kk push         │\n│ short line         │\n│ last               │\n└────────────────────┘",
+    "mode": "selected",
+    "text": "first line        \rshort\nlast",
+    "width": 24
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌────────────┐\n│ ✓  kk push │\n└────────────┘",
+    "mode": "unselected",
+    "text": "first line        \rshort\nlast",
+    "width": 24
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌────────────┐\n│ ⣾  kk push │\n└────────────┘",
+    "mode": "running",
+    "text": "first line        \rshort\nlast",
+    "width": 24
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌────────────────────┐\n│ ✓  kk push         │\n│ short line         │\n│ last               │\n└────────────────────┘",
+    "mode": "message",
+    "text": "first line        \rshort\nlast",
+    "width": 80
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌────────────────────┐\n│ ✓  kk push         │\n│ short line         │\n│ last               │\n└────────────────────┘",
+    "mode": "selected",
+    "text": "first line        \rshort\nlast",
+    "width": 80
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌────────────┐\n│ ✓  kk push │\n└────────────┘",
+    "mode": "unselected",
+    "text": "first line        \rshort\nlast",
+    "width": 80
+  },
+  {
+    "command": "kk push",
+    "error": "",
+    "expected": "┌────────────┐\n│ ⣾  kk push │\n└────────────┘",
+    "mode": "running",
+    "text": "first line        \rshort\nlast",
+    "width": 80
+  }
+]

@@ -580,14 +580,13 @@ fn test_bad_complete_env() {
     // change if `clap` changes the way it interprets an empty COMPLETE env var.
     //
     // In other words, jj runs normally instead of returning completions. We get
-    // an error because the default jj command needs to be run in a jj repo.
+    // an error because the default TUI needs an interactive terminal.
     test_env.add_env_var("COMPLETE", "");
     let output = test_env.run_jj_in(".", [""; 0]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Hint: Use `kk -h` for a list of available commands.
-    Run `kk config set --user ui.default-command log` to disable this message.
-    Error: There is no kk repo in "."
+    Error: The TUI requires an interactive terminal
+    Hint: Specify a subcommand, for example: kk log
     [EOF]
     [exit status: 1]
     "#);
@@ -603,94 +602,11 @@ fn test_bad_complete_env() {
 #[test_case(Shell::Bash; "bash")]
 #[test_case(Shell::Zsh; "zsh")]
 #[test_case(Shell::Fish; "fish")]
-fn test_default_command_is_resolved(shell: Shell) {
+fn test_global_option_completion(shell: Shell) {
     let test_env = TestEnvironment::default();
-
-    let output = test_env
-        .complete_at(shell, 1, ["--"])
-        .take_stdout_n_lines(2);
-    match shell {
-        Shell::Bash => {
-            insta::assert_snapshot!(output, @"
-            --revision
-            --limit
-            [EOF]
-            ");
-        }
-        Shell::Zsh => {
-            insta::assert_snapshot!(output, @"
-            --revision:Which revisions to show
-            --limit:Limit number of revisions to show
-            [EOF]
-            ");
-        }
-        Shell::Fish => {
-            insta::assert_snapshot!(output, @"
-            --revision	Which revisions to show
-            --limit	Limit number of revisions to show
-            [EOF]
-            ");
-        }
-        _ => unimplemented!("unexpected shell '{shell}'"),
-    }
-
-    test_env.add_config("ui.default-command = ['abandon']");
-    let output = test_env
-        .complete_at(shell, 1, ["--"])
-        .take_stdout_n_lines(2);
-    match shell {
-        Shell::Bash => {
-            insta::assert_snapshot!(output, @"
-            --retain-bookmarks
-            --restore-descendants
-            [EOF]
-            ");
-        }
-        Shell::Zsh => {
-            insta::assert_snapshot!(output, @"
-            --retain-bookmarks:Do not delete bookmarks pointing to the revisions to abandon
-            --restore-descendants:Do not modify the content of the children of the abandoned commits
-            [EOF]
-            ");
-        }
-        Shell::Fish => {
-            insta::assert_snapshot!(output, @"
-            --retain-bookmarks	Do not delete bookmarks pointing to the revisions to abandon
-            --restore-descendants	Do not modify the content of the children of the abandoned commits
-            [EOF]
-            ");
-        }
-        _ => unimplemented!("unexpected shell '{shell}'"),
-    }
-
-    test_env.add_config("ui.default-command = ['bookmark', 'move']");
-    let output = test_env
-        .complete_at(shell, 1, ["--"])
-        .take_stdout_n_lines(2);
-    match shell {
-        Shell::Bash => {
-            insta::assert_snapshot!(output, @"
-            --from
-            --to
-            [EOF]
-            ");
-        }
-        Shell::Zsh => {
-            insta::assert_snapshot!(output, @"
-            --from:Move bookmarks from the given revisions
-            --to:Move bookmarks to this revision
-            [EOF]
-            ");
-        }
-        Shell::Fish => {
-            insta::assert_snapshot!(output, @"
-            --from	Move bookmarks from the given revisions
-            --to	Move bookmarks to this revision
-            [EOF]
-            ");
-        }
-        _ => unimplemented!("unexpected shell '{shell}'"),
-    }
+    let output = test_env.complete_at(shell, 1, ["--"]);
+    assert!(output.stdout.normalized().contains("--repository"));
+    assert!(!output.stdout.normalized().contains("--revision"));
 }
 
 #[test_case(Shell::Bash; "bash")]
@@ -699,8 +615,7 @@ fn test_default_command_is_resolved(shell: Shell) {
 fn test_command_completion(shell: Shell) {
     let test_env = TestEnvironment::default();
 
-    // Command names should be suggested. If the default command were expanded,
-    // only "log" would be listed.
+    // Command names should be suggested.
     let output = test_env.complete_at(shell, 1, [""]).take_stdout_n_lines(2);
     match shell {
         Shell::Bash => {
@@ -1323,9 +1238,8 @@ fn test_revisions() {
     [EOF]
     ");
 
-    // complete args of the default command
-    test_env.add_config("ui.default-command = 'log'");
-    let output = work_dir.complete_fish(["-r", ""]);
+    // Complete revisions for the explicit log command.
+    let output = work_dir.complete_fish(["log", "-r", ""]);
     insta::assert_snapshot!(output, @"
     conflicted_bookmark	conflicted
     deleted_bookmark	(deleted bookmark)
@@ -1423,9 +1337,6 @@ fn test_revisions_workspace_symbols() {
 #[test]
 fn test_operations() {
     let test_env = TestEnvironment::default();
-
-    // suppress warnings on stderr of completions for invalid args
-    test_env.add_config("ui.default-command = 'log'");
 
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
@@ -1614,7 +1525,6 @@ fn test_config_unset() {
     test_env.add_config(indoc! {r##"
         [ui]
         editor = "nvim"
-        default-command = ["log", "--stat"]
 
         [revset-aliases]
         'closest_bookmark(to)' = 'heads(::to & bookmarks())'
@@ -1669,7 +1579,6 @@ fn test_config_unset() {
     let output = repo_dir.complete_fish(["config", "unset", "ui"]);
     insta::assert_snapshot!(output, @r#"
     ui.editor	user: "nvim"
-    ui.default-command	user: ["log", "--stat"]
     ui.diff-formatter	repo: ":git"
     ui.pager	workspace: "delta"
     [EOF]
@@ -1679,7 +1588,6 @@ fn test_config_unset() {
     let output = repo_dir.complete_fish(["config", "unset", "--user", "ui"]);
     insta::assert_snapshot!(output, @r#"
     ui.editor	user: "nvim"
-    ui.default-command	user: ["log", "--stat"]
     [EOF]
     "#);
     let output = repo_dir.complete_fish(["config", "unset", "--repo", "ui"]);

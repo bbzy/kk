@@ -32,7 +32,6 @@ use itertools::Itertools as _;
 use jj_lib::config::ConfigGetResultExt as _;
 use jj_lib::config::ConfigLayer;
 use jj_lib::config::ConfigSource;
-use jj_lib::config::ConfigValue;
 use jj_lib::config::StackedConfig;
 
 use crate::command_error::CommandError;
@@ -222,68 +221,6 @@ pub fn merge_args_with<'k, 'v, T, U>(
     pos_values.into_iter().map(|(_, value)| value).collect()
 }
 
-fn resolve_default_command(
-    ui: &Ui,
-    config: &StackedConfig,
-    app: &Command,
-    mut string_args: Vec<String>,
-) -> Result<Vec<String>, CommandError> {
-    const PRIORITY_FLAGS: &[&str] = &["--help", "-h", "--version", "-V"];
-
-    let has_priority_flag = string_args
-        .iter()
-        .any(|arg| PRIORITY_FLAGS.contains(&arg.as_str()));
-    if has_priority_flag {
-        return Ok(string_args);
-    }
-
-    let app_clone = app
-        .clone()
-        .allow_external_subcommands(true)
-        .ignore_errors(true);
-    let matches = app_clone.try_get_matches_from(&string_args).ok();
-
-    if let Some(matches) = matches
-        && matches.subcommand_name().is_none()
-    {
-        // Try loading as either a string or an array.
-        // Only use `.optional()?` on the latter call to `config.get` - if it
-        // was used on both, the type error from the first check would return
-        // early.
-        let default_command = if let Ok(string) = config.get::<String>("ui.default-command") {
-            // Warn when the user has misconfigured their default command as
-            // "log -n 5" instead of ["log", "-n", "5"]
-            if string.contains(' ') {
-                let elements: ConfigValue = string.split_whitespace().collect();
-                writeln!(
-                    ui.warning_default(),
-                    "To include flags/arguments in `ui.default-command`, use an array instead of \
-                     a string: `ui.default-command = {elements}`"
-                )?;
-            }
-
-            vec![string]
-        } else if let Some(array) = config.get::<Vec<String>>("ui.default-command").optional()? {
-            array
-        } else {
-            writeln!(
-                ui.hint_default(),
-                "Use `kk -h` for a list of available commands."
-            )?;
-            writeln!(
-                ui.hint_no_heading(),
-                "Run `kk config set --user ui.default-command log` to disable this message."
-            )?;
-
-            vec!["log".to_string()]
-        };
-
-        // Insert the default command directly after the path to the binary.
-        string_args.splice(1..1, default_command);
-    }
-    Ok(string_args)
-}
-
 /// Loads alias definitions from the `aliases` table.
 fn load_aliases<'config>(
     ui: &Ui,
@@ -452,12 +389,9 @@ pub fn expand_args(
     args_os: impl IntoIterator<Item = OsString>,
     config: &StackedConfig,
 ) -> Result<Vec<String>, CommandError> {
-    let mut string_args = to_string_args(args_os)?;
+    let string_args = to_string_args(args_os)?;
     let aliases = load_aliases(ui, config, app)?;
-    string_args = resolve_aliases(app, &aliases, string_args)?;
-    string_args = resolve_default_command(ui, config, app, string_args)?;
-    string_args = resolve_aliases(app, &aliases, string_args)?;
-    Ok(string_args)
+    resolve_aliases(app, &aliases, string_args)
 }
 
 pub(crate) fn expand_args_for_completion(
@@ -471,15 +405,6 @@ pub(crate) fn expand_args_for_completion(
 
     // Resolution of subcommand aliases must not consider the argument that is being
     // completed.
-    let cursor_arg = string_args.pop();
-    string_args = resolve_aliases(app, &aliases, string_args)?;
-    string_args.extend(cursor_arg);
-
-    // If a subcommand has been given, including the potentially incomplete argument
-    // that is being completed, the default command is not resolved and the
-    // completion candidates for the subcommand are prioritized.
-    string_args = resolve_default_command(ui, config, app, string_args)?;
-
     let cursor_arg = string_args.pop();
     string_args = resolve_aliases(app, &aliases, string_args)?;
     string_args.extend(cursor_arg);
@@ -506,8 +431,8 @@ pub(crate) fn parse_args(
 ) -> Result<(ArgMatches, Args), clap::Error> {
     let matches = app
         .clone()
-        .arg_required_else_help(true)
-        .subcommand_required(true)
+        .arg_required_else_help(false)
+        .subcommand_required(false)
         .try_get_matches_from(string_args)?;
     let args = Args::from_arg_matches(&matches).unwrap();
     Ok((matches, args))

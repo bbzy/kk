@@ -1508,7 +1508,6 @@ fn test_config_get_yields_values_consistent_with_schema_defaults() -> TestResult
             // These keys technically don't have a default value, but they exhibit a default
             // behavior consistent with the value claimed by the schema. When these defaults are
             // used, a hint is printed to stdout.
-            "ui.default-command" => insta::assert_snapshot!(schema_default, @r#""log""#),
             "ui.diff-editor" => insta::assert_snapshot!(schema_default, @r#"":builtin""#),
             "ui.merge-editor" => insta::assert_snapshot!(schema_default, @r#"":builtin""#),
             "git.fetch" => insta::assert_snapshot!(schema_default, @r#""origin""#),

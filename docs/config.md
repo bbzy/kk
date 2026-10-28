@@ -245,16 +245,11 @@ Which elements can be colored is not yet documented, but see the
 
 [colors.toml]: https://github.com/jj-vcs/jj/blob/main/cli/src/config/colors.toml
 
-### Default command
+### Terminal UI
 
-When `kk` is run with no explicit subcommand, the value of the
-`ui.default-command` setting will be used instead. Possible values are any valid
-subcommand name, subcommand alias, or user-defined alias (defaults to `"log"`).
-
-```toml
-[ui]
-default-command = ["log", "--reversed"]
-```
+Running `kk` without a subcommand opens the [built-in terminal UI](tui.md).
+Use an explicit command, such as `kk log --reversed`, in scripts and
+noninteractive terminals.
 
 ### Default description
 

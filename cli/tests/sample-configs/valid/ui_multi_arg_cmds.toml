@@ -1,6 +1,5 @@
 #:schema ../../../src/config-schema.json
 [ui]
-default-command = ["log", "--reversed"]
 pager = ["bat", "-p"]
 
 editor = ["C:/Program Files/Notepad++/notepad++.exe", "-multiInst", "-notabbar", "-nosession", "-noPlugin"]

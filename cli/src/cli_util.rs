@@ -4256,10 +4256,8 @@ fn handle_shell_completion(
             .ok()
             .and_then(|s| s.parse().ok());
         let resolved_aliases = if let Some(index) = complete_index {
-            // As of clap_complete 4.5.38, zsh completion script doesn't pad an
-            // empty arg at the complete position. If the args doesn't include a
-            // command name, the default command would be expanded at that
-            // position. Therefore, no other command names would be suggested.
+            // The zsh completion script doesn't pad an empty argument at the
+            // completion position. Keep it separate from alias expansion.
             let pad_len = usize::saturating_sub(index + 1, orig_args.len());
             let padded_args = orig_args
                 .by_ref()
@@ -4618,9 +4616,9 @@ impl<'a> CliRunner<'a> {
         };
 
         // Initial load: user, repo, and workspace-level configs for
-        // alias/default-command resolution
-        // Use cwd-relative workspace configs to resolve default command and
-        // aliases. WorkspaceLoader::init() won't do any heavy lifting other
+        // alias resolution
+        // Use cwd-relative workspace configs to resolve aliases.
+        // WorkspaceLoader::init() won't do any heavy lifting other
         // than the path resolution.
         let maybe_cwd_workspace_loader = self
             .workspace_loader_factory
@@ -4663,6 +4661,16 @@ impl<'a> CliRunner<'a> {
         }
         for process_global_args_fn in self.process_global_args_fns {
             process_global_args_fn(ui, &matches)?;
+        }
+        if matches.subcommand_name().is_none() {
+            return crate::tui::run(
+                cwd,
+                string_args
+                    .into_iter()
+                    .skip(1)
+                    .map(OsString::from)
+                    .collect(),
+            );
         }
         config_env.set_command_name(command_name(&matches));
 
@@ -4755,6 +4763,14 @@ impl<'a> CliRunner<'a> {
     #[must_use]
     #[instrument(skip(self))]
     pub fn run(mut self) -> u8 {
+        match crate::tui::askpass_subprocess() {
+            Ok(true) => return 0,
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("Error: {error}");
+                return 1;
+            }
+        }
         #[cfg(feature = "git")]
         if let Some(code) = crate::empty_cache::run_worker_if_requested() {
             return code;

@@ -1,0 +1,1443 @@
+[[actions]]
+name = "annotation.add"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.child_revision"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.clear"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.comment_picker"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.confirmation.apply"
+scopes = ["annotation.confirmation"]
+
+[[actions]]
+name = "annotation.confirmation.cancel"
+scopes = ["annotation.confirmation"]
+
+[[actions]]
+name = "annotation.confirmation.next"
+scopes = ["annotation.confirmation"]
+
+[[actions]]
+name = "annotation.confirmation.prev"
+scopes = ["annotation.confirmation"]
+
+[[actions]]
+name = "annotation.copy"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.delete"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.editor.cancel"
+scopes = ["annotation.editor"]
+
+[[actions]]
+name = "annotation.editor.save"
+scopes = ["annotation.editor"]
+
+[[actions]]
+name = "annotation.half_page_down"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.half_page_up"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.left"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.move_bottom"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.move_down"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.move_top"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.move_up"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.next_file"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.page_down"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.page_up"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.parent_revision"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.prev_file"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.right"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.select_down"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.select_up"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.target_picker"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.toggle_presentation"
+scopes = ["annotation"]
+
+[[actions]]
+name = "annotation.toggle_wrap"
+scopes = ["annotation"]
+
+[[actions]]
+name = "bookmark_pane.apply"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.cancel"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.confirmation.apply"
+scopes = ["bookmark_pane.confirmation"]
+
+[[actions]]
+name = "bookmark_pane.confirmation.cancel"
+scopes = ["bookmark_pane.confirmation"]
+
+[[actions]]
+name = "bookmark_pane.confirmation.next"
+scopes = ["bookmark_pane.confirmation"]
+
+[[actions]]
+name = "bookmark_pane.confirmation.prev"
+scopes = ["bookmark_pane.confirmation"]
+
+[[actions]]
+name = "bookmark_pane.create"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.cycle_remotes"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.cycle_remotes_back"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.delete"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.edit"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.fetch"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.filter.apply"
+scopes = ["bookmark_pane.filter"]
+
+[[actions]]
+name = "bookmark_pane.filter.cancel"
+scopes = ["bookmark_pane.filter"]
+
+[[actions]]
+name = "bookmark_pane.forget"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.move"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.move_down"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.move_up"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.new"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.open_filter"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.page_down"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.page_up"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.push"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.rename"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.set_revset"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.show_in_revision"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.toggle_expand"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.toggle_select"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.track"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmark_pane.untrack"
+scopes = ["bookmark_pane"]
+
+[[actions]]
+name = "bookmarks.apply"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.bookmark_delete"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.bookmark_forget"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.bookmark_move"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.bookmark_track"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.bookmark_untrack"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.cancel"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.cycle_remotes"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.cycle_remotes_back"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.filter"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.move_down"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.move_up"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.page_down"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.page_up"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "bookmarks.quit"
+scopes = ["bookmarks"]
+
+[[actions]]
+name = "choose.apply"
+scopes = ["choose"]
+
+[[actions]]
+name = "choose.cancel"
+scopes = ["choose"]
+
+[[actions]]
+name = "choose.filter"
+scopes = ["choose"]
+
+[[actions]]
+name = "choose.move_down"
+scopes = ["choose"]
+
+[[actions]]
+name = "choose.move_up"
+scopes = ["choose"]
+
+[[actions]]
+name = "command_history.close"
+scopes = ["command_history"]
+
+[[actions]]
+name = "command_history.delete_selected"
+scopes = ["command_history"]
+
+[[actions]]
+name = "command_history.move_down"
+scopes = ["command_history"]
+
+[[actions]]
+name = "command_history.move_up"
+scopes = ["command_history"]
+
+[[actions]]
+name = "diff.half_page_down"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.half_page_up"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.left"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.move_bottom"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.move_top"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.next_file"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.page_down"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.page_up"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.prev_file"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.right"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.scroll_down"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.scroll_up"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.show"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.target_picker"
+scopes = ["diff"]
+
+[[actions]]
+name = "diff.toggle_wrap"
+scopes = ["diff"]
+
+[[actions]]
+name = "file_search.apply"
+scopes = ["file_search"]
+
+[[actions]]
+name = "file_search.cancel"
+scopes = ["file_search"]
+
+[[actions]]
+name = "file_search.edit"
+scopes = ["file_search"]
+
+[[actions]]
+name = "file_search.move_down"
+scopes = ["file_search"]
+
+[[actions]]
+name = "file_search.move_up"
+scopes = ["file_search"]
+
+[[actions]]
+name = "file_search.page_down"
+scopes = ["file_search"]
+
+[[actions]]
+name = "file_search.page_up"
+scopes = ["file_search"]
+
+[[actions]]
+name = "file_search.preview_half_page_down"
+scopes = ["file_search"]
+
+[[actions]]
+name = "file_search.preview_half_page_up"
+scopes = ["file_search"]
+
+[[actions]]
+name = "file_search.toggle"
+scopes = ["file_search"]
+
+[[actions]]
+name = "git.apply"
+scopes = ["git"]
+
+[[actions]]
+name = "git.cancel"
+scopes = ["git"]
+
+[[actions]]
+name = "git.cycle_remotes"
+scopes = ["git"]
+
+[[actions]]
+name = "git.cycle_remotes_back"
+scopes = ["git"]
+
+[[actions]]
+name = "git.delete"
+scopes = ["git"]
+
+[[actions]]
+name = "git.fetch"
+scopes = ["git"]
+
+[[actions]]
+name = "git.filter"
+scopes = ["git"]
+
+[[actions]]
+name = "git.move_down"
+scopes = ["git"]
+
+[[actions]]
+name = "git.move_up"
+scopes = ["git"]
+
+[[actions]]
+name = "git.page_down"
+scopes = ["git"]
+
+[[actions]]
+name = "git.page_up"
+scopes = ["git"]
+
+[[actions]]
+name = "git.push"
+scopes = ["git"]
+
+[[actions]]
+name = "git.quit"
+scopes = ["git"]
+
+[[actions]]
+name = "help.apply"
+scopes = ["help"]
+
+[[actions]]
+name = "help.cancel"
+scopes = ["help"]
+
+[[actions]]
+name = "help.close"
+scopes = ["help"]
+
+[[actions]]
+name = "help.filter"
+scopes = ["help"]
+
+[[actions]]
+name = "help.move_bottom"
+scopes = ["help"]
+
+[[actions]]
+name = "help.move_top"
+scopes = ["help"]
+
+[[actions]]
+name = "help.page_down"
+scopes = ["help"]
+
+[[actions]]
+name = "help.page_up"
+scopes = ["help"]
+
+[[actions]]
+name = "help.scroll_down"
+scopes = ["help"]
+
+[[actions]]
+name = "help.scroll_up"
+scopes = ["help"]
+
+[[actions]]
+name = "input.apply"
+scopes = ["input"]
+
+[[actions]]
+name = "input.cancel"
+scopes = ["input"]
+
+[[actions]]
+name = "oplog.close"
+scopes = ["oplog"]
+
+[[actions]]
+name = "oplog.diff"
+scopes = ["oplog"]
+
+[[actions]]
+name = "oplog.move_down"
+scopes = ["oplog"]
+
+[[actions]]
+name = "oplog.move_up"
+scopes = ["oplog"]
+
+[[actions]]
+name = "oplog.page_down"
+scopes = ["oplog"]
+
+[[actions]]
+name = "oplog.page_up"
+scopes = ["oplog"]
+
+[[actions]]
+name = "oplog.quick_search.clear"
+scopes = ["oplog.quick_search"]
+
+[[actions]]
+name = "oplog.quick_search.next"
+scopes = ["oplog.quick_search"]
+
+[[actions]]
+name = "oplog.quick_search.prev"
+scopes = ["oplog.quick_search"]
+
+[[actions]]
+name = "oplog.quit"
+scopes = ["oplog"]
+
+[[actions]]
+name = "oplog.restore"
+scopes = ["oplog"]
+
+[[actions]]
+name = "oplog.revert"
+scopes = ["oplog"]
+
+[[actions]]
+name = "password.apply"
+scopes = ["password"]
+
+[[actions]]
+name = "password.cancel"
+scopes = ["password"]
+
+[[actions]]
+name = "redo.apply"
+scopes = ["redo"]
+
+[[actions]]
+name = "redo.cancel"
+scopes = ["redo"]
+
+[[actions]]
+name = "redo.next"
+scopes = ["redo"]
+
+[[actions]]
+name = "redo.prev"
+scopes = ["redo"]
+
+[[actions]]
+name = "revisions.abandon.ace_jump"
+scopes = ["revisions.abandon"]
+
+[[actions]]
+name = "revisions.abandon.apply"
+scopes = ["revisions.abandon"]
+
+[[actions]]
+name = "revisions.abandon.cancel"
+scopes = ["revisions.abandon"]
+
+[[actions]]
+name = "revisions.abandon.force_apply"
+scopes = ["revisions.abandon"]
+
+[[actions]]
+name = "revisions.abandon.jump_to_working_copy"
+scopes = ["revisions.abandon"]
+
+[[actions]]
+name = "revisions.abandon.select_descendants"
+scopes = ["revisions.abandon"]
+
+[[actions]]
+name = "revisions.abandon.toggle_select"
+scopes = ["revisions.abandon"]
+
+[[actions]]
+name = "revisions.absorb.ace_jump"
+scopes = ["revisions.absorb"]
+
+[[actions]]
+name = "revisions.absorb.apply"
+scopes = ["revisions.absorb"]
+
+[[actions]]
+name = "revisions.absorb.cancel"
+scopes = ["revisions.absorb"]
+
+[[actions]]
+name = "revisions.absorb.jump_to_working_copy"
+scopes = ["revisions.absorb"]
+
+[[actions]]
+name = "revisions.absorb.select_descendants"
+scopes = ["revisions.absorb"]
+
+[[actions]]
+name = "revisions.absorb.toggle_select"
+scopes = ["revisions.absorb"]
+
+[[actions]]
+name = "revisions.ace_jump"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.ace_jump.apply"
+scopes = ["revisions.ace_jump"]
+
+[[actions]]
+name = "revisions.ace_jump.cancel"
+scopes = ["revisions.ace_jump"]
+
+[[actions]]
+name = "revisions.apply"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.bookmark_target.ace_jump"
+scopes = ["revisions.bookmark_target"]
+
+[[actions]]
+name = "revisions.bookmark_target.apply"
+scopes = ["revisions.bookmark_target"]
+
+[[actions]]
+name = "revisions.bookmark_target.cancel"
+scopes = ["revisions.bookmark_target"]
+
+[[actions]]
+name = "revisions.bookmark_target.force_apply"
+scopes = ["revisions.bookmark_target"]
+
+[[actions]]
+name = "revisions.cancel"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.commit"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.describe"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.details.absorb"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.cancel"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.confirmation.apply"
+scopes = ["revisions.details.confirmation"]
+
+[[actions]]
+name = "revisions.details.confirmation.cancel"
+scopes = ["revisions.details.confirmation"]
+
+[[actions]]
+name = "revisions.details.confirmation.force_apply"
+scopes = ["revisions.details.confirmation"]
+
+[[actions]]
+name = "revisions.details.confirmation.next"
+scopes = ["revisions.details.confirmation"]
+
+[[actions]]
+name = "revisions.details.confirmation.prev"
+scopes = ["revisions.details.confirmation"]
+
+[[actions]]
+name = "revisions.details.diff"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.filter"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.filter_apply"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.filter_cancel"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.invert_selection"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.move_down"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.move_up"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.page_down"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.page_up"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.quit"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.refresh"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.restore"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.revisions_changing_file"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.select_file"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.split"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.split_parallel"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.squash"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.details.toggle_select"
+scopes = ["revisions.details"]
+
+[[actions]]
+name = "revisions.diff"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.diff_edit"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.diff_range.apply"
+scopes = ["revisions.diff_range"]
+
+[[actions]]
+name = "revisions.diff_range.cancel"
+scopes = ["revisions.diff_range"]
+
+[[actions]]
+name = "revisions.diff_range.swap"
+scopes = ["revisions.diff_range"]
+
+[[actions]]
+name = "revisions.diff_range.target_picker"
+scopes = ["revisions.diff_range"]
+
+[[actions]]
+name = "revisions.duplicate.ace_jump"
+scopes = ["revisions.duplicate"]
+
+[[actions]]
+name = "revisions.duplicate.apply"
+scopes = ["revisions.duplicate"]
+
+[[actions]]
+name = "revisions.duplicate.cancel"
+scopes = ["revisions.duplicate"]
+
+[[actions]]
+name = "revisions.duplicate.force_apply"
+scopes = ["revisions.duplicate"]
+
+[[actions]]
+name = "revisions.duplicate.jump_to_working_copy"
+scopes = ["revisions.duplicate"]
+
+[[actions]]
+name = "revisions.duplicate.set_target"
+scopes = ["revisions.duplicate"]
+
+[[actions]]
+name = "revisions.duplicate.target_picker"
+scopes = ["revisions.duplicate"]
+
+[[actions]]
+name = "revisions.edit"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.evolog.apply"
+scopes = ["revisions.evolog"]
+
+[[actions]]
+name = "revisions.evolog.cancel"
+scopes = ["revisions.evolog"]
+
+[[actions]]
+name = "revisions.evolog.diff"
+scopes = ["revisions.evolog"]
+
+[[actions]]
+name = "revisions.evolog.move_down"
+scopes = ["revisions.evolog"]
+
+[[actions]]
+name = "revisions.evolog.move_up"
+scopes = ["revisions.evolog"]
+
+[[actions]]
+name = "revisions.evolog.page_down"
+scopes = ["revisions.evolog"]
+
+[[actions]]
+name = "revisions.evolog.page_up"
+scopes = ["revisions.evolog"]
+
+[[actions]]
+name = "revisions.evolog.quit"
+scopes = ["revisions.evolog"]
+
+[[actions]]
+name = "revisions.evolog.restore"
+scopes = ["revisions.evolog"]
+
+[[actions]]
+name = "revisions.force_apply"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.force_edit"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.go_to_bottom"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.go_to_top"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.inline_describe.accept"
+scopes = ["revisions.inline_describe"]
+
+[[actions]]
+name = "revisions.inline_describe.cancel"
+scopes = ["revisions.inline_describe"]
+
+[[actions]]
+name = "revisions.inline_describe.clear"
+scopes = ["revisions.inline_describe"]
+
+[[actions]]
+name = "revisions.inline_describe.confirmation.apply"
+scopes = ["revisions.inline_describe.confirmation"]
+
+[[actions]]
+name = "revisions.inline_describe.confirmation.cancel"
+scopes = ["revisions.inline_describe.confirmation"]
+
+[[actions]]
+name = "revisions.inline_describe.confirmation.next"
+scopes = ["revisions.inline_describe.confirmation"]
+
+[[actions]]
+name = "revisions.inline_describe.confirmation.prev"
+scopes = ["revisions.inline_describe.confirmation"]
+
+[[actions]]
+name = "revisions.inline_describe.editor"
+scopes = ["revisions.inline_describe"]
+
+[[actions]]
+name = "revisions.inline_describe.force_accept"
+scopes = ["revisions.inline_describe"]
+
+[[actions]]
+name = "revisions.inline_describe.new_line"
+scopes = ["revisions.inline_describe"]
+
+[[actions]]
+name = "revisions.jump_to_children"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.jump_to_parent"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.jump_to_working_copy"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.move_down"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.move_up"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.new"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.new_between.apply"
+scopes = ["revisions.new_between"]
+
+[[actions]]
+name = "revisions.new_between.cancel"
+scopes = ["revisions.new_between"]
+
+[[actions]]
+name = "revisions.new_between.set_target"
+scopes = ["revisions.new_between"]
+
+[[actions]]
+name = "revisions.new_between.toggle_insert_before"
+scopes = ["revisions.new_between"]
+
+[[actions]]
+name = "revisions.open_abandon"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_absorb"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_annotation"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_details"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_diff_range"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_duplicate"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_evolog"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_inline_describe"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_new_between"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_rebase"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_revert"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_set_bookmark"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_set_parents"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.open_squash"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.page_down"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.page_up"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.quick_search.clear"
+scopes = ["revisions.quick_search"]
+
+[[actions]]
+name = "revisions.quick_search.input.apply"
+scopes = ["revisions.quick_search.input"]
+
+[[actions]]
+name = "revisions.quick_search.input.cancel"
+scopes = ["revisions.quick_search.input"]
+
+[[actions]]
+name = "revisions.quick_search.next"
+scopes = ["revisions.quick_search"]
+
+[[actions]]
+name = "revisions.quick_search.prev"
+scopes = ["revisions.quick_search"]
+
+[[actions]]
+name = "revisions.rebase.ace_jump"
+scopes = ["revisions.rebase"]
+
+[[actions]]
+name = "revisions.rebase.apply"
+scopes = ["revisions.rebase"]
+
+[[actions]]
+name = "revisions.rebase.cancel"
+scopes = ["revisions.rebase"]
+
+[[actions]]
+name = "revisions.rebase.force_apply"
+scopes = ["revisions.rebase"]
+
+[[actions]]
+name = "revisions.rebase.jump_to_working_copy"
+scopes = ["revisions.rebase"]
+
+[[actions]]
+name = "revisions.rebase.set_source"
+scopes = ["revisions.rebase"]
+
+[[actions]]
+name = "revisions.rebase.set_target"
+scopes = ["revisions.rebase"]
+
+[[actions]]
+name = "revisions.rebase.skip_emptied"
+scopes = ["revisions.rebase"]
+
+[[actions]]
+name = "revisions.rebase.target_picker"
+scopes = ["revisions.rebase"]
+
+[[actions]]
+name = "revisions.refresh"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.resolve"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.revert.apply"
+scopes = ["revisions.revert"]
+
+[[actions]]
+name = "revisions.revert.cancel"
+scopes = ["revisions.revert"]
+
+[[actions]]
+name = "revisions.revert.force_apply"
+scopes = ["revisions.revert"]
+
+[[actions]]
+name = "revisions.revert.set_target"
+scopes = ["revisions.revert"]
+
+[[actions]]
+name = "revisions.revert.target_picker"
+scopes = ["revisions.revert"]
+
+[[actions]]
+name = "revisions.set_bookmark.apply"
+scopes = ["revisions.set_bookmark"]
+
+[[actions]]
+name = "revisions.set_bookmark.autocomplete"
+scopes = ["revisions.set_bookmark"]
+
+[[actions]]
+name = "revisions.set_bookmark.autocomplete_back"
+scopes = ["revisions.set_bookmark"]
+
+[[actions]]
+name = "revisions.set_bookmark.cancel"
+scopes = ["revisions.set_bookmark"]
+
+[[actions]]
+name = "revisions.set_parents.ace_jump"
+scopes = ["revisions.set_parents"]
+
+[[actions]]
+name = "revisions.set_parents.apply"
+scopes = ["revisions.set_parents"]
+
+[[actions]]
+name = "revisions.set_parents.cancel"
+scopes = ["revisions.set_parents"]
+
+[[actions]]
+name = "revisions.set_parents.jump_to_working_copy"
+scopes = ["revisions.set_parents"]
+
+[[actions]]
+name = "revisions.set_parents.toggle_select"
+scopes = ["revisions.set_parents"]
+
+[[actions]]
+name = "revisions.split"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.split_parallel"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.squash.ace_jump"
+scopes = ["revisions.squash"]
+
+[[actions]]
+name = "revisions.squash.apply"
+scopes = ["revisions.squash"]
+
+[[actions]]
+name = "revisions.squash.cancel"
+scopes = ["revisions.squash"]
+
+[[actions]]
+name = "revisions.squash.force_apply"
+scopes = ["revisions.squash"]
+
+[[actions]]
+name = "revisions.squash.interactive"
+scopes = ["revisions.squash"]
+
+[[actions]]
+name = "revisions.squash.jump_to_working_copy"
+scopes = ["revisions.squash"]
+
+[[actions]]
+name = "revisions.squash.keep_emptied"
+scopes = ["revisions.squash"]
+
+[[actions]]
+name = "revisions.squash.target_picker"
+scopes = ["revisions.squash"]
+
+[[actions]]
+name = "revisions.squash.use_destination_msg"
+scopes = ["revisions.squash"]
+
+[[actions]]
+name = "revisions.target_picker.apply"
+scopes = ["revisions.target_picker"]
+
+[[actions]]
+name = "revisions.target_picker.autocomplete"
+scopes = ["revisions.target_picker"]
+
+[[actions]]
+name = "revisions.target_picker.autocomplete_back"
+scopes = ["revisions.target_picker"]
+
+[[actions]]
+name = "revisions.target_picker.cancel"
+scopes = ["revisions.target_picker"]
+
+[[actions]]
+name = "revisions.target_picker.force_apply"
+scopes = ["revisions.target_picker"]
+
+[[actions]]
+name = "revisions.target_picker.move_down"
+scopes = ["revisions.target_picker"]
+
+[[actions]]
+name = "revisions.target_picker.move_up"
+scopes = ["revisions.target_picker"]
+
+[[actions]]
+name = "revisions.toggle_select"
+scopes = ["revisions"]
+
+[[actions]]
+name = "revset.apply"
+scopes = ["revset"]
+
+[[actions]]
+name = "revset.autocomplete"
+scopes = ["revset"]
+
+[[actions]]
+name = "revset.autocomplete_back"
+scopes = ["revset"]
+
+[[actions]]
+name = "revset.cancel"
+scopes = ["revset"]
+
+[[actions]]
+name = "revset.edit"
+scopes = ["revset"]
+
+[[actions]]
+name = "revset.move_down"
+scopes = ["revset"]
+
+[[actions]]
+name = "revset.move_up"
+scopes = ["revset"]
+
+[[actions]]
+name = "revset.reset"
+scopes = ["revset"]
+
+[[actions]]
+name = "revset.set"
+scopes = ["revset"]
+
+[[actions]]
+name = "status.input.apply"
+scopes = ["status.input"]
+
+[[actions]]
+name = "status.input.autocomplete"
+scopes = ["status.input"]
+
+[[actions]]
+name = "status.input.cancel"
+scopes = ["status.input"]
+
+[[actions]]
+name = "status.input.move_down"
+scopes = ["status.input"]
+
+[[actions]]
+name = "status.input.move_up"
+scopes = ["status.input"]
+
+[[actions]]
+name = "status.input.page_down"
+scopes = ["status.input"]
+
+[[actions]]
+name = "status.input.page_up"
+scopes = ["status.input"]
+
+[[actions]]
+name = "ui.cancel"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.change_theme"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.exec_jj"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.exec_shell"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.expand_status"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.file_search_toggle"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.focus_next_pane"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.open_bookmarks"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.open_command_history"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.open_git"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.open_help"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.open_oplog"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.open_redo"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.open_revset"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.open_undo"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.preview.show"
+scopes = ["ui.preview"]
+
+[[actions]]
+name = "ui.preview_expand"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.preview_half_page_down"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.preview_half_page_up"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.preview_scroll_down"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.preview_scroll_up"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.preview_shrink"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.preview_toggle"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.preview_toggle_bottom"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.quick_search"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.quit"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.suspend"
+scopes = ["ui"]
+
+[[actions]]
+name = "ui.toggle_bookmark_pane"
+scopes = ["ui"]
+
+[[actions]]
+name = "undo.apply"
+scopes = ["undo"]
+
+[[actions]]
+name = "undo.cancel"
+scopes = ["undo"]
+
+[[actions]]
+name = "undo.next"
+scopes = ["undo"]
+
+[[actions]]
+name = "undo.prev"
+scopes = ["undo"]
