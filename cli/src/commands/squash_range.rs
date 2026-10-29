@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::path::PathBuf;
+
 use clap_complete::ArgValueCompleter;
 use futures::TryStreamExt as _;
 use jj_lib::commit::Commit;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::Repo as _;
 use jj_lib::revset::RevsetExpression;
+use jj_lib::squash_range::FileSelection;
 use jj_lib::squash_range::LineSelection;
 use jj_lib::squash_range::RangeSquashPlan;
 use jj_lib::squash_range::SelectionSide;
@@ -29,7 +32,7 @@ use crate::command_error::user_error;
 use crate::complete;
 use crate::ui::Ui;
 
-/// Move a file or selected lines from a linear range into an existing commit
+/// Move files or selected lines from a linear range into an existing commit
 ///
 /// Select from the aggregate diff between the oldest source's parent and the
 /// newest source. The destination must be outside the range on the same linear
@@ -46,6 +49,18 @@ use crate::ui::Ui;
 /// merge commits, immutable history, and ambiguous projections are rejected.
 /// Moving across a rename or copy preceding the source range is unsupported.
 ///
+/// Use --json-file to read a complete operation, for example:
+///
+/// {"from":"BASE..HEAD","into":"TARGET","files":[{"path":"src/main.rs",
+/// "ranges":[{"begin":10,"end":20},{"begin":35,"end":40,"side":"original"}]},
+/// {"path":"assets/icon.png"}]}
+///
+/// Both the JSON file and selected paths are relative to the invocation directory,
+/// using the same path rules as FILE. Omit ranges for a whole file; empty ranges
+/// are rejected. Each range defaults to side modified. All selections use the
+/// same pre-operation diff; overlapping and adjacent ranges on a side are united.
+/// Files must be unique. JSON input cannot be combined with selection arguments.
+///
 /// The rewrite is published as one operation. Concurrent repository changes
 /// before publication cause an error rather than reinterpreting the selection.
 /// Normal working-copy snapshotting happens before this transaction; object
@@ -53,18 +68,23 @@ use crate::ui::Ui;
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct SquashRangeArgs {
     /// Nonempty, continuous linear source range, for example 'BASE..HEAD'
-    #[arg(long, value_name = "REVSET")]
+    #[arg(long, value_name = "REVSET", required_unless_present = "json_file")]
     #[arg(add = ArgValueCompleter::new(complete::revset_expression_mutable))]
-    from: RevisionArg,
+    from: Option<RevisionArg>,
 
     /// Existing destination before or after the source range
-    #[arg(long, value_name = "REV")]
+    #[arg(long, value_name = "REV", required_unless_present = "json_file")]
     #[arg(add = ArgValueCompleter::new(complete::revset_expression_mutable))]
-    into: RevisionArg,
+    into: Option<RevisionArg>,
 
     /// Exact file path; omit line numbers to select the whole file
-    #[arg(value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
-    file: String,
+    #[arg(value_name = "FILE", value_hint = clap::ValueHint::FilePath, required_unless_present = "json_file")]
+    file: Option<String>,
+
+    /// Read a complete operation from a JSON file
+    #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
+    #[arg(conflicts_with_all = ["from", "into", "file", "begin", "end", "side"])]
+    json_file: Option<PathBuf>,
 
     /// First selected line (1-based, inclusive)
     #[arg(long, requires = "end", value_name = "N")]
@@ -79,10 +99,72 @@ pub(crate) struct SquashRangeArgs {
     side: Side,
 }
 
-#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+#[derive(clap::ValueEnum, serde::Deserialize, Clone, Copy, Debug, Default)]
+#[serde(rename_all = "lowercase")]
 enum Side {
     Original,
+    #[default]
     Modified,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonOperation {
+    from: String,
+    into: String,
+    files: Vec<JsonFile>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonFile {
+    path: String,
+    #[serde(default, deserialize_with = "deserialize_ranges")]
+    ranges: Option<Vec<JsonRange>>,
+}
+
+fn deserialize_ranges<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<JsonRange>>, D::Error> {
+    <Vec<JsonRange> as serde::Deserialize>::deserialize(deserializer).map(Some)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonRange {
+    begin: usize,
+    end: usize,
+    #[serde(default)]
+    side: Side,
+}
+
+impl SquashRangeArgs {
+    fn operation(&self) -> Result<JsonOperation, CommandError> {
+        if let Some(path) = &self.json_file {
+            let bytes = std::fs::read(path)
+                .map_err(|error| user_error(format!("{}: {error}", path.display())))?;
+            return serde_json::from_slice(&bytes)
+                .map_err(|error| user_error(format!("{}: {error}", path.display())));
+        }
+
+        let ranges = match (self.begin, self.end) {
+            (Some(begin), Some(end)) => Some(vec![JsonRange {
+                begin,
+                end,
+                side: self.side,
+            }]),
+            (None, None) => None,
+            _ => return Err(user_error("Line numbers must satisfy 1 <= begin <= end")),
+        };
+        Ok(JsonOperation {
+            from: self.from.as_ref().expect("required by clap").to_string(),
+            into: self.into.as_ref().expect("required by clap").to_string(),
+            files: vec![JsonFile {
+                path: self.file.clone().expect("required by clap"),
+                ranges,
+            }],
+        })
+    }
 }
 
 pub(crate) async fn cmd_squash_range(
@@ -90,37 +172,74 @@ pub(crate) async fn cmd_squash_range(
     command: &CommandHelper,
     args: &SquashRangeArgs,
 ) -> Result<(), CommandError> {
-    let selection = match (args.begin, args.end) {
-        (Some(begin), Some(end)) if begin > 0 && begin <= end => Some(LineSelection {
-            side: match args.side {
-                Side::Original => SelectionSide::Original,
-                Side::Modified => SelectionSide::Modified,
-            },
-            lines: begin - 1..end,
-        }),
-        (None, None) => None,
-        _ => return Err(user_error("Line numbers must satisfy 1 <= begin <= end")),
-    };
+    let operation = args.operation()?;
+    let input_context = args
+        .json_file
+        .as_ref()
+        .map(|path| format!("{}: ", path.display()))
+        .unwrap_or_default();
+    let selections = operation
+        .files
+        .iter()
+        .map(|file| {
+            file.ranges
+                .as_ref()
+                .map(|ranges| {
+                    ranges
+                        .iter()
+                        .enumerate()
+                        .map(|(index, range)| {
+                            if range.begin == 0 || range.begin > range.end {
+                                return Err(user_error(format!(
+                                    "{input_context}{} range {}: Line numbers must satisfy 1 <= \
+                                     begin <= end",
+                                    file.path,
+                                    index + 1
+                                )));
+                            }
+
+                            Ok(LineSelection {
+                                side: match range.side {
+                                    Side::Original => SelectionSide::Original,
+                                    Side::Modified => SelectionSide::Modified,
+                                },
+                                lines: range.begin - 1..range.end,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, CommandError>>()
+                })
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut workspace = command.workspace_helper(ui).await?;
-    let path = workspace.parse_file_path(&args.file)?;
-    if path.is_root()
-        || path
-            .as_internal_file_string()
-            .split('/')
-            .any(|component| matches!(component, ".kk" | ".jj" | ".git"))
-    {
-        return Err(user_error(
-            "Select one file inside the repository, excluding repository metadata",
-        ));
+    let mut files = Vec::new();
+    for (file, ranges) in operation.files.iter().zip(selections) {
+        let path = workspace.parse_file_path(&file.path)?;
+        if path.is_root()
+            || path
+                .as_internal_file_string()
+                .split('/')
+                .any(|component| matches!(component, ".kk" | ".jj" | ".git"))
+        {
+            return Err(user_error(format!(
+                "{input_context}{}: Select one file inside the repository, excluding repository \
+                 metadata",
+                file.path
+            )));
+        }
+
+        files.push(FileSelection { path, ranges });
     }
 
     let mut sources: Vec<Commit> = workspace
-        .parse_revset(ui, &args.from)?
+        .parse_revset(ui, &RevisionArg::from(operation.from))?
         .evaluate_to_commits().await?
         .try_collect()
         .await?;
     sources.reverse();
-    let destination = workspace.resolve_single_rev(ui, &args.into).await?;
+    let destination = workspace
+        .resolve_single_rev(ui, &RevisionArg::from(operation.into))
+        .await?;
     let working = workspace
         .get_wc_commit()
         .await?
@@ -141,15 +260,10 @@ pub(crate) async fn cmd_squash_range(
         }
     }
 
-    let plan = RangeSquashPlan::prepare(
-        workspace.repo().as_ref(),
-        &sources,
-        &destination,
-        &path,
-        selection.as_ref(),
-    )
-    .await
-    .map_err(|error| user_error(format!("{}: {error}", args.file)))?;
+    let plan =
+        RangeSquashPlan::prepare_many(workspace.repo().as_ref(), &sources, &destination, &files)
+            .await
+            .map_err(|error| user_error(format!("{input_context}{error}")))?;
     if plan.is_empty() {
         writeln!(ui.status(), "Nothing changed.")?;
         return Ok(());

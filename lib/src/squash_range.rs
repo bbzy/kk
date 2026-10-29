@@ -15,6 +15,7 @@
 //! Move a range's selected final changes without changing its outside snapshots.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ops::Range;
 
 use futures::AsyncReadExt as _;
@@ -38,7 +39,7 @@ use crate::repo_path::RepoPathBuf;
 mod selection;
 
 /// Side of the aggregate range diff whose line numbers identify a selection.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionSide {
     /// The parent of the oldest source commit.
     Original,
@@ -53,6 +54,15 @@ pub struct LineSelection {
     pub side: SelectionSide,
     /// Line interval, excluding any phantom line after a final newline.
     pub lines: Range<usize>,
+}
+
+/// One exact file and its aggregate-diff selections.
+#[derive(Clone, Debug)]
+pub struct FileSelection {
+    /// Repository-relative file path.
+    pub path: RepoPathBuf,
+    /// `None` moves the whole file; otherwise the list must be nonempty.
+    pub ranges: Option<Vec<LineSelection>>,
 }
 
 /// A failure preparing or checking a range squash, before publication.
@@ -231,8 +241,44 @@ impl RangeSquashPlan {
         path: &RepoPath,
         selection: Option<&LineSelection>,
     ) -> Result<Self, SquashRangeError> {
-        if path.is_root() {
-            return Err(SquashRangeError::Invalid("Select one regular file".into()));
+        Self::prepare_many(
+            repo,
+            sources,
+            destination,
+            &[FileSelection {
+                path: path.to_owned(),
+                ranges: selection.map(|selection| vec![selection.clone()]),
+            }],
+        )
+        .await
+    }
+
+    /// Plan all selections against the same history, for one atomic rewrite.
+    pub async fn prepare_many(
+        repo: &dyn Repo,
+        sources: &[Commit],
+        destination: &Commit,
+        files: &[FileSelection],
+    ) -> Result<Self, SquashRangeError> {
+        if files.is_empty() {
+            return Err(SquashRangeError::Invalid("Select at least one file".into()));
+        }
+
+        let mut requested = HashSet::new();
+        for file in files {
+            if file.path.is_root() || !requested.insert(&file.path) {
+                return Err(SquashRangeError::Invalid(format!(
+                    "Select each regular file only once: {:?}",
+                    file.path
+                )));
+            }
+
+            if file.ranges.as_ref().is_some_and(Vec::is_empty) {
+                return Err(SquashRangeError::Invalid(format!(
+                    "Empty ranges for {:?}; omit ranges to select the whole file",
+                    file.path
+                )));
+            }
         }
 
         let Some(first) = sources.first() else {
@@ -311,152 +357,181 @@ impl RangeSquashPlan {
             first.id()
         }
         .clone();
-        let mut paths = vec![path.to_owned()];
-        let records: Vec<_> = repo
-            .store()
-            .get_copy_records(None, base.id(), head.id())?
-            .try_collect()
-            .await?;
-        if head.tree().path_value(path).await?.is_absent()
-            && let Some(record) = records.iter().find(|record| record.source.as_ref() == path)
-        {
-            return Err(SquashRangeError::Invalid(format!(
-                "Select the rename destination path: {:?}",
-                record.target
-            )));
-        }
-
-        include_rename_origins(&mut paths, &records, head, selection.is_some()).await?;
-        // Endpoint records can hide temporary names and rename-then-restore edits.
-        for pair in chain[base_index..=head_index].windows(2).rev() {
-            let records: Vec<_> = repo
-                .store()
-                .get_copy_records(None, pair[0].id(), pair[1].id())?
-                .try_collect()
-                .await?;
-            include_rename_origins(&mut paths, &records, &pair[1], selection.is_some()).await?;
-        }
-
-        for pair in chain[..=base_index].windows(2) {
-            let records: Vec<_> = repo
-                .store()
-                .get_copy_records(None, pair[0].id(), pair[1].id())?
-                .try_collect()
-                .await?;
-            if records
-                .iter()
-                .any(|record| paths.contains(&record.target) && record.source != record.target)
-            {
-                return Err(SquashRangeError::Invalid(
-                    "Cannot move the selection across an earlier rename or copy".into(),
-                ));
-            }
-        }
-
         let mut trees = HashMap::new();
-        let mut found_file = false;
-        for path in &paths {
-            if path
-                .as_internal_file_string()
-                .split('/')
-                .any(|component| matches!(component, ".kk" | ".jj" | ".git"))
-            {
-                return Err(SquashRangeError::Invalid(
-                    "Repository metadata cannot be selected".into(),
-                ));
-            }
-
-            let mut snapshots = Vec::new();
-            for commit in &chain[..=head_index] {
-                snapshots.push(FileSnapshot::read(&commit.tree(), path).await?);
-            }
-
-            found_file |= snapshots[base_index..]
-                .iter()
-                .any(|snapshot| snapshot.value.is_some());
-            let Some(creation) = snapshots.iter().find(|snapshot| snapshot.value.is_some()) else {
-                continue;
-            };
-            let text = snapshots.iter().all(FileSnapshot::is_text);
-            if !text && selection.is_some() {
-                return Err(SquashRangeError::Invalid(
-                    "Line selection requires UTF-8 text; select binary and LFS files as whole \
-                     files"
-                        .into(),
-                ));
-            }
-
-            let contents: Vec<_> = snapshots
-                .iter()
-                .map(|snapshot| snapshot.bytes.clone())
-                .collect();
-            let projected = if text {
-                selection::project(&contents, base_index, selection, forward)?
-            } else {
-                if backward
-                    && contents[base_index] != contents[head_index]
-                    && snapshots[..base_index].iter().any(|snapshot| {
-                        snapshot.bytes != contents[base_index]
-                            && snapshot.bytes != contents[head_index]
-                    })
-                {
-                    return Err(SquashRangeError::Invalid(
-                        "Cannot move a binary file across different earlier file contents".into(),
-                    ));
-                }
-
-                contents
-                    .iter()
-                    .enumerate()
-                    .map(|(index, bytes)| {
-                        if backward
-                            && index < base_index
-                            && contents[base_index] == contents[head_index]
-                        {
-                            bytes.clone()
-                        } else {
-                            contents[if forward { base_index } else { head_index }].clone()
-                        }
-                    })
-                    .collect()
-            };
-            let target = &snapshots[if forward { base_index } else { head_index }];
-            for (index, bytes) in projected.into_iter().enumerate() {
-                if forward && index == base_index {
-                    continue;
-                }
-
-                let old = &snapshots[index];
-                let executable = if selection.is_none()
-                    && (forward
-                        || index >= base_index
-                        || snapshots[base_index].executable() != target.executable())
-                {
-                    target.executable()
-                } else if old.value.is_some() {
-                    old.executable()
-                } else {
-                    creation.executable()
-                };
-                let value = old
-                    .with_content(repo, path, bytes, executable, creation)
+        let mut processed = HashMap::new();
+        for file in files {
+            let path = file.path.as_ref();
+            let selection = file.ranges.as_deref();
+            let result: Result<(), SquashRangeError> = async {
+                let mut paths = vec![path.to_owned()];
+                let records: Vec<_> = repo
+                    .store()
+                    .get_copy_records(None, base.id(), head.id())?
+                    .try_collect()
                     .await?;
-                if value == old.value {
-                    continue;
+                if head.tree().path_value(path).await?.is_absent()
+                    && let Some(record) =
+                        records.iter().find(|record| record.source.as_ref() == path)
+                {
+                    return Err(SquashRangeError::Invalid(format!(
+                        "Select the rename destination path: {:?}",
+                        record.target
+                    )));
                 }
 
-                let commit = &chain[index];
-                let tree = trees.remove(commit.id()).unwrap_or_else(|| commit.tree());
-                let mut builder = MergedTreeBuilder::new(tree);
-                builder.set_or_remove(path.clone(), Merge::resolved(value));
-                trees.insert(commit.id().clone(), builder.write_tree().await?);
-            }
-        }
+                include_rename_origins(&mut paths, &records, head, selection.is_some()).await?;
+                // Endpoint records can hide temporary names and rename-then-restore edits.
+                for pair in chain[base_index..=head_index].windows(2).rev() {
+                    let records: Vec<_> = repo
+                        .store()
+                        .get_copy_records(None, pair[0].id(), pair[1].id())?
+                        .try_collect()
+                        .await?;
+                    include_rename_origins(&mut paths, &records, &pair[1], selection.is_some())
+                        .await?;
+                }
 
-        if !found_file {
-            return Err(SquashRangeError::Invalid(format!(
-                "No such file in the source range: {path:?}"
-            )));
+                for pair in chain[..=base_index].windows(2) {
+                    let records: Vec<_> = repo
+                        .store()
+                        .get_copy_records(None, pair[0].id(), pair[1].id())?
+                        .try_collect()
+                        .await?;
+                    if records.iter().any(|record| {
+                        paths.contains(&record.target) && record.source != record.target
+                    }) {
+                        return Err(SquashRangeError::Invalid(
+                            "Cannot move the selection across an earlier rename or copy".into(),
+                        ));
+                    }
+                }
+
+                let mut found_file = false;
+                for path in &paths {
+                    if path
+                        .as_internal_file_string()
+                        .split('/')
+                        .any(|component| matches!(component, ".kk" | ".jj" | ".git"))
+                    {
+                        return Err(SquashRangeError::Invalid(
+                            "Repository metadata cannot be selected".into(),
+                        ));
+                    }
+
+                    let mut snapshots = Vec::new();
+                    for commit in &chain[..=head_index] {
+                        snapshots.push(FileSnapshot::read(&commit.tree(), path).await?);
+                    }
+
+                    found_file |= snapshots[base_index..]
+                        .iter()
+                        .any(|snapshot| snapshot.value.is_some());
+                    if let Some(partial) = processed.insert(path.clone(), selection.is_some()) {
+                        if partial || selection.is_some() {
+                            return Err(SquashRangeError::Invalid(format!(
+                                "Overlapping rename paths require whole-file selections: {path:?}"
+                            )));
+                        }
+
+                        continue;
+                    }
+
+                    let Some(creation) = snapshots.iter().find(|snapshot| snapshot.value.is_some())
+                    else {
+                        continue;
+                    };
+                    let text = snapshots.iter().all(FileSnapshot::is_text);
+                    if !text && selection.is_some() {
+                        return Err(SquashRangeError::Invalid(
+                            "Line selection requires UTF-8 text; select binary and LFS files as \
+                             whole files"
+                                .into(),
+                        ));
+                    }
+
+                    let contents: Vec<_> = snapshots
+                        .iter()
+                        .map(|snapshot| snapshot.bytes.clone())
+                        .collect();
+                    let projected = if text {
+                        selection::project(&contents, base_index, selection, forward)?
+                    } else {
+                        if backward
+                            && contents[base_index] != contents[head_index]
+                            && snapshots[..base_index].iter().any(|snapshot| {
+                                snapshot.bytes != contents[base_index]
+                                    && snapshot.bytes != contents[head_index]
+                            })
+                        {
+                            return Err(SquashRangeError::Invalid(
+                                "Cannot move a binary file across different earlier file contents"
+                                    .into(),
+                            ));
+                        }
+
+                        contents
+                            .iter()
+                            .enumerate()
+                            .map(|(index, bytes)| {
+                                if backward
+                                    && index < base_index
+                                    && contents[base_index] == contents[head_index]
+                                {
+                                    bytes.clone()
+                                } else {
+                                    contents[if forward { base_index } else { head_index }].clone()
+                                }
+                            })
+                            .collect()
+                    };
+                    let target = &snapshots[if forward { base_index } else { head_index }];
+                    for (index, bytes) in projected.into_iter().enumerate() {
+                        if forward && index == base_index {
+                            continue;
+                        }
+
+                        let old = &snapshots[index];
+                        let executable = if selection.is_none()
+                            && (forward
+                                || index >= base_index
+                                || snapshots[base_index].executable() != target.executable())
+                        {
+                            target.executable()
+                        } else if old.value.is_some() {
+                            old.executable()
+                        } else {
+                            creation.executable()
+                        };
+                        let value = old
+                            .with_content(repo, path, bytes, executable, creation)
+                            .await?;
+                        if value == old.value {
+                            continue;
+                        }
+
+                        let commit = &chain[index];
+                        let tree = trees.remove(commit.id()).unwrap_or_else(|| commit.tree());
+                        let mut builder = MergedTreeBuilder::new(tree);
+                        builder.set_or_remove(path.clone(), Merge::resolved(value));
+                        trees.insert(commit.id().clone(), builder.write_tree().await?);
+                    }
+                }
+
+                if !found_file {
+                    return Err(SquashRangeError::Invalid(format!(
+                        "No such file in the source range: {path:?}"
+                    )));
+                }
+
+                Ok(())
+            }
+            .await;
+            result.map_err(|error| match error {
+                SquashRangeError::Invalid(message) => {
+                    SquashRangeError::Invalid(format!("{:?}: {message}", file.path))
+                }
+                error => error,
+            })?;
         }
 
         if forward && let Some(remaining) = trees.get(head.id()).cloned() {

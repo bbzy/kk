@@ -460,6 +460,23 @@ fn test_stale_operation_is_not_published() {
         ],
         "repository changed while preparing",
     );
+    let path = write_json(
+        &env,
+        &serde_json::json!({
+            "from": "@", "into": "@-", "files": [{"path": "file"}]
+        }),
+    );
+    assert_rejected(
+        &dir,
+        &[
+            "squash-range",
+            "--json-file",
+            &path,
+            "--at-operation",
+            &old_op,
+        ],
+        "repository changed while preparing",
+    );
     assert_eq!(show(&dir, "@-", "file"), "a\n");
 }
 
@@ -722,4 +739,234 @@ fn test_non_utf8_file_moves_without_reencoding() {
         .unwrap();
     assert!(output.status.success());
     assert_eq!(output.stdout, [0xff, 0xfe, 1]);
+}
+
+fn write_json(env: &TestEnvironment, value: &serde_json::Value) -> String {
+    let path = env.env_root().join("selection.json");
+    std::fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn test_json_batch_one_operation_in_both_directions() {
+    for forward in [false, true] {
+        let env = TestEnvironment::default();
+        env.run_jj_in(".", ["init", "repo"]).success();
+        let dir = env.work_dir("repo");
+        for (index, content) in [
+            "a\nkeep\nb\nkeep\nc\n",
+            "A\nkeep\nb\nkeep\nc\n",
+            "A\nkeep\nB\nkeep\nC\n",
+            "A\nkeep\nB\nkeep\nC\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            if index > 0 {
+                dir.run_jj(["new"]).success();
+            }
+
+            dir.write_file("file", content);
+            dir.write_file(
+                "other",
+                if index < 2 {
+                    "one\nkeep\ntwo\n"
+                } else {
+                    "ONE\nkeep\nTWO\n"
+                },
+            );
+            dir.write_file("binary", if index < 2 { b"\0old" } else { b"\0new" });
+            dir.run_jj(["describe", "-m", &format!("commit {index}")])
+                .success();
+        }
+
+        let path = write_json(
+            &env,
+            &serde_json::json!({
+                "from": "@--::@-", "into": if forward { "@" } else { "@---" },
+                "files": [
+                    {"path": "file", "ranges": [{"begin": 1, "end": 1}, {"begin": 5, "end": 5}]},
+                    {"path": "other", "ranges": [{"begin": 1, "end": 1, "side": "original"}, {"begin": 3, "end": 3}]},
+                    {"path": "binary"}
+                ]
+            }),
+        );
+        let before = graph(&dir, "commit_id ++ '\n'");
+        let identities = graph(&dir, "change_id ++ description ++ '\n'");
+        let before_ops = operations(&dir);
+        dir.run_jj(["squash-range", "--json-file", &path]).success();
+        assert_eq!(
+            operations(&dir).lines().count(),
+            before_ops.lines().count() + 1
+        );
+        assert_eq!(graph(&dir, "change_id ++ description ++ '\n'"), identities);
+        assert_eq!(show(&dir, "@", "file"), "A\nkeep\nB\nkeep\nC\n");
+        assert_eq!(show(&dir, "@", "other"), "ONE\nkeep\nTWO\n");
+        if forward {
+            assert_eq!(show(&dir, "@-", "file"), "a\nkeep\nB\nkeep\nc\n");
+            assert_eq!(show(&dir, "@-", "other"), "one\nkeep\ntwo\n");
+            assert_eq!(show(&dir, "@-", "binary"), "\0old");
+        } else {
+            assert_eq!(show(&dir, "@---", "file"), "A\nkeep\nb\nkeep\nC\n");
+            assert_eq!(show(&dir, "@---", "other"), "ONE\nkeep\nTWO\n");
+            assert_eq!(show(&dir, "@---", "binary"), "\0new");
+        }
+
+        let after = graph(&dir, "commit_id ++ '\n'");
+        dir.run_jj(["undo"]).success();
+        assert_eq!(graph(&dir, "commit_id ++ '\n'"), before);
+        dir.run_jj(["redo"]).success();
+        assert_eq!(graph(&dir, "commit_id ++ '\n'"), after);
+    }
+}
+
+#[test]
+fn test_json_invalid_batch_is_not_published() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    history(
+        &dir,
+        &[("base", "a\nkeep\nb\n"), ("source", "A\nkeep\nB\n")],
+    );
+    for (files, message) in [
+        (serde_json::json!([]), "at least one file"),
+        (
+            serde_json::json!([{"path":"file","ranges":[]}]),
+            "Empty ranges",
+        ),
+        (
+            serde_json::json!([{"path":"file","ranges":null}]),
+            "invalid type",
+        ),
+        (
+            serde_json::json!([{"path":"file"},{"path":"./file"}]),
+            "only once",
+        ),
+        (
+            serde_json::json!([{"path":"file"},{"path":"missing"}]),
+            "missing",
+        ),
+        (
+            serde_json::json!([{"path":"file","ranges":[{"begin":1,"end":1},{"begin":2,"end":2}]}]),
+            "Range 2",
+        ),
+        (
+            serde_json::json!([{"path":"file","ranges":[{"begin":1,"end":1},{"begin":4,"end":4}]}]),
+            "Range 2",
+        ),
+        (
+            serde_json::json!([{"path":"file","ranges":[{"begin":0,"end":1}]}]),
+            "1 <= begin <= end",
+        ),
+        (
+            serde_json::json!([{"path":"file","ranges":[{"begin":2,"end":1}]}]),
+            "1 <= begin <= end",
+        ),
+        (
+            serde_json::json!([{"path":"file","ranges":[{"begin":1}]}]),
+            "missing field",
+        ),
+        (
+            serde_json::json!([{"path":"file","ranges":[{"begin":1,"end":1,"side":"invalid"}]}]),
+            "unknown variant",
+        ),
+        (
+            serde_json::json!([{"path":"file","range":[]}]),
+            "unknown field",
+        ),
+        (
+            serde_json::json!([{"path":".kk/repo"}]),
+            "excluding repository metadata",
+        ),
+    ] {
+        let path = write_json(
+            &env,
+            &serde_json::json!({"from":"@","into":"@-","files":files}),
+        );
+        assert_rejected(&dir, &["squash-range", "--json-file", &path], message);
+    }
+
+    for value in [
+        serde_json::json!({}),
+        serde_json::json!({"from":"@","into":"@-","files":[],"extra":true}),
+    ] {
+        let path = write_json(&env, &value);
+        assert_rejected(&dir, &["squash-range", "--json-file", &path], "field");
+    }
+
+    let path = env.env_root().join("malformed.json");
+    std::fs::write(&path, "{").unwrap();
+    assert_rejected(
+        &dir,
+        &["squash-range", "--json-file", path.to_str().unwrap()],
+        "malformed.json",
+    );
+    assert_rejected(
+        &dir,
+        &["squash-range", "--json-file", "missing.json"],
+        "missing.json",
+    );
+    for extra in [
+        vec!["--from", "@"],
+        vec!["--into", "@-"],
+        vec!["file"],
+        vec!["--begin", "1", "--end", "1"],
+        vec!["--side", "modified"],
+    ] {
+        let mut args = vec!["squash-range", "--json-file", "missing.json"];
+        args.extend(extra);
+        assert_rejected(&dir, &args, "cannot be used with");
+    }
+}
+
+#[test]
+fn test_json_paths_are_relative_to_invocation_directory() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    dir.write_file("sub/file", "old\n");
+    dir.run_jj(["new"]).success();
+    dir.write_file("sub/file", "new\n");
+    dir.run_jj(["status"]).success();
+    write_json(
+        &env,
+        &serde_json::json!({"from":"@","into":"@-","files":[{"path":"file"}]}),
+    );
+    env.run_jj_in(
+        "repo/sub",
+        ["squash-range", "--json-file", "../../selection.json"],
+    )
+    .success();
+    assert_eq!(show(&dir, "@-", "sub/file"), "new\n");
+}
+
+#[test]
+fn test_json_forward_batch_propagates_through_intermediate_commit() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    dir.write_file("file", "a\nkeep\n");
+    dir.write_file("other", "b\nkeep\n");
+    dir.run_jj(["new"]).success();
+    dir.write_file("file", "A\nkeep\n");
+    dir.write_file("other", "B\nkeep\n");
+    dir.run_jj(["new"]).success();
+    dir.write_file("file", "A\nkeep\nlater\n");
+    dir.write_file("other", "B\nkeep\nlater\n");
+    dir.run_jj(["new"]).success();
+    let path = write_json(
+        &env,
+        &serde_json::json!({
+            "from": "@--", "into": "@",
+            "files": [{"path":"file"}, {"path":"other"}]
+        }),
+    );
+    dir.run_jj(["squash-range", "--json-file", &path]).success();
+    assert_eq!(show(&dir, "@--", "file"), "a\nkeep\n");
+    assert_eq!(show(&dir, "@--", "other"), "b\nkeep\n");
+    assert_eq!(show(&dir, "@-", "file"), "a\nkeep\nlater\n");
+    assert_eq!(show(&dir, "@-", "other"), "b\nkeep\nlater\n");
+    assert_eq!(show(&dir, "@", "file"), "A\nkeep\nlater\n");
+    assert_eq!(show(&dir, "@", "other"), "B\nkeep\nlater\n");
 }

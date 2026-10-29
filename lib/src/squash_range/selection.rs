@@ -44,8 +44,8 @@ fn edits(before: &[u8], after: &[u8]) -> Vec<Edit> {
     let mut new = 0;
     let mut result = Vec::new();
     for hunk in ContentDiff::by_line([before, after]).hunks() {
-        let old_count = lines(&hunk.contents[0]).len();
-        let new_count = lines(&hunk.contents[1]).len();
+        let old_count = lines(hunk.contents[0]).len();
+        let new_count = lines(hunk.contents[1]).len();
         if hunk.kind == DiffHunkKind::Different {
             result.push(Edit {
                 old: old..old + old_count,
@@ -169,23 +169,24 @@ fn selected(atom: &Atom, edits: &[Edit], selection: &LineSelection) -> bool {
 pub(super) fn project(
     snapshots: &[Option<Vec<u8>>],
     base_index: usize,
-    selection: Option<&LineSelection>,
+    selection: Option<&[LineSelection]>,
     forward: bool,
 ) -> Result<Vec<Option<Vec<u8>>>, SquashRangeError> {
     let text = |index: usize| snapshots[index].as_deref().unwrap_or_default();
     let head_index = snapshots.len() - 1;
     let base = text(base_index);
     let head = text(head_index);
-    if let Some(selection) = selection {
+    for (index, selection) in selection.unwrap_or_default().iter().enumerate() {
         let length = lines(match selection.side {
             SelectionSide::Original => base,
             SelectionSide::Modified => head,
         })
         .len();
         if selection.lines.is_empty() || selection.lines.end > length {
-            return Err(SquashRangeError::Invalid(
-                "The line selection is outside the selected side of the range".into(),
-            ));
+            return Err(SquashRangeError::Invalid(format!(
+                "Range {}: The line selection is outside the selected side of the range",
+                index + 1
+            )));
         }
     }
 
@@ -217,15 +218,50 @@ pub(super) fn project(
 
     let aggregate = edits(base, head);
     let candidates = lineage_atoms(&aggregate, &identities[base_index], &identities[head_index]);
+    if let Some(ranges) = selection {
+        if ranges.is_empty() {
+            return Err(SquashRangeError::Invalid("Empty line selections".into()));
+        }
+
+        for (index, range) in ranges.iter().enumerate() {
+            if !candidates
+                .iter()
+                .any(|atom| selected(atom, &aggregate, range))
+            {
+                return Err(SquashRangeError::Invalid(format!(
+                    "Range {}: The line selection does not contain changed lines",
+                    index + 1
+                )));
+            }
+        }
+    }
+
+    // Adjacent intervals can jointly own an entire replacement side.
+    let mut ranges = selection.unwrap_or_default().to_vec();
+    ranges.sort_by_key(|range| {
+        (
+            matches!(range.side, SelectionSide::Modified),
+            range.lines.start,
+        )
+    });
+    let mut merged: Vec<LineSelection> = Vec::new();
+    for range in ranges {
+        if let Some(previous) = merged.last_mut()
+            && previous.side == range.side
+            && range.lines.start <= previous.lines.end
+        {
+            previous.lines.end = previous.lines.end.max(range.lines.end);
+        } else {
+            merged.push(range);
+        }
+    }
+
     let selected: Vec<_> = candidates
         .into_iter()
-        .filter(|atom| selection.is_none_or(|selection| selected(atom, &aggregate, selection)))
+        .filter(|atom| {
+            selection.is_none() || merged.iter().any(|range| selected(atom, &aggregate, range))
+        })
         .collect();
-    if selection.is_some() && selected.is_empty() {
-        return Err(SquashRangeError::Invalid(
-            "The line selection does not contain changed lines".into(),
-        ));
-    }
 
     let mut selected_ids = HashSet::new();
     for atom in &selected {
@@ -293,11 +329,11 @@ mod tests {
             lines: 0..1,
         };
         assert_eq!(
-            project(&snapshots, 0, Some(&selection), false).unwrap(),
+            project(&snapshots, 0, Some(std::slice::from_ref(&selection)), false).unwrap(),
             history(&["A\nkeep\nb\n", "A\nkeep\nb\n", "A\nkeep\nB\n"])
         );
         assert_eq!(
-            project(&snapshots, 0, Some(&selection), true).unwrap(),
+            project(&snapshots, 0, Some(std::slice::from_ref(&selection)), true).unwrap(),
             history(&["a\nkeep\nb\n", "a\nkeep\nb\n", "a\nkeep\nB\n"])
         );
     }
@@ -310,11 +346,11 @@ mod tests {
             lines: 1..2,
         };
         assert_eq!(
-            project(&snapshots, 0, Some(&selection), false).unwrap(),
+            project(&snapshots, 0, Some(std::slice::from_ref(&selection)), false).unwrap(),
             history(&["a\r\nc", "a\r\nc"])
         );
         assert_eq!(
-            project(&snapshots, 0, Some(&selection), true).unwrap(),
+            project(&snapshots, 0, Some(std::slice::from_ref(&selection)), true).unwrap(),
             history(&["a\r\nb\r\nc", "a\r\nb\r\nc"])
         );
     }
@@ -345,11 +381,11 @@ mod tests {
             lines: 1..2,
         };
         assert_eq!(
-            project(&snapshots, 0, Some(&selection), false).unwrap(),
+            project(&snapshots, 0, Some(std::slice::from_ref(&selection)), false).unwrap(),
             history(&["one\nnew\ntwo\n", "ONE\nnew\ntwo\n", "ONE\nnew\nTWO\n"])
         );
         assert_eq!(
-            project(&snapshots, 0, Some(&selection), true).unwrap(),
+            project(&snapshots, 0, Some(std::slice::from_ref(&selection)), true).unwrap(),
             history(&["one\ntwo\n", "ONE\ntwo\n", "ONE\nTWO\n"])
         );
     }
@@ -362,7 +398,7 @@ mod tests {
             lines: 1..2,
         };
         assert!(
-            project(&snapshots, 0, Some(&selection), false)
+            project(&snapshots, 0, Some(std::slice::from_ref(&selection)), false)
                 .unwrap_err()
                 .to_string()
                 .contains("final newline")
@@ -381,12 +417,96 @@ mod tests {
             lines: 0..1,
         };
         assert_eq!(
-            project(&snapshots, 0, Some(&selection), false).unwrap(),
+            project(&snapshots, 0, Some(std::slice::from_ref(&selection)), false).unwrap(),
             history(&["one\n", "one\ntwo\n"])
         );
         assert_eq!(
-            project(&snapshots, 0, Some(&selection), true).unwrap(),
+            project(&snapshots, 0, Some(std::slice::from_ref(&selection)), true).unwrap(),
             vec![None, Some(b"two\n".to_vec())]
         );
+    }
+    #[test]
+    fn adjacent_and_overlapping_ranges_own_replacement_once() {
+        let snapshots = history(&["old1\nold2\nold3\n", "new1\nnew2\n"]);
+        let ranges = vec![
+            LineSelection {
+                side: SelectionSide::Modified,
+                lines: 1..2,
+            },
+            LineSelection {
+                side: SelectionSide::Modified,
+                lines: 0..1,
+            },
+            LineSelection {
+                side: SelectionSide::Modified,
+                lines: 0..1,
+            },
+        ];
+        assert_eq!(
+            project(&snapshots, 0, Some(&ranges), false).unwrap(),
+            history(&["new1\nnew2\n", "new1\nnew2\n"])
+        );
+        assert_eq!(
+            project(&snapshots, 0, Some(&ranges), true).unwrap(),
+            history(&["old1\nold2\nold3\n", "old1\nold2\nold3\n"])
+        );
+    }
+
+    #[test]
+    fn multiple_ranges_track_shifted_duplicate_lines_and_crlf() {
+        let snapshots = history(&[
+            "same\r\nkeep\r\nsame\r\ntail\r\n",
+            "FIRST\r\ninserted\r\nkeep\r\nsame\r\ntail\r\n",
+            "FIRST\r\ninserted\r\nkeep\r\nLAST\r\ntail\r\n",
+        ]);
+        let ranges = vec![
+            LineSelection {
+                side: SelectionSide::Modified,
+                lines: 0..1,
+            },
+            LineSelection {
+                side: SelectionSide::Original,
+                lines: 2..3,
+            },
+        ];
+        assert_eq!(
+            project(&snapshots, 0, Some(&ranges), false).unwrap(),
+            history(&[
+                "FIRST\r\nkeep\r\nLAST\r\ntail\r\n",
+                "FIRST\r\ninserted\r\nkeep\r\nLAST\r\ntail\r\n",
+                "FIRST\r\ninserted\r\nkeep\r\nLAST\r\ntail\r\n",
+            ])
+        );
+        assert_eq!(
+            project(&snapshots, 0, Some(&ranges), true).unwrap(),
+            history(&[
+                "same\r\nkeep\r\nsame\r\ntail\r\n",
+                "same\r\ninserted\r\nkeep\r\nsame\r\ntail\r\n",
+                "same\r\ninserted\r\nkeep\r\nsame\r\ntail\r\n",
+            ])
+        );
+    }
+
+    #[test]
+    fn invalid_second_range_is_not_silently_ignored() {
+        let snapshots = history(&["a\nkeep\nb\n", "A\nkeep\nB\n"]);
+        for lines in [1..2, 3..4, 1..1] {
+            let ranges = vec![
+                LineSelection {
+                    side: SelectionSide::Modified,
+                    lines: 0..1,
+                },
+                LineSelection {
+                    side: SelectionSide::Modified,
+                    lines,
+                },
+            ];
+            assert!(
+                project(&snapshots, 0, Some(&ranges), false)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Range 2")
+            );
+        }
     }
 }
