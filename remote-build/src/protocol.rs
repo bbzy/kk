@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::artifacts::Artifact;
 use crate::source::Repository;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Task {

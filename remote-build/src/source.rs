@@ -18,6 +18,8 @@ pub struct Repository {
     /// The owning repository for a formal submodule; independent repositories have none.
     pub parent: Option<PathBuf>,
     pub url: Option<String>,
+    /// Declaration name, independent of its placement path.
+    pub submodule_name: Option<String>,
 }
 
 /// Local storage from which a captured revision can be transferred without another snapshot.

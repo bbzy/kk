@@ -357,6 +357,7 @@ impl KkSource<'_> {
                     .to_string(),
                 parent: Some(descriptor.path.clone()),
                 url: Some(url),
+                submodule_name: Some(module.name.clone()),
             };
             let child_entries = tree_entries(&child_commit).with_context(|| {
                 format!("capture submodule repository {}", child_root.display())
@@ -415,6 +416,12 @@ impl KkSource<'_> {
                     "submodule parent must precede its child"
                 );
                 ensure!(repo.url.is_some(), "submodule has no URL");
+                ensure!(
+                    repo.submodule_name
+                        .as_ref()
+                        .is_some_and(|name| !name.is_empty()),
+                    "submodule has no declaration name"
+                );
             }
         }
         Ok(())
@@ -612,6 +619,7 @@ impl SourceBackend for KkSource<'_> {
                             .to_string(),
                         parent: None,
                         url: None,
+                        submodule_name: None,
                     };
                     self.capture(
                         path,
@@ -661,6 +669,29 @@ impl SourceBackend for KkSource<'_> {
                             descriptor.path.strip_prefix(parent_path)?,
                         )?;
                         let root = contained(work, &descriptor.path)?;
+                        let url = descriptor.url.as_deref().context("missing child URL")?;
+                        let module = jj_lib::submodule::Submodule {
+                            name: descriptor
+                                .submodule_name
+                                .clone()
+                                .context("missing child declaration name")?,
+                            path: module_path.clone(),
+                            url: url.to_owned(),
+                        };
+                        if root.join(".kk").is_dir()
+                            && !submodule::matches_declaration(
+                                parent.workspace_root(),
+                                &module,
+                                url,
+                            )?
+                        {
+                            let _previous =
+                                submodule::lock_binding(parent.workspace_root(), &module_path)?;
+                            submodule::unload_working_copy(parent.workspace_root(), &module_path)?;
+                        }
+                        submodule::bind(parent.workspace_root(), &module, url)?;
+                        let _lifecycle =
+                            submodule::lock_binding(parent.workspace_root(), &module_path)?;
                         if !root.join(".kk").is_dir() {
                             submodule::restore_working_copy(parent.workspace_root(), &module_path)?;
                         }
@@ -804,10 +835,6 @@ impl SourceBackend for KkSource<'_> {
                             .await
                             .map_err(failure)?;
                         submodule::retain_commit(workspace.repo().as_ref(), &id)?;
-                        submodule::write_atomic(
-                            &workspace.repo_path().join("submodule_initialized"),
-                            b"",
-                        )?;
                         let mut parent = self.workspace(&contained(work, parent_path)?).await?;
                         let mut states = SubmoduleStates::load(parent.workspace_root())?;
                         let path = descriptor
@@ -815,6 +842,12 @@ impl SourceBackend for KkSource<'_> {
                             .strip_prefix(parent_path)?
                             .to_str()
                             .context("submodule path is not UTF-8")?;
+                        submodule::finish_binding(
+                            parent.workspace_root(),
+                            &RepoPathBuf::from_internal_string(path)?,
+                            workspace.workspace_name(),
+                            &id,
+                        )?;
                         states.modules.insert(
                             path.to_owned(),
                             SubmoduleState {

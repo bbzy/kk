@@ -233,6 +233,15 @@ pub fn child_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleE
 
 /// Initializes a persistent workspace namespace without changing revision state.
 pub fn ensure_storage(root: &Path) -> Result<(), SubmoduleError> {
+    let directory = storage_directory(root)?;
+    let owner = DefaultWorkspaceLoaderFactory.create(root)?;
+    let _storage_lock = crate::lock::FileLock::lock(owner.repo_path().join("submodules.lock"))
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    storage_directory(root)?;
+    fs::create_dir_all(&directory)?;
+    if !directory.join("format").exists() {
+        write_atomic(&directory.join("format"), b"shared-v1\n")?;
+    }
     let _lock = crate::lock::FileLock::lock(
         workspace_metadata_dir(root).join("working_copy/working_copy.lock"),
     )
@@ -273,110 +282,353 @@ fn validate_directory(path: &Path) -> Result<bool, SubmoduleError> {
     }
 }
 
-/// Permanent repository namespace belonging to one owner workspace.
+/// Shared submodule storage belonging to the parent repository.
 pub fn storage_directory(root: &Path) -> Result<PathBuf, SubmoduleError> {
-    let states = SubmoduleStates::load(root)?;
-    let id = states
+    let owner = DefaultWorkspaceLoaderFactory.create(root)?;
+    let directory = fs::canonicalize(owner.repo_path())?.join("submodules");
+    if validate_directory(&directory)? {
+        match fs::read_to_string(directory.join("format")) {
+            Ok(format) if format == "shared-v1\n" => {}
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound
+                    && fs::read_dir(&directory)?.next().is_none() => {}
+            _ => {
+                return Err(SubmoduleError(
+                    "Unsupported submodule storage layout; legacy submodule storage is not \
+                     migrated or modified"
+                        .into(),
+                ));
+            }
+        }
+    }
+    Ok(directory)
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct RepositoryIdentity {
+    name: String,
+    url: String,
+}
+
+/// One owner's placement in a shared child repository.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SubmoduleBinding {
+    key: String,
+    /// Unique workspace name in the shared child repository.
+    #[serde(deserialize_with = "deserialize_workspace_name")]
+    pub workspace: WorkspaceNameBuf,
+    /// Whether this binding has completed its first checkout.
+    pub initialized: bool,
+    /// Last retained checkout when a workspace has been removed.
+    pub checkout: Option<String>,
+}
+
+fn deserialize_workspace_name<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<WorkspaceNameBuf, D::Error> {
+    Ok(String::deserialize(deserializer)?.into())
+}
+
+fn validate_key(key: &str) -> Result<(), SubmoduleError> {
+    if key.len() != 128 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(SubmoduleError("Invalid submodule repository key".into()));
+    }
+    Ok(())
+}
+
+fn bindings_path(root: &Path) -> Result<PathBuf, SubmoduleError> {
+    let id = SubmoduleStates::load(root)?
         .storage_id
         .ok_or_else(|| SubmoduleError("Submodule storage is not initialized".into()))?;
     if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(SubmoduleError("Invalid submodule storage namespace".into()));
+        return Err(SubmoduleError("Invalid submodule workspace ID".into()));
     }
-    let owner = DefaultWorkspaceLoaderFactory
-        .create(root)
+    let workspaces = storage_directory(root)?.join("workspaces");
+    validate_directory(&workspaces)?;
+    let directory = workspaces.join(id);
+    validate_directory(&directory)?;
+    Ok(directory.join("bindings.toml"))
+}
+
+fn bindings(root: &Path) -> Result<BTreeMap<String, SubmoduleBinding>, SubmoduleError> {
+    if SubmoduleStates::load(root)?.storage_id.is_none() {
+        return Ok(BTreeMap::new());
+    }
+    match fs::read_to_string(bindings_path(root)?) {
+        Ok(text) => toml_edit::de::from_str(&text)
+            .map_err(|err| SubmoduleError(format!("Invalid submodule bindings: {err}"))),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn save_bindings(
+    root: &Path,
+    bindings: &BTreeMap<String, SubmoduleBinding>,
+) -> Result<(), SubmoduleError> {
+    let path = bindings_path(root)?;
+    fs::create_dir_all(path.parent().expect("bindings have parent"))?;
+    for binding in bindings.values() {
+        validate_key(&binding.key)?;
+        let directory = path
+            .parent()
+            .expect("bindings have parent")
+            .join(&binding.key);
+        validate_directory(&directory)?;
+        fs::create_dir_all(&directory)?;
+        let text =
+            toml_edit::ser::to_string(binding).map_err(|err| SubmoduleError(err.to_string()))?;
+        write_atomic(&directory.join("state.toml"), text.as_bytes())?;
+    }
+    let text =
+        toml_edit::ser::to_string(bindings).map_err(|err| SubmoduleError(err.to_string()))?;
+    write_atomic(&path, text.as_bytes())
+}
+
+/// Returns the explicitly registered binding, never another workspace's checkout.
+pub fn binding(root: &Path, path: &RepoPathBuf) -> Result<SubmoduleBinding, SubmoduleError> {
+    let binding = bindings(root)?
+        .remove(path.as_internal_file_string())
+        .ok_or_else(|| SubmoduleError(format!("Submodule has no workspace binding: {path:?}")))?;
+    validate_key(&binding.key)?;
+    Ok(binding)
+}
+
+/// Checks whether this path already has an explicit workspace binding.
+pub fn has_binding(root: &Path, path: &RepoPathBuf) -> Result<bool, SubmoduleError> {
+    Ok(bindings(root)?.contains_key(path.as_internal_file_string()))
+}
+
+/// Checks the declared source without changing a loaded binding.
+pub fn matches_declaration(
+    root: &Path,
+    module: &Submodule,
+    url: &str,
+) -> Result<bool, SubmoduleError> {
+    if !has_binding(root, &module.path)? {
+        return Ok(false);
+    }
+    let identity = RepositoryIdentity {
+        name: module.name.clone(),
+        url: url.to_owned(),
+    };
+    let text =
+        toml_edit::ser::to_string(&identity).map_err(|err| SubmoduleError(err.to_string()))?;
+    Ok(binding(root, &module.path)?.key
+        == crate::hex_util::encode_hex(&crate::content_hash::blake2b_hash(&text)))
+}
+
+/// Associates a declaration and resolved source with a shared repository.
+pub fn bind(root: &Path, module: &Submodule, url: &str) -> Result<(), SubmoduleError> {
+    ensure_storage(root)?;
+    let directory = storage_directory(root)?;
+    let _lock = crate::lock::FileLock::lock(directory.join("bindings.lock"))
         .map_err(|err| SubmoduleError(err.to_string()))?;
-    let owner_repo = fs::canonicalize(owner.repo_path())?;
-    let modules = owner_repo.join("submodules");
-    validate_directory(&modules)?;
-    let directory = modules.join(id);
-    validate_directory(&directory)?;
-    Ok(directory)
+    let identity = RepositoryIdentity {
+        name: module.name.clone(),
+        url: url.to_owned(),
+    };
+    let text =
+        toml_edit::ser::to_string(&identity).map_err(|err| SubmoduleError(err.to_string()))?;
+    let key = crate::hex_util::encode_hex(&crate::content_hash::blake2b_hash(&text));
+    let mut placements = bindings(root)?;
+    let path = module.path.as_internal_file_string();
+    if let Some(previous) = placements.get(path) {
+        if previous.key == key {
+            return Ok(());
+        }
+        if workspace_metadata_dir(&child_path(root, &module.path)?).exists() {
+            return Err(SubmoduleError(format!(
+                "Submodule source changed at {path}; unload it before loading the new declaration"
+            )));
+        }
+    }
+    // A declaration can move, but cannot acquire a second live placement in one owner.
+    let previous_path = placements
+        .iter()
+        .find(|(_, binding)| binding.key == key)
+        .map(|(path, _)| path.clone());
+    let placement = if let Some(previous_path) = previous_path {
+        let previous = validate_path(&previous_path)?;
+        if workspace_metadata_dir(&child_path(root, &previous)?).exists() {
+            return Err(SubmoduleError(format!(
+                "Submodule is still loaded at {previous_path}; unload it before loading {path}"
+            )));
+        }
+        placements.remove(&previous_path).expect("found binding")
+    } else {
+        let state = bindings_path(root)?
+            .parent()
+            .expect("bindings have parent")
+            .join(&key)
+            .join("state.toml");
+        match fs::read_to_string(state) {
+            Ok(text) => toml_edit::de::from_str(&text)
+                .map_err(|err| SubmoduleError(format!("Invalid binding state: {err}")))?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let id = SubmoduleStates::load(root)?
+                    .storage_id
+                    .expect("initialized storage");
+                SubmoduleBinding {
+                    key: key.clone(),
+                    workspace: format!("owner-{id}").into(),
+                    initialized: false,
+                    checkout: None,
+                }
+            }
+            Err(err) => return Err(err.into()),
+        }
+    };
+    if placement.key != key {
+        return Err(SubmoduleError("Submodule binding identity mismatch".into()));
+    }
+    validate_directory(&directory.join("repositories"))?;
+    let repository = directory.join("repositories").join(&key);
+    validate_directory(&repository)?;
+    fs::create_dir_all(&repository)?;
+    let identity_path = repository.join("identity.toml");
+    if identity_path.exists() {
+        if fs::read_to_string(&identity_path)? != text {
+            return Err(SubmoduleError(
+                "Submodule repository identity mismatch".into(),
+            ));
+        }
+    } else {
+        write_atomic(&identity_path, text.as_bytes())?;
+    }
+    placements.insert(path.to_owned(), placement);
+    save_bindings(root, &placements)
 }
 
-fn module_directory(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
-    validate_path(path.as_internal_file_string())?;
-    let key = crate::content_hash::blake2b_hash(path.as_internal_file_string());
-    let directory = storage_directory(root)?.join(crate::hex_util::encode_hex(&key));
-    validate_directory(&directory)?;
-    Ok(directory)
+/// Records successful initialization for this binding only.
+pub fn finish_binding(
+    root: &Path,
+    path: &RepoPathBuf,
+    workspace: &crate::ref_name::WorkspaceName,
+    commit: &CommitId,
+) -> Result<(), SubmoduleError> {
+    let repository = repository_path(root, path)?;
+    finish_workspace_binding(root, &repository, workspace, commit)
 }
 
-/// Stable kk repository metadata; its Git backend stays internal and bare.
+/// Retains the latest checkout, including a cached placement no longer declared.
+pub fn finish_workspace_binding(
+    root: &Path,
+    repository: &Path,
+    workspace: &crate::ref_name::WorkspaceName,
+    commit: &CommitId,
+) -> Result<(), SubmoduleError> {
+    let directory = storage_directory(root)?;
+    let relative = repository
+        .strip_prefix(directory.join("repositories"))
+        .map_err(|_| SubmoduleError("Child repository is outside shared storage".into()))?;
+    let key = relative
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or_else(|| SubmoduleError("Invalid shared repository path".into()))?;
+    validate_key(key)?;
+    let _lock = crate::lock::FileLock::lock(directory.join("bindings.lock"))
+        .map_err(|err| SubmoduleError(err.to_string()))?;
+    let state_path = bindings_path(root)?
+        .parent()
+        .expect("bindings have parent")
+        .join(key)
+        .join("state.toml");
+    let mut placement: SubmoduleBinding =
+        toml_edit::de::from_str(&fs::read_to_string(&state_path)?)
+            .map_err(|err| SubmoduleError(format!("Invalid binding state: {err}")))?;
+    placement.workspace = workspace.to_owned();
+    placement.initialized = true;
+    placement.checkout = Some(commit.hex());
+    let mut placements = bindings(root)?;
+    for current in placements.values_mut().filter(|current| current.key == key) {
+        *current = placement.clone();
+    }
+    save_bindings(root, &placements)?;
+    let text =
+        toml_edit::ser::to_string(&placement).map_err(|err| SubmoduleError(err.to_string()))?;
+    write_atomic(&state_path, text.as_bytes())
+}
+
+/// Serializes lifecycle changes to a shared repository across owner workspaces.
+pub fn lock_binding(
+    root: &Path,
+    path: &RepoPathBuf,
+) -> Result<crate::lock::FileLock, SubmoduleError> {
+    let repository = repository_path(root, path)?;
+    crate::lock::FileLock::lock(
+        repository
+            .parent()
+            .expect("repository has parent")
+            .join("lifecycle.lock"),
+    )
+    .map_err(|err| SubmoduleError(err.to_string()))
+}
+
+/// Stable shared kk repository metadata; its Git backend stays internal and bare.
 pub fn repository_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
-    let repository = module_directory(root, path)?.join("repo");
+    let binding = binding(root, path)?;
+    let repositories = storage_directory(root)?.join("repositories");
+    validate_directory(&repositories)?;
+    let directory = repositories.join(binding.key);
+    validate_directory(&directory)?;
+    let repository = directory.join("repo");
     validate_directory(&repository)?;
     Ok(repository)
 }
 
-fn legacy_cache_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
-    let key = crate::content_hash::blake2b_hash(path.as_internal_file_string());
-    Ok(workspace_metadata_dir(root)
-        .join("working_copy/submodule_cache")
-        .join(crate::hex_util::encode_hex(&key)))
-}
-
-/// Working-copy cache, separate from the permanent repository.
+/// Working-copy cache for this owner binding, separate from shared objects.
 pub fn working_copy_cache_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
-    let legacy = legacy_cache_path(root, path)?;
-    if SubmoduleStates::load(root)?.storage_id.is_none() {
-        return Ok(legacy);
-    }
-    let cache = module_directory(root, path)?.join("working_copy");
-    if !cache.exists() && legacy.exists() {
-        return Ok(legacy);
-    }
-    Ok(cache)
+    let binding = binding(root, path)?;
+    let directory = bindings_path(root)?
+        .parent()
+        .expect("bindings have parent")
+        .join(binding.key);
+    validate_directory(&directory)?;
+    Ok(directory.join("working_copy"))
 }
 
-/// Lists cached workspaces, including caches whose declarations were removed.
+/// Lists cached workspaces, including placements whose declarations were removed.
 pub fn cached_working_copies(root: &Path) -> Result<Vec<PathBuf>, SubmoduleError> {
-    let mut children = Vec::new();
-    let legacy = workspace_metadata_dir(root).join("working_copy/submodule_cache");
-    if validate_directory(&legacy)? {
-        for entry in fs::read_dir(&legacy)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() || !workspace_metadata_dir(&entry.path()).is_dir() {
-                return Err(SubmoduleError(format!(
-                    "Unrecognized submodule cache entry: {}",
-                    entry.path().display()
-                )));
-            }
-            children.push(entry.path());
-        }
+    if SubmoduleStates::load(root)?.storage_id.is_none() {
+        return Ok(Vec::new());
     }
-    if SubmoduleStates::load(root)?.storage_id.is_some() {
-        let directory = storage_directory(root)?;
-        if validate_directory(&directory)? {
-            for entry in fs::read_dir(directory)? {
-                let entry = entry?;
-                if !entry.file_type()?.is_dir() {
+    let directory = bindings_path(root)?;
+    let directory = directory.parent().expect("bindings have parent");
+    let mut children = Vec::new();
+    if validate_directory(directory)? {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let cache = entry.path().join("working_copy");
+            if validate_directory(&cache)? {
+                if !workspace_metadata_dir(&cache).is_dir() {
                     return Err(SubmoduleError(format!(
-                        "Invalid submodule storage entry: {}",
-                        entry.path().display()
+                        "Cached submodule has no kk metadata: {}",
+                        cache.display()
                     )));
                 }
-                let cache = entry.path().join("working_copy");
-                if validate_directory(&cache)? {
-                    if !workspace_metadata_dir(&cache).is_dir() {
-                        return Err(SubmoduleError(format!(
-                            "Cached submodule has no kk metadata: {}",
-                            cache.display()
-                        )));
-                    }
-                    children.push(cache);
-                }
+                children.push(cache);
             }
         }
     }
     Ok(children)
 }
 
-/// Checks for a cached working copy without following symlinked directories.
+/// Checks for an initialized cached working copy without following symlinks.
 pub fn has_cached_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, SubmoduleError> {
+    if !bindings(root)?.contains_key(path.as_internal_file_string()) {
+        return Ok(false);
+    }
     let cache = working_copy_cache_path(root, path)?;
     if !validate_directory(cache.parent().expect("cache has parent"))?
         || !validate_directory(&cache)?
     {
+        return Ok(false);
+    }
+    if !binding(root, path)?.initialized {
         return Ok(false);
     }
     if !workspace_metadata_dir(&cache).is_dir() {
@@ -397,23 +649,17 @@ struct WorkspaceLink {
 /// Lists permanent descendant repositories, including those without a working copy.
 pub fn stored_repositories(repository: &Path) -> Result<Vec<PathBuf>, SubmoduleError> {
     let mut repositories = Vec::new();
-    let children = repository.join("submodules");
+    let children = repository.join("submodules/repositories");
     if validate_directory(&children)? {
-        for namespace in fs::read_dir(children)? {
-            let namespace = namespace?;
-            if !namespace.file_type()?.is_dir() {
-                return Err(SubmoduleError("Invalid nested submodule namespace".into()));
+        for entry in fs::read_dir(children)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                return Err(SubmoduleError("Invalid shared submodule storage".into()));
             }
-            for entry in fs::read_dir(namespace.path())? {
-                let entry = entry?;
-                if !entry.file_type()?.is_dir() {
-                    return Err(SubmoduleError("Invalid nested submodule storage".into()));
-                }
-                let child_repo = entry.path().join("repo");
-                if validate_directory(&child_repo)? {
-                    repositories.push(child_repo.clone());
-                    repositories.extend(stored_repositories(&child_repo)?);
-                }
+            let child_repo = entry.path().join("repo");
+            if validate_directory(&child_repo)? {
+                repositories.push(child_repo.clone());
+                repositories.extend(stored_repositories(&child_repo)?);
             }
         }
     }
@@ -446,23 +692,19 @@ fn workspace_links(repository: &Path) -> Result<Vec<WorkspaceLink>, SubmoduleErr
             }
         }
     }
-    let children = repository.join("submodules");
-    if validate_directory(&children)? {
-        for namespace in fs::read_dir(children)? {
-            let namespace = namespace?;
-            if !namespace.file_type()?.is_dir() {
-                return Err(SubmoduleError("Invalid nested submodule namespace".into()));
-            }
-            for entry in fs::read_dir(namespace.path())? {
-                let entry = entry?;
-                if !entry.file_type()?.is_dir() {
-                    return Err(SubmoduleError("Invalid nested submodule storage".into()));
-                }
-                let child_repo = entry.path().join("repo");
-                if validate_directory(&child_repo)? {
-                    links.extend(workspace_links(&child_repo)?);
-                }
-            }
+    for child in stored_repositories(repository)? {
+        // stored_repositories already walks descendants.
+        let store = SimpleWorkspaceStore::load(&child.join("workspace_store"))
+            .map_err(|err| SubmoduleError(err.to_string()))?;
+        for (name, root) in store
+            .entries()
+            .map_err(|err| SubmoduleError(err.to_string()))?
+        {
+            links.push(WorkspaceLink {
+                root: crate::file_util::normalize_path(&child.join(root)),
+                repository: child.clone(),
+                name,
+            });
         }
     }
     Ok(links)
@@ -523,6 +765,23 @@ fn restore_workspace_links(links: &[WorkspaceLink]) -> Result<(), SubmoduleError
     Ok(())
 }
 
+/// Validates an existing child without adopting or migrating legacy metadata.
+pub fn validate_working_copy(
+    root: &Path,
+    path: &RepoPathBuf,
+    disk: &Path,
+) -> Result<(), SubmoduleError> {
+    let expected = repository_path(root, path)?;
+    let loader = DefaultWorkspaceLoaderFactory.create(disk)?;
+    if fs::canonicalize(loader.repo_path())? != expected {
+        return Err(SubmoduleError(format!(
+            "Submodule {} does not use its shared repository; legacy layouts are unsupported",
+            disk.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Adopts an embedded repository without changing commits or operation history.
 pub fn adopt_working_copy(
     root: &Path,
@@ -563,7 +822,6 @@ pub fn adopt_working_copy(
         restore_workspace_links(&links)?;
         return Err(error);
     }
-    write_atomic(&target.join("submodule_initialized"), b"")?;
     Ok(())
 }
 
@@ -596,9 +854,10 @@ pub fn unload_working_copy(root: &Path, path: &RepoPathBuf) -> Result<(), Submod
             "Submodule already has a cached working copy: {path:?}"
         )));
     }
-    adopt_working_copy(root, path, &disk)?;
+    validate_working_copy(root, path, &disk)?;
     let repository = repository_path(root, path)?;
-    let cache = module_directory(root, path)?.join("working_copy");
+    let cache = working_copy_cache_path(root, path)?;
+    fs::create_dir_all(cache.parent().expect("cache has parent"))?;
     move_working_copy(&repository, &disk, &cache)?;
     if let Err(error) = fs::create_dir(&disk) {
         move_working_copy(&repository, &cache, &disk)?;
@@ -624,7 +883,7 @@ pub fn restore_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, Sub
     }
     fs::create_dir_all(disk.parent().expect("child has parent"))?;
     let cache = working_copy_cache_path(root, path)?;
-    adopt_working_copy(root, path, &cache)?;
+    validate_working_copy(root, path, &cache)?;
     let repository = repository_path(root, path)?;
     move_working_copy(&repository, &cache, &disk)?;
     Ok(true)
@@ -647,7 +906,7 @@ pub struct SubmoduleState {
 /// Synchronization state specific to one workspace, never shared across siblings.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SubmoduleStates {
-    /// Stable namespace for this workspace's repositories, retained across moves and renames.
+    /// Stable identity for this owner workspace, retained across moves and renames.
     #[serde(default)]
     pub storage_id: Option<String>,
     /// Entries keyed by normalized repository path.
@@ -885,8 +1144,8 @@ pub async fn check_files(root: &Path, commit: &crate::commit::Commit) -> Result<
     visit(root, root, &tracked, &gitlinks, &declared)
 }
 
-/// Refuses unpublished active commits, and optionally historical retained gitlinks.
-pub async fn check_published(repo: &dyn Repo, retained: bool) -> Result<(), SubmoduleError> {
+/// Refuses removal of a workspace whose current commit is not published.
+pub async fn check_published(repo: &dyn Repo, id: &CommitId) -> Result<(), SubmoduleError> {
     let remote_heads: Vec<_> = repo
         .view()
         .all_remote_bookmarks()
@@ -894,47 +1153,23 @@ pub async fn check_published(repo: &dyn Repo, retained: bool) -> Result<(), Subm
         .filter(|(symbol, _)| symbol.remote.as_str() != "git")
         .flat_map(|(_, reference)| reference.target.adds().flatten().cloned())
         .collect();
-    let mut candidates: HashSet<_> = repo.view().heads().iter().cloned().collect();
-    if retained {
-        let git_repo =
-            git::get_git_repo(repo.store()).map_err(|err| SubmoduleError(err.to_string()))?;
-        let references = git_repo
-            .references()
-            .map_err(|err| SubmoduleError(err.to_string()))?;
-        for reference in references
-            .prefixed("refs/jj/submodules/")
+    if id == repo.store().root_commit_id() {
+        return Ok(());
+    }
+    for head in &remote_heads {
+        if repo
+            .index()
+            .is_ancestor(id, head)
+            .await
             .map_err(|err| SubmoduleError(err.to_string()))?
         {
-            let reference = reference.map_err(|err| SubmoduleError(err.to_string()))?;
-            if let Some(id) = reference.target().try_id() {
-                candidates.insert(CommitId::from_bytes(id.as_bytes()));
-            }
+            return Ok(());
         }
     }
-    for id in candidates {
-        if id == *repo.store().root_commit_id() {
-            continue;
-        }
-        let mut published = false;
-        for head in &remote_heads {
-            if repo
-                .index()
-                .is_ancestor(&id, head)
-                .await
-                .map_err(|err| SubmoduleError(err.to_string()))?
-            {
-                published = true;
-                break;
-            }
-        }
-        if !published {
-            return Err(SubmoduleError(format!(
-                "Submodule has unpublished commit {}",
-                id.hex()
-            )));
-        }
-    }
-    Ok(())
+    Err(SubmoduleError(format!(
+        "Submodule has unpublished commit {}",
+        id.hex()
+    )))
 }
 
 /// Gets a resolved gitlink without guessing a side of a conflict.

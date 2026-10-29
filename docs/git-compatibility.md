@@ -188,13 +188,16 @@ permanently in its owner's repository metadata. Its working copy contains a
 are rejected.
 
 For example, `deps/engine/.kk/repo` points to
-`.kk/repo/submodules/<workspace-id>/<module-id>/repo`; its bare Git backend is
-`repo/store/git`. Each owner workspace has its own stable namespace. Nested
-repositories live under their owner's permanent repository as well, so unloading
-or deleting an outer working copy does not remove any repository data. Pointers
-are relative and rebound when working copies move; repositories stay in place.
-Existing embedded repositories are adopted when loaded or unloaded, retaining
-commits, configuration, registered workspaces, and operation history.
+`.kk/repo/submodules/repositories/<key>/repo`; its bare Git backend is
+`repo/store/git`. The key identifies the declaration name and resolved source URL
+within one parent repository. All parent workspaces share this child repository,
+including its Git objects, default LFS cache, bookmarks and operation history.
+Each parent workspace has a separate child workspace with its own files, revision
+and sparse patterns. Use `kk new` for independent development, as with ordinary
+kk workspaces. Nested repositories use the same arrangement recursively.
+
+The former workspace-specific submodule repository layout is unsupported and is
+not migrated or deleted automatically. See [shared submodule storage](design/git-submodule-storage.md).
 
 ```shell
 kk submodule add <URL> <PATH>
@@ -218,17 +221,15 @@ or fetch remote updates. Owner checkout also moves loaded children to its pins.
 without recursion they operate on direct children. `init`, `update`, and `status`
 are not submodule commands.
 
-`unload <PATH>...` keeps declarations and gitlinks, caches local files and
-working-copy metadata under the module's permanent storage entry as
-`working_copy/`, and leaves an empty directory at the original path. The
-repository stays in the neighboring `repo/` directory. Loaded nested working
-copies, unpublished commits, ignored files, and operation history are retained. `load` can restore that cache offline, including when the owner's
-current gitlink differs from the cached child's revision. Non-empty destinations
-are refused. `remove` checks both loaded children and unloaded caches before
-deleting their declarations, gitlinks, cached files, and permanent repositories.
-Repository data remains protected even when its working-copy directory is
-missing. Removal also checks permanent descendant repositories and refuses
-repositories still attached to other workspaces.
+`unload <PATH>...` keeps declarations and gitlinks, caches this binding's working
+files and metadata under `submodules/workspaces/<owner-id>/<key>/working_copy/`,
+and leaves an empty directory at the original path. Shared repositories stay in
+place. Nested working copies, unpublished commits and ignored files are retained.
+`load` restores the cache offline even when the parent's current pin differs.
+Non-empty destinations are refused. `remove` protects the selected working copies'
+local files and unpublished work, then removes their declarations, gitlinks and
+working copies. It retains shared repositories, including when the last working
+copy is removed. Other workspaces and their unpublished work are unaffected.
 
 Each `list` row contains `STATE PATH TARGET_CHANGE TARGET_COMMIT ACTUAL_CHANGE
 ACTUAL_COMMIT`. TARGET identifies the revision recorded by the owner's gitlink;

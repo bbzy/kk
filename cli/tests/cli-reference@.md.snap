@@ -1945,7 +1945,7 @@ Create a new repository with internal bare Git storage
 
 * `<DESTINATION>` — The destination directory where the kk repository will be created. If the directory does not exist, it will be created. If no directory is given, the current directory is used.
 
-   Git data is stored in `$destination/.kk/repo/store/git`. The destination must not contain a `.git` directory or worktree file.
+   Git data is stored in `$destination/.kk/repo/store/git`. The destination must not contain a `.git` file or a `.git` directory with `HEAD`.
 
   Default value: `.`
 
@@ -3706,7 +3706,7 @@ Manage Git-compatible submodules using kk child repositories
 * `unload` — Unload submodule working copies and leave empty directories
 * `load` — Create or restore missing submodule working copies
 * `list` — List recorded and actual submodule revisions
-* `remove` — Remove declarations and clean, published child repositories
+* `remove` — Remove declarations and clean, published working copies, retaining shared repositories
 
 
 
@@ -3727,7 +3727,7 @@ Add a kk repository as a submodule
 
 Unload submodule working copies and leave empty directories
 
-Keeps declarations and gitlinks. Child repositories and all local files are cached in this workspace's metadata directory; `kk submodule load` restores them.
+Keeps declarations, gitlinks and shared repositories. Local files and working-copy metadata are cached for this workspace; `kk submodule load` restores them.
 
 **Usage:** `kk submodule unload <PATH>...`
 
@@ -3771,7 +3771,7 @@ List recorded and actual submodule revisions
 
 ## `kk submodule remove`
 
-Remove declarations and clean, published child repositories
+Remove declarations and clean, published working copies, retaining shared repositories
 
 **Usage:** `kk submodule remove <PATH>...`
 

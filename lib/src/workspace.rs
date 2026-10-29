@@ -317,33 +317,28 @@ impl Workspace {
         .await
     }
 
-    /// Initializes a Git-backed working copy linked to permanent kk repository storage.
+    /// Initializes shared internal Git storage without registering a working copy.
     #[cfg(feature = "git")]
-    pub async fn init_internal_git_at_repository(
+    pub async fn init_internal_git_repository(
         user_settings: &UserSettings,
-        workspace_root: &Path,
         repository_path: &Path,
         object_hash: gix::hash::Kind,
-    ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
-        if has_git_repository(workspace_root) {
-            return Err(WorkspaceInitError::GitWorkingDirectory);
-        }
+    ) -> Result<Arc<ReadonlyRepo>, WorkspaceInitError> {
         let backend = git_backend_initializer(|settings, store_path| {
             GitBackend::init_internal(settings, store_path, object_hash)
         });
-        Self::init_with_factories_at_repo(
-            user_settings,
-            workspace_root,
-            Some(repository_path),
-            WorkspaceName::DEFAULT,
-            &StoreInitializers {
-                backend: &backend,
-                ..default_store_initializers()
-            },
-            signer_from_settings(user_settings)?,
-            &*default_working_copy_factory(),
-        )
+        fs::create_dir(repository_path).context(repository_path)?;
+        StoreInitializers {
+            backend: &backend,
+            ..default_store_initializers()
+        }
+        .init_repo(user_settings, repository_path, signer_from_settings(user_settings)?)
         .await
+        .map_err(|err| match err {
+            RepoInitError::Backend(err) => WorkspaceInitError::Backend(err),
+            RepoInitError::OpHeadsStore(err) => WorkspaceInitError::OpHeadsStore(err),
+            RepoInitError::Path(err) => WorkspaceInitError::Path(err),
+        })
     }
 
     pub async fn init_with_factories(
