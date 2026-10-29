@@ -376,7 +376,7 @@ fn test_whole_file_rename_is_atomic() {
             "--end",
             "1",
         ],
-        "require an unambiguous whole-file selection",
+        "does not contain changed lines",
     );
     let before_ops = operations(&dir);
     dir.run_jj(["squash-range", "--from", "@", "--into", "@-", "renamed"])
@@ -969,4 +969,127 @@ fn test_json_forward_batch_propagates_through_intermediate_commit() {
     assert_eq!(show(&dir, "@-", "other"), "b\nkeep\nlater\n");
     assert_eq!(show(&dir, "@", "file"), "A\nkeep\nlater\n");
     assert_eq!(show(&dir, "@", "other"), "B\nkeep\nlater\n");
+}
+
+#[test]
+fn test_partial_selection_traces_historical_rename() {
+    for (forward, include_rename) in [(false, true), (false, false), (true, true)] {
+        let env = TestEnvironment::default();
+        env.run_jj_in(".", ["init", "repo"]).success();
+        let dir = env.work_dir("repo");
+        history(&dir, &[("base", "a\nkeep\nb\n")]);
+        dir.run_jj(["new", "-m", "rename"]).success();
+        std::fs::rename(dir.root().join("file"), dir.root().join("renamed")).unwrap();
+        dir.run_jj(["new", "-m", "edits"]).success();
+        dir.write_file("renamed", "A\nkeep\nB\n");
+        dir.run_jj(["new", "-m", "descendant"]).success();
+        dir.write_file("renamed", "A\nkeep\nB\nextra\n");
+        dir.run_jj(["status"]).success();
+        let before = graph(&dir, "commit_id ++ '\n'");
+        let before_ops = operations(&dir);
+        let path = write_json(
+            &env,
+            &serde_json::json!({
+                "from": if include_rename { "@--::@-" } else { "@-" },
+                "into": if forward { "@" } else { "@---" },
+                "files": [{"path": "renamed", "ranges": [{"begin": 1, "end": 1}]}]
+            }),
+        );
+        dir.run_jj(["squash-range", "--json-file", &path]).success();
+        assert_eq!(
+            show(&dir, "@---", "file"),
+            if forward {
+                "a\nkeep\nb\n"
+            } else {
+                "A\nkeep\nb\n"
+            }
+        );
+        assert_eq!(
+            show(&dir, "@--", "renamed"),
+            if forward {
+                "a\nkeep\nb\n"
+            } else {
+                "A\nkeep\nb\n"
+            }
+        );
+        assert_eq!(
+            show(&dir, "@-", "renamed"),
+            if forward {
+                "a\nkeep\nB\n"
+            } else {
+                "A\nkeep\nB\n"
+            }
+        );
+        assert_eq!(show(&dir, "@", "renamed"), "A\nkeep\nB\nextra\n");
+        for (rev, expected) in [
+            ("@---", "file\n"),
+            ("@--", "renamed\n"),
+            ("@-", "renamed\n"),
+            ("@", "renamed\n"),
+        ] {
+            assert_eq!(
+                dir.run_jj(["file", "list", "-r", rev])
+                    .success()
+                    .stdout
+                    .raw(),
+                expected
+            );
+        }
+        assert_eq!(
+            operations(&dir).lines().count(),
+            before_ops.lines().count() + 1
+        );
+        let after = graph(&dir, "commit_id ++ '\n'");
+        dir.run_jj(["undo"]).success();
+        assert_eq!(graph(&dir, "commit_id ++ '\n'"), before);
+        dir.run_jj(["redo"]).success();
+        assert_eq!(graph(&dir, "commit_id ++ '\n'"), after);
+    }
+}
+
+#[test]
+fn test_partial_original_selection_through_rename_round_trip() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    history(&dir, &[("base", "a\r\nremove\r\nkeep\r\nb\r\n")]);
+    dir.run_jj(["new", "-m", "rename"]).success();
+    std::fs::rename(dir.root().join("file"), dir.root().join("temporary")).unwrap();
+    dir.run_jj(["new", "-m", "edit"]).success();
+    dir.write_file("temporary", "a\r\nkeep\r\nB\r\n");
+    dir.run_jj(["new", "-m", "rename back"]).success();
+    std::fs::rename(dir.root().join("temporary"), dir.root().join("file")).unwrap();
+    dir.run_jj([
+        "squash-range",
+        "--from",
+        "@--::@",
+        "--into",
+        "@---",
+        "file",
+        "--side",
+        "original",
+        "--begin",
+        "2",
+        "--end",
+        "2",
+    ])
+    .success();
+    assert_eq!(show(&dir, "@---", "file"), "a\r\nkeep\r\nb\r\n");
+    assert_eq!(show(&dir, "@--", "temporary"), "a\r\nkeep\r\nb\r\n");
+    assert_eq!(show(&dir, "@-", "temporary"), "a\r\nkeep\r\nB\r\n");
+    assert_eq!(show(&dir, "@", "file"), "a\r\nkeep\r\nB\r\n");
+    for (rev, expected) in [
+        ("@---", "file\n"),
+        ("@--", "temporary\n"),
+        ("@-", "temporary\n"),
+        ("@", "file\n"),
+    ] {
+        assert_eq!(
+            dir.run_jj(["file", "list", "-r", rev])
+                .success()
+                .stdout
+                .raw(),
+            expected
+        );
+    }
 }

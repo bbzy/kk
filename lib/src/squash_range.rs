@@ -188,7 +188,6 @@ async fn include_rename_origins(
     paths: &mut Vec<RepoPathBuf>,
     records: &[CopyRecord],
     head: &Commit,
-    partial: bool,
 ) -> Result<(), SquashRangeError> {
     let mut origins = Vec::new();
     for path in paths.iter() {
@@ -198,7 +197,7 @@ async fn include_rename_origins(
         let Some(record) = matches.next() else {
             continue;
         };
-        if partial || matches.any(|other| other.source != record.source) {
+        if matches.any(|other| other.source != record.source) {
             return Err(SquashRangeError::Invalid(
                 "Renames and copies require an unambiguous whole-file selection".into(),
             ));
@@ -214,6 +213,56 @@ async fn include_rename_origins(
     paths.sort();
     paths.dedup();
     Ok(())
+}
+
+/// Resolves each snapshot path without moving the rename itself.
+async fn trace_partial_paths(
+    repo: &dyn Repo,
+    chain: &[Commit],
+    path: &RepoPath,
+) -> Result<Vec<RepoPathBuf>, SquashRangeError> {
+    let mut paths = vec![path.to_owned(); chain.len()];
+    for index in (1..chain.len()).rev() {
+        let before = &chain[index - 1];
+        let after = &chain[index];
+        let records: Vec<_> = repo
+            .store()
+            .get_copy_records(None, before.id(), after.id())?
+            .try_collect()
+            .await?;
+        let mut matches = records
+            .iter()
+            .filter(|record| record.target == paths[index] && record.source != record.target);
+        let previous = if let Some(record) = matches.next() {
+            if matches.any(|other| other.source != record.source) {
+                return Err(SquashRangeError::Invalid(
+                    "The selected file has ambiguous rename origins".into(),
+                ));
+            }
+
+            if !after.tree().path_value(&record.source).await?.is_absent() {
+                return Err(SquashRangeError::Invalid(
+                    "Copies require a whole-file selection; partial selection cannot modify the \
+                     donor"
+                        .into(),
+                ));
+            }
+
+            if !before.tree().path_value(&record.target).await?.is_absent() {
+                return Err(SquashRangeError::Invalid(
+                    "Partial selection cannot follow a rename that replaces an existing path"
+                        .into(),
+                ));
+            }
+
+            record.source.clone()
+        } else {
+            paths[index].clone()
+        };
+        paths[index - 1] = previous;
+    }
+
+    Ok(paths)
 }
 
 /// A complete collection of tree replacements, computed before rewriting refs.
@@ -379,60 +428,75 @@ impl RangeSquashPlan {
                     )));
                 }
 
-                include_rename_origins(&mut paths, &records, head, selection.is_some()).await?;
-                // Endpoint records can hide temporary names and rename-then-restore edits.
-                for pair in chain[base_index..=head_index].windows(2).rev() {
-                    let records: Vec<_> = repo
-                        .store()
-                        .get_copy_records(None, pair[0].id(), pair[1].id())?
-                        .try_collect()
-                        .await?;
-                    include_rename_origins(&mut paths, &records, &pair[1], selection.is_some())
-                        .await?;
-                }
+                if selection.is_none() {
+                    include_rename_origins(&mut paths, &records, head).await?;
+                    // Endpoint records can hide temporary names and rename-then-restore edits.
+                    for pair in chain[base_index..=head_index].windows(2).rev() {
+                        let records: Vec<_> = repo
+                            .store()
+                            .get_copy_records(None, pair[0].id(), pair[1].id())?
+                            .try_collect()
+                            .await?;
+                        include_rename_origins(&mut paths, &records, &pair[1]).await?;
+                    }
 
-                for pair in chain[..=base_index].windows(2) {
-                    let records: Vec<_> = repo
-                        .store()
-                        .get_copy_records(None, pair[0].id(), pair[1].id())?
-                        .try_collect()
-                        .await?;
-                    if records.iter().any(|record| {
-                        paths.contains(&record.target) && record.source != record.target
-                    }) {
-                        return Err(SquashRangeError::Invalid(
-                            "Cannot move the selection across an earlier rename or copy".into(),
-                        ));
+                    for pair in chain[..=base_index].windows(2) {
+                        let records: Vec<_> = repo
+                            .store()
+                            .get_copy_records(None, pair[0].id(), pair[1].id())?
+                            .try_collect()
+                            .await?;
+                        if records.iter().any(|record| {
+                            paths.contains(&record.target) && record.source != record.target
+                        }) {
+                            return Err(SquashRangeError::Invalid(
+                                "Cannot move the selection across an earlier rename or copy".into(),
+                            ));
+                        }
                     }
                 }
 
                 let mut found_file = false;
                 for path in &paths {
-                    if path
-                        .as_internal_file_string()
-                        .split('/')
-                        .any(|component| matches!(component, ".kk" | ".jj" | ".git"))
-                    {
-                        return Err(SquashRangeError::Invalid(
-                            "Repository metadata cannot be selected".into(),
-                        ));
-                    }
-
+                    let historical_paths = if selection.is_some() {
+                        trace_partial_paths(repo, &chain[..=head_index], path).await?
+                    } else {
+                        vec![path.clone(); head_index + 1]
+                    };
                     let mut snapshots = Vec::new();
-                    for commit in &chain[..=head_index] {
-                        snapshots.push(FileSnapshot::read(&commit.tree(), path).await?);
+                    let mut overlapping = false;
+                    for (commit, historical_path) in chain.iter().zip(&historical_paths) {
+                        if historical_path
+                            .as_internal_file_string()
+                            .split('/')
+                            .any(|component| matches!(component, ".kk" | ".jj" | ".git"))
+                        {
+                            return Err(SquashRangeError::Invalid(
+                                "Repository metadata cannot be selected".into(),
+                            ));
+                        }
+
+                        if let Some(partial) = processed.insert(
+                            (commit.id().clone(), historical_path.clone()),
+                            selection.is_some(),
+                        ) {
+                            if partial || selection.is_some() {
+                                return Err(SquashRangeError::Invalid(format!(
+                                    "Overlapping rename paths require whole-file selections: \
+                                     {historical_path:?}"
+                                )));
+                            }
+
+                            overlapping = true;
+                        }
+
+                        snapshots.push(FileSnapshot::read(&commit.tree(), historical_path).await?);
                     }
 
                     found_file |= snapshots[base_index..]
                         .iter()
                         .any(|snapshot| snapshot.value.is_some());
-                    if let Some(partial) = processed.insert(path.clone(), selection.is_some()) {
-                        if partial || selection.is_some() {
-                            return Err(SquashRangeError::Invalid(format!(
-                                "Overlapping rename paths require whole-file selections: {path:?}"
-                            )));
-                        }
-
+                    if overlapping {
                         continue;
                     }
 
@@ -491,6 +555,7 @@ impl RangeSquashPlan {
                         }
 
                         let old = &snapshots[index];
+                        let path = &historical_paths[index];
                         let executable = if selection.is_none()
                             && (forward
                                 || index >= base_index

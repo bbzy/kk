@@ -44,10 +44,11 @@ use crate::ui::Ui;
 /// newest source (modified); use --side original to select deleted lines in the
 /// oldest source's parent. Omit --begin and --end to move the complete file,
 /// including its existence and executable bit. Detected renames use the
-/// destination path; detected renames and copies require whole-file selection.
-/// Binary and LFS files also require whole-file selection. Unresolved conflicts,
-/// merge commits, immutable history, and ambiguous projections are rejected.
-/// Moving across a rename or copy preceding the source range is unsupported.
+/// destination path. Line selections follow unambiguous renames, using the
+/// original path for original-side line numbers, and leave the rename in place.
+/// Copies, binary and LFS files require whole-file selection. Unresolved
+/// conflicts, merge commits, immutable history, and ambiguous projections are
+/// rejected. Whole-file moves across earlier renames or copies are unsupported.
 ///
 /// Use --json-file to read a complete operation, for example:
 ///
