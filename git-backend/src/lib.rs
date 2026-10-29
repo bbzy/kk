@@ -40,3 +40,6 @@ mod tests {
             .unwrap()
     }
 }
+
+/// Write-time LFS object-presence summaries.
+pub mod lfs_state;

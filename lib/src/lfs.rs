@@ -47,7 +47,8 @@ use jj_local_working_copy::lfs::WorkingCopyConversion;
 const POINTER_LIMIT: u64 = 1024;
 
 mod push;
-mod push_transfer;
+mod push_context;
+pub(crate) use jj_git_backend::lfs_state as state;
 pub use push::PushObjects;
 pub use push::PushScanner;
 
@@ -119,8 +120,12 @@ pub async fn list_files(
 pub enum Transfer<'a> {
     /// Download current-revision payloads into the local cache.
     Fetch,
-    /// Upload the selected revision and its history to the push destination.
-    Push(&'a RemoteName, &'a PushObjects),
+    /// Upload newly published history between the supplied reference endpoints.
+    Push(
+        &'a RemoteName,
+        &'a str,
+        Option<&'a crate::backend::CommitId>,
+    ),
 }
 
 /// Checks the selected Git history for pointers without requiring git-lfs.
@@ -128,12 +133,18 @@ pub enum Transfer<'a> {
 /// Uses the same blob-based scope as git-lfs push, stopping at shallow boundaries
 /// and never following gitlinks. Large blobs are skipped without reading contents.
 pub fn has_push_objects(repo: &dyn Repo, commit: &Commit) -> io::Result<bool> {
-    Ok(PushScanner::load(repo)?.scan(commit)?.is_needed())
+    let backend = get_git_backend(repo.store()).map_err(io::Error::other)?;
+    if let Some(value) = state::get(backend, commit.id().as_bytes()) {
+        return Ok(value);
+    }
+    let value = PushScanner::load(repo)?.scan(commit)?.is_needed();
+    state::put(backend, commit.id().as_bytes(), value);
+    Ok(value)
 }
 
-/// Runs git-lfs against the backing repository without updating refs or files.
-/// A temporary configuration worktree supplies the selected `.lfsconfig`, so
-/// git-lfs never obtains configuration from an unrelated bare Git HEAD.
+/// Runs git-lfs with the selected revision configuration and shared payload cache.
+/// Pushes use a bounded reference view built from kk state; the backing
+/// repository references and working files are not changed by the transfer.
 pub async fn transfer(
     repo: &dyn Repo,
     root: &Path,
@@ -151,7 +162,7 @@ pub async fn transfer(
     let config = git_repo.config_snapshot();
     let remote = match operation {
         Transfer::Fetch => config.string("remote.lfsdefault"),
-        Transfer::Push(remote, _) => Some(remote.as_str().into()),
+        Transfer::Push(remote, _, _) => Some(remote.as_str().into()),
     };
     let remote = match remote {
         Some(name) => String::from_utf8(name.into()).map_err(io::Error::other)?,
@@ -166,8 +177,8 @@ pub async fn transfer(
         }
     };
     let tree = commit.tree();
-    let mut target = match operation {
-        Transfer::Push(_, _) => commit.id().hex(),
+    let target = match operation {
+        Transfer::Push(_, _, _) => commit.id().hex(),
         Transfer::Fetch => {
             let lfs = WorkingCopyConversion::new(repo.store(), root, &tree, AttributeSource::Revision)
                 .await?
@@ -238,53 +249,66 @@ pub async fn transfer(
 
     fs::write(context_directory.path().join(".lfsconfig"), lfs_config)?;
     let context = GitSubprocessContext::from_git_backend(backend, options);
+    let context = if let Transfer::Push(_, _, before) = operation {
+        push_context::prepare(
+            &context,
+            backend,
+            context_directory.path(),
+            before,
+            repo,
+            RemoteName::new(&remote),
+        )?
+    } else {
+        context
+    };
     let mut command = context.create_command();
     command
         .arg("--work-tree")
         .arg(context_directory.path())
         .args(["-c", "core.bare=false", "-c", "lfs.fetchrecentalways=false"]);
-    if matches!(operation, Transfer::Push(_, _)) {
+    if matches!(operation, Transfer::Push(_, _, _)) {
         command.args(["-c", "lfs.allowincompletepush=false"]);
     }
-    if let Transfer::Push(_, objects) = operation {
-        if git_repo.object_hash() == gix::hash::Kind::Sha1
-            && let Some(upload_ref) =
-                push_transfer::upload_ref(&context, context_directory.path(), &remote, &target)
-        {
-            target = objects.write_tree(&git_repo)?;
-            // RefUpdate in git-lfs uses the tracking ref for its batch request.
-            // Override only this subprocess: no temporary ref or commit is made.
-            command.args([
-                "-c",
-                "push.default=upstream",
-                "-c",
-                &format!("branch.{target}.merge={upload_ref}"),
-            ]);
-            tracing::debug!(%target, "using cached LFS pointer tree");
-        } else {
-            tracing::debug!(%target, "using full-history LFS transfer");
+    match operation {
+        Transfer::Fetch => {
+            command.args(["lfs", "fetch", &remote, &target]);
+        }
+        Transfer::Push(_, _, _) => {
+            command.args(["lfs", "pre-push", &remote]);
+            command.env_remove("GIT_LFS_SKIP_PUSH");
+            // Effective original config was materialized in the bounded view.
+            command
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    context_directory.path().join("empty-gitconfig"),
+                )
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS");
+            command.stdin(Stdio::piped());
         }
     }
-    command.args([
-        "lfs",
-        match operation {
-            Transfer::Fetch => "fetch",
-            Transfer::Push(_, _) => "push",
-        },
-    ]);
-    if matches!(operation, Transfer::Push(_, _)) {
-        // Remote Git refs do not guarantee that their LFS payloads were uploaded.
-        command.arg("--all");
-    }
     command
-        .args([remote, target])
         .current_dir(context_directory.path())
         .stdout(Stdio::piped());
-    let output = wait_with_progress(
-        context.spawn_cmd(command).map_err(io::Error::other)?,
-        callback,
-    )
-    .map_err(io::Error::other)?;
+    let mut child = context.spawn_cmd(command).map_err(io::Error::other)?;
+    if let Transfer::Push(_, reference, before) = operation {
+        let before = before
+            .map(|id| id.hex())
+            .unwrap_or_else(|| "0".repeat(target.len()));
+        let input = format!("{reference} {target} {reference} {before}\n");
+        let result = child
+            .stdin
+            .take()
+            .expect("push stdin is piped")
+            .write_all(input.as_bytes());
+        if let Err(err) = result {
+            drop(child.kill());
+            drop(child.wait());
+            return Err(err);
+        }
+    }
+    let output = wait_with_progress(child, callback).map_err(io::Error::other)?;
     if !output.status.success() {
         let diagnostic = if output.stderr.is_empty() {
             &output.stdout

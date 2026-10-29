@@ -80,24 +80,6 @@ impl PushObjects {
     pub fn is_needed(&self) -> bool {
         self.recognized
     }
-
-    pub(super) fn write_tree(&self, git: &gix::Repository) -> io::Result<String> {
-        let mut entries = Vec::with_capacity(self.blobs.len());
-        for bytes in &self.blobs {
-            let oid = git.write_blob(bytes).map_err(io::Error::other)?.detach();
-            entries.push(gix::objs::tree::Entry {
-                mode: gix::object::tree::EntryKind::Blob.into(),
-                filename: oid.to_string().into(),
-                oid,
-            });
-        }
-        entries.sort_unstable();
-        entries.dedup();
-        Ok(git
-            .write_object(gix::objs::Tree { entries })
-            .map_err(io::Error::other)?
-            .to_string())
-    }
 }
 
 impl PushScanner {

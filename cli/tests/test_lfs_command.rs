@@ -363,7 +363,7 @@ fn test_redundant_lfs_commands_are_removed() {
     }
 }
 
-#[test_case::test_case("false"; "cached_pointer_tree")]
+#[test_case::test_case("false"; "unlocked_incremental")]
 #[test_case::test_case("true"; "locked_ordinary_file")]
 #[test_case::test_case(""; "unknown_locking")]
 #[ignore = "requires git-lfs and a local HTTP listener"]
@@ -380,6 +380,10 @@ fn test_push_allows_missing_local_content_already_on_http_remote(locks: &str) ->
     let address = listener.local_addr()?;
     let mut test_env = TestEnvironment::default();
     test_env.add_env_var("KK_LOG", "jj_lib::lfs=debug");
+    if std::env::var_os("KK_LFS_TEST_KEEP_REFS").is_some() {
+        test_env.add_env_var("GIT_TRACE_PERFORMANCE", "1");
+    }
+    test_env.add_env_var("GIT_TRACE", "1");
     test_env.run_jj_in(".", ["init", "origin"]).success();
     test_env.run_jj_in(".", ["init", "local"]).success();
     let work = test_env.work_dir("local");
@@ -428,6 +432,20 @@ fn test_push_allows_missing_local_content_already_on_http_remote(locks: &str) ->
     }
     work.run_jj(["status"]).success();
     let before = recorded_commit(&work);
+    // Internal keep refs must not be enumerated by LFS discovery.
+    fs::create_dir_all(work.git_dir().join("refs/jj/keep"))?;
+    fs::write(
+        work.git_dir().join("refs/jj/keep/unrelated"),
+        format!("{before}\n"),
+    )?;
+    if let Ok(count) = std::env::var("KK_LFS_TEST_KEEP_REFS") {
+        for index in 0..count.parse::<usize>()? {
+            fs::write(
+                work.git_dir().join(format!("refs/jj/keep/fixture-{index}")),
+                format!("{before}\n"),
+            )?;
+        }
+    }
     let stopped = AtomicBool::new(false);
     let (output, batches) = std::thread::scope(|scope| {
         let server = scope.spawn(|| -> std::io::Result<(Vec<serde_json::Value>, usize)> {
@@ -489,32 +507,24 @@ fn test_push_allows_missing_local_content_already_on_http_remote(locks: &str) ->
             }
             Ok((batches, lock_requests))
         });
+        let started = std::time::Instant::now();
         let output = work.run_jj(["push", "--bookmark", "main"]);
+        if std::env::var_os("KK_LFS_TEST_KEEP_REFS").is_some() {
+            eprintln!("initial push: {:?}", started.elapsed());
+            for line in output
+                .stderr
+                .raw()
+                .lines()
+                .filter(|line| line.contains("performance:"))
+            {
+                eprintln!("{line}");
+            }
+        }
         stopped.store(true, Ordering::Relaxed);
         (output, server.join().unwrap())
     });
     let (batches, lock_requests) = batches?;
     assert_eq!(lock_requests == 0, locks == "false");
-    if locks != "false" {
-        assert!(
-            output
-                .stderr
-                .raw()
-                .contains("using full-history LFS transfer")
-        );
-    } else if std::process::Command::new("git")
-        .args(["lfs", "version"])
-        .output()?
-        .stdout
-        .starts_with(b"git-lfs/3.4.1 ")
-    {
-        assert!(
-            output
-                .stderr
-                .raw()
-                .contains("using cached LFS pointer tree")
-        );
-    }
     if locks == "true" {
         assert!(!output.status.success());
         assert!(output.stderr.raw().contains("ordinary.txt"));
@@ -527,7 +537,21 @@ fn test_push_allows_missing_local_content_already_on_http_remote(locks: &str) ->
         );
         return Ok(());
     }
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("using recorded LFS reference state")
+    );
     output.success();
+    // The listener is stopped: unchanged pushes must not even contact LFS.
+    let started = std::time::Instant::now();
+    let repeated = work.run_jj(["push", "--bookmark", "main"]).success();
+    if std::env::var_os("KK_LFS_TEST_KEEP_REFS").is_some() {
+        eprintln!("unchanged push: {:?}", started.elapsed());
+    }
+    assert!(!repeated.stderr.raw().contains("Uploading large-file"));
+    assert!(!repeated.stderr.raw().contains("pre-push"));
     assert!(!batches.is_empty());
     for body in batches {
         assert_eq!(body["operation"], "upload");
@@ -535,7 +559,7 @@ fn test_push_allows_missing_local_content_already_on_http_remote(locks: &str) ->
         assert_eq!(objects.len(), 2);
         assert!(objects.iter().any(|object| object["oid"] == oid));
         assert!(objects.iter().any(|object| object["oid"] == alternate_oid));
-        assert_eq!(body["ref"]["name"], before);
+        assert_eq!(body["ref"]["name"], "refs/heads/main");
     }
     assert_eq!(
         work.run_jj(["log", "--no-graph", "-r", "main@origin", "-T", "commit_id"])
@@ -553,5 +577,81 @@ fn test_push_allows_missing_local_content_already_on_http_remote(locks: &str) ->
             .join(&oid)
             .exists()
     );
+    Ok(())
+}
+
+#[test_case::test_case("lfs"; "default_cache")]
+#[test_case::test_case("../shared-lfs"; "parent_relative_cache")]
+#[ignore = "requires git-lfs"]
+fn test_incremental_lfs_push_and_retry(storage: &str) -> TestResult {
+    let mut test_env = TestEnvironment::default();
+    test_env.add_env_var("GIT_TRACE", "1");
+    test_env.run_jj_in(".", ["init", "origin"]).success();
+    test_env.run_jj_in(".", ["init", "local"]).success();
+    let work = test_env.work_dir("local");
+    let remote = test_env.work_dir("origin");
+    for repo in [&work, &remote] {
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(repo.git_dir().join("config"))?;
+        writeln!(file, "[lfs]\nstorage = {storage}")?;
+    }
+    work.run_jj([
+        "remote",
+        "add",
+        "origin",
+        remote.git_dir().to_str().unwrap(),
+    ])
+    .success();
+    work.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    work.write_file("asset.bin", "first contents");
+    work.run_jj(["describe", "-m", "first"]).success();
+    work.run_jj(["bookmark", "create", "main"]).success();
+    let first_pointer = work.run_jj(["file", "show", "asset.bin"]).success();
+    let first = Pointer::parse(first_pointer.stdout.raw().as_bytes()).unwrap();
+    let payload_path = |git: std::path::PathBuf, pointer: &Pointer| {
+        let oid = pointer.oid.to_string();
+        git.join(storage)
+            .join("objects")
+            .join(&oid[..2])
+            .join(&oid[2..4])
+            .join(oid)
+    };
+    let pushed = work.run_jj(["push", "--bookmark", "main"]).success();
+    assert!(
+        payload_path(remote.git_dir(), &first).exists(),
+        "{}",
+        pushed.stderr.raw()
+    );
+    assert_eq!(
+        fs::read(payload_path(remote.git_dir(), &first))?,
+        b"first contents"
+    );
+    // Remote loss is not repaired by ordinary unchanged pushes.
+    fs::remove_file(payload_path(remote.git_dir(), &first))?;
+    work.run_jj(["push", "--bookmark", "main"]).success();
+    assert!(!payload_path(remote.git_dir(), &first).exists());
+    work.run_jj(["new", "main", "-m", "second"]).success();
+    work.write_file("asset.bin", "second contents");
+    work.run_jj(["bookmark", "move", "main", "--to", "@"])
+        .success();
+    let second_pointer = work.run_jj(["file", "show", "asset.bin"]).success();
+    let second = Pointer::parse(second_pointer.stdout.raw().as_bytes()).unwrap();
+    let path = payload_path(work.git_dir(), &second);
+    let bytes = fs::read(&path)?;
+    fs::remove_file(&path)?;
+    work.write_file("asset.bin", second_pointer.stdout.raw());
+    let before = fs::read(remote.git_dir().join("refs/heads/main"))?;
+    let failed = work.run_jj(["push", "--bookmark", "main"]);
+    assert!(!failed.status.success());
+    assert_eq!(fs::read(remote.git_dir().join("refs/heads/main"))?, before);
+    fs::write(path, bytes)?;
+    work.run_jj(["push", "--bookmark", "main"]).success();
+    assert_eq!(
+        fs::read(payload_path(remote.git_dir(), &second))?,
+        b"second contents"
+    );
+    assert!(!payload_path(remote.git_dir(), &first).exists());
     Ok(())
 }

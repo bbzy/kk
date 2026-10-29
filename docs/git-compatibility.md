@@ -144,8 +144,9 @@ whether the working file has been materialized or the remote has the object.
 
 After cloning or selecting a fetched revision, run `kk lfs fetch`. Before
 publishing edits, use `kk push`: it uploads the selected bookmarks' and tags'
-current and historical contents before updating any remote refs. Selecting an
-unchanged bookmark or tag also checks and repairs missing remote contents.
+contents from newly published history before updating any remote refs. Like
+ordinary commits, previously published history is trusted. Selecting an unchanged
+bookmark or tag does not audit or repair remote LFS contents.
 Upload failure prevents reference updates; already uploaded contents remain
 available for retry. `--dry-run` and deletion-only pushes do not upload.
 Repositories without selected LFS contents do not require `git-lfs`.

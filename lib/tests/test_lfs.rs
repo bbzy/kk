@@ -1166,3 +1166,32 @@ fn test_lfs_only_uses_case_sensitive_project_attributes() -> TestResult {
     assert_tree_eq!(tree, workspace.snapshot()?);
     Ok(())
 }
+
+#[test]
+fn test_write_time_lfs_presence_does_not_read_blobs_at_push() -> TestResult {
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &workspace.repo;
+    let backend = get_git_backend(repo.store())?;
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 1\n",
+        "a".repeat(64)
+    );
+    for (contents, expected) in [("ordinary", false), (pointer.as_str(), true)] {
+        let tree = create_tree(repo, &[(repo_path("file"), contents)]);
+        let commit = commit_with_tree(repo.store(), tree);
+        let oid = backend
+            .git_repo()
+            .write_blob(contents.as_bytes())?
+            .detach()
+            .to_string();
+        fs::remove_file(
+            backend
+                .git_repo_path()
+                .join("objects")
+                .join(&oid[..2])
+                .join(&oid[2..]),
+        )?;
+        assert_eq!(has_push_objects(repo.as_ref(), &commit)?, expected);
+    }
+    Ok(())
+}

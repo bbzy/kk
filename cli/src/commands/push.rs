@@ -102,8 +102,8 @@ use crate::ui::Ui;
 /// current state matches what kk last fetched.
 ///
 /// Large-file contents are uploaded before updating any remote references. This
-/// includes historical contents reachable from the selected targets. Explicitly
-/// selecting an unchanged bookmark or tag also repairs missing remote contents.
+/// includes newly published history. Unchanged references do not trigger LFS
+/// transfers or repair previously published remote contents.
 ///
 /// Unlike in Git, the remote to push to is not derived from the tracked remote
 /// bookmarks. Use `--remote` to select the remote Git repository by name.
@@ -285,19 +285,11 @@ enum BookmarkMoveDirection {
 #[derive(Default)]
 struct PushPlan {
     updates: GitPushRefTargets,
-    unchanged: IndexSet<CommitId>,
 }
 
 impl PushPlan {
     fn is_unchanged(&self) -> bool {
         self.updates.bookmarks.is_empty() && self.updates.tags.is_empty()
-    }
-
-    fn upload_targets(&self) -> IndexSet<CommitId> {
-        itertools::chain(&self.updates.bookmarks, &self.updates.tags)
-            .filter_map(|(_, update)| update.after.clone())
-            .chain(self.unchanged.iter().cloned())
-            .collect()
     }
 }
 
@@ -428,8 +420,6 @@ pub async fn cmd_push(
                 match classify_bookmark_update(remote_symbol, targets, params) {
                     Ok(Some(update)) => plan.updates.bookmarks.push((name.to_owned(), update)),
                     Ok(None) => {
-                        plan.unchanged
-                            .extend(targets.local_target.as_normal().cloned());
                         writeln!(
                             ui.status(),
                             "Bookmark {remote_symbol} already matches {name}",
@@ -457,8 +447,6 @@ pub async fn cmd_push(
                 match classify_bookmark_update(remote_symbol, targets, params) {
                     Ok(Some(update)) => plan.updates.bookmarks.push((name.to_owned(), update)),
                     Ok(None) => {
-                        plan.unchanged
-                            .extend(targets.local_target.as_normal().cloned());
                         writeln!(
                             ui.status(),
                             "Bookmark {remote_symbol} already matches {name}",
@@ -483,8 +471,6 @@ pub async fn cmd_push(
                 match classify_tag_update(remote_symbol, targets, params) {
                     Ok(Some(update)) => plan.updates.tags.push((name.to_owned(), update)),
                     Ok(None) => {
-                        plan.unchanged
-                            .extend(targets.local_target.as_normal().cloned());
                         writeln!(
                             ui.status(),
                             "Tag {remote_symbol} already matches {name}",
@@ -525,10 +511,7 @@ pub async fn cmd_push(
                             reason.print_bookmark(ui, tx.base_workspace_helper(), name)?;
                         }
                     },
-                    Ok(None) => {
-                        plan.unchanged
-                            .extend(targets.local_target.as_normal().cloned());
-                    }
+                    Ok(None) => {}
                     Err(reason) => reason.print(ui)?,
                 }
             }
@@ -543,10 +526,7 @@ pub async fn cmd_push(
                         Ok(()) => plan.updates.tags.push((name.to_owned(), update)),
                         Err(reason) => reason.print_tag(ui, tx.base_workspace_helper(), name)?,
                     },
-                    Ok(None) => {
-                        plan.unchanged
-                            .extend(targets.local_target.as_normal().cloned());
-                    }
+                    Ok(None) => {}
                     Err(reason) => reason.print(ui)?,
                 }
             }
@@ -638,25 +618,25 @@ pub async fn cmd_push(
     }
 
     let git_settings = GitSettings::from_settings(tx.settings())?;
-    let mut uploaded = false;
     // Complete every content transfer before publishing any references, including
     // when multiple remotes are selected. An upload failure can then abort safely.
-    if !args.dry_run {
-        let mut scanner = lfs::PushScanner::load(tx.repo())
-            .map_err(|err| user_error_with_message("Failed to inspect large-file contents", err))?;
-        let mut objects = HashMap::new();
+    if has_updates && !args.dry_run {
         for (remote, plan) in &by_remote {
-            for id in plan.upload_targets() {
-                let commit = tx.repo().store().get_commit_async(&id).await?;
-                let objects = match objects.entry(id) {
-                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(scanner.scan(&commit).map_err(|err| {
-                            user_error_with_message("Failed to inspect large-file contents", err)
-                        })?)
-                    }
+            for (name, update, prefix) in plan
+                .updates
+                .bookmarks
+                .iter()
+                .map(|(n, u)| (n, u, "refs/heads"))
+                .chain(plan.updates.tags.iter().map(|(n, u)| (n, u, "refs/tags")))
+            {
+                let Some(id) = update.after.clone() else {
+                    continue;
                 };
-                if !objects.is_needed() {
+                let reference = format!("{prefix}/{}", name.as_str());
+                let commit = tx.repo().store().get_commit_async(&id).await?;
+                if !lfs::has_push_objects(tx.repo(), &commit).map_err(|err| {
+                    user_error_with_message("Failed to inspect large-file contents", err)
+                })? {
                     continue;
                 }
                 writeln!(
@@ -668,7 +648,7 @@ pub async fn cmd_push(
                     tx.repo(),
                     tx.base_workspace_helper().workspace_root(),
                     &commit,
-                    lfs::Transfer::Push(remote, objects),
+                    lfs::Transfer::Push(remote, &reference, update.before.as_ref()),
                     git_settings.to_subprocess_options(),
                     &mut GitSubprocessUi::new(ui),
                 )
@@ -682,16 +662,11 @@ pub async fn cmd_push(
                         err,
                     )
                 })?;
-                uploaded = true;
             }
         }
     }
     if !has_updates {
-        if uploaded {
-            writeln!(ui.status(), "Remote references are unchanged.")?;
-        } else {
-            writeln!(ui.status(), "Nothing changed.")?;
-        }
+        writeln!(ui.status(), "Nothing changed.")?;
         return Ok(());
     }
 
@@ -802,10 +777,7 @@ async fn classify_tags_and_bookmark_updates(
                 Ok(()) => plan.updates.bookmarks.push((name.to_owned(), update)),
                 Err(reason) => reason.print_bookmark(ui, workspace_helper, name)?,
             },
-            Ok(None) => {
-                plan.unchanged
-                    .extend(targets.local_target.as_normal().cloned());
-            }
+            Ok(None) => {}
             Err(reason) => reason.print(ui)?,
         }
     }
@@ -819,10 +791,7 @@ async fn classify_tags_and_bookmark_updates(
                 Ok(()) => plan.updates.tags.push((name.to_owned(), update)),
                 Err(reason) => reason.print_tag(ui, workspace_helper, name)?,
             },
-            Ok(None) => {
-                plan.unchanged
-                    .extend(targets.local_target.as_normal().cloned());
-            }
+            Ok(None) => {}
             Err(reason) => reason.print(ui)?,
         }
     }

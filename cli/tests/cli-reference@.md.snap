@@ -2667,7 +2667,7 @@ When pushing a bookmark or tag, the command pushes all commits in the range from
 
 If the local reference has changed from the last fetch, push will update the remote reference to the new position after passing safety checks. This is similar to `git push --force-with-lease` - the remote is updated only if its current state matches what kk last fetched.
 
-Large-file contents are uploaded before updating any remote references. This includes historical contents reachable from the selected targets. Explicitly selecting an unchanged bookmark or tag also repairs missing remote contents.
+Large-file contents are uploaded before updating any remote references. This includes newly published history. Unchanged references do not trigger LFS transfers or repair previously published remote contents.
 
 Unlike in Git, the remote to push to is not derived from the tracked remote bookmarks. Use `--remote` to select the remote Git repository by name. Multiple remote names or patterns may be selected.
 

@@ -2336,6 +2336,12 @@ converted pointers even if it matches an ignore or auto-track exclusion.
 Malformed or non-generated `.kklfs` files stop the snapshot instead of being
 overwritten. Existing history is not migrated.
 
+LFS uploads follow the selected Git reference updates. Push trusts the recorded
+remote history and uploads contents needed by newly published commits before
+publishing any references. An unchanged bookmark or tag does not trigger an LFS
+transfer, even when explicitly selected. Ordinary push does not audit or repair
+LFS contents subsequently lost by the remote.
+
 ### Automatic update of stale working copies
 
 When a working copy becomes stale (meaning the working copy's recorded commit is
