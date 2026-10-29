@@ -33,6 +33,50 @@ fn finish_config(app: &mut App) {
     });
 }
 
+#[test]
+fn initial_revset_overrides_configuration_and_survives_refresh_and_reset() {
+    let mut config = app().config;
+    config.document.insert(
+        "revisions".into(),
+        toml::Value::Table(
+            [("revset".into(), toml::Value::String("root()".into()))]
+                .into_iter()
+                .collect(),
+        ),
+    );
+    let mut app =
+        App::initialize_with_dark_mode("/repository".into(), config, true, Some("@-")).unwrap();
+    finish_config(&mut app);
+    assert_eq!(app.revisions.revset, "@-");
+    app.refresh(false);
+    assert_eq!(app.revisions.revset, "@-");
+    app.set_revset("none()".into());
+    assert_eq!(app.revisions.revset, "none()");
+    app.set_revset(String::new());
+    assert_eq!(app.revisions.revset, "@-");
+    assert_eq!(app.default_revset, "@-");
+    let requests: Vec<_> = app
+        .drain_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Read {
+                kind: Read::History(_),
+                request,
+                ..
+            } => Some(request.arguments),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(requests.len(), 4);
+    for (arguments, expected) in requests.iter().zip(["@-", "@-", "none()", "@-"]) {
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair[0] == "-r" && pair[1] == expected)
+        );
+    }
+}
+
 fn finish_history(app: &mut App) {
     let ticket = app
         .drain_effects()
@@ -630,7 +674,8 @@ fn terminal_appearance_switches_variants_and_keeps_the_queried_palette() {
             std::path::Path::new(""),
         )
         .unwrap();
-    let mut app = App::initialize_with_dark_mode("/repository".into(), config, false).unwrap();
+    let mut app =
+        App::initialize_with_dark_mode("/repository".into(), config, false, None).unwrap();
     assert_eq!(
         app.theme.style("revset", "", "title", false).fg,
         Some(Color::Rgb(0x11, 0x22, 0x33))

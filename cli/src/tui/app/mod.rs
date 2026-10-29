@@ -476,13 +476,14 @@ pub struct App {
 impl App {
     #[cfg(test)]
     pub fn initialize(workspace: PathBuf, config: Configuration) -> Result<Self, String> {
-        Self::initialize_with_dark_mode(workspace, config, true)
+        Self::initialize_with_dark_mode(workspace, config, true, None)
     }
 
     pub fn initialize_with_dark_mode(
         workspace: PathBuf,
         config: Configuration,
         dark: bool,
+        revset: Option<&str>,
     ) -> Result<Self, String> {
         let theme = Theme::resolve(&config, dark, &toml::Table::new())?;
         let dispatcher = Dispatcher::new(
@@ -509,9 +510,12 @@ impl App {
             .and_then(toml::Value::as_integer)
             .unwrap_or(0)
             .max(0) as usize;
-        let revset = config
-            .get(&["revisions", "revset"])
-            .and_then(toml::Value::as_str)
+        let revset = revset
+            .or_else(|| {
+                config
+                    .get(&["revisions", "revset"])
+                    .and_then(toml::Value::as_str)
+            })
             .unwrap_or("")
             .to_owned();
         let mut app = Self {

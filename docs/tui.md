@@ -6,6 +6,11 @@ Use `kk -R <workspace>` to select a workspace. Explicit commands such as `kk log
 Redirected input or output requires an explicit subcommand; the TUI exits with
 an error instead of waiting for terminal input.
 
+Use `kk -r '<revset>'` (for example, `kk -r '@-'`) to start with a revision
+filter. It overrides the configured default for this session, survives refresh,
+and becomes the default restored when the filter is cleared. It can be combined
+with `-R`, but the top-level `-r` cannot be used with an explicit subcommand.
+
 The UI is a native Rust port of kkui/jjui. It retains the existing layout,
 keyboard and mouse controls, themes, action names, and Lua 5.1 APIs. It uses the
 running `kk` executable for repository commands, including external editor

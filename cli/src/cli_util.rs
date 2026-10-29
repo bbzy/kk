@@ -4331,6 +4331,36 @@ fn hide_short_subcommand_aliases(cmd: &mut Command) {
         .aliases(short_aliases);
 }
 
+/// Separate TUI-only options before forwarding global options to child commands.
+fn tui_global_args(app: &Command, string_args: &[String]) -> Vec<OsString> {
+    let mut result = Vec::new();
+    let mut arguments = string_args.iter().skip(1);
+    while let Some(argument) = arguments.next() {
+        if argument == "-r" {
+            arguments.next();
+        } else if !argument.starts_with("-r") {
+            result.push(OsString::from(argument));
+            let option = if let Some(long) = argument.strip_prefix("--") {
+                app.get_arguments().find(|arg| {
+                    arg.get_long() == Some(long)
+                        || arg
+                            .get_all_aliases()
+                            .is_some_and(|aliases| aliases.contains(&long))
+                })
+            } else {
+                app.get_arguments().find(|arg| {
+                    arg.get_short()
+                        .is_some_and(|short| argument == &format!("-{short}"))
+                })
+            };
+            if option.is_some_and(|arg| arg.get_action().takes_values()) {
+                result.extend(arguments.next().map(OsString::from));
+            }
+        }
+    }
+    result
+}
+
 pub fn format_template<C: Clone>(ui: &Ui, arg: &C, template: &TemplateRenderer<C>) -> String {
     let mut output = vec![];
     template
@@ -4665,11 +4695,8 @@ impl<'a> CliRunner<'a> {
         if matches.subcommand_name().is_none() {
             return crate::tui::run(
                 cwd,
-                string_args
-                    .into_iter()
-                    .skip(1)
-                    .map(OsString::from)
-                    .collect(),
+                tui_global_args(&self.app, &string_args),
+                args.tui_revset.as_ref().map(AsRef::as_ref),
             );
         }
         config_env.set_command_name(command_name(&matches));
@@ -4844,6 +4871,28 @@ pub fn shell_quote(s: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use clap::CommandFactory as _;
+
+    #[test]
+    fn tui_options_are_not_forwarded_to_backend_commands() {
+        for revset in [vec!["-r", "@-"], vec!["-r@-"], vec!["-r=@-"]] {
+            let mut arguments = vec![
+                "kk",
+                "--config",
+                "-r=literal",
+                "--at-op",
+                "-rvalue",
+                "-R",
+                "-repo",
+                "--config-file=-relative",
+            ];
+            let expected: Vec<OsString> = arguments[1..].iter().map(OsString::from).collect();
+            arguments.extend(revset);
+            let arguments: Vec<String> = arguments.into_iter().map(String::from).collect();
+            assert_eq!(tui_global_args(&crate::cli_args::Args::command(), &arguments), expected);
+        }
+    }
 
     #[test]
     fn test_parse_index_or_match_choice() {

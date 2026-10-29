@@ -228,6 +228,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 
 ###### **Options:**
 
+* `-r <REVSET>` — Initial revision filter for the TUI (without a subcommand)
 * `-R`, `--repository <REPOSITORY>` — Path to repository to operate on
 
    By default, kk searches for the closest .kk/ directory in an ancestor of the current working directory.

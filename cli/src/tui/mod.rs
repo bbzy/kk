@@ -46,14 +46,19 @@ mod theme;
 
 pub(crate) use askpass::subprocess as askpass_subprocess;
 
-pub(crate) fn run(directory: PathBuf, global_args: Vec<OsString>) -> Result<(), CommandError> {
+pub(crate) fn run(
+    directory: PathBuf,
+    global_args: Vec<OsString>,
+    revset: Option<&str>,
+) -> Result<(), CommandError> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err(user_error("The TUI requires an interactive terminal")
             .hinted("Specify a subcommand, for example: kk log"));
     }
     let executable = std::env::current_exe().map_err(user_error)?;
     let (mut session, mut app) =
-        runtime::Session::initialize(executable, directory, global_args).map_err(user_error)?;
+        runtime::Session::initialize(executable, directory, global_args, revset)
+            .map_err(user_error)?;
     let mouse = app
         .config
         .get(&["ui", "mouse_support"])

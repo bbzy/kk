@@ -34,6 +34,7 @@ use jj_lib::config::ConfigLayer;
 use jj_lib::config::ConfigSource;
 use jj_lib::config::StackedConfig;
 
+use crate::cli_util::RevisionArg;
 use crate::command_error::CommandError;
 use crate::command_error::cli_error;
 use crate::command_error::print_error_sources;
@@ -52,6 +53,10 @@ use crate::ui::Ui;
 #[derive(clap::Parser, Clone, Debug)]
 #[command(name = "kk")]
 pub struct Args {
+    /// Initial revision filter for the TUI (without a subcommand).
+    #[arg(short = 'r', value_name = "REVSET")]
+    pub tui_revset: Option<RevisionArg>,
+
     #[command(flatten)]
     pub global_args: GlobalArgs,
 }
@@ -435,6 +440,13 @@ pub(crate) fn parse_args(
         .subcommand_required(false)
         .try_get_matches_from(string_args)?;
     let args = Args::from_arg_matches(&matches).unwrap();
+    if args.tui_revset.is_some() && matches.subcommand_name().is_some() {
+        return Err(app.clone().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "top-level '-r' cannot be used with a subcommand",
+        ));
+    }
+
     Ok((matches, args))
 }
 

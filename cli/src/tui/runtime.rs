@@ -144,6 +144,7 @@ impl Session {
         executable: PathBuf,
         directory: PathBuf,
         global_args: Vec<OsString>,
+        revset: Option<&str>,
     ) -> Result<(Self, App), String> {
         let working_directory = directory.clone();
         let runtime = Arc::new(
@@ -187,7 +188,8 @@ impl Session {
         };
         let (lua, config, mut runner) =
             scripts::Worker::initialize(runtime.clone(), runner, state, config)?;
-        let mut app = App::initialize_with_dark_mode(runner.workspace.clone(), config, dark)?;
+        let mut app =
+            App::initialize_with_dark_mode(runner.workspace.clone(), config, dark, revset)?;
         app.working_directory = working_directory;
         let askpass = if app
             .config
@@ -1329,7 +1331,7 @@ mod tests {
         let executable = std::env::var_os("KK_TUI_TEST_BINARY").expect("KK_TUI_TEST_BINARY");
         let directory = std::env::var_os("KK_TUI_TEST_REPOSITORY").expect("KK_TUI_TEST_REPOSITORY");
         let (mut session, mut app) =
-            Session::initialize(executable.into(), directory.into(), Vec::new()).unwrap();
+            Session::initialize(executable.into(), directory.into(), Vec::new(), None).unwrap();
         #[cfg(unix)]
         let credentials = std::env::var_os("KK_TUI_TEST_CREDENTIALS").map(|_| {
             let grant = session.askpass.as_ref().unwrap().0.client().register();

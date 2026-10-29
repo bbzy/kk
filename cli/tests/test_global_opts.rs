@@ -92,6 +92,9 @@ fn test_no_subcommand() {
     assert_eq!(work_dir.run_jj([""; 0]), expected);
     assert_eq!(test_env.run_jj_in(".", ["-R", "repo"]), expected);
     assert_eq!(work_dir.run_jj(["--no-pager"]), expected);
+    assert_eq!(work_dir.run_jj(["-r", "@"]), expected);
+    assert_eq!(work_dir.run_jj(["-r@-"]), expected);
+    assert_eq!(test_env.run_jj_in(".", ["-R", "repo", "-r", "@"]), expected);
 
     // Legacy defaults cannot run a command or mutate the repository.
     for value in [r#""log""#, r#"["commit", "-m", "foo"]"#, "[]", "42"] {
@@ -115,15 +118,16 @@ fn test_no_subcommand() {
     work_dir.run_jj(["status"]).success();
     work_dir.run_jj(["log", "-r", "@"]).success();
 
-    // Flags belonging to a subcommand require that explicit subcommand.
-    let output = work_dir.run_jj(["-r", "@"]);
-    assert!(
-        output
-            .stderr
-            .normalized()
-            .contains("unexpected argument '-r'")
-    );
-    assert!(!output.stderr.normalized().contains("interactive terminal"));
+    for args in [
+        vec!["-r"],
+        vec!["-r", ""],
+        vec!["-r", "@", "status"],
+        vec!["-r", "@", "log", "-r", "@-"],
+    ] {
+        let output = work_dir.run_jj(args);
+        assert!(!output.status.success());
+        assert!(!output.stderr.normalized().contains("interactive terminal"));
+    }
     let output = work_dir.run_jj(["unknown-command"]);
     assert!(
         output
