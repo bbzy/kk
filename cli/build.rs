@@ -16,22 +16,35 @@ use std::path::Path;
 use std::process::Command;
 
 const GIT_HEAD_PATH: &str = "../.git/HEAD";
-const JUJUTSU_OP_HEADS_PATH: &str = "../.jj/repo/op_heads/heads";
+const KK_REPO_PATH: &str = "../.kk/repo";
 
 fn main() {
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
 
     println!("cargo:rerun-if-env-changed=NIX_KK_GIT_HASH");
     let git_hash = get_git_hash_from_nix().or_else(|| {
-        if Path::new(GIT_HEAD_PATH).exists() {
+        if Path::new(KK_REPO_PATH).exists() {
+            let repo_path = Path::new(KK_REPO_PATH);
+            let repo_path = if repo_path.is_file() {
+                println!("cargo:rerun-if-changed={KK_REPO_PATH}");
+                std::fs::read_to_string(repo_path)
+                    .ok()
+                    .map(|path| repo_path.parent().unwrap().join(path.trim()))
+            } else {
+                Some(repo_path.to_owned())
+            };
+            if let Some(repo_path) = repo_path {
+                println!(
+                    "cargo:rerun-if-changed={}",
+                    repo_path.join("op_heads/heads").display()
+                );
+            }
+        } else if Path::new(GIT_HEAD_PATH).exists() {
             // In colocated workspace, .git/HEAD should reflect the working-copy parent.
             println!("cargo:rerun-if-changed={GIT_HEAD_PATH}");
-        } else if Path::new(JUJUTSU_OP_HEADS_PATH).exists() {
-            // op_heads changes when working-copy files are mutated, which is way more
-            // frequent than .git/HEAD.
-            println!("cargo:rerun-if-changed={JUJUTSU_OP_HEADS_PATH}");
         }
-        get_git_hash_from_jj().or_else(get_git_hash_from_git)
+
+        get_git_hash_from_kk().or_else(get_git_hash_from_git)
     });
 
     if let Some(git_hash) = git_hash {
@@ -55,8 +68,8 @@ fn get_git_hash_from_nix() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn get_git_hash_from_jj() -> Option<String> {
-    Command::new("jj")
+fn get_git_hash_from_kk() -> Option<String> {
+    Command::new("kk")
         .args([
             "--ignore-working-copy",
             "--color=never",
@@ -70,7 +83,7 @@ fn get_git_hash_from_jj() -> Option<String> {
         .filter(|output| output.status.success())
         .map(|output| {
             let mut parent_commits = String::from_utf8(output.stdout).unwrap();
-            // If a development version of `jj` is compiled at a merge commit, this will
+            // If a development version of `kk` is compiled at a merge commit, this will
             // result in several commit ids separated by `-`s.
             parent_commits.truncate(parent_commits.trim_end_matches('-').len());
             parent_commits
