@@ -1978,3 +1978,314 @@ fn test_remove_last_binding_retains_nested_storage_for_offline_reuse() {
     assert_eq!(stored_repository(&env, "parent/child"), outer_repo);
     assert_eq!(stored_repository(&env, "parent/child/nested"), nested_repo);
 }
+
+#[test_case("commit")]
+#[test_case("main")]
+#[test_case("release")]
+fn test_load_revision_replaces_unavailable_pin(revision: &str) {
+    let (env, url, original) = fixture();
+    let source = gix::open(&url).unwrap();
+    source
+        .reference(
+            "refs/tags/release",
+            gix::ObjectId::from_hex(original.as_bytes()).unwrap(),
+            gix::refs::transaction::PreviousValue::Any,
+            "fixture",
+        )
+        .unwrap();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    child.run_jj(["new"]).success();
+    child.write_file("file", "unpublished pin\n");
+    child.run_jj(["status"]).success();
+    parent.run_jj(["status"]).success();
+    parent
+        .run_jj(["workspace", "add", "-r", "@", "../sibling"])
+        .success();
+    std::fs::remove_dir_all(stored_repository(&env, "parent/child")).unwrap();
+    let sibling = env.work_dir("sibling");
+    assert!(
+        !sibling
+            .run_jj(["submodule", "load", "child"])
+            .status
+            .success()
+    );
+    let before = current(&env, "sibling");
+    let modules = std::fs::read(sibling.root().join(".gitmodules")).unwrap();
+    let revision = if revision == "commit" {
+        &original
+    } else {
+        revision
+    };
+    sibling
+        .run_jj(["submodule", "load", "child", "--revision", revision])
+        .success();
+    assert_ne!(current(&env, "sibling"), before);
+    assert_checkout_state(&env, "sibling", "child", &original);
+    assert_eq!(
+        std::fs::read(sibling.root().join(".gitmodules")).unwrap(),
+        modules
+    );
+    sibling.run_jj(["submodule", "load", "child"]).success();
+    assert_checkout_state(&env, "sibling", "child", &original);
+    assert_eq!(
+        std::fs::read_dir(stored_repository(&env, "sibling/child").join("op_heads/heads"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test_case(false; "loaded")]
+#[test_case(true; "cached")]
+fn test_load_revision_preserves_local_work_and_sibling(cached: bool) {
+    let (env, url, original) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent
+        .run_jj(["workspace", "add", "-r", "@", "../sibling"])
+        .success();
+    env.work_dir("sibling")
+        .run_jj(["submodule", "load", "child"])
+        .success();
+    // Keep the parent changes independent, rather than rewriting the sibling's ancestor.
+    parent.run_jj(["new"]).success();
+    let child = env.work_dir("parent/child");
+    child.run_jj(["new"]).success();
+    child.write_file("file", "unsnapshotted revision work\n");
+    if cached {
+        parent.run_jj(["submodule", "unload", "child"]).success();
+    }
+    let source = gix::open(&url).unwrap();
+    let target = testutils::git::add_commit(
+        &source,
+        "refs/heads/main",
+        "file",
+        b"replacement\n",
+        "Replacement",
+        &[gix::ObjectId::from_hex(original.as_bytes()).unwrap()],
+    )
+    .commit_id
+    .to_string();
+    parent
+        .run_jj(["submodule", "load", "child", "--revision", "main"])
+        .success();
+    assert_checkout_state(&env, "parent", "child", &target);
+    assert_checkout_state(&env, "sibling", "child", &original);
+    let saved = child
+        .run_jj([
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            "all()",
+            "-p",
+        ])
+        .success();
+    assert!(saved.stdout.raw().contains("unsnapshotted revision work"));
+    parent.run_jj(["submodule", "unload", "child"]).success();
+    parent.run_jj(["submodule", "load", "child"]).success();
+    assert_checkout_state(&env, "parent", "child", &target);
+}
+
+#[test]
+fn test_load_revision_validation_and_retry() {
+    let (env, url, original) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let before = current(&env, "parent");
+    for args in [
+        vec!["submodule", "load", "--revision", "main"],
+        vec!["submodule", "load", "child", "child", "--revision", "main"],
+        vec!["submodule", "load", "child", "--revision", "absent"],
+        vec![
+            "submodule",
+            "load",
+            "child",
+            "--revision",
+            "1111111111111111111111111111111111111111",
+        ],
+        vec![
+            "submodule",
+            "load",
+            "child",
+            "--revision",
+            "0000000000000000000000000000000000000000",
+        ],
+    ] {
+        assert!(!parent.run_jj(args).status.success());
+        assert_eq!(current(&env, "parent"), before);
+        assert_checkout_state(&env, "parent", "child", &original);
+    }
+    parent
+        .run_jj(["submodule", "load", "child", "--revision", "main"])
+        .success();
+    assert_checkout_state(&env, "parent", "child", &original);
+    assert_eq!(current(&env, "parent"), before);
+    parent.run_jj(["submodule", "unload", "child"]).success();
+    parent
+        .run_jj(["sparse", "set", "--clear", "--add", ".gitmodules"])
+        .success();
+    let failed = parent.run_jj(["submodule", "load", "child", "--revision", "main"]);
+    assert!(failed.stderr.raw().contains("sparse-excluded"));
+}
+
+#[test]
+fn test_load_revision_ambiguous_branch_and_tag() {
+    let (env, url, original) = fixture();
+    let source = gix::open(&url).unwrap();
+    source
+        .reference(
+            "refs/tags/main",
+            gix::ObjectId::from_hex(original.as_bytes()).unwrap(),
+            gix::refs::transaction::PreviousValue::Any,
+            "fixture",
+        )
+        .unwrap();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let target = testutils::git::add_commit(
+        &source,
+        "refs/heads/main",
+        "file",
+        b"branch\n",
+        "New branch tip",
+        &[gix::ObjectId::from_hex(original.as_bytes()).unwrap()],
+    )
+    .commit_id
+    .to_string();
+    let before = current(&env, "parent");
+    let failed = parent.run_jj(["submodule", "load", "child", "--revision", "main"]);
+    assert!(failed.stderr.raw().contains("Ambiguous"));
+    assert_eq!(current(&env, "parent"), before);
+    parent
+        .run_jj([
+            "submodule",
+            "load",
+            "child",
+            "--revision",
+            "refs/heads/main",
+        ])
+        .success();
+    assert_checkout_state(&env, "parent", "child", &target);
+    parent
+        .run_jj(["submodule", "load", "child", "--revision", "refs/tags/main"])
+        .success();
+    assert_checkout_state(&env, "parent", "child", &original);
+}
+
+#[test]
+fn test_load_revision_recursive_uses_nested_pin() {
+    let (env, url, leaf) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent
+        .run_jj([
+            "submodule",
+            "load",
+            "child",
+            "--revision",
+            "main",
+            "--recursive",
+        ])
+        .success();
+    assert_eq!(current(&env, "parent/child/nested"), leaf);
+    assert_ne!(current(&env, "parent/child"), leaf);
+}
+
+#[test]
+fn test_load_revision_refuses_untracked_files_and_uses_offline_commit() {
+    let (env, url, original) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    child.run_jj(["new"]).success();
+    child.write_file("file", "local\n");
+    child.run_jj(["status"]).success();
+    parent.run_jj(["status"]).success();
+    let before = current(&env, "parent");
+    child.write_file("scratch", "untracked\n");
+    std::fs::rename(&url, format!("{url}.offline")).unwrap();
+    let failed = parent.run_jj([
+        "--config=snapshot.auto-track='none()'",
+        "submodule",
+        "load",
+        "child",
+        "--revision",
+        &original,
+    ]);
+    assert!(failed.stderr.raw().contains("untracked or ignored"));
+    assert_eq!(current(&env, "parent"), before);
+    assert_eq!(
+        std::fs::read_to_string(child.root().join("scratch")).unwrap(),
+        "untracked\n"
+    );
+    parent
+        .run_jj(["submodule", "load", "child", "--revision", &original])
+        .success();
+    assert_checkout_state(&env, "parent", "child", &original);
+}
+
+#[test]
+fn test_load_revision_replaces_missing_retained_checkout() {
+    let (env, url, original) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    child.run_jj(["new"]).success();
+    child.write_file("file", "lost checkout\n");
+    child.run_jj(["status"]).success();
+    parent.run_jj(["status"]).success();
+    let repository = stored_repository(&env, "parent/child");
+    parent.run_jj(["submodule", "unload", "child"]).success();
+    let path = jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap();
+    let cache = jj_lib::submodule::working_copy_cache_path(parent.root(), &path).unwrap();
+    // Simulate loss of both the stored checkout and objects, but keep the binding.
+    std::fs::remove_dir_all(cache).unwrap();
+    std::fs::remove_dir_all(repository).unwrap();
+    parent
+        .run_jj(["submodule", "load", "child", "--revision", &original])
+        .success();
+    assert_checkout_state(&env, "parent", "child", &original);
+}
+
+#[test]
+fn test_load_revision_nested_failure_retains_pin_for_retry() {
+    let (env, url, leaf) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let source = gix::open(&url).unwrap();
+    let nested_id = source.head_id().unwrap().detach();
+    let declaration = format!("[submodule \"nested\"]\npath = nested\nurl = {url}.missing\n");
+    let target = testutils::git::add_commit(
+        &source,
+        "refs/heads/main",
+        ".gitmodules",
+        declaration.as_bytes(),
+        "Unavailable nested remote",
+        &[nested_id],
+    )
+    .commit_id
+    .to_string();
+    let failed = parent.run_jj([
+        "submodule",
+        "load",
+        "child",
+        "--revision",
+        "main",
+        "--recursive",
+    ]);
+    assert!(!failed.status.success());
+    assert_checkout_state(&env, "parent", "child", &target);
+    let destination = format!("{url}.missing");
+    let output = std::process::Command::new("git")
+        .args(["clone", "--bare", &url, &destination])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    parent
+        .run_jj(["submodule", "load", "child", "--recursive"])
+        .success();
+    assert_checkout_state(&env, "parent/child", "nested", &leaf);
+}

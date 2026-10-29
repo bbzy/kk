@@ -3757,6 +3757,9 @@ Create or restore missing submodule working copies
 ###### **Options:**
 
 * `--recursive` — Include nested submodules
+* `--revision <REVISION>` — Load one submodule at a full Git commit ID, origin branch, or tag and update its pin
+
+   Requires exactly one PATH. Use refs/heads/NAME or refs/tags/NAME to disambiguate names. With --recursive, descendants use their recorded pins.
 
 
 

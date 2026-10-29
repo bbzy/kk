@@ -45,6 +45,30 @@ serialize initialization and placement changes. Failed, unpublished checkouts
 are private to their binding and are recreated by repeating `load`; other
 workspaces and repository history are not rolled back.
 
+### Selecting a replacement revision
+
+`kk submodule load <path> --revision <revision>` loads a replacement version and
+updates the gitlink in the parent's current change. Exactly one direct submodule
+path is required. The revision can be a full Git commit ID, an `origin` branch,
+or an `origin` tag. Branches and tags are refreshed before resolving them; use
+`refs/heads/<name>` or `refs/tags/<name>` when their names overlap. A locally
+available commit ID can be selected offline. This is not a kk revset argument.
+
+The old pin need not be downloadable. An explicit revision overrides both the
+recorded pin and the retained checkout, including for loaded or cached children.
+Existing local work is saved in child history before switching; blocking files
+are not overwritten. Other workspaces keep their own checkouts. `.gitmodules`
+and the storage format are unchanged.
+
+With `--recursive`, only the selected child uses the supplied revision; its
+children load at the pins recorded by that revision. Without `--revision`, load
+continues to restore cached work and leave already loaded revisions alone.
+
+Resolution or download failure does not replace the pin, and downloaded objects
+are retained. Checkout or recursive loading may fail after some work completes;
+the command reports failure and can be retried after resolving the cause. In
+particular, a nested load failure does not undo the selected child's new pin.
+
 `unload` caches only the selected working copy. `remove` protects local files and
 unpublished work in the selected working copies, then removes their declarations,
 gitlinks and registrations. Shared repository storage is retained even after the
