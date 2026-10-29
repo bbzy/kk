@@ -65,7 +65,7 @@ fn inspect(id: &str) -> Result<RemoteJob> {
     Ok(job)
 }
 
-fn allocate(task: &Task) -> Result<PathBuf> {
+fn storage_root(task: &Task) -> Result<PathBuf> {
     ensure!(
         task.namespace.len() == 64 && task.namespace.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid namespace"
@@ -83,6 +83,10 @@ fn allocate(task: &Task) -> Result<PathBuf> {
         !fs::symlink_metadata(&base)?.file_type().is_symlink(),
         "remote build root cannot be a symlink"
     );
+    Ok(base)
+}
+
+fn allocate(task: &Task, base: &Path) -> Result<PathBuf> {
     let builds = base.join("work");
     fs::create_dir_all(&builds)?;
     ensure!(
@@ -254,12 +258,15 @@ fn prepare(
     };
     util::write_json(&directory.join("job.json"), &job)?;
     // The reservation remains held while the client invokes kk sync-to. A worker inherits it.
-    let serial_path = state_root()?.join("serial.lock");
+    let root = storage_root(&job.task)?;
+    let serial_path = root
+        .join("locks/work")
+        .join(format!("{}.lock", job.task.namespace));
     let serial = util::lock_file(&serial_path)?;
     util::lock_with_progress(
         &serial,
         &serial_path,
-        &format!("remote queue lock for job {}", job.task.id),
+        &format!("remote workspace lock for job {}", job.task.id),
         |message| {
             eprintln!("{message}");
             let mut log = OpenOptions::new()
@@ -271,7 +278,38 @@ fn prepare(
         },
     )?;
     let execution = (|| -> Result<()> {
-        job.work_dir = allocate(&job.task)?;
+        let mut pools = Vec::new();
+        let keys: std::collections::BTreeSet<_> = job
+            .task
+            .repositories
+            .iter()
+            .filter(|repo| repo.parent.is_none())
+            .map(|repo| &repo.key)
+            .collect();
+        for key in keys {
+            ensure!(
+                key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid repository key"
+            );
+            let path = root.join("locks/repo").join(format!("{key}.lock"));
+            let lock = util::lock_file(&path)?;
+            util::lock_with_progress(
+                &lock,
+                &path,
+                &format!("remote repository pool lock for job {}", job.task.id),
+                |message| {
+                    eprintln!("{message}");
+                    let mut log = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(directory.join("build.log"))?;
+                    writeln!(log, "{message}")?;
+                    Ok(())
+                },
+            )?;
+            pools.push(lock);
+        }
+        job.work_dir = allocate(&job.task, &root)?;
         job.pool_dir = job
             .work_dir
             .parent()
@@ -323,7 +361,7 @@ fn prepare(
         }
         job.phase = RemotePhase::Running;
         util::write_json(&directory.join("job.json"), &job)?;
-        spawn_worker(&directory, &serial, &lease)?;
+        spawn_worker(&directory, &serial, &lease, &pools)?;
         protocol::send(writer, &Response::Started)
     })();
     if let Err(error) = execution {
@@ -338,7 +376,12 @@ fn prepare(
     Ok(())
 }
 
-fn spawn_worker(directory: &Path, serial: &File, lease: &File) -> Result<()> {
+fn spawn_worker(directory: &Path, serial: &File, lease: &File, pools: &[File]) -> Result<()> {
+    let fds: Vec<_> = [serial, lease]
+        .into_iter()
+        .chain(pools)
+        .map(|file| file.as_raw_fd())
+        .collect();
     let log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -350,18 +393,20 @@ fn spawn_worker(directory: &Path, serial: &File, lease: &File) -> Result<()> {
         .env("KK_REMOTE_BUILD_JOB", directory)
         .env(
             "KK_REMOTE_BUILD_LOCKS",
-            format!("{},{}", serial.as_raw_fd(), lease.as_raw_fd()),
+            fds.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
         )
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    let fds = [serial.as_raw_fd(), lease.as_raw_fd()];
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() < 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            for fd in fds {
+            for &fd in &fds {
                 let flags = libc::fcntl(fd, libc::F_GETFD);
                 if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
                     return Err(std::io::Error::last_os_error());
@@ -382,15 +427,16 @@ pub fn worker(source: &impl SourceBackend) -> Result<()> {
         .map(str::parse::<i32>)
         .collect::<std::result::Result<Vec<_>, _>>()?;
     ensure!(
-        fds.len() == 2 && fds.iter().all(|fd| *fd > 2),
+        fds.len() >= 2 && fds.iter().all(|fd| *fd > 2),
         "invalid worker leases"
     );
-    let leases: Vec<File> = fds
+    let mut leases: Vec<File> = fds
         .into_iter()
         .map(|fd| unsafe { File::from_raw_fd(fd) })
         .collect();
     let mut job: RemoteJob = util::read_json(&directory.join("job.json"))?;
-    let result = execute(source, &directory, &mut job);
+    let pools = leases.split_off(2);
+    let result = execute(source, &directory, &mut job, pools);
     if let Err(error) = result {
         job.phase = RemotePhase::Failed;
         job.error = Some(format!("{error:#}"));
@@ -405,7 +451,12 @@ pub fn worker(source: &impl SourceBackend) -> Result<()> {
     result
 }
 
-fn execute(source: &impl SourceBackend, directory: &Path, job: &mut RemoteJob) -> Result<()> {
+fn execute(
+    source: &impl SourceBackend,
+    directory: &Path,
+    job: &mut RemoteJob,
+    pools: Vec<File>,
+) -> Result<()> {
     let build = util::contained(&job.work_dir, &job.task.build_dir)?;
     ensure!(
         build.is_dir(),
@@ -413,6 +464,10 @@ fn execute(source: &impl SourceBackend, directory: &Path, job: &mut RemoteJob) -
         build.display()
     );
     artifacts::clean(source, &build, &job.work_dir, &job.task.artifacts)?;
+    for pool in &pools {
+        pool.unlock()?;
+    }
+    drop(pools);
     let code = util::run_shell(&job.task.command, &build, &job.task.env)?;
     job.exit_code = Some(code);
     ensure!(code == 0, "remote command exited with {code}");

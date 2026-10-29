@@ -169,15 +169,22 @@ pools.
 
 ## Execution and recovery
 
-One remote account queue serializes reservation, synchronization, checkout,
-build, and artifact archiving. Its records and lock live under
-`WORKSPACE_DIR/kk-remote-build-state` when set, otherwise
+Independent workspaces build concurrently. Each workspace holds a lock from
+allocation through artifact archiving. Shared repository pools are locked in sorted
+key order during preparation, synchronization, checkout and old-artifact cleanup;
+these locks are released before executing the build command. Formal submodules
+are covered by their top-level owner's pool lock.
+
+Resource locks live under `<remote-dir>/kk-remote-build/locks/work/<namespace>.lock`
+and `locks/repo/<key>.lock`, using the canonical storage root. Job records remain
+under `WORKSPACE_DIR/kk-remote-build-state`, otherwise
 `XDG_STATE_HOME/kk/remote-build` or `~/.local/state/kk/remote-build`.
-Use a consistent state location for that account.
+Existing directory layouts and caches are retained. Old workers using the former
+account-wide lock are not coordinated with this locking scheme.
 
 The command prints a job ID and remote host before submission. Lock contention
 prints the waiting job ID, lock purpose and full path immediately, then reports
-acquisition when the wait ends. Remote queue notices are also saved in the
+acquisition when the wait ends. Remote resource lock notices are also saved in the
 job's build log; local output notices are saved in its local log. A concurrent
 `fetch` reports the existing local worker's lease path before following it.
 Lock files remain on disk when unlocked; do not delete them to unblock a job.
@@ -194,7 +201,7 @@ synchronization never starts the build. A dead worker is reported as interrupted
 remote execution is not automatically repeated. Submit a new build when rerunning
 is intended.
 
-Workers explicitly release remote queue and job locks after the command and
+Workers explicitly release remote workspace and job locks after the command and
 artifact handling finish, on success or failure. Local postprocessing similarly
 releases its job and output locks. Background descendants do not keep completed
 jobs locked. If a worker exits abruptly during execution, surviving command
