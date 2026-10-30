@@ -39,6 +39,10 @@ error = "red"
 "bookmarks remote title" = { fg = "magenta", bg = "default", bold = true }
 "git:selected" = { fg = "cyan", bg = "default", bold = true, underline = false }
 "bookmarks:selected" = { bold = true, underline = false }
+"bookmarks text" = "default"
+"bookmarks text:selected" = "cyan"
+"bookmarks dimmed" = "bright black"
+"bookmarks shortcut" = "magenta"
 "bookmarks name" = "cyan"
 "bookmarks local" = "green"
 "bookmarks remote" = "blue"
@@ -72,3 +76,4 @@ background_blend = 0.4
 "annotation:selected" = { bg = "bright black" }
 "git title" = { fg = "230", bg = "62", bold = true }
 "bookmarks title" = { fg = "230", bg = "62", bold = true }
+"bookmarks dimmed:selected" = "white"

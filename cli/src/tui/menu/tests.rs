@@ -1,6 +1,72 @@
 use super::*;
 
 #[test]
+fn bookmark_menu_keeps_text_and_description_colors_with_cli_colors() {
+    use ratatui::buffer::Buffer;
+    use ratatui::style::Color;
+
+    use crate::tui::config::ConfigPaths;
+    use crate::tui::config::Configuration;
+
+    let config = Configuration::embedded(ConfigPaths {
+        directory: None,
+        overrides_repository: false,
+        history: Default::default(),
+    })
+    .unwrap();
+    let cli: toml::Table = toml::from_str(include_str!("../../config/colors.toml")).unwrap();
+    for dark in [false, true] {
+        let theme = Theme::resolve(&config, dark, cli["colors"].as_table().unwrap()).unwrap();
+        let mut menu = Menu::new(
+            1,
+            Revision {
+                change: "current".into(),
+                commit: "abc123".into(),
+            },
+            &[],
+        );
+        menu.items = ["first", "second"]
+            .into_iter()
+            .map(|name| Item {
+                title: format!("delete {name}"),
+                category: Category::Delete,
+                distance: 0,
+                remote: None,
+                request: Request::new("bookmark", ["delete", name]),
+                shortcut: "d",
+                description: Some(format!("description {name}")),
+            })
+            .collect();
+        menu.visible = vec![0, 1];
+        let area = Rect::new(0, 0, 100, 30);
+        let mut display = Display::default();
+        menu.render(&mut display, area, &theme, |hit| hit);
+        let mut buffer = Buffer::empty(area);
+        display.render(&mut buffer).unwrap();
+        for (text, expected) in [
+            ("delete first", Color::Cyan),
+            ("delete second", Color::Reset),
+            (
+                "description first",
+                if dark { Color::Gray } else { Color::DarkGray },
+            ),
+            ("description second", Color::DarkGray),
+        ] {
+            let (x, y) = (0..area.height)
+                .find_map(|y| {
+                    let line: String = (0..area.width).map(|x| buffer[(x, y)].symbol()).collect();
+                    line.find(text).map(|x| (x as u16, y))
+                })
+                .unwrap();
+            assert_eq!(buffer[(x, y)].fg, expected, "{text}, dark={dark}");
+            if expected != Color::Reset {
+                assert_ne!(buffer[(x, y)].fg, buffer[(x, y)].bg, "{text}, dark={dark}");
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires KK_TEST_BINARY pointing to a built kk executable"]
 fn conflicted_bookmark_is_visible_and_movable_across_branches() {
     let binary = std::env::var_os("KK_TEST_BINARY").unwrap();
