@@ -18,6 +18,9 @@ use super::layout::List;
 use super::render::Display;
 use super::theme::Theme;
 
+mod push_failure;
+pub use push_failure::PushFailure;
+
 #[derive(Clone, Debug)]
 pub enum Hit {
     Picker(super::picker::Hit),
@@ -37,6 +40,7 @@ pub struct InputDialog {
 
 #[derive(Clone, Debug)]
 pub struct Choice {
+    pub push_failure: Option<PushFailure>,
     pub id: u64,
     pub title: String,
     pub options: Vec<String>,
@@ -129,6 +133,7 @@ impl Overlay {
             None => false,
         };
         Ok(Self::Choose(Choice {
+            push_failure: None,
             id,
             title: text("title"),
             visible: (0..options.len()).collect(),
@@ -157,6 +162,7 @@ impl Overlay {
         let (name, filtering, leak) = match self {
             Self::Picker(_) => ("revisions.target_picker", false, Leak::None),
             Self::Input(_) => ("input", false, Leak::None),
+            Self::Choose(dialog) if dialog.push_failure.is_some() => ("choose", false, Leak::None),
             Self::Choose(dialog) => ("choose", dialog.filtering, Leak::All),
             Self::Help(dialog) => ("help", dialog.filtering, Leak::All),
             Self::Confirmation(dialog) => (dialog.command, false, Leak::None),
@@ -207,7 +213,7 @@ impl Overlay {
                 _ => return Outcome::Unhandled,
             },
             Self::Choose(dialog) => match action {
-                "choose.filter" => dialog.filtering = true,
+                "choose.filter" if dialog.push_failure.is_none() => dialog.filtering = true,
                 "choose.cancel" | "ui.cancel" if dialog.filtering => {
                     dialog.filtering = false;
                     dialog.input.set("");
@@ -264,6 +270,14 @@ impl Overlay {
             }
         }
         if let Self::Choose(dialog) = self {
+            if let Some(failure) = &mut dialog.push_failure {
+                match key.code {
+                    KeyCode::PageUp => failure.scroll = failure.scroll.saturating_sub(10),
+                    KeyCode::PageDown => failure.scroll = failure.scroll.saturating_add(10),
+                    _ => return (input::Effect::None, Outcome::Unhandled),
+                }
+                return (input::Effect::None, Outcome::Changed);
+            }
             if !dialog.filtering && dialog.ordered && key.modifiers == KeyModifiers::empty() {
                 if let KeyCode::Char(character @ '1'..='9') = key.code {
                     let index = character as usize - '1' as usize;
@@ -315,6 +329,11 @@ impl Overlay {
             (Self::Choose(dialog), Hit::Choice(index)) if index < dialog.visible.len() => {
                 dialog.cursor = index;
                 Outcome::Close(dialog.selected())
+            }
+            (Self::Choose(dialog), Hit::Scroll) if dialog.push_failure.is_some() => {
+                let failure = dialog.push_failure.as_mut().unwrap();
+                failure.scroll = failure.scroll.saturating_add_signed(delta);
+                Outcome::Changed
             }
             (Self::Choose(dialog), Hit::Scroll) => {
                 dialog.list.scroll(delta);
@@ -461,6 +480,10 @@ impl Overlay {
                 );
             }
             Self::Choose(dialog) => {
+                if dialog.push_failure.is_some() {
+                    dialog.render_push_failure(display, area, theme, message);
+                    return;
+                }
                 let title_height = usize::from(!dialog.title.is_empty());
                 let input_height = usize::from(dialog.filtering);
                 let width = dialog

@@ -534,7 +534,7 @@ impl Session {
                 let command = request.display();
                 let prepared = self
                     .runner(workspace.clone(), None)
-                    .prepare_feedback(request);
+                    .prepare_feedback(request.clone());
                 let id = reserved.unwrap_or_else(|| {
                     self.next_job = self.next_job.wrapping_add(1);
                     self.next_job
@@ -546,6 +546,7 @@ impl Session {
                         Message::App(Reply::Menu {
                             id: menu,
                             workspace,
+                            request,
                             result,
                         })
                     }),
@@ -618,6 +619,31 @@ impl Session {
             }
             Effect::PromptCommand(command) => {
                 self.snapshot_cancel.cancel_current();
+                if let Some(request) = command
+                    .request
+                    .as_ref()
+                    .filter(|request| request.command == "push")
+                {
+                    let prepared = self
+                        .runner(command.workspace.clone(), None)
+                        .prepare_feedback(request.clone());
+                    let id = reserved.unwrap_or_else(|| {
+                        self.next_job = self.next_job.wrapping_add(1);
+                        self.next_job
+                    });
+                    app.flash.running(id, request.display());
+                    self.spawn_reserved(
+                        id,
+                        run_recorded(prepared, move |result| {
+                            Message::App(Reply::PromptCommand {
+                                command,
+                                result: result.map(|_| ()),
+                            })
+                        }),
+                    );
+                    self.mutation = Some(id);
+                    return Ok(Some(id));
+                }
                 let result = if let Some(request) = &command.request {
                     let runner = self.runner(command.workspace.clone(), None);
                     let mut process = external_process(&runner, request);

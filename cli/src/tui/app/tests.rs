@@ -1769,6 +1769,7 @@ fn bookmark_menu_filters_and_captures_request_without_closing_newer_overlay() {
     app.reply(Reply::Menu {
         id,
         workspace,
+        request: Request::new("bookmark", ["move"]),
         result: Ok(Vec::new()),
     });
     assert!(matches!(app.overlay, Some(Overlay::Help(_))));
@@ -2693,4 +2694,139 @@ fn cancelling_abandon_preserves_checks() {
         app.revisions.checked.get("old").map(String::as_str),
         Some("one")
     );
+}
+
+#[test]
+fn push_failure_requires_confirmation_and_preserves_request() {
+    let mut app = loaded();
+    app.drain_effects();
+    let request = Request::new(
+        "push",
+        ["--remote", "backup", "--bookmark", "exact:\"topic\""],
+    );
+    let error = "\x1b[31mError: \x1b[0mWon't push commit abc123 since it has no \
+                 description\nHint: Rejected commit: abc123";
+    app.push_failed(&request, error);
+    key(&mut app, KeyCode::Enter, KeyModifiers::empty());
+    assert!(app.overlay.is_none());
+    assert!(app.drain_effects().is_empty());
+    app.push_failed(&request, error);
+    key(&mut app, KeyCode::Down, KeyModifiers::empty());
+    key(&mut app, KeyCode::Enter, KeyModifiers::empty());
+    let effects = app.drain_effects();
+    let requests: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Execute { applied, .. } => Some(&applied.request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        requests,
+        vec![&request.clone().arg("--allow-empty-description")]
+    );
+    key(&mut app, KeyCode::Enter, KeyModifiers::empty());
+    assert!(
+        !app.drain_effects()
+            .iter()
+            .any(|effect| matches!(effect, Effect::Execute { .. }))
+    );
+}
+
+#[test]
+fn push_failure_does_not_offer_unrelated_or_repeated_overrides() {
+    let mut app = loaded();
+    for (request, error) in [
+        (
+            Request::new("push", ["--remote", "origin"]),
+            "Error: authentication failed",
+        ),
+        (
+            Request::new("push", ["--remote", "origin"]),
+            "Error: Won't push commit abc since it has no description and has conflicts",
+        ),
+        (
+            Request::new("push", ["--allow-empty-description"]),
+            "Error: Won't push commit abc since it has no description",
+        ),
+    ] {
+        app.push_failed(&request, error);
+        let Some(Overlay::Choose(dialog)) = &app.overlay else {
+            panic!("missing failure dialog")
+        };
+        assert_eq!(dialog.options, ["Close"]);
+        assert!(dialog.push_failure.as_ref().unwrap().retry.is_none());
+    }
+    app.drain_effects();
+    app.push_failed(
+        &Request::new("push", ["--remote", "origin"]),
+        "Error: Won't push commit abc since it has no description",
+    );
+    app.revisions.workspace = "/another-repository".into();
+    app.finish_overlay(Some("Allow empty descriptions and retry".into()));
+    assert!(app.drain_effects().is_empty());
+}
+
+#[test]
+fn push_failure_routes_all_entries_and_renders_mouse_retry() {
+    for entry in 0..3 {
+        let mut app = loaded();
+        app.drain_effects();
+        let request = Request::new("push", ["--bookmark", "topic"]);
+        let workspace = app.revisions.workspace.clone();
+        let error = "Error: Won't push commit abc since it has no description".to_owned();
+        let reply = match entry {
+            0 => Reply::Menu {
+                id: 9,
+                workspace,
+                request,
+                result: Err(error),
+            },
+            1 => Reply::PromptCommand {
+                command: PromptCommand {
+                    kind: PromptKind::Kk,
+                    line: request.display(),
+                    request: Some(request),
+                    environment: Default::default(),
+                    workspace,
+                    generation: app.prompt_generation,
+                },
+                result: Err(error),
+            },
+            _ => Reply::Executed {
+                workspace,
+                applied: Applied {
+                    request,
+                    interactive: false,
+                    select: None,
+                    display_diff: false,
+                    keep_operation: false,
+                    on_success: None,
+                },
+                abandon_checked: Vec::new(),
+                operation_generation: app.operation_generation,
+                selection_generation: app.selection_generation,
+                result: Err(error),
+            },
+        };
+        app.flash.error(error_for_push_test());
+        app.complete_reply(reply, false);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
+        app.render(&mut buffer).unwrap();
+        let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("Push failed"));
+        assert!(text.contains("Allow empty descriptions and retry"));
+        app.drain_effects();
+        let outcome = app
+            .overlay
+            .as_mut()
+            .unwrap()
+            .mouse(overlay::Hit::Choice(1), 0);
+        app.overlay_outcome(outcome);
+        assert!(app.drain_effects().iter().any(|effect| matches!(effect, Effect::Execute { applied, .. } if applied.request.arguments.iter().any(|arg| arg == "--allow-empty-description"))));
+    }
+}
+
+fn error_for_push_test() -> String {
+    "Error: Won't push commit abc since it has no description\nHint: rejected commit".into()
 }

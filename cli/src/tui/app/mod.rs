@@ -173,6 +173,7 @@ pub enum Reply {
     Menu {
         id: u64,
         workspace: PathBuf,
+        request: Request,
         result: Result<Vec<u8>, String>,
     },
     Read {
@@ -684,6 +685,26 @@ impl App {
 
     fn finish_overlay(&mut self, value: Option<String>) {
         if let Some(overlay) = self.overlay.take() {
+            if let Overlay::Choose(dialog) = &overlay {
+                if let Some(failure) = &dialog.push_failure {
+                    if value.as_deref() == Some("Allow empty descriptions and retry")
+                        && failure.workspace == self.revisions.workspace
+                    {
+                        if let Some(request) = &failure.retry {
+                            self.execute(Applied {
+                                request: request.clone(),
+                                interactive: false,
+                                select: None,
+                                display_diff: false,
+                                keep_operation: false,
+                                on_success: None,
+                            });
+                        }
+                    }
+                    self.dispatcher.reset();
+                    return;
+                }
+            }
             if let Some(id) = overlay.id() {
                 if self
                     .bookmark_pane
@@ -978,6 +999,21 @@ impl App {
         self.complete_reply(reply, true);
     }
 
+    fn push_failed(&mut self, request: &Request, error: &str) {
+        if request.command != "push" {
+            return;
+        }
+        self.finish_overlay(None);
+        self.next_dialog = self.next_dialog.wrapping_add(1);
+        self.overlay = Some(overlay::PushFailure::dialog(
+            self.next_dialog,
+            self.revisions.workspace.clone(),
+            request.clone(),
+            error,
+        ));
+        self.dispatcher.reset();
+    }
+
     pub fn complete_reply(&mut self, reply: Reply, report_error: bool) {
         match reply {
             Reply::AnnotationCopied {
@@ -1007,7 +1043,19 @@ impl App {
                 }
                 self.refresh(false);
                 if let Err(error) = result {
-                    self.flash.error(error);
+                    if let Some(request) = &command.request {
+                        self.push_failed(request, &error);
+                    }
+                    if report_error {
+                        self.flash.error(error);
+                    }
+                    if command
+                        .request
+                        .as_ref()
+                        .is_some_and(|request| request.command == "push")
+                    {
+                        return;
+                    }
                     if command.generation == self.prompt_generation && self.prompt.is_none() {
                         self.open_command_prompt(command.kind, &command.line);
                     }
@@ -1016,6 +1064,7 @@ impl App {
             Reply::Menu {
                 id,
                 workspace,
+                request,
                 result,
             } => {
                 if workspace != self.revisions.workspace {
@@ -1025,10 +1074,11 @@ impl App {
                     self.finish_overlay(None);
                     self.last_closed_applied = true;
                 }
-                if let Err(error) = result
-                    && report_error
-                {
-                    self.flash.error(error);
+                if let Err(error) = result {
+                    self.push_failed(&request, &error);
+                    if report_error {
+                        self.flash.error(error);
+                    }
                 }
                 self.refresh(false);
             }
@@ -1099,8 +1149,12 @@ impl App {
                         self.refresh(false);
                         self.request_preview();
                     }
-                    Err(error) if report_error => self.flash.error(error),
-                    Err(_) => {}
+                    Err(error) => {
+                        self.push_failed(&applied.request, &error);
+                        if report_error {
+                            self.flash.error(error);
+                        }
+                    }
                 }
             }
             Reply::Read {
