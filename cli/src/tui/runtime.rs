@@ -554,6 +554,7 @@ impl Session {
                 Ok(Some(id))
             }
             Effect::Execute {
+                abandon_checked,
                 applied,
                 workspace,
                 operation_generation,
@@ -564,6 +565,7 @@ impl Session {
                 if applied.interactive {
                     let result = external(screen, &runner, &applied.request).map(|()| Vec::new());
                     app.reply(Reply::Executed {
+                        abandon_checked,
                         workspace,
                         applied,
                         operation_generation,
@@ -583,6 +585,7 @@ impl Session {
                     id,
                     run_recorded(prepared, move |result| {
                         Message::App(Reply::Executed {
+                            abandon_checked,
                             workspace,
                             applied,
                             operation_generation,

@@ -135,6 +135,7 @@ pub enum Effect {
     Snapshot(Ticket),
     Execute {
         applied: Applied,
+        abandon_checked: Vec<(String, String)>,
         workspace: PathBuf,
         operation_generation: u64,
         selection_generation: u64,
@@ -187,6 +188,7 @@ pub enum Reply {
     Executed {
         workspace: PathBuf,
         applied: Applied,
+        abandon_checked: Vec<(String, String)>,
         operation_generation: u64,
         selection_generation: u64,
         result: Result<Vec<u8>, String>,
@@ -958,7 +960,13 @@ impl App {
     }
 
     fn execute(&mut self, applied: Applied) {
+        let abandon_checked = if applied.request.command == "abandon" {
+            self.revisions.checked.clone().into_iter().collect()
+        } else {
+            Vec::new()
+        };
         self.effects.push(Effect::Execute {
+            abandon_checked,
             applied,
             workspace: self.revisions.workspace.clone(),
             operation_generation: self.operation_generation,
@@ -1041,6 +1049,7 @@ impl App {
                 }
             }
             Reply::Executed {
+                abandon_checked,
                 workspace,
                 applied,
                 operation_generation,
@@ -1058,6 +1067,11 @@ impl App {
                         }
                     }
                     Ok(_) => {
+                        for (commit, change) in abandon_checked {
+                            if self.revisions.checked.get(&commit) == Some(&change) {
+                                self.revisions.checked.shift_remove(&commit);
+                            }
+                        }
                         let current_operation = self.operation_generation == operation_generation;
                         if self.operation_generation == operation_generation {
                             if applied.keep_operation {

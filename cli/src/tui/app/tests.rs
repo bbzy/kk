@@ -392,6 +392,7 @@ fn inline_description_editor_saves_the_captured_draft_before_handoff() {
             .find(|effect| matches!(effect, Effect::Execute { .. }))
             .unwrap();
         let Effect::Execute {
+            abandon_checked,
             applied,
             workspace,
             operation_generation,
@@ -416,6 +417,7 @@ fn inline_description_editor_saves_the_captured_draft_before_handoff() {
         }
         app.drain_effects();
         app.reply(Reply::Executed {
+            abandon_checked,
             applied,
             workspace,
             operation_generation,
@@ -1807,6 +1809,7 @@ fn rebase_keyboard_flow_captures_source_and_submits_current_target() {
         ["--revisions", "one", "--onto", "two"]
     );
     app.reply(Reply::Executed {
+        abandon_checked: Vec::new(),
         workspace: app.revisions.workspace.clone(),
         applied,
         operation_generation: app.operation_generation,
@@ -1863,6 +1866,7 @@ fn details_keyboard_filter_and_restore_keep_selection_and_use_literal_files() {
         .find(|effect| matches!(effect, Effect::Execute { .. }))
         .unwrap();
     let Effect::Execute {
+        abandon_checked,
         applied,
         workspace,
         operation_generation,
@@ -1878,6 +1882,7 @@ fn details_keyboard_filter_and_restore_keep_selection_and_use_literal_files() {
     );
     assert!(!applied.interactive);
     app.reply(Reply::Executed {
+        abandon_checked,
         applied,
         workspace,
         operation_generation,
@@ -2378,6 +2383,7 @@ fn inline_description_survives_background_refresh_and_failed_save() {
         Some("original\n未保存草稿".as_bytes())
     );
     app.reply(Reply::Executed {
+        abandon_checked: Vec::new(),
         workspace: app.revisions.workspace.clone(),
         applied,
         operation_generation: app.operation_generation,
@@ -2617,4 +2623,74 @@ fn affected_changes_follow_command_output_and_workspace() {
     app.record_affected_changes(&workspace, Some("  qpvuntsm abc123 first"));
     app.change_workspace("/another-repository".into());
     assert!(app.affected_changes.is_empty());
+}
+
+#[test]
+fn abandon_completion_clears_only_captured_checks_on_success() {
+    for outcome in ["success", "failure", "workspace"] {
+        let mut app = loaded();
+        app.revisions.checked.insert("old1".into(), "one".into());
+        app.revisions.checked.insert("old2".into(), "two".into());
+        let applied = operations::Abandon::new(app.selected())
+            .apply(false)
+            .unwrap();
+        app.execute(applied);
+        let effect = app
+            .drain_effects()
+            .into_iter()
+            .find(|effect| matches!(effect, Effect::Execute { .. }))
+            .unwrap();
+        let Effect::Execute {
+            applied,
+            abandon_checked,
+            workspace,
+            operation_generation,
+            selection_generation,
+        } = effect
+        else {
+            unreachable!()
+        };
+        assert_eq!(abandon_checked.len(), 2);
+        app.revisions.checked.insert("new".into(), "three".into());
+        if outcome == "workspace" {
+            app.change_workspace("/another-repository".into());
+            app.revisions.checked.insert("old1".into(), "one".into());
+        }
+        app.reply(Reply::Executed {
+            applied,
+            abandon_checked,
+            workspace,
+            operation_generation,
+            selection_generation,
+            result: if outcome == "failure" {
+                Err("failed".into())
+            } else {
+                Ok(Vec::new())
+            },
+        });
+        if outcome == "success" {
+            assert_eq!(app.revisions.checked.len(), 1);
+            assert_eq!(
+                app.revisions.checked.get("new").map(String::as_str),
+                Some("three")
+            );
+            // A future graph may reuse old short IDs; no old check can follow it.
+            assert!(!app.revisions.checked.contains_key("old1"));
+            assert!(!app.revisions.checked.contains_key("old2"));
+        } else {
+            assert!(app.revisions.checked.contains_key("old1"));
+        }
+    }
+}
+
+#[test]
+fn cancelling_abandon_preserves_checks() {
+    let mut app = loaded();
+    app.revisions.checked.insert("old".into(), "one".into());
+    app.start_operation(Operation::Abandon(operations::Abandon::new(app.selected())));
+    app.close_operation();
+    assert_eq!(
+        app.revisions.checked.get("old").map(String::as_str),
+        Some("one")
+    );
 }
