@@ -698,6 +698,17 @@ impl Session {
         }
         let (message, reported) = match completed.message {
             Message::Command { message, feedback } => {
+                if let Message::App(Reply::Executed {
+                    workspace, applied, ..
+                }) = message.as_ref()
+                {
+                    if !applied.display_diff {
+                        app.record_affected_changes(
+                            workspace,
+                            feedback.as_ref().ok().map(String::as_str),
+                        );
+                    }
+                }
                 app.flash.finished(completed.id, feedback);
                 (*message, true)
             }

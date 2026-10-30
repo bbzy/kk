@@ -2594,3 +2594,27 @@ fn command_hints_render_and_survive_small_terminals() {
             .unwrap();
     }
 }
+
+#[test]
+fn affected_changes_follow_command_output_and_workspace() {
+    let mut app = app();
+    let workspace = app.revisions.workspace.clone();
+    app.record_affected_changes(
+        &workspace,
+        Some(
+            "Absorbed changes into 2 revisions:\n  qpvuntsm abc123 first\n  rlvkpnrz def456 \
+             second\nRebased 3 descendant commits.\n",
+        ),
+    );
+    assert_eq!(app.affected_changes, ["qpvuntsm", "rlvkpnrz"]);
+    app.record_affected_changes(std::path::Path::new("/stale"), Some(""));
+    assert_eq!(app.affected_changes.len(), 2);
+    app.record_affected_changes(&workspace, Some("Nothing changed."));
+    assert!(app.affected_changes.is_empty());
+    app.record_affected_changes(&workspace, Some("  qpvuntsm abc123 first"));
+    app.record_affected_changes(&workspace, None);
+    assert!(app.affected_changes.is_empty());
+    app.record_affected_changes(&workspace, Some("  qpvuntsm abc123 first"));
+    app.change_workspace("/another-repository".into());
+    assert!(app.affected_changes.is_empty());
+}

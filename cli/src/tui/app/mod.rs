@@ -428,6 +428,7 @@ pub struct App {
     pub theme: Theme,
     backend_colors: toml::Table,
     pub revisions: Revisions,
+    affected_changes: Vec<String>,
     pub operation: Option<Operation>,
     ace_jump: Option<super::ace_jump::Jump>,
     pub prompt: Option<Prompt>,
@@ -522,6 +523,7 @@ impl App {
             .unwrap_or("")
             .to_owned();
         let mut app = Self {
+            affected_changes: Vec::new(),
             flash: super::flash::Flash::new(std::time::Duration::from_secs(
                 config
                     .get(&["ui", "flash_message_display_seconds"])
@@ -740,7 +742,22 @@ impl App {
         true
     }
 
+    pub fn record_affected_changes(&mut self, workspace: &std::path::Path, output: Option<&str>) {
+        if workspace != self.revisions.workspace {
+            return;
+        }
+        self.affected_changes = output
+            .into_iter()
+            .flat_map(str::lines)
+            .filter(|line| line.starts_with(' '))
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|id| !id.is_empty() && id.bytes().all(|byte| matches!(byte, b'k'..=b'z')))
+            .map(str::to_owned)
+            .collect();
+    }
+
     pub fn change_workspace(&mut self, workspace: PathBuf) {
+        self.affected_changes.clear();
         self.annotation = None;
         self.set_prompt(None);
         self.revset_draft = None;

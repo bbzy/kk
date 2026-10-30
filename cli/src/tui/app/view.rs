@@ -768,6 +768,17 @@ impl App {
                     }
                 }
             }
+            if line_index == 0
+                && !revision.change_id.is_empty()
+                && self.affected_changes.iter().any(|id| {
+                    id.starts_with(&revision.change_id) || revision.change_id.starts_with(id)
+                })
+            {
+                line.spans.push(Span::styled(
+                    " (affected by last operation)",
+                    self.theme.style("revisions", "", "dimmed", selected),
+                ));
+            }
             row.lines.push(line);
             row.highlighted.push(highlight);
         }
@@ -1538,4 +1549,39 @@ fn append_search_spans(
         spans.push(Span::styled(content[index..end].to_owned(), matched));
         start = end;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn affected_marker_is_dimmed_on_revision_line() {
+    let config = Configuration::embedded(crate::tui::config::ConfigPaths {
+        directory: None,
+        overrides_repository: false,
+        history: "unused-history".into(),
+    })
+    .unwrap();
+    let mut app = App::initialize("/repository".into(), config).unwrap();
+    app.revisions.rows = vec![history::Revision {
+        change_id: "qpv".into(),
+        lines: vec![Line::raw("qpv author"), Line::raw("description")],
+        ..Default::default()
+    }];
+    app.affected_changes = vec!["qpvuntsm".into()];
+    for selected in [true, false] {
+        app.split.focused = !selected;
+        let row = app.compose_row(0, 120, None);
+        let marker = row.lines[0].spans.last().unwrap();
+        assert_eq!(marker.content, " (affected by last operation)");
+        assert_eq!(
+            marker.style,
+            app.theme.style("revisions", "", "dimmed", selected)
+        );
+        assert!(!row.lines[1].to_string().contains("affected"));
+    }
+    app.affected_changes = vec!["rlvkpnrz".into()];
+    assert!(
+        !app.compose_row(0, 120, None).lines[0]
+            .to_string()
+            .contains("affected")
+    );
 }
