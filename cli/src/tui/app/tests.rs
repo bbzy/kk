@@ -2629,6 +2629,78 @@ fn affected_changes_follow_command_output_and_workspace() {
 }
 
 #[test]
+fn navigation_after_abandon_stays_near_removed_revision() {
+    for (code, expected) in [
+        (KeyCode::Char('k'), 1),
+        (KeyCode::Up, 1),
+        (KeyCode::Down, 3),
+    ] {
+        let mut app = loaded();
+        app.revisions.rows = (0..5)
+            .map(|index| history::Revision {
+                change_id: format!("change{index}"),
+                commit_id: format!("commit{index}"),
+                working_copy: index == 0,
+                ..Default::default()
+            })
+            .collect();
+        app.select(2);
+        app.drain_effects();
+        let applied = operations::Abandon::new(app.selected())
+            .apply(false)
+            .unwrap();
+        app.execute(applied);
+        let effect = app
+            .drain_effects()
+            .into_iter()
+            .find(|effect| matches!(effect, Effect::Execute { .. }))
+            .unwrap();
+        let Effect::Execute {
+            applied,
+            abandon_checked,
+            workspace,
+            operation_generation,
+            selection_generation,
+        } = effect
+        else {
+            unreachable!()
+        };
+        app.reply(Reply::Executed {
+            applied,
+            abandon_checked,
+            workspace,
+            operation_generation,
+            selection_generation,
+            result: Ok(Vec::new()),
+        });
+        let ticket = app
+            .drain_effects()
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Read {
+                    kind: Read::History(ticket),
+                    ..
+                } => Some(ticket),
+                _ => None,
+            })
+            .unwrap();
+        let mut rows = app.revisions.rows.clone();
+        rows.remove(2);
+        app.revisions.start_stream(&ticket);
+        assert!(app.history_batch(
+            &ticket,
+            history::stream::Batch {
+                rows,
+                has_more: false
+            }
+        ));
+        assert_eq!(app.revisions.cursor, 2);
+        key(&mut app, code, KeyModifiers::NONE);
+        assert_eq!(app.revisions.cursor, expected);
+    }
+}
+
+#[test]
 fn abandon_completion_clears_only_captured_checks_on_success() {
     for outcome in ["success", "failure", "workspace"] {
         let mut app = loaded();

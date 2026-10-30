@@ -301,6 +301,14 @@ impl Revisions {
                         }
                     }
                 }
+                let fallback = if selected.is_some() {
+                    self.cursor.min(self.rows.len().saturating_sub(1))
+                } else {
+                    self.rows
+                        .iter()
+                        .position(|row| row.working_copy)
+                        .unwrap_or(0)
+                };
                 self.cursor = selected
                     .and_then(|(change, commit)| {
                         self.rows
@@ -308,8 +316,7 @@ impl Revisions {
                             .position(|row| row.commit_id == commit)
                             .or_else(|| self.rows.iter().position(|row| row.change_id == change))
                     })
-                    .or_else(|| self.rows.iter().position(|row| row.working_copy))
-                    .unwrap_or(0);
+                    .unwrap_or(fallback);
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
@@ -589,6 +596,48 @@ mod tests {
         assert_eq!(model.selected().unwrap().change_id, "b");
         assert_eq!(model.description_draft.as_ref().unwrap().1, "unsaved draft");
         assert_eq!(model.revset, "all()");
+    }
+
+    #[test]
+    fn removed_selection_keeps_position_and_clamps_at_the_end() {
+        for cursor in [2, 3] {
+            let mut model = model();
+            model.rows = (0..4)
+                .map(|index| revision(&format!("c{index}"), &format!("k{index}"), index == 0))
+                .collect();
+            model.cursor = cursor;
+            let mut rows = model.rows.clone();
+            rows.remove(cursor);
+            let refresh = model.request_recorded();
+            model.start_stream(&refresh);
+            assert!(model.append_stream(
+                &refresh,
+                stream::Batch {
+                    rows,
+                    has_more: false
+                }
+            ));
+            assert_eq!(model.cursor, 2);
+            assert!(!model.selected().unwrap().working_copy);
+        }
+    }
+
+    #[test]
+    fn initial_selection_finds_working_copy_and_empty_refresh_is_safe() {
+        let mut model = model();
+        let refresh = model.request_recorded();
+        model.complete_recorded(
+            &refresh,
+            Ok(vec![
+                revision("a", "one", false),
+                revision("b", "two", true),
+            ]),
+        );
+        assert_eq!(model.cursor, 1);
+        let refresh = model.request_recorded();
+        model.complete_recorded(&refresh, Ok(Vec::new()));
+        assert_eq!(model.cursor, 0);
+        assert!(model.selected().is_none());
     }
 
     #[test]
