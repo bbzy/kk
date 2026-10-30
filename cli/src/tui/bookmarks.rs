@@ -30,9 +30,17 @@ pub fn list(revision: Option<&str>, movable: bool) -> Request {
     } else {
         "false".into()
     };
-    let template = format!(
-        r#"json(name) ++ "\t" ++ json(if(remote, remote, ".")) ++ "\t" ++ present ++ "\t" ++ tracked ++ "\t" ++ conflict ++ "\t" ++ {backwards} ++ "\t" ++ json(if(normal_target, normal_target.commit_id().shortest(1), "")) ++ "\n""#
+    let mut template = format!(
+        r#"json(name) ++ "\t" ++ json(if(remote, remote, ".")) ++ "\t" ++ present ++ "\t" ++ tracked ++ "\t" ++ conflict ++ "\t" ++ {backwards} ++ "\t" ++ if(normal_target, json(normal_target.commit_id().shortest(1)), json("")) ++ "\n""#
     );
+    if movable {
+        if let Some(revision) = revision {
+            let related = serde_json::to_string(&format!("::{revision} | {revision}::")).unwrap();
+            template = format!(
+                "if(conflict || (normal_target && normal_target.contained_in({related})), {template})"
+            );
+        }
+    }
     let mut request = Request::new(
         "bookmark",
         [
@@ -44,11 +52,7 @@ pub fn list(revision: Option<&str>, movable: bool) -> Request {
             "--ignore-working-copy",
         ],
     );
-    if movable {
-        if let Some(revision) = revision {
-            request = request.args(["-r", &format!("::{revision} | {revision}::")]);
-        }
-    } else {
+    if !movable {
         request = request.arg("-a");
         if let Some(revision) = revision {
             request = request.args(["-r", revision]);

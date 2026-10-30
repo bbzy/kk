@@ -235,7 +235,11 @@ impl Menu {
                 category: Category::Move,
                 distance: distance(bookmark),
                 remote: None,
-                request: bookmarks::move_to(&self.revision.change, name, bookmark.backwards),
+                request: bookmarks::move_to(
+                    &self.revision.change,
+                    name,
+                    bookmark.backwards || bookmark.conflict,
+                ),
                 shortcut: if name == "main" || name == "master" {
                     "m"
                 } else {

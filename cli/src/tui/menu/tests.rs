@@ -1,6 +1,130 @@
 use super::*;
 
 #[test]
+#[ignore = "requires KK_TEST_BINARY pointing to a built kk executable"]
+fn conflicted_bookmark_is_visible_and_movable_across_branches() {
+    let binary = std::env::var_os("KK_TEST_BINARY").unwrap();
+    let temporary_root = std::env::var_os("TEMP_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let directory = tempfile::tempdir_in(temporary_root).unwrap();
+    let run = |command: &str, args: &[std::ffi::OsString]| {
+        let output = std::process::Command::new(&binary)
+            .current_dir(directory.path())
+            .args([
+                "--config",
+                "user.name=Test",
+                "--config",
+                "user.email=test@example.com",
+            ])
+            .arg(command)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let command = |command: &str, args: &[&str]| {
+        run(
+            command,
+            &args
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>(),
+        )
+    };
+    command("init", &["."]);
+    command("new", &["root()", "-mA"]);
+    command("new", &["root()", "-mB"]);
+    command("new", &["root()", "-mC"]);
+    command("bookmark", &["create", "unrelated", "-r", "subject(A)"]);
+    command("bookmark", &["create", "topic", "-r", "subject(A)"]);
+    command(
+        "bookmark",
+        &["create", "topic", "-r", "subject(B)", "--at-op=@-"],
+    );
+    command("log", &["--no-graph", "-r", "@"]);
+    assert_eq!(
+        command("bookmark", &["list", "-r", "::@ | @::", "-T", "name"]),
+        ""
+    );
+    let mut menu = Menu::new(
+        1,
+        Revision {
+            change: "@".into(),
+            commit: String::new(),
+        },
+        &[],
+    );
+    let mut pane = crate::tui::bookmark_pane::Pane::new();
+    let (_, request) = pane.request();
+    pane.load(&run(&request.command, &request.arguments));
+    pane.select_target("topic");
+    assert_eq!(pane.selected().unwrap().name, "topic");
+    assert!(pane.selected().unwrap().conflict);
+    for (kind, request) in menu.requests() {
+        let output = run(&request.command, &request.arguments);
+        menu.loaded(kind, &output);
+    }
+    let bookmark = menu
+        .bookmarks
+        .iter()
+        .find(|bookmark| bookmark.name == "topic")
+        .unwrap();
+    assert!(bookmark.conflict);
+    assert!(bookmark.local.as_ref().unwrap().commit.is_empty());
+    let moves = menu
+        .visible
+        .iter()
+        .map(|&i| &menu.items[i])
+        .filter(|item| item.category == Category::Move)
+        .collect::<Vec<_>>();
+    assert_eq!(moves.len(), 1);
+    assert!(moves[0].title.contains("conflicted 'topic'"));
+    run(&moves[0].request.command, &moves[0].request.arguments);
+    assert_eq!(
+        command("bookmark", &["list", "topic", "-T", "conflict"]),
+        "false"
+    );
+    assert_eq!(
+        command("log", &["--no-graph", "-r", "topic", "-T", "description"]),
+        "C\n"
+    );
+}
+
+#[test]
+fn conflicted_bookmark_move_allows_sideways_resolution() {
+    for conflict in [false, true] {
+        let mut menu = Menu::new(
+            1,
+            Revision {
+                change: "target".into(),
+                commit: "abc".into(),
+            },
+            &[],
+        );
+        let text = format!("\"topic\"\t\".\"\ttrue\tfalse\t{conflict}\tfalse\t\"def\"\n");
+        menu.loaded(Read::Movable, &text);
+        let item = menu
+            .items
+            .iter()
+            .find(|item| item.category == Category::Move)
+            .unwrap();
+        assert_eq!(
+            item.request
+                .arguments
+                .iter()
+                .any(|arg| arg == "--allow-backwards"),
+            conflict
+        );
+    }
+}
+
+#[test]
 fn menu_cells_match_go_reference_including_blending_and_narrow_windows() {
     #[derive(serde::Deserialize)]
     struct Fixture {
