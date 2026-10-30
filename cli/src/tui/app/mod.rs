@@ -424,6 +424,12 @@ pub enum MouseAction {
     Revset,
 }
 
+struct PendingSearch {
+    start: usize,
+    next: usize,
+    backwards: bool,
+}
+
 pub struct App {
     pub working_directory: PathBuf,
     files: Option<super::file_search::Files>,
@@ -450,6 +456,7 @@ pub struct App {
     status_truncated: bool,
     status_mode: String,
     pub search: String,
+    pending_search: Option<PendingSearch>,
     pub flash: super::flash::Flash,
     password: Option<super::password::Password>,
     pub size: Rect,
@@ -564,6 +571,7 @@ impl App {
             status_truncated: false,
             status_mode: String::new(),
             search: String::new(),
+            pending_search: None,
             size: Rect::default(),
             history_list: List::default(),
             display: Display::default(),
@@ -847,6 +855,7 @@ impl App {
     }
 
     fn refresh_with_minimum(&mut self, snapshot: bool, minimum_rows: usize) {
+        self.pending_search = None;
         self.request_bookmark_pane();
         if self.oplog.is_some() {
             self.request_oplog();
@@ -912,12 +921,14 @@ impl App {
 
     pub fn history_failed(&mut self, ticket: &Ticket, error: String) {
         if self.revisions.fail_stream(ticket, error) {
+            self.pending_search = None;
             self.refresh_count = self.refresh_count.wrapping_add(1);
             self.select_after_refresh = None;
         }
     }
 
     fn history_updated(&mut self) {
+        self.continue_search();
         self.refresh_count = self.refresh_count.wrapping_add(1);
         if let Some(target) = self.select_after_refresh.take() {
             if self.revisions.error.is_none()
@@ -1519,6 +1530,7 @@ impl App {
     }
 
     fn select(&mut self, index: usize) {
+        self.pending_search = None;
         if index >= self.revisions.rows.len() {
             self.more_history();
         }

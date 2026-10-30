@@ -33,6 +33,13 @@ needed.
 | Escape | Cancel the active operation |
 | `q` | Close the active view or quit |
 
+Revision search (`/`) matches displayed text case-insensitively across the
+current revset, loading more history in batches until a match is found or the
+end is reached. Next/previous matches wrap around the history; wrapping backwards
+requires loading the remaining history first. Escape clears the search and stops
+requesting batches. Selecting another revision or refreshing cancels a pending
+search. An explicitly configured `limit` still bounds the available history.
+
 Bindings remain customizable. Contextual help reflects the active bindings.
 
 ## Existing configuration

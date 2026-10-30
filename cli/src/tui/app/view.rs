@@ -965,6 +965,10 @@ impl App {
                 PromptKind::Revset => unreachable!(),
             })
             .unwrap_or_else(|| {
+                if self.pending_search.is_some() {
+                    return "searching".to_owned();
+                }
+
                 scopes.first().map_or_else(String::new, |scope| {
                     help::scope_name(scope.name).to_lowercase()
                 })

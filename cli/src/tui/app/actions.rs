@@ -248,6 +248,7 @@ impl App {
                 self.set_revset(value.to_owned());
             }
             "ui.quick_search" => {
+                self.pending_search = None;
                 if self.operation.is_none() || self.oplog.is_some() {
                     let mut prompt = Prompt::new(PromptKind::Search, "");
                     prompt.prefix = Some(super::super::prefix_suggestions::PrefixSuggestions::new(
@@ -296,7 +297,10 @@ impl App {
                 self.set_prompt(None);
                 self.dispatcher.reset();
             }
-            "revisions.quick_search.clear" => self.search.clear(),
+            "revisions.quick_search.clear" => {
+                self.pending_search = None;
+                self.search.clear();
+            }
             "revisions.quick_search.next" | "revisions.quick_search.prev" => {
                 self.find_next(name.ends_with("prev"))
             }
@@ -998,37 +1002,65 @@ impl App {
     }
 
     fn find_next(&mut self, backwards: bool) {
-        let count = self.revisions.rows.len();
-        if count == 0 {
-            return;
-        }
         let start = if backwards {
-            (self.revisions.cursor + count - 1) % count
+            self.revisions.cursor
         } else {
-            (self.revisions.cursor + 1) % count
+            self.revisions.cursor + 1
         };
         self.find_from(start, backwards);
     }
 
     fn find_from(&mut self, start: usize, backwards: bool) {
-        if self.search.is_empty() || self.revisions.rows.is_empty() {
+        self.pending_search = (!self.search.is_empty()).then_some(PendingSearch {
+            start,
+            next: start,
+            backwards,
+        });
+        self.continue_search();
+    }
+
+    pub(super) fn continue_search(&mut self) {
+        let Some(mut search) = self.pending_search.take() else {
+            return;
+        };
+        if self.revisions.error.is_some() || self.search.is_empty() {
             return;
         }
+        if self.revisions.loading {
+            self.pending_search = Some(search);
+            return;
+        }
+
         let count = self.revisions.rows.len();
-        for distance in 0..count {
-            let index = if backwards {
-                (start + count - distance) % count
-            } else {
-                (start + distance) % count
-            };
-            if self.revisions.rows[index]
+        let matches = |index: &usize| {
+            self.revisions.rows[*index]
                 .lines
                 .iter()
                 .any(|line| line.to_string().to_lowercase().contains(&self.search))
-            {
-                self.select(index);
-                break;
-            }
+        };
+        let found = if search.backwards {
+            (0..search.next.min(count)).rev().find(matches)
+        } else {
+            (search.next..count).find(matches)
+        };
+        if let Some(index) = found {
+            self.select(index);
+            return;
+        }
+        if self.revisions.has_more() {
+            search.next = if search.backwards { 0 } else { count };
+            self.pending_search = Some(search);
+            self.more_history();
+            return;
+        }
+
+        let found = if search.backwards {
+            (search.start.min(count)..count).rev().find(matches)
+        } else {
+            (0..search.start.min(count)).find(matches)
+        };
+        if let Some(index) = found {
+            self.select(index);
         }
     }
 }
