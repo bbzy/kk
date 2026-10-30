@@ -238,6 +238,30 @@ impl Git {
             Request::new("push", ["--tracked", "--remote", remote]),
             "t",
         );
+        let mut fetch_names = HashSet::new();
+        for bookmarks in self.bookmarks.values() {
+            for bookmark in bookmarks {
+                let name = &bookmark.name;
+                if !fetch_names.insert(name.clone()) {
+                    continue;
+                }
+                add(
+                    Category::Fetch,
+                    format!("fetch --branch {name} --remote {remote}"),
+                    format!("Fetch bookmark {name} from {remote}"),
+                    Request::new(
+                        "fetch",
+                        [
+                            "--branch",
+                            &backend::exact_pattern(name),
+                            "--remote",
+                            remote,
+                        ],
+                    ),
+                    "",
+                );
+            }
+        }
         add(
             Category::Fetch,
             format!("fetch --remote {remote}"),
@@ -281,6 +305,38 @@ fn id_matches(full: &str, selected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fetch_suggestions_follow_selected_bookmarks_and_remote() {
+        let revision = Revision {
+            change: "change".into(),
+            commit: "abc".into(),
+        };
+        let mut menu = Menu::new_git(9, revision.clone(), vec![revision]);
+        menu.loaded(Read::Remotes, "origin url\nbackup url\n");
+        let data = "\"topic*\"\t\"origin\"\ttrue\tfalse\ttrue\tfalse\t\"abc\"\n";
+        menu.loaded(Read::Selected(0), data);
+        menu.action("git.fetch");
+        let index = menu
+            .visible
+            .iter()
+            .position(|index| menu.items[*index].title.contains("--branch topic*"))
+            .unwrap();
+        menu.cursor = index;
+        assert_eq!(
+            menu.items[menu.visible[index]].request,
+            Request::new(
+                "fetch",
+                ["--branch", "exact:\"topic*\"", "--remote", "origin"]
+            )
+        );
+        let items = menu.git.as_ref().unwrap().items("backup", &menu.revision);
+        assert!(items.iter().any(|item| item.request
+            == Request::new(
+                "fetch",
+                ["--branch", "exact:\"topic*\"", "--remote", "backup"]
+            )));
+    }
 
     #[test]
     fn tracked_bookmarks_are_remote_specific_and_deletions_use_exact_patterns() {
