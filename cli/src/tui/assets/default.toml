@@ -38,7 +38,12 @@ error = "red"
 "git remote title" = { fg = "magenta", bg = "default", bold = true }
 "bookmarks remote title" = { fg = "magenta", bg = "default", bold = true }
 "git:selected" = { fg = "cyan", bg = "default", bold = true, underline = false }
-"bookmarks:selected" = { fg = "cyan", bg = "default", bold = true, underline = false }
+"bookmarks:selected" = { bold = true, underline = false }
+"bookmarks name" = "cyan"
+"bookmarks local" = "green"
+"bookmarks remote" = "blue"
+"bookmarks tracked" = "green"
+"bookmarks deleted" = "red"
 "picker dimmed" = { fg = "bright black" }
 "picker matched" = { underline = true }
 "picker:selected" = { fg = "cyan", bg = "bright black", bold = true, underline = false }

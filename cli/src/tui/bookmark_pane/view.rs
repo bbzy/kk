@@ -21,8 +21,8 @@ impl Pane {
         if area.is_empty() {
             return;
         }
-        let plain = theme.style("picker", "", "text", false);
-        let title = theme.style("", "", "title", false);
+        let plain = theme.style("bookmarks", "", "text", false);
+        let title = theme.style("bookmarks", "", "title", false);
         display.fill(area, " ", plain, 10);
         display.interact(area, 10, true, false, Some(message(Hit::Pane)));
         display.text(
@@ -37,9 +37,9 @@ impl Pane {
             let mut x = area.x + 9;
             for (index, remote) in self.remotes.iter().enumerate() {
                 let style = if index == self.remote {
-                    theme.style("bookmarks", "menu", "", true)
+                    theme.style("bookmarks", "remote", "", true)
                 } else {
-                    theme.style("picker", "", "dimmed", false)
+                    theme.style("bookmarks", "", "dimmed", false)
                 };
                 spans.push(Span::styled(remote.clone(), style));
                 spans.push(Span::styled(" ", plain));
@@ -65,7 +65,7 @@ impl Pane {
                 .input
                 .view(usize::from(area.width).saturating_sub(prefix.len()), 1);
             let line = Line::from(vec![
-                Span::styled(prefix, theme.style("picker", "", "matched", false)),
+                Span::styled(prefix, theme.style("bookmarks", "", "matched", false)),
                 Span::styled(lines.first().cloned().unwrap_or_default(), plain),
             ]);
             display.text(
@@ -100,6 +100,10 @@ impl Pane {
         for item in visible {
             let row = &self.rows[item.index];
             let node = self.row_node(row);
+            let selected = focused && item.index == self.cursor;
+            let style = |role| theme.style("bookmarks", "", role, selected);
+            let plain = style("text");
+            display.fill(item.area, " ", plain, 10);
             let mut spans = vec![Span::styled(
                 if self.checked.contains(&node.target()) {
                     "✓ "
@@ -108,8 +112,8 @@ impl Pane {
                 },
                 plain,
             )];
-            let matched = theme.style("picker", "", "matched", false);
-            let dimmed = theme.style("picker", "", "dimmed", false);
+            let matched = style("matched");
+            let dimmed = style("dimmed");
             if row.child {
                 spans.extend([
                     Span::styled("     ", plain),
@@ -129,17 +133,17 @@ impl Pane {
                 } else {
                     "  "
                 };
-                let (label, style) = if node.remote.is_some() {
-                    (" remote ", dimmed)
+                let (label, badge_style) = if node.remote.is_some() {
+                    (" remote ", style("remote"))
                 } else if node.deleted {
-                    (" deleted ", theme.style("", "", "deleted", false))
+                    (" deleted ", style("deleted"))
                 } else {
-                    (" local ", theme.style("picker", "", "bookmark", false))
+                    (" local ", style("local"))
                 };
                 spans.extend([
                     Span::styled(prefix, dimmed),
-                    Span::styled(label, style),
-                    Span::styled(format!(" {}", node.name), plain),
+                    Span::styled(label, badge_style),
+                    Span::styled(format!(" {}", node.name), style("name")),
                 ]);
                 let remotes: Vec<_> = node
                     .remote
@@ -158,21 +162,9 @@ impl Pane {
                 }
             }
             for (enabled, label, style) in [
-                (
-                    node.tracked,
-                    " tracked",
-                    theme.style("status", "", "text", false),
-                ),
-                (
-                    node.deleted,
-                    " deleted",
-                    theme.style("", "", "deleted", false),
-                ),
-                (
-                    node.conflict,
-                    " conflict",
-                    theme.style("", "", "error", false),
-                ),
+                (node.tracked, " tracked", style("tracked")),
+                (node.deleted, " deleted", style("deleted")),
+                (node.conflict, " conflict", style("error")),
             ] {
                 if enabled {
                     spans.push(Span::styled(label, style));
@@ -182,9 +174,6 @@ impl Pane {
                 spans.push(Span::styled(format!(" {}", node.commit), dimmed));
             }
             display.text(item.area, Text::from(Line::from(spans)), 11, true);
-            if focused && item.index == self.cursor {
-                display.highlight(item.area, theme.style("revisions", "", "", true), 12, false);
-            }
             display.interact(
                 item.area,
                 12,

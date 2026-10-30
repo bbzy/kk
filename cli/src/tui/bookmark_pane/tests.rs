@@ -139,3 +139,51 @@ fn remote_push_and_fetch_are_scoped_and_cancel_does_not_execute() {
     );
     assert!(pane.confirm_selection(1).is_empty());
 }
+
+#[test]
+fn bookmark_colors_survive_selection_in_light_and_dark_themes() {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::Color;
+
+    use crate::tui::render::Display;
+    use crate::tui::theme::Theme;
+
+    for dark in [false, true] {
+        for focused in [false, true] {
+            let theme = Theme::parse(include_str!("../assets/default.toml"), dark).unwrap();
+            let mut pane = Pane::new();
+            pane.load(&fixture());
+            pane.select_target("topic*");
+            let area = Rect::new(0, 0, 100, 15);
+            let mut display = Display::default();
+            pane.render(&mut display, area, &theme, focused, |hit| hit);
+            let mut buffer = Buffer::empty(area);
+            display.render(&mut buffer).unwrap();
+            let y = (0..area.height)
+                .find(|y| {
+                    (0..area.width)
+                        .map(|x| buffer[(x, *y)].symbol())
+                        .collect::<String>()
+                        .contains("topic*")
+                })
+                .unwrap();
+            let line: String = (0..area.width).map(|x| buffer[(x, y)].symbol()).collect();
+            for (label, color) in [
+                ("local", Color::Green),
+                ("topic*", Color::Cyan),
+                ("origin", Color::Magenta),
+            ] {
+                let x = unicode_width::UnicodeWidthStr::width(&line[..line.find(label).unwrap()])
+                    as u16;
+                assert_eq!(buffer[(x, y)].fg, color);
+                if focused {
+                    assert_eq!(
+                        buffer[(x, y)].bg,
+                        if dark { Color::DarkGray } else { Color::Gray }
+                    );
+                }
+            }
+        }
+    }
+}
