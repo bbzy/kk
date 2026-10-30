@@ -351,6 +351,7 @@ pub enum PromptKind {
 
 #[derive(Clone, Debug)]
 pub struct Prompt {
+    pub command_completion: Option<super::command_completion::Completion>,
     pub kind: PromptKind,
     pub input: Input,
     pub suggestions: Option<suggestions::Suggestions>,
@@ -372,6 +373,8 @@ pub struct PromptCommand {
 impl Prompt {
     fn new(kind: PromptKind, value: &str) -> Self {
         Self {
+            command_completion: (kind == PromptKind::Kk)
+                .then(super::command_completion::Completion::new),
             kind,
             input: Input::new(value, false),
             suggestions: None,
@@ -1742,6 +1745,21 @@ impl App {
                         }
                     }
                 }
+                if self.overlay.is_none()
+                    && matches!(
+                        key.code,
+                        crossterm::event::KeyCode::Tab | crossterm::event::KeyCode::BackTab
+                    )
+                    && let Some(prompt) = &mut self.prompt
+                    && let Some(completion) = &mut prompt.command_completion
+                {
+                    completion.complete(
+                        &mut prompt.input,
+                        key.code == crossterm::event::KeyCode::BackTab,
+                    );
+                    return;
+                }
+
                 match self.dispatcher.resolve(key, &self.scopes()) {
                     Resolution::Action(binding) => {
                         self.action(&binding.action, &binding.args, false);

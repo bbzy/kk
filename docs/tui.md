@@ -77,3 +77,10 @@ configuration (`KK_CONFIG`, `KK_EDITOR`, and `--config`/`--config-file`).
 
 Credential dialogs require Unix peer credentials. On other platforms, set
 `askpass.enabled = false`, as required by the kkui reference implementation.
+
+The kk command prompt shows matching commands, subcommands and options with brief
+help while you type. The current command's usage appears above the candidates;
+options that take a value show its parameter name. Tab fills the current word and
+cycles forward through matches; Shift+Tab cycles backward. Other arguments stay
+intact. Enter executes the text in the input, and Esc cancels. Up/Down and Ctrl+R
+recall command history. Revision, bookmark and path values are not completed.

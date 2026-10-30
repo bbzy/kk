@@ -1103,7 +1103,9 @@ fn command_history_selects_matches_and_restores_failed_input_without_overwriting
     let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
     app.render(&mut buffer).unwrap();
     let screen: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
-    assert!(screen.contains("1 of 2 elements in history"));
+    assert!(screen.contains("History (↑/↓ to recall): show -r @"));
+    key(&mut app, KeyCode::Down, KeyModifiers::empty());
+    assert_eq!(app.prompt.as_ref().unwrap().input.value(), "show -r @");
     key(&mut app, KeyCode::Enter, KeyModifiers::empty());
     let command = app
         .drain_effects()
@@ -2558,4 +2560,37 @@ fn revset_editing_consumes_revision_shortcuts_and_refreshes_only_on_apply() {
     assert!(app.prompt.is_none());
     assert_eq!(app.revisions.revset, "description(\"r j q\")");
     assert!(app.revisions.loading);
+}
+
+#[test]
+fn command_completion_keys_fill_input_and_enter_executes_it() {
+    let mut app = app();
+    app.open_command_prompt(PromptKind::Kk, "lo");
+    app.event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+    assert_eq!(app.prompt.as_ref().unwrap().input.value(), "log");
+    app.event(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    assert!(app.prompt.is_none());
+    assert!(app.drain_effects().iter().any(|effect| matches!(effect,
+        Effect::PromptCommand(command) if command.request.as_ref().is_some_and(|request| request.command == "log"))));
+    app.open_command_prompt(PromptKind::Kk, "remote ");
+    app.event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+    assert!(app.prompt.is_none());
+}
+
+#[test]
+fn command_hints_render_and_survive_small_terminals() {
+    let mut app = app();
+    app.open_command_prompt(PromptKind::Kk, "remote ");
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
+    app.render(&mut buffer).unwrap();
+    let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(text.contains("Tab / Shift+Tab"));
+    assert!(text.contains("add"));
+    for (width, height) in [(20, 6), (1, 1)] {
+        app.render(&mut Buffer::empty(Rect::new(0, 0, width, height)))
+            .unwrap();
+    }
 }

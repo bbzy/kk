@@ -267,11 +267,21 @@ impl App {
                     if let Some(suggestions) = &mut prompt.suggestions {
                         if name.ends_with(".autocomplete") {
                             suggestions.cycle();
+                            if prompt.kind == PromptKind::Kk
+                                && let Some(selected) = suggestions.selected()
+                            {
+                                prompt.input.set(selected);
+                            }
                         } else {
                             suggestions.navigate(
                                 if name.ends_with("up") { 1 } else { -1 },
                                 &mut prompt.input,
                             );
+                            if prompt.kind == PromptKind::Kk
+                                && let Some(selected) = suggestions.selected()
+                            {
+                                prompt.input.set(selected);
+                            }
                         }
                     }
                 }
@@ -914,10 +924,11 @@ impl App {
         let Some(mut prompt) = self.prompt.take() else {
             return;
         };
-        if let Some(selected) = prompt
-            .suggestions
-            .as_ref()
-            .and_then(suggestions::Suggestions::selected)
+        if prompt.kind != PromptKind::Kk
+            && let Some(selected) = prompt
+                .suggestions
+                .as_ref()
+                .and_then(suggestions::Suggestions::selected)
         {
             prompt.input.set(selected);
         }

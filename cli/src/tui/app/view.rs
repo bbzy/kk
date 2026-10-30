@@ -374,9 +374,24 @@ impl App {
         if let Some(suggestions) = self
             .prompt
             .as_ref()
+            .filter(|prompt| prompt.kind != PromptKind::Kk)
             .and_then(|prompt| prompt.suggestions.as_ref())
         {
             suggestions.render(&mut self.display, footer.content, &self.theme);
+        }
+        if let Some(prompt) = &mut self.prompt
+            && let Some(completion) = &mut prompt.command_completion
+        {
+            completion.render(
+                &prompt.input,
+                prompt
+                    .suggestions
+                    .as_ref()
+                    .and_then(|suggestions| suggestions.selected()),
+                &mut self.display,
+                footer.content,
+                &self.theme,
+            );
         }
         if let Some(files) = &self.files {
             files.render(&mut self.display, footer.content, &self.theme);

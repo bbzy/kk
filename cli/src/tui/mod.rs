@@ -16,6 +16,7 @@ mod bindings;
 mod bookmark_pane;
 mod bookmarks;
 mod command;
+mod command_completion;
 mod config;
 mod confirmation;
 mod details;
