@@ -13,6 +13,8 @@ const PREFIX: &str = "_PREFIX:";
 pub struct Revision {
     pub change_id: String,
     pub commit_id: String,
+    // Full IDs for refresh matching; shortest IDs can be reassigned after mutations.
+    pub identity: Option<(String, String)>,
     pub working_copy: bool,
     pub hidden: bool,
     pub indent: usize,
@@ -147,6 +149,12 @@ fn push_line(rows: &mut Vec<Revision>, mut line: Line<'static>) {
         ))
     });
     if let Some((start, end, change_id, commit_id)) = prefix {
+        let mut ids = commit_id.split(':');
+        let short_commit = ids.next().unwrap().to_owned();
+        let identity = ids
+            .next()
+            .zip(ids.next())
+            .map(|(change, commit)| (change.to_owned(), commit.to_owned()));
         let gutter = &plain[..start];
         let indent = gutter.chars().count();
         let mut offset = 0;
@@ -169,7 +177,8 @@ fn push_line(rows: &mut Vec<Revision>, mut line: Line<'static>) {
             .any(|word| matches!(word, "hidden" | "(hidden)"));
         rows.push(Revision {
             change_id,
-            commit_id,
+            commit_id: short_commit,
+            identity,
             working_copy: gutter.contains('@'),
             hidden,
             indent,
@@ -282,9 +291,11 @@ impl Revisions {
         self.loading = false;
         match result {
             Ok(rows) => {
-                let selected = self
-                    .selected()
-                    .map(|row| (row.change_id.clone(), row.commit_id.clone()));
+                let selected = self.selected().map(|row| {
+                    row.identity
+                        .clone()
+                        .unwrap_or_else(|| (row.change_id.clone(), row.commit_id.clone()))
+                });
                 self.rows = rows;
                 for (commit, change) in self.checked.clone() {
                     if self.rows.iter().any(|row| row.commit_id == commit) || change.contains('/') {
@@ -313,8 +324,15 @@ impl Revisions {
                     .and_then(|(change, commit)| {
                         self.rows
                             .iter()
-                            .position(|row| row.commit_id == commit)
-                            .or_else(|| self.rows.iter().position(|row| row.change_id == change))
+                            .position(|row| {
+                                row.identity.as_ref().map_or(&row.commit_id, |id| &id.1) == &commit
+                            })
+                            .or_else(|| {
+                                self.rows.iter().position(|row| {
+                                    row.identity.as_ref().map_or(&row.change_id, |id| &id.0)
+                                        == &change
+                                })
+                            })
                     })
                     .unwrap_or(fallback);
                 self.error = None;
@@ -596,6 +614,40 @@ mod tests {
         assert_eq!(model.selected().unwrap().change_id, "b");
         assert_eq!(model.description_draft.as_ref().unwrap().1, "unsaved draft");
         assert_eq!(model.revset, "all()");
+    }
+
+    #[test]
+    fn refresh_uses_full_identity_when_short_ids_are_reassigned() {
+        for replacement in ["other:othercommit", "selected:rewritten"] {
+            let mut model = model();
+            model.rows = parse_log(
+                b"@ _PREFIX:a_PREFIX:1:other:old top\n\
+                o _PREFIX:b_PREFIX:2:middle:middlecommit middle\n\
+                o _PREFIX:c_PREFIX:3:selected:selectedcommit selected\n",
+            )
+            .unwrap();
+            model.cursor = 2;
+            let refresh = model.request_recorded();
+            let mut rows = parse_log(
+                format!(
+                    "@ _PREFIX:c_PREFIX:3:other:new top\n\
+                o _PREFIX:b_PREFIX:2:middle:middlecommit middle\n\
+                o _PREFIX:d_PREFIX:4:{replacement} replacement\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(rows[0].commit_id, "3");
+            assert_eq!(rows[0].lines[0].to_string(), "@ top");
+            let expected = if replacement.starts_with("selected:") {
+                rows.swap(1, 2);
+                1
+            } else {
+                2
+            };
+            model.complete_recorded(&refresh, Ok(rows));
+            assert_eq!(model.cursor, expected);
+        }
     }
 
     #[test]

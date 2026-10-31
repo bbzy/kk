@@ -34,7 +34,7 @@ pub fn config() -> Request {
 }
 
 pub fn log(revset: &str, limit: usize, template: &str) -> Request {
-    let prefix = r#"stringify('_PREFIX:' ++ separate('_PREFIX:', change_id.shortest() ++ if(divergent, "/" ++ change_offset), commit_id.shortest()))"#;
+    let prefix = r#"stringify('_PREFIX:' ++ separate('_PREFIX:', change_id.shortest() ++ if(divergent, "/" ++ change_offset), commit_id.shortest() ++ ':' ++ change_id ++ if(divergent, "/" ++ change_offset) ++ ':' ++ commit_id))"#;
     let mut request = Request::new(
         "log",
         ["--color", "always", "--quiet", "--ignore-working-copy"],

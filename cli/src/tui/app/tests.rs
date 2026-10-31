@@ -2640,6 +2640,7 @@ fn navigation_after_abandon_stays_near_removed_revision() {
             .map(|index| history::Revision {
                 change_id: format!("change{index}"),
                 commit_id: format!("commit{index}"),
+                identity: Some((format!("fullchange{index}"), format!("fullcommit{index}"))),
                 working_copy: index == 0,
                 ..Default::default()
             })
@@ -2686,6 +2687,9 @@ fn navigation_after_abandon_stays_near_removed_revision() {
             .unwrap();
         let mut rows = app.revisions.rows.clone();
         rows.remove(2);
+        // Abandon can make another revision reuse the removed row's shortest IDs.
+        rows[0].change_id = "change2".into();
+        rows[0].commit_id = "commit2".into();
         app.revisions.start_stream(&ticket);
         assert!(app.history_batch(
             &ticket,
