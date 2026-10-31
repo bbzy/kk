@@ -237,9 +237,28 @@ impl Theme {
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             Self::parse(&source, dark)?
         };
+        // Match jjui's CLI color allowlist; UI roles belong to the TUI theme.
+        let backend_colors = [
+            "diff added",
+            "diff renamed",
+            "diff copied",
+            "diff modified",
+            "diff removed",
+            "bookmark",
+            "change_id",
+            "commit_id",
+            "conflict",
+        ]
+        .into_iter()
+        .filter_map(|key| {
+            kk_colors
+                .get(key)
+                .map(|value| (key.to_owned(), value.clone()))
+        })
+        .collect();
         theme
             .colors
-            .extend(color_layer(Some(&toml::Value::Table(kk_colors.clone())))?);
+            .extend(color_layer(Some(&toml::Value::Table(backend_colors)))?);
         theme
             .colors
             .extend(color_layer(config.get(&["ui", "colors"]))?);
@@ -448,13 +467,23 @@ mod tests {
                 temp.path(),
             )
             .unwrap();
-        let kk = toml::from_str("backend='cyan'").unwrap();
+        let kk = toml::from_str("change_id='cyan'").unwrap();
         let theme = Theme::resolve(&config, true, &kk).unwrap();
         assert_eq!(theme.colors["title"].fg, Some(Color::Yellow));
-        assert_eq!(theme.colors["backend"].fg, Some(Color::Cyan));
+        assert_eq!(theme.colors["change_id"].fg, Some(Color::Cyan));
         assert_eq!(theme.colors["inline"].fg, Some(Color::Magenta));
         assert!(!theme.colors.contains_key("dimmed"));
         assert_eq!(theme.background_blend, 0.2);
+    }
+
+    #[test]
+    fn cli_error_colors_do_not_override_flash_theme() {
+        let config = config(Path::new(""));
+        let cli: toml::Table = toml::from_str(include_str!("../config/colors.toml")).unwrap();
+        let theme = Theme::resolve(&config, true, cli["colors"].as_table().unwrap()).unwrap();
+        let error = theme.style("flash", "", "error", false);
+        assert_eq!(error.fg, Some(Color::Red));
+        assert_eq!(error.bg, None);
     }
 
     #[test]
