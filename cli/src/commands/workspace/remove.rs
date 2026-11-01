@@ -41,8 +41,9 @@ const USE_WORKSPACE_FORGET_HINT: &str =
 /// removed. The main workspace cannot be removed.
 #[derive(clap::Args, Clone, Debug)]
 pub struct WorkspaceRemoveArgs {
-    /// Names of the workspaces to remove.
-    #[arg(required = true, add = ArgValueCandidates::new(complete::workspaces))]
+    /// Names of the workspaces to remove. By default, removes only the current
+    /// workspace (selected by the current directory or --repository).
+    #[arg(add = ArgValueCandidates::new(complete::workspaces))]
     workspaces: Vec<WorkspaceNameBuf>,
 }
 
@@ -57,7 +58,11 @@ pub async fn cmd_workspace_remove(
         .check_working_copy_writable()
         .map_err(|err| CommandError::from(err).hinted(USE_WORKSPACE_FORGET_HINT))?;
 
-    let wss = args.workspaces.clone();
+    let wss = if args.workspaces.is_empty() {
+        vec![workspace_command.workspace_name().to_owned()]
+    } else {
+        args.workspaces.clone()
+    };
 
     let mut remove_ws = Vec::new();
     for ws in &wss {
@@ -143,6 +148,7 @@ pub async fn cmd_workspace_remove(
         let commit = tx.repo().store().get_commit_async(commit_id).await?;
         tx.repo_mut().add_head(&commit).await?;
     }
+    tx.expect_workspace_removal();
     for ws in &remove_ws {
         tx.repo_mut().remove_workspace(ws).await?;
     }

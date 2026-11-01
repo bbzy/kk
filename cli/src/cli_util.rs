@@ -1499,13 +1499,14 @@ impl<'a> CliRunnerEventHandler<'a> {
                     )
                     .await?;
             }
-            RunnerEvent::TransactionFinished { old_repo, new_repo } => {
+            RunnerEvent::TransactionFinished { old_repo, new_repo, workspace_removal_expected } => {
                 self.reporter
                     .report_repo_changes(
                         ui,
                         &old_repo,
                         new_repo.repo(),
                         new_repo.id_prefix_context(),
+                        workspace_removal_expected,
                     )
                     .await?;
             }
@@ -1977,9 +1978,9 @@ impl WorkspaceCommandHelper {
         ui: &Ui,
         mut tx: Transaction,
         description: impl Into<String>,
-        #[cfg_attr(not(feature = "git"), expect(unused_variables))] checkout_requested: bool,
-        require_current: bool,
+        options: FinishWorkspaceTransactionOptions,
     ) -> Result<CheckoutStats, CommandError> {
+        let FinishWorkspaceTransactionOptions { checkout_requested, require_current, workspace_removal_expected } = options;
         if !tx.repo().has_changes() {
             CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
                 .event(RunnerEvent::NothingChanged)
@@ -2113,6 +2114,7 @@ impl WorkspaceCommandHelper {
 
         CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
             .event(RunnerEvent::TransactionFinished {
+                workspace_removal_expected,
                 old_repo,
                 new_repo: self.runner.user_repo.clone(),
             })
@@ -2834,6 +2836,7 @@ to the current parents may contain changes from multiple commits.
             tx,
             id_prefix_context,
             checkout_requested: false,
+            workspace_removal_expected: false,
         }
     }
 
@@ -2953,6 +2956,7 @@ impl WorkspaceReporter<'_> {
         old_repo: &ReadonlyRepo,
         new_repo: &ReadonlyRepo,
         id_prefix_context: &IdPrefixContext,
+        workspace_removal_expected: bool,
     ) -> Result<(), CommandError> {
         let Some(mut fmt) = ui.status_formatter() else {
             return Ok(());
@@ -2961,7 +2965,8 @@ impl WorkspaceReporter<'_> {
         let new_view = new_repo.view();
 
         let workspace_name = self.env.workspace_name();
-        if old_view.wc_commit_ids().contains_key(workspace_name)
+        if !workspace_removal_expected
+            && old_view.wc_commit_ids().contains_key(workspace_name)
             && !new_view.wc_commit_ids().contains_key(workspace_name)
         {
             writeln!(
@@ -3158,9 +3163,21 @@ pub struct WorkspaceCommandTransaction<'a> {
     /// Context for the current MutableRepo state. Its index is built lazily.
     id_prefix_context: Arc<IdPrefixContext>,
     checkout_requested: bool,
+    workspace_removal_expected: bool,
+}
+
+struct FinishWorkspaceTransactionOptions {
+    checkout_requested: bool,
+    require_current: bool,
+    workspace_removal_expected: bool,
 }
 
 impl WorkspaceCommandTransaction<'_> {
+    /// Suppresses the missing-workspace warning for intentional removal.
+    pub(crate) fn expect_workspace_removal(&mut self) {
+        self.workspace_removal_expected = true;
+    }
+
     /// Workspace helper that may use the base repo.
     pub fn base_workspace_helper(&self) -> &WorkspaceCommandHelper {
         self.helper
@@ -3280,8 +3297,10 @@ impl WorkspaceCommandTransaction<'_> {
         description: impl Into<String>,
         require_current: bool,
     ) -> Result<CheckoutStats, CommandError> {
-        let Self { helper, tx, checkout_requested, .. } = self;
-        helper.finish_transaction(ui, tx, description, checkout_requested, require_current).await
+        let Self { helper, tx, checkout_requested, workspace_removal_expected, .. } = self;
+        helper.finish_transaction(ui, tx, description, FinishWorkspaceTransactionOptions {
+            checkout_requested, require_current, workspace_removal_expected,
+        }).await
     }
 
     /// Returns the wrapped [`Transaction`] for circumstances where

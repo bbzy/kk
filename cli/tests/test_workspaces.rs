@@ -1972,14 +1972,23 @@ fn test_workspaces_remove_refuses_main_workspace() {
     test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
-    let output = main_dir.run_jj(["workspace", "remove", "default"]);
-    insta::assert_snapshot!(output, @"
+    for args in [
+        vec!["workspace", "remove", "default"],
+        vec!["workspace", "remove"],
+        vec!["-R", "../main", "workspace", "remove"],
+    ] {
+        let output = main_dir.run_jj(args);
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Error: Cannot remove workspace 'default' because it contains the repository
     [EOF]
     [exit status: 1]
-    ");
-    assert!(test_env.env_root().join("main/.kk/repo").is_dir());
+    "#);
+        }
+
+        assert!(test_env.env_root().join("main/.kk/repo").is_dir());
+    }
 }
 
 #[test]
@@ -2021,12 +2030,56 @@ fn test_workspaces_remove_current_workspace() {
     let output = main_dir.run_jj(["-R", "../secondary", "workspace", "remove", "secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Warning: The current workspace 'secondary' no longer exists after this operation. The working copy was left untouched.
-    Hint: Run `kk workspace repair` to register an existing workspace directory again, or `kk undo` to undo the operation.
     Removed workspace directory "$TEST_ENV/secondary".
     [EOF]
     "#);
     assert!(!test_env.env_root().join("secondary").exists());
+}
+
+#[test]
+fn test_workspaces_remove_defaults_to_selected_workspace() {
+    let mut cases = vec![("main", vec!["-R", "../secondary", "workspace", "remove"])];
+    if cfg!(unix) {
+        cases.push(("secondary", vec!["workspace", "remove"]));
+    }
+
+    for (cwd, args) in cases {
+        let test_env = TestEnvironment::default();
+        test_env.run_jj_in(".", ["init", "main"]).success();
+        let main_dir = test_env.work_dir("main");
+        main_dir
+            .run_jj(["workspace", "add", "--name", "other", "../secondary"])
+            .success();
+        let secondary_dir = test_env.work_dir("secondary");
+        secondary_dir.write_file("file", "before");
+        secondary_dir.run_jj(["status"]).success();
+        let commit = secondary_dir
+            .run_jj(["log", "--no-graph", "-r", "@", "-T", "change_id"])
+            .success()
+            .stdout
+            .into_raw();
+        secondary_dir.write_file("file", "after");
+
+        let output = test_env.run_jj_in(cwd, args).success();
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(output.normalize_backslash(), @r#"
+            ------- stderr -------
+            Removed workspace directory "$TEST_ENV/secondary".
+            [EOF]
+            "#);
+        }
+
+        assert!(!test_env.env_root().join("secondary").exists());
+        assert!(test_env.env_root().join("main/.kk/repo").is_dir());
+        let names = main_dir
+            .run_jj(["workspace", "list", "-T", "name"])
+            .success();
+        assert_eq!(names.stdout.raw(), "default");
+        let file = main_dir
+            .run_jj(["file", "show", "-r", &commit, "file"])
+            .success();
+        assert_eq!(file.stdout.raw(), "after");
+    }
 }
 
 #[test]

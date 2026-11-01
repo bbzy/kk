@@ -202,6 +202,7 @@ pub enum RunnerEvent {
     /// A transaction was committed, changing the repo from `old_repo` to
     /// `new_repo`.
     TransactionFinished {
+        workspace_removal_expected: bool,
         /// The repo before the transaction.
         old_repo: Arc<ReadonlyRepo>,
         /// The repo after the transaction.

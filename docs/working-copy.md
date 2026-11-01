@@ -137,12 +137,14 @@ forget about it. The workspace directory and files are left on disk. This is
 useful when the workspace path is no longer accessible or when you want to keep
 the files around.
 
-Use `jj workspace remove` to forget a workspace and remove its directory from
-disk. Tracked changes are snapshotted before the directory is removed, but
+Use `kk workspace remove [NAME...]` to forget a workspace and remove its directory
+from disk. Without names, it removes the current workspace, selected by the
+current directory or `-R`; for example, `kk -R my-workspace workspace remove`.
+Tracked changes are snapshotted before the directory is removed, but
 ignored files in that directory are deleted. The main workspace cannot be
 removed. Removing the current workspace works on Unix, but Windows won't remove
 a directory that a process is running in; run the command from another directory
-using `jj -R` instead.
+using `kk -R` instead.
 
 Use `kk workspace prune` after manually deleting workspace directories. It
 removes registrations and recorded paths when the workspace directory or its
