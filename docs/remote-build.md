@@ -87,13 +87,24 @@ command = "sh build-remote.sh"
 The script does not need to be tracked. Normal kk automatic tracking still applies
 to nonignored source files; use ignore rules for scripts that should stay untracked.
 `command` still runs in `build-dir` (the work root by default), so a nondefault
-`build-dir` needs a corresponding relative script path. Each job captures file
-contents and executable permissions before connecting. It compares content hashes
-with a cache in the remote account's build state directory and streams only missing
-contents over the existing SSH connection. Unchanged content, including renamed
-files or permission-only changes, is reused; identical contents at multiple paths
-are uploaded once. Missing or corrupt cache entries are uploaded again. Each job
-has its own verified copy, so building or cleaning it does not modify the cache.
+`build-dir` needs a corresponding relative script path. Persistent dirty records
+compare device/inode, size, nanosecond modification/change times and permissions.
+Unchanged local files reuse `.remote-build/build-file-cache/` without reading or
+copying their contents. Changed files are captured once, computing a checksum
+while copying; edits during capture abort the submission. No file watcher or
+background process is required: each invocation scans metadata.
+
+The remote checks its cache against saved metadata receipts, without rehashing
+clean contents. Only missing or dirty entries are uploaded, and a receipt is
+published only after complete reception and checksum verification. Interrupted
+uploads remain missing and are retried. Renames or permission-only changes can
+reuse matching remote contents; identical contents at multiple paths upload once.
+Stat-based detection assumes filesystem metadata reliably records changes; it
+does not detect silent data corruption that leaves all recorded metadata intact.
+Each build still copies cached inputs into its isolated working files before
+execution. These copies and their cleanup are checked by metadata receipts, so
+builds cannot modify the shared cache. Legacy interrupted journals without
+receipts use a checksum check during cleanup.
 This is file-level incremental synchronization implemented by kk, without an rsync
 executable on either end. Changed files are transferred in full; block-level delta
 transfer is not implemented. This cache is independent of repository tracking and commits. There are no
@@ -105,7 +116,7 @@ Uploads never overwrite existing remote files, including tracked source files.
 They are removed after execution, on both success and failure; an interrupted
 job's owned files are cleaned before the next source checkout. Files changed by
 the build or another process are preserved and reported for inspection. Empty
-parent directories may remain. Saved job copies remain available in job state;
+parent directories may remain. Captured contents remain in the build-file cache;
 `fetch` retrieves outputs without uploading or rerunning scripts.
 
 Environment strings replace the inherited value literally, without expanding

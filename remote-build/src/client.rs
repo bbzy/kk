@@ -134,11 +134,9 @@ pub fn load(config_dir: &Path, id: &str) -> Result<(PathBuf, LocalJob)> {
 pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Result<i32> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let directory = config.state_dir.join("jobs").join(&id);
-    let build_files = crate::build_files::snapshot(
-        &config.config_dir,
-        &config.build_files,
-        &directory.join("build-files"),
-    )?;
+    let build_file_cache = config.state_dir.join("build-file-cache");
+    let build_files =
+        crate::build_files::snapshot(&config.config_dir, &config.build_files, &build_file_cache)?;
     let sources = source.snapshot(&config.local_dir, &config.state_dir)?;
     let repositories = sources
         .iter()
@@ -208,7 +206,7 @@ pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Re
                 build_files.len()
             );
             protocol::send(input, &Request::Start)?;
-            crate::build_files::send(&directory.join("build-files"), &uploads, input)?;
+            crate::build_files::send(&build_file_cache, &uploads, input)?;
             match protocol::receive(&mut connection.output)? {
                 Response::Started => {}
                 Response::Error { message } => bail!("remote: {message}"),

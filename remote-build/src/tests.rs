@@ -158,7 +158,7 @@ fn build_files_stream_snapshots_permissions_and_cleanup_owned_files() {
     let work = directory.path().join("work");
     fs::create_dir(&work).unwrap();
     let journal = directory.path().join("owner.json");
-    build_files::install(&received, &work, &manifest, &journal).unwrap();
+    build_files::install(&snapshot, &work, &manifest, &journal).unwrap();
     assert_eq!(
         fs::read_to_string(work.join("scripts/build.sh")).unwrap(),
         "#!/bin/sh\nprintf built\n"
@@ -176,7 +176,7 @@ fn build_files_stream_snapshots_permissions_and_cleanup_owned_files() {
     assert!(!work.join("scripts/build.sh").exists());
     assert!(!work.join("scripts/sub/data").exists());
     assert!(work.join("unrelated").exists());
-    build_files::install(&received, &work, &manifest, &journal).unwrap();
+    build_files::install(&snapshot, &work, &manifest, &journal).unwrap();
     fs::write(work.join("scripts/build.sh"), "user edit").unwrap();
     assert!(build_files::cleanup(&work, &journal).is_err());
     assert_eq!(
@@ -242,16 +242,20 @@ fn build_file_cache_reuses_contents_and_repairs_corruption() {
     let mut wire = content.as_slice();
     build_files::receive_cached(&cache, &stage, &manifest, &missing, &mut wire).unwrap();
     assert!(wire.is_empty());
-    assert_eq!(fs::read(stage.join("copy.sh")).unwrap(), content);
+    assert_eq!(fs::read(cache.join(&first.sha256)).unwrap(), content);
     first.path = "renamed.sh".into();
     first.mode = 0o644;
     let stage = root.join("second");
     let missing = build_files::prepare_cached(&cache, &stage, &[first.clone()]).unwrap();
     assert!(missing.is_empty());
     build_files::receive_cached(&cache, &stage, &[first.clone()], &missing, &mut &b""[..]).unwrap();
-    assert_eq!(fs::read(stage.join("renamed.sh")).unwrap(), content);
+    assert!(!stage.join("renamed.sh").exists());
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    build_files::install(&cache, &work, &[first.clone()], &root.join("owner.json")).unwrap();
+    assert_eq!(fs::read(work.join("renamed.sh")).unwrap(), content);
     // Modifying a job copy cannot poison cached contents or another job copy.
-    fs::write(stage.join("renamed.sh"), "modified by build").unwrap();
+    fs::write(work.join("renamed.sh"), "modified by build").unwrap();
     assert_eq!(fs::read(cache.join(&first.sha256)).unwrap(), content);
     fs::write(cache.join(&first.sha256), vec![b'x'; content.len()]).unwrap();
     let stage = root.join("repair");
@@ -282,6 +286,57 @@ fn build_file_cache_reuses_contents_and_repairs_corruption() {
         .is_err()
     );
     assert!(!cache.join(&first.sha256).exists());
+}
+
+#[test]
+fn build_file_dirty_records_persist_and_detect_same_size_edits() {
+    use super::build_files;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let directory = temp();
+    let source = directory.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let path = source.join("data");
+    fs::write(&path, b"original").unwrap();
+    let cache = directory.path().join("cache");
+    let first = build_files::snapshot(&source, &["data".into()], &cache).unwrap();
+    let blob = cache.join(&first[0].sha256);
+    let before = fs::metadata(&blob).unwrap();
+    let source_index = fs::read_dir(cache.join("sources"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let index_before = fs::metadata(&source_index).unwrap();
+    let second = build_files::snapshot(&source, &["data".into()], &cache).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(before.ino(), fs::metadata(&blob).unwrap().ino());
+    assert_eq!(
+        index_before.ino(),
+        fs::metadata(&source_index).unwrap().ino()
+    );
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, b"modified").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    let changed = build_files::snapshot(&source, &["data".into()], &cache).unwrap();
+    assert_ne!(changed[0].sha256, first[0].sha256);
+    assert_eq!(
+        fs::read(cache.join(&changed[0].sha256)).unwrap(),
+        b"modified"
+    );
+    fs::write(cache.join(&changed[0].sha256), b"tampered").unwrap();
+    let repaired = build_files::snapshot(&source, &["data".into()], &cache).unwrap();
+    assert_eq!(repaired, changed);
+    assert_eq!(
+        fs::read(cache.join(&changed[0].sha256)).unwrap(),
+        b"modified"
+    );
 }
 
 #[test]

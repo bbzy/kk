@@ -551,7 +551,7 @@ fn execute(
     let journal = build_files_journal(&job.work_dir)?;
     let result = (|| -> Result<()> {
         crate::build_files::install(
-            &directory.join("build-files"),
+            &state_root()?.join("build-file-cache"),
             &job.work_dir,
             &job.task.build_files,
             &journal,

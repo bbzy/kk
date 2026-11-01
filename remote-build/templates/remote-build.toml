@@ -50,6 +50,7 @@ command = "./build.sh debug"
 # Extra files/directories, relative to this TOML file. Directories are recursive.
 # Uploaded separately from repository snapshots, preserving paths under the
 # remote work root. Content already cached remotely is not uploaded again.
+# Clean files are detected using persistent metadata records, without rehashing.
 # Ignore local scripts if they should remain untracked.
 # Existing remote files are never overwritten. Uploaded copies are cleaned up
 # after execution. With build-dir='.', command could be 'sh scripts/build.sh'.
