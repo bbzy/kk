@@ -169,11 +169,7 @@ async fn read_reply(reader: &mut (impl AsyncRead + Unpin)) -> Result<Reply, Comm
 fn temporary_directory() -> Result<TempDir, CommandError> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("kk-bundle-sync-");
-    Ok(if let Some(path) = std::env::var_os("TEMP_DIR") {
-        builder.tempdir_in(path)?
-    } else {
-        builder.tempdir()?
-    })
+    Ok(builder.tempdir()?)
 }
 
 fn parse_destination(destination: &str) -> Result<(String, &str), CommandError> {

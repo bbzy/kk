@@ -80,7 +80,7 @@ The general kk `--config` and `--config-file` options do not set build settings.
 | --- | --- |
 | `host` | SSH alias or `user@host`; use SSH configuration for ports and IPv6 |
 | `local-dir` | Source directory; defaults to the invocation directory |
-| `remote-dir` | Absolute remote storage root; defaults to remote `TEMP_DIR`, then the system temporary directory |
+| `remote-dir` | Absolute remote storage root; defaults to remote `TMPDIR`, then the system temporary directory |
 | `build-dir` | Directory within the transferred source layout; defaults to `.` |
 | `command` | Build command interpreted by the remote account's shell |
 | `artifacts` | File globs relative to `build-dir`; every configured glob must match |
@@ -179,8 +179,7 @@ are covered by their top-level owner's pool lock.
 
 Resource locks live under `<remote-dir>/kk-remote-build/locks/work/<namespace>.lock`
 and `locks/repo/<key>.lock`, using the canonical storage root. Job records remain
-under `WORKSPACE_DIR/kk-remote-build-state`, otherwise
-`XDG_STATE_HOME/kk/remote-build` or `~/.local/state/kk/remote-build`.
+under `XDG_STATE_HOME/kk/remote-build` or `~/.local/state/kk/remote-build`.
 Existing directory layouts and caches are retained. Old workers using the former
 account-wide lock are not coordinated with this locking scheme.
 

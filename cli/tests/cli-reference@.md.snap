@@ -3130,7 +3130,7 @@ Examples:
 
 Run job commands from the original invocation directory. They use saved job
 settings and do not accept build overrides. init, status, logs and fetch are
-reserved names. Both hosts need Linux, compatible kk, OpenSSH, Git and rsync;
+reserved names. Both hosts need Linux or macOS, compatible kk and OpenSSH;
 the build toolchain must be available to the remote noninteractive shell.
 
 ###### **Subcommands:**
@@ -3146,7 +3146,7 @@ the build toolchain must be available to the remote noninteractive shell.
 
 * `--host <HOST>` — SSH alias or user@host; required in config or CLI (ports/IPv6 via SSH config)
 * `--local-dir <LOCAL_DIR>` — Source root containing kk repositories; defaults to the invocation directory
-* `--remote-dir <REMOTE_DIR>` — Absolute remote storage root; defaults to remote TEMP_DIR, then system temp
+* `--remote-dir <REMOTE_DIR>` — Absolute remote storage root; defaults to remote TMPDIR, then system temp
 * `--build-dir <BUILD_DIR>` — Build directory relative to the remote source layout; defaults to '.'
 * `--command <COMMAND>` — Required build command, interpreted by the remote account's shell
 * `--artifacts <ARTIFACTS>` — Artifact glob relative to build-dir; each must match; repeat to replace the list

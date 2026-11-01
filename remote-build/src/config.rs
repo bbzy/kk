@@ -67,7 +67,7 @@ pub struct Cli {
     /// Source root containing kk repositories; defaults to the invocation directory
     #[arg(long)]
     pub local_dir: Option<PathBuf>,
-    /// Absolute remote storage root; defaults to remote TEMP_DIR, then system temp
+    /// Absolute remote storage root; defaults to remote TMPDIR, then system temp
     #[arg(long)]
     pub remote_dir: Option<PathBuf>,
     /// Build directory relative to the remote source layout; defaults to '.'

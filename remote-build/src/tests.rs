@@ -36,9 +36,7 @@ fn flat_configuration_wins_and_nested_defaults_use_current_source_directory() {
 }
 
 fn temp() -> tempfile::TempDir {
-    let root = std::env::var_os("TEMP_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let root = std::env::temp_dir();
     tempfile::Builder::new()
         .prefix("kk-remote-build-test-")
         .tempdir_in(root.canonicalize().unwrap())

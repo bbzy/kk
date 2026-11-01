@@ -19,7 +19,7 @@ host = "builder"
 # Source root containing one or more kk repositories. Default: invocation dir.
 # local-dir = "."
 
-# Absolute remote storage root. Default: remote TEMP_DIR, then system temp.
+# Absolute remote storage root. Default: remote TMPDIR, then system temp.
 # remote-dir = "/data/builds"
 
 # Build directory relative to the transferred source layout. Default: ".".

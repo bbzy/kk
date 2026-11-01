@@ -34,9 +34,7 @@ use crate::source::SourceBackend;
 use crate::util;
 
 fn state_root() -> Result<PathBuf> {
-    let base = if let Some(root) = std::env::var_os("WORKSPACE_DIR") {
-        PathBuf::from(root).join("kk-remote-build-state")
-    } else if let Some(root) = std::env::var_os("XDG_STATE_HOME") {
+    let base = if let Some(root) = std::env::var_os("XDG_STATE_HOME") {
         PathBuf::from(root).join("kk/remote-build")
     } else {
         PathBuf::from(std::env::var_os("HOME").context("HOME is unset")?)
@@ -71,7 +69,7 @@ fn storage_root(task: &Task) -> Result<PathBuf> {
         "invalid namespace"
     );
     let base = task.remote_dir.clone().unwrap_or_else(|| {
-        std::env::var_os("TEMP_DIR")
+        std::env::var_os("TMPDIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
     });

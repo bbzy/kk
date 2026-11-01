@@ -258,11 +258,7 @@ fn parse_oid(hex: &str, hash_len: usize) -> Result<gix::ObjectId> {
 fn temporary_directory() -> io::Result<TempDir> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("kk-bundle-");
-    if let Some(path) = std::env::var_os("TEMP_DIR") {
-        builder.tempdir_in(path)
-    } else {
-        builder.tempdir()
-    }
+    builder.tempdir()
 }
 
 fn write_pack(
