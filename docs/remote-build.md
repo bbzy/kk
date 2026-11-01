@@ -29,8 +29,8 @@ existing file is invalid. Run `kk rbuild --help` for setup and usage, or
 
 Configuration is read from `remote-build.toml`, otherwise
 `.remote-build/remote-build.toml`, under the invocation directory. Discovery does
-not search parent directories. You can move the generated file to the hidden
-location without changing local relative paths. Whether to track or ignore the
+not search parent directories. Local paths use the invocation directory, except
+`build-files`, which uses the TOML file's directory. Whether to track or ignore the
 configuration is your choice. The directory can be a kk repository or an ordinary
 project directory containing several kk repositories. The old
 `remote-build/config.toml` location is no longer read or migrated automatically.
@@ -71,7 +71,35 @@ kk remote-build --host builder --command 'cargo build --release' \
 ```
 
 Settings are merged in this order: defaults, selected profile, command line.
-Artifact lists replace the previous list; environment entries merge by key.
+Artifact and `build-files` lists replace the previous list; environment entries merge by key.
+
+`build-files` uploads extra files or recursively selected directories separately
+from repository snapshots. Paths are relative to the TOML file's directory, with
+the same relative layout under the remote work root. For example, put an ignored
+script beside `.remote-build/remote-build.toml` and configure:
+
+```toml
+[defaults]
+build-files = ["build-remote.sh"]
+command = "sh build-remote.sh"
+```
+
+The script does not need to be tracked. Normal kk automatic tracking still applies
+to nonignored source files; use ignore rules for scripts that should stay untracked.
+`command` still runs in `build-dir` (the work root by default), so a nondefault
+`build-dir` needs a corresponding relative script path. Each job captures file
+contents and executable permissions before connecting, streams them over the
+existing SSH connection, and verifies their hashes before execution. There are no
+glob patterns or absolute paths; missing files, symlinks and VCS metadata paths
+are rejected. Do not select the whole `.remote-build` state directory, including
+its jobs; select individual scripts or a dedicated scripts directory.
+
+Uploads never overwrite existing remote files, including tracked source files.
+They are removed after execution, on both success and failure; an interrupted
+job's owned files are cleaned before the next source checkout. Files changed by
+the build or another process are preserved and reported for inspection. Empty
+parent directories may remain. Saved job copies remain available in job state;
+`fetch` retrieves outputs without uploading or rerunning scripts.
 
 Environment strings replace the inherited value literally, without expanding
 `$VARIABLE` or shell expressions. To extend a remote environment variable, use:
@@ -88,7 +116,7 @@ The order is `prepend`, the inherited nonempty value, then `append`; the default
 separator is `:`. Missing or empty inherited values add no separator. Extension
 items must be nonempty strings. Profiles and `--env KEY=VALUE` replace the whole
 entry for that key, rather than combining extension lists. Existing string-only
-saved jobs remain readable; both peers must use protocol version 5 for new jobs.
+saved jobs remain readable; both peers must use protocol version 6 for new jobs.
 `host` accepts either a string or a nonempty array of SSH aliases or `user@host`
 strings, for example `host = ["builder-a", "builder-b"]`. All entries must be
 valid hosts. A profile's host list replaces the defaults; `--host builder-c`
@@ -110,6 +138,7 @@ The general kk `--config` and `--config-file` options do not set build settings.
 | `remote-work-dir` | Exact work root; defaults to `<remote-dir>/kk-work/<clone-name>` for a root repo, otherwise `<remote-dir>/kk-work` |
 | `build-dir` | Directory within the transferred source layout; defaults to `.` |
 | `command` | Build command interpreted by the remote account's shell |
+| `build-files` | Extra files/directories relative to the TOML directory; copied under the remote work root |
 | `artifacts` | File globs relative to `build-dir`; every configured glob must match |
 | `output-dir` | Local artifact destination; defaults inside `.remote-build/artifacts/` |
 | `post-command` | Optional command run locally after verified retrieval |

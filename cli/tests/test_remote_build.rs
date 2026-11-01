@@ -170,6 +170,62 @@ KK_TEST_EXTENDED = {{ prepend = ['before'], append = ['after'] }}
     Ok(())
 }
 
+#[test_case::test_case(false)]
+#[test_case::test_case(true)]
+fn ignored_build_files_follow_toml_directory_and_are_cleaned(nested: bool) -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let env = environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file(".gitignore", "scripts/\n.remote-build/\n");
+    source.write_file("project/input", "tracked source");
+    let config_dir = if nested {
+        source.root().join(".remote-build")
+    } else {
+        source.root().to_owned()
+    };
+    fs::create_dir_all(config_dir.join("scripts"))?;
+    let script = config_dir.join("scripts/build.sh");
+    fs::write(&script, "#!/bin/sh\n/bin/cat ../scripts/data > out.txt\n")?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    let remote = env.env_root().join("remote");
+    fs::write(
+        config_dir.join("remote-build.toml"),
+        format!(
+            r#"[defaults]
+host = 'test-host'
+remote-dir = {}
+build-dir = 'project'
+build-files = ['scripts']
+command = '../scripts/build.sh'
+artifacts = ['out.txt']
+output-dir = 'output'
+"#,
+            serde_json::to_string(&remote)?
+        ),
+    )?;
+    for content in ["first build", "updated script data"] {
+        fs::write(config_dir.join("scripts/data"), content)?;
+        source.run_jj(["rbuild"]).success();
+        assert_eq!(
+            fs::read_to_string(source.root().join("output/out.txt"))?,
+            content
+        );
+        let work = remote.join("kk-work/source");
+        assert!(!work.join("scripts/build.sh").exists());
+        assert!(!work.join("scripts/data").exists());
+        let files = source.run_jj(["file", "list"]).success();
+        assert!(!files.stdout.raw().contains("scripts/build.sh"));
+    }
+    fs::write(&script, "#!/bin/sh\nexit 7\n")?;
+    let failure = source.run_jj(["rbuild"]);
+    assert!(!failure.status.success());
+    assert!(!remote.join("kk-work/source/scripts/build.sh").exists());
+    assert!(!remote.join("kk-work/source/scripts/data").exists());
+    Ok(())
+}
+
 #[test]
 fn incompatible_existing_storage_is_rejected() -> TestResult {
     let env = environment();

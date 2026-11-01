@@ -6,6 +6,7 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod artifacts;
+mod build_files;
 mod client;
 mod config;
 mod protocol;

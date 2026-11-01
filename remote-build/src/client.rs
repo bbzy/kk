@@ -132,13 +132,18 @@ pub fn load(config_dir: &Path, id: &str) -> Result<(PathBuf, LocalJob)> {
 }
 
 pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Result<i32> {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let directory = config.state_dir.join("jobs").join(&id);
+    let build_files = crate::build_files::snapshot(
+        &config.config_dir,
+        &config.build_files,
+        &directory.join("build-files"),
+    )?;
     let sources = source.snapshot(&config.local_dir, &config.state_dir)?;
     let repositories = sources
         .iter()
         .map(|source| source.repository.clone())
         .collect::<Vec<_>>();
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let directory = config.state_dir.join("jobs").join(&id);
     let job = LocalJob {
         id: id.clone(),
         config,
@@ -161,6 +166,7 @@ pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Re
         build_dir: job.config.build_dir.clone(),
         command: job.config.command.clone(),
         artifacts: job.config.artifacts.clone(),
+        build_files: build_files.clone(),
         env: job.config.env.clone(),
         repositories: repositories.clone(),
     };
@@ -181,10 +187,14 @@ pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Re
                         format!("source synchronization failed for job {id}; build was not started")
                     })?;
             }
-            ensure!(
-                matches!(connection.request(&Request::Start)?, Response::Started),
-                "unexpected start response"
-            );
+            let input = connection.input.as_mut().context("connection closed")?;
+            protocol::send(input, &Request::Start)?;
+            crate::build_files::send(&directory.join("build-files"), &build_files, input)?;
+            match protocol::receive(&mut connection.output)? {
+                Response::Started => {}
+                Response::Error { message } => bail!("remote: {message}"),
+                other => bail!("unexpected start response: {other:?}"),
+            }
         }
         Response::Existing { phase } => {
             ensure!(

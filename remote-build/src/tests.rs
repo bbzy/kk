@@ -87,6 +87,139 @@ fn resolve(root: &Path, text: &str, args: &[&str]) -> config::Config {
 }
 
 #[test]
+fn build_files_replace_profile_lists_and_reject_escaping_paths() {
+    let directory = temp();
+    let text = "[defaults]\nhost='builder'\ncommand='true'\nbuild-files=['scripts']\n[profiles.release]\nbuild-files=['release.sh']\n";
+    let cfg = resolve(directory.path(), text, &["remote-build", "release"]);
+    assert_eq!(cfg.build_files, [PathBuf::from("release.sh")]);
+    let defaults = resolve(directory.path(), text, &["remote-build"]);
+    assert_eq!(defaults.build_files, [PathBuf::from("scripts")]);
+    for invalid in [
+        "../outside",
+        "/absolute",
+        ".",
+        ".kk/repo",
+        "child/.git/config",
+    ] {
+        let text =
+            format!("[defaults]\nhost='builder'\ncommand='true'\nbuild-files=['{invalid}']\n");
+        fs::write(
+            directory.path().join(".remote-build/remote-build.toml"),
+            text,
+        )
+        .unwrap();
+        assert!(
+            config::resolve(
+                &config::Cli::try_parse_from(["remote-build"]).unwrap(),
+                directory.path()
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn build_files_stream_snapshots_permissions_and_cleanup_owned_files() {
+    use super::build_files;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = temp();
+    let root = directory.path().join("source");
+    fs::create_dir_all(root.join("scripts/sub")).unwrap();
+    let script = root.join("scripts/build.sh");
+    fs::write(&script, "#!/bin/sh\nprintf built\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("scripts/sub/data"), vec![0xa5; 5 * 1024 * 1024]).unwrap();
+    let snapshot = directory.path().join("snapshot");
+    let manifest = build_files::snapshot(
+        &root,
+        &["scripts".into(), "scripts/build.sh".into()],
+        &snapshot,
+    )
+    .unwrap();
+    assert_eq!(manifest.len(), 2);
+    fs::write(&script, "changed after capture").unwrap();
+    let mut wire = Vec::new();
+    build_files::send(&snapshot, &manifest, &mut wire).unwrap();
+    let received = directory.path().join("received");
+    build_files::receive(&received, &manifest, &mut wire.as_slice()).unwrap();
+    let truncated = directory.path().join("truncated");
+    assert!(build_files::receive(&truncated, &manifest, &mut &wire[..wire.len() - 1]).is_err());
+    let mut corrupt = wire.clone();
+    corrupt[0] ^= 1;
+    assert!(
+        build_files::receive(
+            &directory.path().join("corrupt"),
+            &manifest,
+            &mut corrupt.as_slice()
+        )
+        .is_err()
+    );
+    let work = directory.path().join("work");
+    fs::create_dir(&work).unwrap();
+    let journal = directory.path().join("owner.json");
+    build_files::install(&received, &work, &manifest, &journal).unwrap();
+    assert_eq!(
+        fs::read_to_string(work.join("scripts/build.sh")).unwrap(),
+        "#!/bin/sh\nprintf built\n"
+    );
+    assert_eq!(
+        fs::metadata(work.join("scripts/build.sh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    fs::write(work.join("unrelated"), "keep").unwrap();
+    build_files::cleanup(&work, &journal).unwrap();
+    assert!(!work.join("scripts/build.sh").exists());
+    assert!(!work.join("scripts/sub/data").exists());
+    assert!(work.join("unrelated").exists());
+    build_files::install(&received, &work, &manifest, &journal).unwrap();
+    fs::write(work.join("scripts/build.sh"), "user edit").unwrap();
+    assert!(build_files::cleanup(&work, &journal).is_err());
+    assert_eq!(
+        fs::read_to_string(work.join("scripts/build.sh")).unwrap(),
+        "user edit"
+    );
+}
+
+#[test]
+fn build_files_refuse_symlinks_collisions_and_recursive_staging() {
+    use super::build_files;
+    use std::os::unix::fs::symlink;
+
+    let directory = temp();
+    let root = directory.path().join("source");
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::write(root.join("scripts/build.sh"), "original").unwrap();
+    symlink("scripts", root.join("alias")).unwrap();
+    let stage = directory.path().join("stage");
+    assert!(build_files::snapshot(&root, &["alias/build.sh".into()], &stage).is_err());
+    assert!(build_files::snapshot(&root, &["missing".into()], &stage).is_err());
+    assert!(
+        build_files::snapshot(&root, &["scripts".into()], &root.join("scripts/jobs/stage"))
+            .is_err()
+    );
+    let manifest = build_files::snapshot(&root, &["scripts".into()], &stage).unwrap();
+    let journal = directory.path().join("journal.json");
+    assert!(build_files::install(&stage, &root, &manifest, &journal).is_err());
+    assert!(!journal.exists());
+    assert_eq!(
+        fs::read_to_string(root.join("scripts/build.sh")).unwrap(),
+        "original"
+    );
+    let work = directory.path().join("work");
+    fs::create_dir(&work).unwrap();
+    symlink(root.join("scripts"), work.join("scripts")).unwrap();
+    assert!(build_files::install(&stage, &work, &manifest, &journal).is_err());
+    let mut malicious = manifest.clone();
+    malicious[0].path = "../escape".into();
+    assert!(build_files::validate_manifest(&malicious).is_err());
+}
+
+#[test]
 fn configuration_paths_overrides_and_shell_text_are_preserved() {
     let directory = temp();
     let root = directory.path();

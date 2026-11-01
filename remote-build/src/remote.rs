@@ -181,6 +181,13 @@ fn resource_lock(directory: &Path, kind: &str, resource: &Path, id: &str) -> Res
     Ok(lock)
 }
 
+fn build_files_journal(work: &Path) -> Result<PathBuf> {
+    Ok(state_root()?.join("build-files").join(format!(
+        "{}.json",
+        util::digest(work.as_os_str().as_encoded_bytes())
+    )))
+}
+
 pub fn serve(
     source: &impl SourceBackend,
     reader: &mut impl BufRead,
@@ -301,6 +308,7 @@ fn prepare(
     }
     ensure!(!task.repositories.is_empty(), "empty repository set");
     artifacts::patterns(&task.artifacts)?;
+    crate::build_files::validate_manifest(&task.build_files)?;
     util::private_dir(&directory)?;
     let lease = util::lock_file(&directory.join("lease"))?;
     match lease.try_lock() {
@@ -356,6 +364,7 @@ fn prepare(
     let execution = (|| -> Result<()> {
         job.work_dir = work;
         job.pool_dir = pool;
+        crate::build_files::cleanup(&job.work_dir, &build_files_journal(&job.work_dir)?)?;
         job.targets = repository_targets(source, &job.task, &job.work_dir, &job.pool_dir, exact)?;
         let stores: std::collections::BTreeSet<_> = job
             .targets
@@ -396,6 +405,11 @@ fn prepare(
             matches!(protocol::receive::<Request>(reader)?, Request::Start),
             "expected Start after synchronization"
         );
+        crate::build_files::receive(
+            &directory.join("build-files"),
+            &job.task.build_files,
+            reader,
+        )?;
         let warnings = source.checkout(&job.task.repositories, &job.targets, &job.work_dir)?;
         if !warnings.is_empty() {
             let mut log = OpenOptions::new()
@@ -522,10 +536,24 @@ fn execute(
         pool.unlock()?;
     }
     drop(pools);
-    let code = util::run_shell(&job.task.command, &build, &job.task.env)?;
-    job.exit_code = Some(code);
-    ensure!(code == 0, "remote command exited with {code}");
-    job.manifest = artifacts::archive(&build, &directory.join("artifacts"), &job.task.artifacts)?;
+    let journal = build_files_journal(&job.work_dir)?;
+    let result = (|| -> Result<()> {
+        crate::build_files::install(
+            &directory.join("build-files"),
+            &job.work_dir,
+            &job.task.build_files,
+            &journal,
+        )?;
+        let code = util::run_shell(&job.task.command, &build, &job.task.env)?;
+        job.exit_code = Some(code);
+        ensure!(code == 0, "remote command exited with {code}");
+        job.manifest =
+            artifacts::archive(&build, &directory.join("artifacts"), &job.task.artifacts)?;
+        Ok(())
+    })();
+    let cleanup = crate::build_files::cleanup(&job.work_dir, &journal);
+    cleanup?;
+    result?;
     job.phase = RemotePhase::Succeeded;
     Ok(())
 }

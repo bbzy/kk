@@ -5,11 +5,11 @@
 #
 # Keep this file in the invocation directory or .remote-build/; the root file
 # wins when both exist. Parent directories are not searched.
-# Local relative paths always use the invocation directory, even when this file
-# is inside .remote-build/. Tracking or ignoring this config is your choice.
+# Local relative paths use the invocation directory, except build-files, which
+# uses this TOML file's directory. Tracking or ignoring this config is your choice.
 #
 # Settings merge in order: defaults -> selected profile -> command line.
-# Artifact lists replace earlier lists. Environment variables merge by key.
+# Artifact and build-files lists replace earlier lists. Environment variables merge by key.
 # With no profile (kk rbuild), only defaults and CLI overrides apply.
 
 [defaults]
@@ -46,6 +46,13 @@ host = "builder"
 # Required: command string interpreted by the remote account's shell.
 # Replace this illustrative script with your project's actual build command.
 command = "./build.sh debug"
+
+# Extra files/directories, relative to this TOML file. Directories are recursive.
+# Uploaded separately from repository snapshots, preserving paths under the
+# remote work root. Ignore local scripts if they should remain untracked.
+# Existing remote files are never overwritten. Uploaded copies are cleaned up
+# after execution. With build-dir='.', command could be 'sh scripts/build.sh'.
+# build-files = ["scripts/build.sh"]
 
 # File globs relative to build-dir. Every pattern must match at least one file.
 # Default: [] (no artifacts). Build success alone does not select any files.

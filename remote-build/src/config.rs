@@ -34,14 +34,16 @@ Configuration:
   Read remote-build.toml in the current directory, otherwise
   .remote-build/remote-build.toml. Parent directories are not searched.
   Merge order: [defaults], [profiles.<name>], command-line options.
-  Artifact lists replace earlier lists; environment entries merge by key.
+  Artifact and build-files lists replace earlier lists; environment entries merge by key.
+  build-files accepts files/directories relative to the TOML file's directory.
+  Uploads preserve relative paths under the remote work root and are cleaned after use.
   env values are literal strings or { prepend = [...], append = [...], separator = ":" }.
   Extensions use the remote worker's inherited value; each key is replaced as a whole.
   host accepts a string or a nonempty string array; the first host is used.
   Profile host lists replace defaults; --host replaces the list with one host.
   Without a profile, use [defaults] plus command-line options.
 
-  Local paths in TOML and CLI options are relative to the invocation directory,
+  Other local paths in TOML and CLI options are relative to the invocation directory,
   regardless of the config location. build-dir is relative to the remote source
   layout; artifacts are relative to build-dir. Remote directory options must be absolute.
   remote-dir defaults to remote TMPDIR, then the system temporary directory.
@@ -225,6 +227,7 @@ struct Fields {
     remote_work_dir: Option<PathBuf>,
     build_dir: Option<PathBuf>,
     command: Option<String>,
+    build_files: Option<Vec<PathBuf>>,
     artifacts: Option<Vec<String>>,
     output_dir: Option<PathBuf>,
     post_command: Option<String>,
@@ -250,6 +253,7 @@ impl Fields {
             remote_work_dir,
             build_dir,
             command,
+            build_files,
             artifacts,
             output_dir,
             post_command,
@@ -283,6 +287,8 @@ pub struct Config {
     pub remote_work_dir: Option<PathBuf>,
     pub build_dir: PathBuf,
     pub command: String,
+    #[serde(default)]
+    pub build_files: Vec<PathBuf>,
     pub artifacts: Vec<String>,
     pub output_dir: PathBuf,
     pub post_command: Option<String>,
@@ -402,6 +408,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         remote_work_dir: cli.remote_work_dir.clone(),
         build_dir: cli.build_dir.clone(),
         command: cli.command.clone(),
+        build_files: None,
         artifacts: (!cli.artifacts.is_empty()).then(|| cli.artifacts.clone()),
         output_dir: cli
             .output_dir
@@ -431,6 +438,10 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         .command
         .context("command is required (--command or config)")?;
     ensure!(!command.trim().is_empty(), "command is empty");
+    let build_files = fields.build_files.unwrap_or_default();
+    for path in &build_files {
+        crate::build_files::validate_path(path)?;
+    }
     let local_dir = fields
         .local_dir
         .unwrap_or_else(|| cwd.to_path_buf())
@@ -476,6 +487,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
             &fields.remote_work_dir,
             &build_dir,
             &command,
+            &build_files,
             &artifacts,
             &fields.env,
         ))?),
@@ -510,6 +522,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         remote_work_dir: fields.remote_work_dir,
         build_dir,
         command,
+        build_files,
         artifacts,
         output_dir,
         post_command: fields.post_command,

@@ -12,10 +12,10 @@ The local `.remote-build/remote-build.toml` also defines a complete default remo
 build: run `kk rbuild` from this directory without additional arguments. It builds
 Linux x86_64 and macOS arm64 binaries, reuses the configured server toolchains and
 Cargo caches, and retrieves `target/remote-build/linux/kk` and
-`target/remote-build/macos/kk` into the job's local artifact directory. The command
-is self-contained; it does not depend on installer staging or ignored helper
-scripts being present remotely. The first configured host is selected unless
-`--host` overrides it. Building alone does not install either binary.
+`target/remote-build/macos/kk` into the job's local artifact directory. The build
+uploads the ignored `build-remote.sh` beside the TOML through `build-files`, then
+runs it remotely; no installer staging is required. The first configured host is
+selected unless `--host` overrides it. Building alone does not install either binary.
 The default command runs parallel builds with `/bin/sh` and explicitly configured
 toolchain paths. It invokes the native Zig executable directly, without requiring
 Nushell or a Python interpreter on the build server.
