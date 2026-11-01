@@ -12,7 +12,8 @@ use serde::Serialize;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Repository {
     pub path: PathBuf,
-    pub key: String,
+    #[serde(alias = "key")]
+    pub name: String,
     pub commit: String,
     pub object_format: String,
     /// The owning repository for a formal submodule; independent repositories have none.
@@ -29,20 +30,29 @@ pub struct Source {
     pub root: PathBuf,
 }
 
+/// Resolved storage for one independent repository in the remote source layout.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RepositoryTarget {
+    pub path: PathBuf,
+    pub root: PathBuf,
+    pub store: PathBuf,
+}
+
 /// VCS operations supplied by the kk CLI, independently of task and artifact handling.
 pub trait SourceBackend {
     fn snapshot(&self, root: &Path, state: &Path) -> Result<Vec<Source>>;
+    fn repository_store(&self, root: &Path) -> Result<Option<PathBuf>>;
     fn prepare(
         &self,
         repositories: &[Repository],
-        pool: &Path,
+        targets: &[RepositoryTarget],
         work: &Path,
     ) -> Result<Vec<PathBuf>>;
     fn sync_to(&self, source: &Source, host: &str, destination: &Path) -> Result<()>;
     fn checkout(
         &self,
         repositories: &[Repository],
-        pool: &Path,
+        targets: &[RepositoryTarget],
         work: &Path,
     ) -> Result<Vec<String>>;
     fn protected_files(&self, root: &Path) -> Result<Vec<PathBuf>>;

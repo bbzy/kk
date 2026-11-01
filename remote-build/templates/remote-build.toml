@@ -22,6 +22,21 @@ host = "builder"
 # Absolute remote storage root. Default: remote TMPDIR, then system temp.
 # remote-dir = "/data/builds"
 
+# By default, repos use <remote-dir>/kk-repo/<clone-name>. Names are inferred
+# like kk clone (origin, otherwise the sole fetch remote); without remotes,
+# use the local repository folder name. Same names share compatible storage.
+# For one independent repo, this override is its exact directory. For multiple
+# independent repos, it is a flat parent directory containing their names.
+# Formal submodules remain managed by their parent repo.
+# remote-repo-dir = "/data/shared/kk"
+
+# Exact work root. Default: <remote-dir>/kk-work/<clone-name> when local-dir
+# is a repository, otherwise <remote-dir>/kk-work. Relative source layout is
+# preserved. Different profiles use the same default work; override to isolate.
+# Existing main repos or attached workspaces reuse their storage and ignore the
+# repo override for that repo. Existing edits are saved before build checkout.
+# remote-work-dir = "/data/builds/kk-release"
+
 # Build directory relative to the transferred source layout. Default: ".".
 # build-dir = "."
 

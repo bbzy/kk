@@ -218,6 +218,7 @@ pub fn run_shell(
         .env_remove("KK_REMOTE_BUILD_INTERNAL")
         .env_remove("KK_REMOTE_BUILD_JOB")
         .env_remove("KK_REMOTE_BUILD_LOCKS")
+        .env_remove("KK_REMOTE_BUILD_WORK_LOCKS")
         .envs(env)
         .stdin(Stdio::null())
         .status()

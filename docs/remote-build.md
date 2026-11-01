@@ -81,6 +81,8 @@ The general kk `--config` and `--config-file` options do not set build settings.
 | `host` | SSH alias or `user@host`; use SSH configuration for ports and IPv6 |
 | `local-dir` | Source directory; defaults to the invocation directory |
 | `remote-dir` | Absolute remote storage root; defaults to remote `TMPDIR`, then the system temporary directory |
+| `remote-repo-dir` | Exact repo directory for one independent repo; flat parent for multiple repos; defaults to `<remote-dir>/kk-repo/<clone-name>` |
+| `remote-work-dir` | Exact work root; defaults to `<remote-dir>/kk-work/<clone-name>` for a root repo, otherwise `<remote-dir>/kk-work` |
 | `build-dir` | Directory within the transferred source layout; defaults to `.` |
 | `command` | Build command interpreted by the remote account's shell |
 | `artifacts` | File globs relative to `build-dir`; every configured glob must match |
@@ -105,36 +107,53 @@ configuration and jobs are not automatically migrated.
 
 ## Shared repository storage
 
-Remote storage has this layout:
+For a repository named `kk`, remote storage defaults to:
 
 ```text
-<remote-dir>/kk-remote-build/
-  repo/<repository-hash>/.kk/       shared objects, empty sparse checkout
-  work/<configuration-hash>/
-    source/                       persistent build workspace and source layout
+<remote-dir>/
+  kk-repo/kk/.kk/       shared objects; new pools have an empty sparse checkout
+  kk-work/kk/          persistent build workspace
 ```
 
-Independent repositories use SHA-256 of their fetch URL, preferring `origin`,
-then a single configured remote. Multiple remotes without `origin` are
-ambiguous and rejected. Without a remote URL, the repository directory name is
-hashed instead, in a separate identity domain. Equal names without remotes
-intentionally share a pool. URLs are used as recorded, without alias
-normalization.
+`remote-dir` defaults to remote `TMPDIR`, then the system temporary directory.
+Repository names use the same destination-name parser as `kk clone`: prefer the
+`origin` fetch URL, otherwise the sole fetch URL, and fall back to the local
+repository folder name when there are no remotes. Multiple fetch remotes without
+`origin` are rejected. SSH and HTTPS URLs yielding the same name share storage,
+as do different sources with the same name, provided their object formats match.
 
-The pool is initialized locally on the remote host and populated with kk
-bundles from the submitting machine. Each repository transfers only its captured
-input commit, its complete file tree, and locally available LFS contents;
-formal submodules transfer only their captured pins. Missing parents form shallow
-boundaries while original commit IDs remain intact. No ancestor history or
-historical LFS download is required. It does not clone from an upstream server
-or check out source files. Subsequent submissions negotiate missing commit,
-tree, blob, and LFS objects against that pool, reusing unchanged files. History
-already present in the pool is retained. Different profiles and local configuration
-instances get distinct workspaces pointing to shared repository storage. A
-profile reuses its workspace across builds, preserving untracked build caches.
-Changing the profile's command does not discard its cache. Removing or rebinding
-an independent repository in an existing layout is rejected rather than using
-obsolete source directories.
+`remote-repo-dir` overrides the final repository path when the input has one
+independent repository. With multiple independent repositories, it overrides the
+flat parent directory containing each inferred name. Formal submodules do not
+count as independent repositories. `remote-work-dir` always overrides the exact
+work root, without appending any names. All explicit remote paths are absolute.
+
+When `local-dir` is a container rather than a repository, the default work root
+is `<remote-dir>/kk-work`, preserving the local relative repository layout. Repos
+still use the flat `<remote-dir>/kk-repo/<clone-name>` layout. Profiles share these
+defaults; give profiles different `remote-work-dir` values for independent build
+caches and concurrent execution. No directory-name hashes are added.
+
+An existing main repository or attached workspace at a work location uses its
+actual storage, without opening or creating that repository's configured pool.
+Existing changes are saved before checking out a private child of the captured
+input. Untracked build caches are preserved; the previous working revision is
+not restored after the build. A nonempty work target without valid kk metadata
+is rejected. New workspaces attach to their resolved pool; existing pool repos
+retain their refs, history and work state.
+
+Pools are initialized on the remote host and populated with kk bundles from the
+submitting machine. Each repository transfers its captured commit, file tree,
+and locally available LFS contents, negotiating only missing objects on repeat
+builds. There is no upstream clone or ancestor-history download. Different work
+paths share the pool, while build caches remain local to each work path.
+Removing or renaming an independent repository in a previously recorded work
+layout is rejected to avoid building stale sources. Select a fresh work path or
+inspect the old layout before reuse.
+
+Old hash-based directories are not moved or deleted automatically. Historical
+job recovery uses its saved paths. Both hosts must run the same remote-build
+protocol version; incompatible versions fail before submission.
 
 Independent repositories beneath `local-dir` retain their relative paths,
 including repositories inside ignored directories. Loose files outside those
@@ -177,11 +196,14 @@ key order during preparation, synchronization, checkout and old-artifact cleanup
 these locks are released before executing the build command. Formal submodules
 are covered by their top-level owner's pool lock.
 
-Resource locks live under `<remote-dir>/kk-remote-build/locks/work/<namespace>.lock`
-and `locks/repo/<key>.lock`, using the canonical storage root. Job records remain
-under `XDG_STATE_HOME/kk/remote-build` or `~/.local/state/kk/remote-build`.
-Existing directory layouts and caches are retained. Old workers using the former
-account-wide lock are not coordinated with this locking scheme.
+Work locks, storage locks, layout records, job records and logs live under
+`XDG_STATE_HOME/kk/remote-build` or `~/.local/state/kk/remote-build`. Lock keys use
+canonical paths: identical work paths serialize, and different workspaces share
+storage locks only during preparation, synchronization, checkout and artifact
+cleanup. Actual build commands can run concurrently after releasing storage
+locks. Internal lock filenames and task IDs may contain hashes; repo and work
+paths do not. Old workers using the previous layout are not coordinated by this
+locking scheme and must finish before starting new builds against their storage.
 
 The command prints a job ID and remote host before submission. Lock contention
 prints the waiting job ID, lock purpose and full path immediately, then reports

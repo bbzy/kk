@@ -30,6 +30,7 @@ use crate::protocol::RemotePhase;
 use crate::protocol::Request;
 use crate::protocol::Response;
 use crate::protocol::Task;
+use crate::source::RepositoryTarget;
 use crate::source::SourceBackend;
 use crate::util;
 
@@ -63,59 +64,121 @@ fn inspect(id: &str) -> Result<RemoteJob> {
     Ok(job)
 }
 
-fn storage_root(task: &Task) -> Result<PathBuf> {
-    ensure!(
-        task.namespace.len() == 64 && task.namespace.bytes().all(|b| b.is_ascii_hexdigit()),
-        "invalid namespace"
-    );
+fn layout(task: &Task) -> Result<(PathBuf, PathBuf, bool)> {
     let base = task.remote_dir.clone().unwrap_or_else(|| {
         std::env::var_os("TMPDIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
     });
-    ensure!(base.is_absolute(), "remote storage root must be absolute");
-    fs::create_dir_all(&base)?;
-    let base = base.canonicalize()?.join("kk-remote-build");
-    fs::create_dir_all(&base)?;
-    ensure!(
-        !fs::symlink_metadata(&base)?.file_type().is_symlink(),
-        "remote build root cannot be a symlink"
-    );
-    Ok(base)
+    ensure!(base.is_absolute(), "remote-dir must be absolute");
+    let roots: Vec<_> = task
+        .repositories
+        .iter()
+        .filter(|repo| repo.parent.is_none())
+        .collect();
+    for repo in &roots {
+        ensure!(
+            !repo.name.is_empty()
+                && repo.name != "."
+                && repo.name != ".."
+                && !repo.name.contains(['/', '\\', ':', '\0']),
+            "invalid repository name"
+        );
+    }
+    let work = task.remote_work_dir.clone().unwrap_or_else(|| {
+        let root = base.join("kk-work");
+        match roots
+            .iter()
+            .find(|repo| repo.path.as_os_str().is_empty() || repo.path == Path::new("."))
+        {
+            Some(repo) => root.join(&repo.name),
+            None => root,
+        }
+    });
+    let pool = task
+        .remote_repo_dir
+        .clone()
+        .unwrap_or_else(|| base.join("kk-repo"));
+    ensure!(work.is_absolute(), "remote-work-dir must be absolute");
+    ensure!(pool.is_absolute(), "remote-repo-dir must be absolute");
+    Ok((
+        util::absolute(Path::new("/"), &work)?,
+        pool,
+        task.remote_repo_dir.is_some() && roots.len() == 1,
+    ))
 }
 
-fn allocate(task: &Task, base: &Path) -> Result<PathBuf> {
-    let builds = base.join("work");
-    fs::create_dir_all(&builds)?;
-    ensure!(
-        !fs::symlink_metadata(&builds)?.file_type().is_symlink(),
-        "remote work root cannot be a symlink"
-    );
-    let directory = builds.join(&task.namespace);
-    match fs::create_dir(&directory) {
-        Ok(()) => util::write_json(&directory.join("owner.json"), &task.namespace)?,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+fn repository_targets(
+    source: &impl SourceBackend,
+    task: &Task,
+    work: &Path,
+    pool: &Path,
+    exact: bool,
+) -> Result<Vec<RepositoryTarget>> {
+    task.repositories
+        .iter()
+        .filter(|repo| repo.parent.is_none())
+        .map(|repo| {
+            let root = util::absolute(work, &repo.path)?;
+            if let Some(store) = source.repository_store(&root)? {
+                return Ok(RepositoryTarget {
+                    path: repo.path.clone(),
+                    root,
+                    store,
+                });
+            }
             ensure!(
-                !fs::symlink_metadata(&directory)?.file_type().is_symlink(),
-                "remote namespace cannot be a symlink"
+                !root.exists() || fs::read_dir(&root)?.next().is_none(),
+                "new build workspace is not empty: {}",
+                root.display()
             );
-            let owner: String = util::read_json(&directory.join("owner.json"))
-                .context("remote directory is not owned by kk remote-build")?;
+            let repository = if exact {
+                pool.to_path_buf()
+            } else {
+                pool.join(&repo.name)
+            };
+            let repository = util::absolute(Path::new("/"), &repository)?;
             ensure!(
-                owner == task.namespace,
-                "remote namespace ownership mismatch"
+                repository != root
+                    && !repository.starts_with(&root)
+                    && !root.starts_with(&repository),
+                "new repository and workspace directories must not overlap"
             );
-        }
-        Err(error) => return Err(error.into()),
-    }
-    let work = directory.join("source");
-    util::private_dir(&directory)?;
-    fs::create_dir_all(&work)?;
-    ensure!(
-        !fs::symlink_metadata(&work)?.file_type().is_symlink(),
-        "remote work directory cannot be a symlink"
-    );
-    Ok(work)
+            let store = match source.repository_store(&repository)? {
+                Some(store) => store,
+                None => util::absolute(Path::new("/"), &repository.join(".kk/repo"))?,
+            };
+            Ok(RepositoryTarget {
+                path: repo.path.clone(),
+                root: repository,
+                store,
+            })
+        })
+        .collect()
+}
+
+fn resource_lock(directory: &Path, kind: &str, resource: &Path, id: &str) -> Result<File> {
+    let key = util::digest(resource.as_os_str().as_encoded_bytes());
+    let path = state_root()?
+        .join("locks")
+        .join(kind)
+        .join(format!("{key}.lock"));
+    let lock = util::lock_file(&path)?;
+    util::lock_with_progress(
+        &lock,
+        &path,
+        &format!("remote {kind} lock for job {id} ({})", resource.display()),
+        |message| {
+            eprintln!("{message}");
+            let mut log = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(directory.join("build.log"))?;
+            writeln!(log, "{message}")?;
+            Ok(())
+        },
+    )?;
+    Ok(lock)
 }
 
 pub fn serve(
@@ -148,7 +211,7 @@ fn handle(
     writer: &mut impl Write,
 ) -> Result<()> {
     match protocol::receive(reader)? {
-        Request::Prepare { task } => prepare(source, task, reader, writer),
+        Request::Prepare { task } => prepare(source, *task, reader, writer),
         Request::Status { id } => {
             let job = inspect(&id)?;
             protocol::send(
@@ -271,6 +334,7 @@ fn prepare(
         task,
         work_dir: PathBuf::new(),
         pool_dir: PathBuf::new(),
+        targets: Vec::new(),
         phase: RemotePhase::Queued,
         exit_code: None,
         error: None,
@@ -278,78 +342,41 @@ fn prepare(
     };
     util::write_json(&directory.join("job.json"), &job)?;
     // The reservation remains held while the client invokes kk sync-to. A worker inherits it.
-    let root = storage_root(&job.task)?;
-    let serial_path = root
-        .join("locks/work")
-        .join(format!("{}.lock", job.task.namespace));
-    let serial = util::lock_file(&serial_path)?;
-    util::lock_with_progress(
-        &serial,
-        &serial_path,
-        &format!("remote workspace lock for job {}", job.task.id),
-        |message| {
-            eprintln!("{message}");
-            let mut log = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(directory.join("build.log"))?;
-            writeln!(log, "{message}")?;
-            Ok(())
-        },
-    )?;
-    let execution = (|| -> Result<()> {
-        let mut pools = Vec::new();
-        let keys: std::collections::BTreeSet<_> = job
-            .task
-            .repositories
-            .iter()
-            .filter(|repo| repo.parent.is_none())
-            .map(|repo| &repo.key)
-            .collect();
-        for key in keys {
-            ensure!(
-                key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
-                "invalid repository key"
-            );
-            let path = root.join("locks/repo").join(format!("{key}.lock"));
-            let lock = util::lock_file(&path)?;
-            util::lock_with_progress(
-                &lock,
-                &path,
-                &format!("remote repository pool lock for job {}", job.task.id),
-                |message| {
-                    eprintln!("{message}");
-                    let mut log = OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(directory.join("build.log"))?;
-                    writeln!(log, "{message}")?;
-                    Ok(())
-                },
-            )?;
-            pools.push(lock);
+    let (work, pool, exact) = layout(&job.task)?;
+    let mut work_paths = std::collections::BTreeSet::from([work.clone()]);
+    for repo in &job.task.repositories {
+        if repo.parent.is_none() {
+            work_paths.insert(util::absolute(&work, &repo.path)?);
         }
-        job.work_dir = allocate(&job.task, &root)?;
-        job.pool_dir = job
-            .work_dir
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .context("invalid owned work layout")?
-            .join("repo");
-        util::private_dir(&job.pool_dir)?;
+    }
+    let mut work_locks = Vec::new();
+    for path in work_paths {
+        work_locks.push(resource_lock(&directory, "work", &path, &job.task.id)?);
+    }
+    let execution = (|| -> Result<()> {
+        job.work_dir = work;
+        job.pool_dir = pool;
+        job.targets = repository_targets(source, &job.task, &job.work_dir, &job.pool_dir, exact)?;
+        let stores: std::collections::BTreeSet<_> = job
+            .targets
+            .iter()
+            .map(|target| target.store.clone())
+            .collect();
+        let mut pools = Vec::new();
+        for store in stores {
+            pools.push(resource_lock(&directory, "repo", &store, &job.task.id)?);
+        }
         // Do not silently build against independent repositories left over from an older profile.
-        let inventory = job
-            .work_dir
-            .parent()
-            .context("work has no parent")?
-            .join("repositories.json");
+        let inventory = state_root()?.join("layouts").join(format!(
+            "{}.json",
+            util::digest(job.work_dir.as_os_str().as_encoded_bytes())
+        ));
         let roots: Vec<_> = job
             .task
             .repositories
             .iter()
             .filter(|repo| repo.parent.is_none())
-            .map(|repo| (repo.path.clone(), repo.key.clone()))
+            .map(|repo| (repo.path.clone(), repo.name.clone()))
             .collect();
         if inventory.exists() {
             let previous: Vec<(PathBuf, String)> = util::read_json(&inventory)?;
@@ -359,7 +386,8 @@ fn prepare(
                  working directory first"
             );
         }
-        let destinations = source.prepare(&job.task.repositories, &job.pool_dir, &job.work_dir)?;
+        fs::create_dir_all(&job.work_dir)?;
+        let destinations = source.prepare(&job.task.repositories, &job.targets, &job.work_dir)?;
         util::write_json(&inventory, &roots)?;
         job.phase = RemotePhase::Syncing;
         util::write_json(&directory.join("job.json"), &job)?;
@@ -368,7 +396,7 @@ fn prepare(
             matches!(protocol::receive::<Request>(reader)?, Request::Start),
             "expected Start after synchronization"
         );
-        let warnings = source.checkout(&job.task.repositories, &job.pool_dir, &job.work_dir)?;
+        let warnings = source.checkout(&job.task.repositories, &job.targets, &job.work_dir)?;
         if !warnings.is_empty() {
             let mut log = OpenOptions::new()
                 .create(true)
@@ -381,7 +409,7 @@ fn prepare(
         }
         job.phase = RemotePhase::Running;
         util::write_json(&directory.join("job.json"), &job)?;
-        spawn_worker(&directory, &serial, &lease, &pools)?;
+        spawn_worker(&directory, &work_locks, &lease, &pools)?;
         protocol::send(writer, &Response::Started)
     })();
     if let Err(error) = execution {
@@ -396,9 +424,9 @@ fn prepare(
     Ok(())
 }
 
-fn spawn_worker(directory: &Path, serial: &File, lease: &File, pools: &[File]) -> Result<()> {
-    let fds: Vec<_> = [serial, lease]
-        .into_iter()
+fn spawn_worker(directory: &Path, work: &[File], lease: &File, pools: &[File]) -> Result<()> {
+    let fds: Vec<_> = std::iter::once(lease)
+        .chain(work)
         .chain(pools)
         .map(|file| file.as_raw_fd())
         .collect();
@@ -411,6 +439,7 @@ fn spawn_worker(directory: &Path, serial: &File, lease: &File, pools: &[File]) -
     command
         .env("KK_REMOTE_BUILD_INTERNAL", "remote-worker")
         .env("KK_REMOTE_BUILD_JOB", directory)
+        .env("KK_REMOTE_BUILD_WORK_LOCKS", work.len().to_string())
         .env(
             "KK_REMOTE_BUILD_LOCKS",
             fds.iter()
@@ -455,7 +484,12 @@ pub fn worker(source: &impl SourceBackend) -> Result<()> {
         .map(|fd| unsafe { File::from_raw_fd(fd) })
         .collect();
     let mut job: RemoteJob = util::read_json(&directory.join("job.json"))?;
-    let pools = leases.split_off(2);
+    let work_count = std::env::var("KK_REMOTE_BUILD_WORK_LOCKS")?.parse::<usize>()?;
+    ensure!(
+        work_count > 0 && work_count < leases.len(),
+        "invalid work lease count"
+    );
+    let pools = leases.split_off(1 + work_count);
     let result = execute(source, &directory, &mut job, pools);
     if let Err(error) = result {
         job.phase = RemotePhase::Failed;

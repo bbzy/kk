@@ -100,6 +100,72 @@ A = 'profile'
 }
 
 #[test]
+fn remote_directory_overrides_follow_config_precedence() {
+    let directory = temp();
+    let cfg = resolve(
+        directory.path(),
+        r#"
+[defaults]
+host = 'builder'
+command = 'true'
+remote-dir = '/base'
+remote-repo-dir = '/default-repo'
+remote-work-dir = '/default-work'
+[profiles.release]
+remote-repo-dir = '/profile-repo'
+remote-work-dir = '/profile-work'
+"#,
+        &["remote-build", "release", "--remote-work-dir", "/cli-work"],
+    );
+    assert_eq!(cfg.remote_dir.as_deref(), Some(Path::new("/base")));
+    assert_eq!(
+        cfg.remote_repo_dir.as_deref(),
+        Some(Path::new("/profile-repo"))
+    );
+    assert_eq!(cfg.remote_work_dir.as_deref(), Some(Path::new("/cli-work")));
+}
+
+#[test]
+fn historical_jobs_keep_saved_paths_without_new_directory_fields() {
+    let job: super::protocol::RemoteJob = serde_json::from_value(serde_json::json!({
+        "task": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "namespace": "old-namespace",
+            "remote_dir": "/old-root",
+            "build_dir": ".",
+            "command": "true",
+            "artifacts": [],
+            "env": {},
+            "repositories": [{
+                "path": "",
+                "key": "old-repository-hash",
+                "commit": "old-commit",
+                "object_format": "sha1",
+                "parent": null,
+                "url": null,
+                "submodule_name": null
+            }]
+        },
+        "work_dir": "/old-root/kk-remote-build/work/old-namespace/source",
+        "pool_dir": "/old-root/kk-remote-build/repo",
+        "phase": "succeeded",
+        "exit_code": 0,
+        "error": null,
+        "manifest": []
+    }))
+    .unwrap();
+    assert_eq!(
+        job.work_dir,
+        Path::new("/old-root/kk-remote-build/work/old-namespace/source")
+    );
+    assert_eq!(job.pool_dir, Path::new("/old-root/kk-remote-build/repo"));
+    assert!(job.targets.is_empty());
+    assert!(job.task.remote_repo_dir.is_none());
+    assert!(job.task.remote_work_dir.is_none());
+    assert_eq!(job.task.repositories[0].name, "old-repository-hash");
+}
+
+#[test]
 fn moving_configuration_preserves_local_paths() {
     let directory = temp();
     let root = directory.path();

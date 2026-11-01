@@ -156,6 +156,8 @@ pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Re
         id: id.clone(),
         namespace: job.config.namespace.clone(),
         remote_dir: job.config.remote_dir.clone(),
+        remote_repo_dir: job.config.remote_repo_dir.clone(),
+        remote_work_dir: job.config.remote_work_dir.clone(),
         build_dir: job.config.build_dir.clone(),
         command: job.config.command.clone(),
         artifacts: job.config.artifacts.clone(),
@@ -163,7 +165,9 @@ pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Re
         repositories: repositories.clone(),
     };
     let mut connection = Connection::open(&job.config.host)?;
-    match connection.request(&Request::Prepare { task })? {
+    match connection.request(&Request::Prepare {
+        task: Box::new(task),
+    })? {
         Response::Prepared { destinations } => {
             ensure!(
                 destinations.len() == sources.len(),

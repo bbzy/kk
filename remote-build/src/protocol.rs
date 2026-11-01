@@ -14,14 +14,19 @@ use serde::Serialize;
 
 use crate::artifacts::Artifact;
 use crate::source::Repository;
+use crate::source::RepositoryTarget;
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Task {
     pub id: String,
     pub namespace: String,
     pub remote_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub remote_repo_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub remote_work_dir: Option<PathBuf>,
     pub build_dir: PathBuf,
     pub command: String,
     pub artifacts: Vec<String>,
@@ -51,6 +56,8 @@ pub struct RemoteJob {
     pub task: Task,
     pub work_dir: PathBuf,
     pub pool_dir: PathBuf,
+    #[serde(default)]
+    pub targets: Vec<RepositoryTarget>,
     pub phase: RemotePhase,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
@@ -60,7 +67,7 @@ pub struct RemoteJob {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum Request {
-    Prepare { task: Task },
+    Prepare { task: Box<Task> },
     Start,
     Status { id: String },
     Logs { id: String, offset: u64 },

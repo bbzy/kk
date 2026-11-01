@@ -37,7 +37,14 @@ Configuration:
 
   Local paths in TOML and CLI options are relative to the invocation directory,
   regardless of the config location. build-dir is relative to the remote source
-  layout; artifacts are relative to build-dir. remote-dir must be absolute.
+  layout; artifacts are relative to build-dir. Remote directory options must be absolute.
+  remote-dir defaults to remote TMPDIR, then the system temporary directory.
+  Repositories default to <remote-dir>/kk-repo/<clone-name>. Work defaults to
+  <remote-dir>/kk-work/<clone-name> when local-dir is a repository, otherwise
+  <remote-dir>/kk-work with the local relative layout preserved.
+  remote-repo-dir is an exact repository path for one independent repository,
+  or a flat parent directory for multiple repositories. remote-work-dir is always
+  the exact work root. Existing work repositories reuse their own storage.
   The general kk --config and --config-file options do not set build settings.
 
 Examples:
@@ -70,6 +77,12 @@ pub struct Cli {
     /// Absolute remote storage root; defaults to remote TMPDIR, then system temp
     #[arg(long)]
     pub remote_dir: Option<PathBuf>,
+    /// Override <remote-dir>/kk-repo/<clone-name>; exact repo for one, flat parent for multiple repos
+    #[arg(long)]
+    pub remote_repo_dir: Option<PathBuf>,
+    /// Exact remote work root; defaults to <remote-dir>/kk-work[/<repository-name>]
+    #[arg(long)]
+    pub remote_work_dir: Option<PathBuf>,
     /// Build directory relative to the remote source layout; defaults to '.'
     #[arg(long)]
     pub build_dir: Option<PathBuf>,
@@ -115,6 +128,8 @@ struct Fields {
     host: Option<String>,
     local_dir: Option<PathBuf>,
     remote_dir: Option<PathBuf>,
+    remote_repo_dir: Option<PathBuf>,
+    remote_work_dir: Option<PathBuf>,
     build_dir: Option<PathBuf>,
     command: Option<String>,
     artifacts: Option<Vec<String>>,
@@ -138,6 +153,8 @@ impl Fields {
             host,
             local_dir,
             remote_dir,
+            remote_repo_dir,
+            remote_work_dir,
             build_dir,
             command,
             artifacts,
@@ -165,6 +182,10 @@ pub struct Config {
     pub state_dir: PathBuf,
     pub local_dir: PathBuf,
     pub remote_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub remote_repo_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub remote_work_dir: Option<PathBuf>,
     pub build_dir: PathBuf,
     pub command: String,
     pub artifacts: Vec<String>,
@@ -286,6 +307,8 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
             .map(|p| util::absolute(cwd, p))
             .transpose()?,
         remote_dir: cli.remote_dir.clone(),
+        remote_repo_dir: cli.remote_repo_dir.clone(),
+        remote_work_dir: cli.remote_work_dir.clone(),
         build_dir: cli.build_dir.clone(),
         command: cli.command.clone(),
         artifacts: (!cli.artifacts.is_empty()).then(|| cli.artifacts.clone()),
@@ -346,6 +369,8 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         None => util::digest(&serde_json::to_vec(&(
             &host,
             &fields.remote_dir,
+            &fields.remote_repo_dir,
+            &fields.remote_work_dir,
             &build_dir,
             &command,
             &artifacts,
@@ -377,6 +402,8 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         state_dir,
         local_dir,
         remote_dir: fields.remote_dir,
+        remote_repo_dir: fields.remote_repo_dir,
+        remote_work_dir: fields.remote_work_dir,
         build_dir,
         command,
         artifacts,

@@ -60,6 +60,8 @@ pub fn execute(cli: &RemoteBuildArgs, cwd: &Path, source: &impl SourceBackend) -
             cli.host.is_none()
                 && cli.local_dir.is_none()
                 && cli.remote_dir.is_none()
+                && cli.remote_repo_dir.is_none()
+                && cli.remote_work_dir.is_none()
                 && cli.build_dir.is_none()
                 && cli.command.is_none()
                 && cli.artifacts.is_empty()

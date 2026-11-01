@@ -3117,7 +3117,14 @@ Configuration:
 
   Local paths in TOML and CLI options are relative to the invocation directory,
   regardless of the config location. build-dir is relative to the remote source
-  layout; artifacts are relative to build-dir. remote-dir must be absolute.
+  layout; artifacts are relative to build-dir. Remote directory options must be absolute.
+  remote-dir defaults to remote TMPDIR, then the system temporary directory.
+  Repositories default to <remote-dir>/kk-repo/<clone-name>. Work defaults to
+  <remote-dir>/kk-work/<clone-name> when local-dir is a repository, otherwise
+  <remote-dir>/kk-work with the local relative layout preserved.
+  remote-repo-dir is an exact repository path for one independent repository,
+  or a flat parent directory for multiple repositories. remote-work-dir is always
+  the exact work root. Existing work repositories reuse their own storage.
   The general kk --config and --config-file options do not set build settings.
 
 Examples:
@@ -3147,6 +3154,8 @@ the build toolchain must be available to the remote noninteractive shell.
 * `--host <HOST>` — SSH alias or user@host; required in config or CLI (ports/IPv6 via SSH config)
 * `--local-dir <LOCAL_DIR>` — Source root containing kk repositories; defaults to the invocation directory
 * `--remote-dir <REMOTE_DIR>` — Absolute remote storage root; defaults to remote TMPDIR, then system temp
+* `--remote-repo-dir <REMOTE_REPO_DIR>` — Override <remote-dir>/kk-repo/<clone-name>; exact repo for one, flat parent for multiple repos
+* `--remote-work-dir <REMOTE_WORK_DIR>` — Exact remote work root; defaults to <remote-dir>/kk-work[/<repository-name>]
 * `--build-dir <BUILD_DIR>` — Build directory relative to the remote source layout; defaults to '.'
 * `--command <COMMAND>` — Required build command, interpreted by the remote account's shell
 * `--artifacts <ARTIFACTS>` — Artifact glob relative to build-dir; each must match; repeat to replace the list

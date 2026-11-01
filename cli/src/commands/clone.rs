@@ -130,7 +130,7 @@ pub struct CloneArgs {
     object_hash: Option<ObjectHash>,
 }
 
-fn clone_destination_for_source(source: &str) -> Option<&str> {
+pub(super) fn clone_destination_for_source(source: &str) -> Option<&str> {
     let destination = source.trim_end_matches(['/', '\\']);
     let destination = destination.strip_suffix(".git").unwrap_or(destination);
     let destination = destination.trim_end_matches(['/', '\\']);

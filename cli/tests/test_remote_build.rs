@@ -2,10 +2,365 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
 
 use testutils::TestResult;
 
 use crate::common::TestEnvironment;
+
+fn environment() -> TestEnvironment {
+    let mut env = TestEnvironment::default();
+    let bin = env.env_root().join("transport-bin");
+    fs::create_dir(&bin).unwrap();
+    fs::copy(assert_cmd::cargo::cargo_bin!("fake-ssh"), bin.join("ssh")).unwrap();
+    env.add_env_var("PATH", &bin);
+    env.add_env_var("KK_TEST_RBUILD", "1");
+    env.add_env_var("KK_TEST_SYNC_BINARY", assert_cmd::cargo::cargo_bin!("kk"));
+    env.add_env_var("XDG_STATE_HOME", env.env_root().join("remote-state"));
+    env
+}
+
+fn store(root: &Path) -> PathBuf {
+    let pointer = root.join(".kk/repo");
+    if pointer.is_file() {
+        root.join(".kk")
+            .join(fs::read_to_string(pointer).unwrap().trim())
+            .canonicalize()
+            .unwrap()
+    } else {
+        pointer.canonicalize().unwrap()
+    }
+}
+
+fn configuration(remote: &Path) -> String {
+    format!(
+        "[defaults]\nhost='test-host'\nremote-dir={}\ncommand='true'\n",
+        serde_json::to_string(remote).unwrap()
+    )
+}
+
+#[test_case::test_case(false)]
+#[test_case::test_case(true)]
+fn shared_storage_builds_coordinate_work_locks(same_work: bool) -> TestResult {
+    let env = environment();
+    let remote = env.env_root().join("remote");
+    let first_marker = env.env_root().join("first-started");
+    let second_marker = env.env_root().join("second-started");
+    let release = env.env_root().join("release");
+    for name in ["first", "second"] {
+        env.run_jj_in(".", ["init", name]).success();
+        let source = env.work_dir(name);
+        source
+            .run_jj(["remote", "add", "origin", "https://example.org/kk.git"])
+            .success();
+        let work = remote.join(if same_work { "shared" } else { name });
+        source.write_file(
+            "remote-build.toml",
+            format!(
+                "{}remote-work-dir={}\n",
+                configuration(&remote),
+                serde_json::to_string(&work)?
+            ),
+        );
+    }
+    let mut first = env.new_jj_cmd();
+    first.current_dir(env.env_root().join("first"))
+        .timeout(std::time::Duration::from_secs(40))
+        .args(["rbuild", "--command", "/bin/sh -c 'printf started > \"$MARKER\"; i=0; while ! test -f \"$RELEASE\"; do i=$((i+1)); if test $i -ge 300; then exit 1; fi; /bin/sleep 0.1; done'"])
+        .arg("--env").arg(format!("MARKER={}", first_marker.display()))
+        .arg("--env").arg(format!("RELEASE={}", release.display()));
+    let first_thread = std::thread::spawn(move || first.output().unwrap());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !first_marker.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if !first_marker.exists() {
+        fs::write(&release, "release")?;
+        let output = first_thread.join().unwrap();
+        panic!(
+            "first build did not start: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let mut second = env.new_jj_cmd();
+    second
+        .current_dir(env.env_root().join("second"))
+        .timeout(std::time::Duration::from_secs(40))
+        .args([
+            "rbuild",
+            "--command",
+            "/bin/sh -c 'printf started > \"$MARKER\"'",
+        ])
+        .arg("--env")
+        .arg(format!("MARKER={}", second_marker.display()));
+    let second_thread = std::thread::spawn(move || second.output().unwrap());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut observed = false;
+    while std::time::Instant::now() < deadline {
+        observed = if same_work {
+            fs::read_dir(env.env_root().join("remote-state/kk/remote-build/jobs"))?
+                .filter_map(Result::ok)
+                .any(|entry| {
+                    fs::read_to_string(entry.path().join("build.log"))
+                        .unwrap_or_default()
+                        .contains("Waiting for remote work lock")
+                })
+        } else {
+            second_marker.exists()
+        };
+        if observed {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let second_started_before_release = second_marker.exists();
+    fs::write(&release, "release")?;
+    let first_result = first_thread.join().unwrap();
+    let second_result = second_thread.join().unwrap();
+    assert!(
+        first_result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first_result.stderr)
+    );
+    assert!(
+        second_result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second_result.stderr)
+    );
+    assert!(
+        observed,
+        "expected lock wait or parallel build was not observed"
+    );
+    assert_eq!(second_started_before_release, !same_work);
+    Ok(())
+}
+
+#[test]
+fn incompatible_existing_storage_is_rejected() -> TestResult {
+    let env = environment();
+    env.run_jj_in(".", ["init", "--object-hash", "sha256", "source"])
+        .success();
+    env.run_jj_in(".", ["init", "--object-hash", "sha1", "pool"])
+        .success();
+    let source = env.work_dir("source");
+    source.write_file(
+        "remote-build.toml",
+        format!(
+            "{}remote-repo-dir={}\n",
+            configuration(&env.env_root().join("remote")),
+            serde_json::to_string(&env.env_root().join("pool"))?
+        ),
+    );
+    let output = source.run_jj(["rbuild"]);
+    assert!(!output.status.success());
+    assert!(output.stderr.raw().contains("object format mismatch"));
+    env.run_jj_in("pool", ["status"]).success();
+    Ok(())
+}
+
+#[test]
+fn formal_submodules_keep_parent_storage_with_exact_pool_override() -> TestResult {
+    let mut env = environment();
+    let child = testutils::git::init_bare(env.env_root().join("child.git"));
+    testutils::git::add_commit(
+        &child,
+        "refs/heads/main",
+        "file",
+        b"child contents",
+        "child",
+        &[],
+    );
+    testutils::git::set_symbolic_reference(&child, "HEAD", "refs/heads/main");
+    // The fixture needs Git while adding its local submodule, before transport isolation.
+    env.add_env_var("PATH", std::env::var_os("PATH").unwrap_or_default());
+    env.run_jj_in(".", ["init", "source"]).success();
+    env.run_jj_in(
+        "source",
+        ["submodule", "add", child.path().to_str().unwrap(), "child"],
+    )
+    .success();
+    env.add_env_var("PATH", env.env_root().join("transport-bin"));
+    let source = env.work_dir("source");
+    let remote = env.env_root().join("remote");
+    let pool = remote.join("exact-repo");
+    source.write_file(
+        "remote-build.toml",
+        format!(
+            "{}remote-repo-dir={}\n",
+            configuration(&remote),
+            serde_json::to_string(&pool)?
+        ),
+    );
+    source.run_jj(["rbuild"]).success();
+    assert!(pool.join(".kk/repo").is_dir());
+    let work = remote.join("kk-work/source");
+    assert_eq!(fs::read(work.join("child/file"))?, b"child contents");
+    assert!(store(&work.join("child")).starts_with(store(&work).parent().unwrap()));
+    source.run_jj(["rbuild"]).success();
+    Ok(())
+}
+
+#[test]
+fn url_names_share_storage_across_workspaces() -> TestResult {
+    let env = environment();
+    let remote = env.env_root().join("remote");
+    for (index, url) in [
+        "git@example.org:team/kk.git",
+        "https://example.org/team/kk.git",
+        "ssh://git@other.org/fork/kk.git",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let name = format!("input-{index}");
+        env.run_jj_in(".", ["init", &name]).success();
+        let source = env.work_dir(&name);
+        source.run_jj(["remote", "add", "origin", url]).success();
+        source.write_file("input.txt", format!("input {index}"));
+        source.write_file(
+            "remote-build.toml",
+            format!(
+                "{}remote-work-dir={}\n",
+                configuration(&remote),
+                serde_json::to_string(&remote.join(format!("build-{index}")))?
+            ),
+        );
+        source.run_jj(["rbuild"]).success();
+        assert_eq!(
+            store(&remote.join(format!("build-{index}"))),
+            store(&remote.join("kk-repo/kk"))
+        );
+        assert_eq!(
+            fs::read_to_string(remote.join(format!("build-{index}/input.txt")))?,
+            format!("input {index}")
+        );
+    }
+    assert_eq!(fs::read_dir(remote.join("kk-repo"))?.count(), 1);
+    Ok(())
+}
+
+#[test_case::test_case(false)]
+#[test_case::test_case(true)]
+fn existing_work_storage_is_reused_and_edits_are_saved(attached: bool) -> TestResult {
+    let env = environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    env.run_jj_in(".", ["init", "owner"]).success();
+    let work = if attached {
+        env.run_jj_in("owner", ["workspace", "add", "../existing"])
+            .success();
+        env.env_root().join("existing")
+    } else {
+        env.env_root().join("owner")
+    };
+    fs::write(work.join("saved.txt"), "local edits to preserve")?;
+    fs::write(work.join(".gitignore"), "cache/\n")?;
+    fs::create_dir(work.join("cache"))?;
+    fs::write(work.join("cache/retained"), "cached")?;
+    let source = env.work_dir("source");
+    source.write_file("input.txt", "new input");
+    source.write_file(".gitignore", "cache/\n");
+    let blocked = env.env_root().join("not-a-directory");
+    fs::write(&blocked, "must not be accessed as a repo")?;
+    source.write_file(
+        "remote-build.toml",
+        format!(
+            "{}remote-repo-dir={}\nremote-work-dir={}\n",
+            configuration(&env.env_root().join("unused")),
+            serde_json::to_string(&blocked.join("repo"))?,
+            serde_json::to_string(&work)?
+        ),
+    );
+    source.run_jj(["rbuild"]).success();
+    assert_eq!(store(&work), store(&env.env_root().join("owner")));
+    assert_eq!(fs::read_to_string(work.join("input.txt"))?, "new input");
+    assert_eq!(fs::read_to_string(work.join("cache/retained"))?, "cached");
+    let output = env
+        .run_jj_in(
+            &work,
+            [
+                "log",
+                "--no-graph",
+                "-r",
+                "all()",
+                "-T",
+                "commit_id ++ '\n'",
+            ],
+        )
+        .success();
+    let saved = output.stdout.raw().lines().any(|id| {
+        let output = env.run_jj_in(&work, ["file", "show", "-r", id, "saved.txt"]);
+        output.status.success() && output.stdout.raw().contains("local edits to preserve")
+    });
+    assert!(saved);
+    assert!(!env.env_root().join("unused").exists());
+    Ok(())
+}
+
+#[test_case::test_case(false)]
+#[test_case::test_case(true)]
+fn multiple_repositories_use_flat_pools_and_relative_work_paths(overrides: bool) -> TestResult {
+    let env = environment();
+    fs::create_dir_all(env.env_root().join("inputs/nested"))?;
+    env.run_jj_in("inputs", ["init", "alpha"]).success();
+    env.run_jj_in("inputs", ["init", "nested/beta"]).success();
+    let source = env.work_dir("inputs");
+    let remote = env.env_root().join("remote");
+    let pool = if overrides {
+        remote.join("custom-repos")
+    } else {
+        remote.join("kk-repo")
+    };
+    let work = if overrides {
+        remote.join("custom-work")
+    } else {
+        remote.join("kk-work")
+    };
+    let mut config = configuration(&remote);
+    if overrides {
+        config.push_str(&format!(
+            "remote-repo-dir={}\nremote-work-dir={}\n",
+            serde_json::to_string(&pool)?,
+            serde_json::to_string(&work)?
+        ));
+    }
+    source.write_file("remote-build.toml", config);
+    source.run_jj(["rbuild"]).success();
+    assert_eq!(store(&work.join("alpha")), store(&pool.join("alpha")));
+    assert_eq!(store(&work.join("nested/beta")), store(&pool.join("beta")));
+    assert_eq!(fs::read_dir(&pool)?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn exact_pool_override_and_invalid_work_are_respected() -> TestResult {
+    let env = environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    let pool = env.env_root().join("exact-repo");
+    let work = env.env_root().join("exact-work");
+    source.write_file(
+        "remote-build.toml",
+        format!(
+            "{}remote-repo-dir={}\nremote-work-dir={}\n",
+            configuration(&env.env_root().join("unused")),
+            serde_json::to_string(&pool)?,
+            serde_json::to_string(&work)?
+        ),
+    );
+    fs::create_dir(&work)?;
+    fs::write(work.join("precious"), "untouched")?;
+    let output = source.run_jj(["rbuild"]);
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(work.join("precious"))?, "untouched");
+    assert!(!pool.exists());
+    fs::remove_file(work.join("precious"))?;
+    source.run_jj(["rbuild"]).success();
+    assert_eq!(store(&pool), store(&work));
+    assert!(pool.join(".kk/repo").is_dir());
+    assert!(!pool.join("source").exists());
+    Ok(())
+}
 
 #[test_case::test_case("sha1", true)]
 #[test_case::test_case("sha256", true)]
@@ -31,6 +386,8 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
         .success();
     let source = env.work_dir("source");
     source.write_file("input.txt", "source content\n");
+    source.write_file(".gitattributes", "*.bin filter=lfs\n");
+    source.write_file("data.bin", b"remote build payload\0\xff");
     let remote = env.env_root().join("remote with spaces");
     let remote_setting = if explicit_remote_dir {
         format!("remote-dir={}\n", serde_json::to_string(&remote)?)
@@ -47,7 +404,12 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
     } else {
         &temporary
     };
-    assert!(storage.join("kk-remote-build").is_dir());
+    assert!(storage.join("kk-repo/source/.kk/repo").is_dir());
+    assert!(storage.join("kk-work/source/.kk/repo").is_file());
+    assert_eq!(
+        fs::read(storage.join("kk-work/source/data.bin"))?,
+        b"remote build payload\0\xff"
+    );
     assert!(!agent_temporary.exists());
     assert!(!agent_workspace.exists());
     let id = output

@@ -37,6 +37,7 @@ use kk_remote_build::RemoteBuildArgs;
 use kk_remote_build::Repository;
 use kk_remote_build::Source;
 use kk_remote_build::SourceBackend;
+use kk_remote_build::source::RepositoryTarget;
 use sha2::Digest as _;
 use sha2::Sha256;
 use walkdir::WalkDir;
@@ -245,7 +246,7 @@ impl KkSource<'_> {
         Ok(loader.load_at_head().await?)
     }
 
-    fn identity(&self, repo: &ReadonlyRepo, root: &Path) -> Result<String> {
+    fn repository_name(&self, repo: &ReadonlyRepo, root: &Path) -> Result<String> {
         let git_repo = git::get_git_repo(repo.store())?;
         let mut urls = BTreeMap::new();
         for name in git_repo.remote_names() {
@@ -263,22 +264,30 @@ impl KkSource<'_> {
             .get("origin")
             .or_else(|| (urls.len() == 1).then(|| urls.values().next()).flatten());
         if let Some(url) = url {
-            let mut identity = b"url\0".to_vec();
-            identity.extend(url);
-            return Ok(digest(&identity));
+            let url = std::str::from_utf8(url).context("remote URL is not UTF-8")?;
+            return super::clone::clone_destination_for_source(url)
+                .map(str::to_owned)
+                .context("cannot infer repository name from remote URL");
         }
         ensure!(
             urls.is_empty(),
             "repository {} needs origin or a single fetch remote",
             root.display()
         );
-        let name = root
+        let store = self
+            .repository_store(root)?
+            .context("missing source repository storage")?;
+        let main_root = store
+            .parent()
+            .filter(|metadata| metadata.file_name().is_some_and(|name| name == ".kk"))
+            .and_then(Path::parent)
+            .unwrap_or(root);
+        let name = main_root
             .file_name()
             .context("repository has no directory name")?
-            .as_encoded_bytes();
-        let mut identity = b"name\0".to_vec();
-        identity.extend(name);
-        Ok(digest(&identity))
+            .to_str()
+            .context("repository name is not UTF-8")?;
+        Ok(name.to_owned())
     }
 
     async fn capture(
@@ -350,7 +359,7 @@ impl KkSource<'_> {
             let url = submodule::resolve_url(root, repo.as_ref(), &module.url)?;
             let child = Repository {
                 path: descriptor.path.join(path),
-                key: descriptor.key.clone(),
+                name: descriptor.name.clone(),
                 commit: pin.hex(),
                 object_format: git::get_git_repo(child_repo.store())?
                     .object_hash()
@@ -398,8 +407,11 @@ impl KkSource<'_> {
             relative(&repo.path)?;
             ensure!(paths.insert(repo.path.clone()), "duplicate repository path");
             ensure!(
-                repo.key.len() == 64 && repo.key.bytes().all(|b| b.is_ascii_hexdigit()),
-                "invalid repository key"
+                !repo.name.is_empty()
+                    && repo.name != "."
+                    && repo.name != ".."
+                    && !repo.name.contains(['/', '\\', ':', '\0']),
+                "invalid repository name"
             );
             let length = match repo.object_format.as_str() {
                 "sha1" => 40,
@@ -427,42 +439,28 @@ impl KkSource<'_> {
         Ok(())
     }
 
-    async fn pool(&self, descriptor: &Repository, pool: &Path) -> Result<WorkspaceCommandHelper> {
-        let root = pool.join(&descriptor.key);
-        let marker = root.join(".kk/remote-build-pool.json");
-        let identity = (&descriptor.key, &descriptor.object_format);
-        if !root.exists() {
-            fs::create_dir(&root)?;
+    async fn pool(&self, descriptor: &Repository, root: &Path) -> Result<WorkspaceCommandHelper> {
+        if self.repository_store(root)?.is_none() {
+            fs::create_dir_all(root)?;
+            ensure!(
+                fs::read_dir(root)?.next().is_none(),
+                "repository target is not empty: {}",
+                root.display()
+            );
             let (settings, _) = self
                 .command
-                .settings_for_new_workspace(self.ui, &root)
+                .settings_for_new_workspace(self.ui, root)
                 .map_err(failure)?;
-            let kind = if descriptor.object_format == "sha1" {
-                gix::hash::Kind::Sha1
-            } else {
-                gix::hash::Kind::Sha256
+            let kind = match descriptor.object_format.as_str() {
+                "sha1" => gix::hash::Kind::Sha1,
+                "sha256" => gix::hash::Kind::Sha256,
+                _ => return Err(anyhow!("unsupported source object hash")),
             };
-            Workspace::init_internal_git(&settings, &root, kind).await?;
-            let mut workspace = self.workspace(&root).await?;
+            Workspace::init_internal_git(&settings, root, kind).await?;
+            let mut workspace = self.workspace(root).await?;
             self.sparse(&mut workspace, Vec::new()).await?;
-            submodule::write_atomic(&marker, &serde_json::to_vec(&identity)?)?;
         }
-        ensure!(
-            fs::symlink_metadata(&root)?.is_dir(),
-            "pool cannot be a symlink"
-        );
-        let recorded: (String, String) = serde_json::from_slice(
-            &fs::read(&marker).context("repository pool is not owned by remote-build")?,
-        )?;
-        ensure!(
-            recorded.0 == *identity.0 && recorded.1 == *identity.1,
-            "repository pool identity or object format mismatch"
-        );
-        let workspace = self.workspace(&root).await?;
-        ensure!(
-            workspace.working_copy().sparse_patterns()?.is_empty(),
-            "shared repository must remain empty sparse"
-        );
+        let workspace = self.workspace(root).await?;
         ensure!(
             git::get_git_repo(workspace.repo().store())?
                 .object_hash()
@@ -476,17 +474,16 @@ impl KkSource<'_> {
     async fn build_workspace(
         &self,
         descriptor: &Repository,
-        pool: &Path,
+        targets: &[RepositoryTarget],
         work: &Path,
     ) -> Result<WorkspaceCommandHelper> {
-        let owner = self.pool(descriptor, pool).await.with_context(|| {
-            format!(
-                "prepare repository pool {}",
-                pool.join(&descriptor.key).display()
-            )
-        })?;
+        let target = targets
+            .iter()
+            .find(|target| target.path == descriptor.path)
+            .context("missing repository target")?;
         let root = contained(work, &descriptor.path)?;
-        if !root.join(".kk").exists() {
+        if self.repository_store(&root)?.is_none() {
+            let owner = self.pool(descriptor, &target.root).await?;
             fs::create_dir_all(&root)?;
             ensure!(
                 fs::read_dir(&root)?.next().is_none(),
@@ -508,9 +505,17 @@ impl KkSource<'_> {
         }
         let mut workspace = self.workspace(&root).await?;
         ensure!(
-            fs::canonicalize(workspace.repo_path())? == fs::canonicalize(owner.repo_path())?,
-            "build workspace points to a different repository pool"
+            fs::canonicalize(workspace.repo_path())? == fs::canonicalize(&target.store)?,
+            "build workspace storage changed during preparation"
         );
+        ensure!(
+            git::get_git_repo(workspace.repo().store())?
+                .object_hash()
+                .to_string()
+                == descriptor.object_format,
+            "build workspace object format mismatch"
+        );
+        workspace.maybe_snapshot(self.ui).await.map_err(failure)?;
         if workspace.working_copy().sparse_patterns()? != [RepoPathBuf::root()] {
             self.sparse(&mut workspace, vec![RepoPathBuf::root()])
                 .await?;
@@ -550,6 +555,31 @@ impl KkSource<'_> {
 }
 
 impl SourceBackend for KkSource<'_> {
+    fn repository_store(&self, root: &Path) -> Result<Option<PathBuf>> {
+        let metadata = root.join(".kk");
+        if !metadata.try_exists()? {
+            return Ok(None);
+        }
+        ensure!(
+            metadata.is_dir(),
+            "invalid kk metadata: {}",
+            metadata.display()
+        );
+        let pointer = metadata.join("repo");
+        let store = if pointer.is_file() {
+            let value = fs::read_to_string(&pointer)?;
+            metadata.join(value.trim())
+        } else {
+            pointer
+        };
+        ensure!(
+            store.is_dir(),
+            "invalid kk repository storage: {}",
+            store.display()
+        );
+        Ok(Some(store.canonicalize()?))
+    }
+
     fn snapshot(&self, root: &Path, state: &Path) -> Result<Vec<Source>> {
         let _locks = RepositoryLocks(self.command);
         self.runtime.block_on(async {
@@ -612,7 +642,7 @@ impl SourceBackend for KkSource<'_> {
                     );
                     let repository = Repository {
                         path: path.strip_prefix(root)?.to_path_buf(),
-                        key: self.identity(workspace.repo(), path)?,
+                        name: self.repository_name(workspace.repo(), path)?,
                         commit: commit.id().hex(),
                         object_format: git::get_git_repo(workspace.repo().store())?
                             .object_hash()
@@ -648,7 +678,7 @@ impl SourceBackend for KkSource<'_> {
     fn prepare(
         &self,
         repositories: &[Repository],
-        pool: &Path,
+        targets: &[RepositoryTarget],
         work: &Path,
     ) -> Result<Vec<PathBuf>> {
         let _locks = RepositoryLocks(self.command);
@@ -739,8 +769,15 @@ impl SourceBackend for KkSource<'_> {
                         destinations.push(root);
                         child
                     } else {
-                        let workspace = self.build_workspace(descriptor, pool, work).await?;
-                        destinations.push(pool.join(&descriptor.key));
+                        let workspace = self.build_workspace(descriptor, targets, work).await?;
+                        destinations.push(
+                            targets
+                                .iter()
+                                .find(|target| target.path == descriptor.path)
+                                .context("missing repository target")?
+                                .root
+                                .clone(),
+                        );
                         workspace
                     };
                     self.unload_unused_submodules(&workspace, descriptor, repositories)
@@ -799,7 +836,7 @@ impl SourceBackend for KkSource<'_> {
     fn checkout(
         &self,
         repositories: &[Repository],
-        pool: &Path,
+        targets: &[RepositoryTarget],
         work: &Path,
     ) -> Result<Vec<String>> {
         let _locks = RepositoryLocks(self.command);
@@ -817,7 +854,7 @@ impl SourceBackend for KkSource<'_> {
                 )?;
                 async {
                     let mut workspace = if descriptor.parent.is_none() {
-                        self.build_workspace(descriptor, pool, work).await?
+                        self.build_workspace(descriptor, targets, work).await?
                     } else {
                         self.workspace(&root).await?
                     };
