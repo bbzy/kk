@@ -272,6 +272,57 @@ struct Document {
     profiles: BTreeMap<String, Fields>,
 }
 
+/// Read-only choices for the TUI. Paths are resolved only when a build starts.
+#[derive(Clone, Debug)]
+pub struct BuildProfile {
+    pub name: Option<String>,
+    pub hosts: Vec<String>,
+}
+
+pub fn build_profiles(cwd: &Path) -> Result<Vec<BuildProfile>> {
+    let path = locate(cwd)?.context("No remote-build configuration; run 'kk rbuild init'")?;
+    let document: Document = toml::from_str(&fs::read_to_string(&path)?)
+        .with_context(|| format!("parse {}", path.display()))?;
+    let profiles = if document.profiles.is_empty() {
+        vec![(None, document.defaults)]
+    } else {
+        document
+            .profiles
+            .into_iter()
+            .map(|(name, profile)| {
+                let mut fields = document.defaults.clone();
+                fields.overlay(profile);
+                (Some(name), fields)
+            })
+            .collect()
+    };
+
+    profiles
+        .into_iter()
+        .map(|(name, fields)| {
+            ensure!(
+                !name
+                    .as_deref()
+                    .is_some_and(|name| ["init", "status", "logs", "fetch"].contains(&name)),
+                "reserved profile name"
+            );
+            let hosts = match fields
+                .host
+                .context("host is required in build configuration")?
+            {
+                Hosts::One(host) => vec![host],
+                Hosts::Many(hosts) => hosts,
+            };
+            ensure!(!hosts.is_empty(), "host array must not be empty");
+            for host in &hosts {
+                util::check_host(host)?;
+            }
+
+            Ok(BuildProfile { name, hosts })
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Config {
     pub host: String,

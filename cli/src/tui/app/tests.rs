@@ -2908,3 +2908,64 @@ fn push_failure_routes_all_entries_and_renders_mouse_retry() {
 fn error_for_push_test() -> String {
     "Error: Won't push commit abc since it has no description\nHint: rejected commit".into()
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn remote_build_dialog_dispatches_current_workspace_and_ignores_stale_probes() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("remote-build.toml"),
+        "[defaults]\nhost=['apg','bpg']\n[profiles.debug]\n[profiles.release]\n",
+    )
+    .unwrap();
+    let mut app = loaded();
+    app.revisions.workspace = directory.path().into();
+    app.drain_effects();
+    assert!(app.action("ui.open_rbuild", &toml::Table::new(), true));
+    let effects = app.drain_effects();
+    assert_eq!(effects.len(), 2);
+    let Effect::HostResources { id, cancelled, .. } = &effects[0] else {
+        panic!("expected probe")
+    };
+    let id = *id;
+    app.reply(Reply::HostResources {
+        id,
+        host: "apg".into(),
+        result: Ok(kk_remote_build::HostResources {
+            cpu_percent: 25.0,
+            memory_used: 1073741824,
+            memory_total: 4294967296,
+        }),
+    });
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 120, 40));
+    app.render(&mut buffer).unwrap();
+    let text = buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(text.contains("Profile: < debug >"));
+    assert!(text.contains("CPU 25%  Memory 1.0/4.0 GiB"));
+    assert!(text.contains("querying"));
+    app.reply(Reply::HostResources {
+        id: id + 1,
+        host: "apg".into(),
+        result: Err("stale".into()),
+    });
+    for code in [
+        KeyCode::Right,
+        KeyCode::Enter,
+        KeyCode::Down,
+        KeyCode::Enter,
+    ] {
+        app.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    }
+    let effects = app.drain_effects();
+    let Effect::RemoteBuild { request, workspace } = &effects[0] else {
+        panic!("expected build")
+    };
+    assert_eq!(workspace, directory.path());
+    assert_eq!(request.arguments, ["release", "--host", "bpg"]);
+    assert!(app.overlay.is_none());
+    assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+}

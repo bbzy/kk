@@ -72,6 +72,8 @@ pub struct Confirmation {
 
 #[derive(Clone, Debug)]
 pub enum Overlay {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Rbuild(super::rbuild::Dialog),
     Picker(super::picker::Picker),
     Menu(super::menu::Menu),
     Input(InputDialog),
@@ -82,6 +84,8 @@ pub enum Overlay {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Build(Request),
     Pick {
         value: String,
         force: bool,
@@ -149,6 +153,8 @@ impl Overlay {
 
     pub fn id(&self) -> Option<u64> {
         match self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Rbuild(_) => None,
             Self::Input(dialog) => Some(dialog.id),
             Self::Choose(dialog) => Some(dialog.id),
             Self::Help(_) | Self::Confirmation(_) | Self::Menu(_) | Self::Picker(_) => None,
@@ -160,6 +166,8 @@ impl Overlay {
             return menu.scopes();
         }
         let (name, filtering, leak) = match self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Rbuild(_) => ("rbuild", false, Leak::None),
             Self::Picker(_) => ("revisions.target_picker", false, Leak::None),
             Self::Input(_) => ("input", false, Leak::None),
             Self::Choose(dialog) if dialog.push_failure.is_some() => ("choose", false, Leak::None),
@@ -190,6 +198,14 @@ impl Overlay {
 
     pub fn action(&mut self, action: &str) -> Outcome {
         match self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Rbuild(_) => {
+                return if action == "ui.cancel" {
+                    Outcome::Close(None)
+                } else {
+                    Outcome::Unhandled
+                };
+            }
             Self::Picker(picker) => return picker.action(action, false),
             Self::Menu(menu) => return menu.action(action),
             Self::Confirmation(dialog) => {
@@ -256,6 +272,10 @@ impl Overlay {
     pub fn key(&mut self, key: KeyEvent, width: usize) -> (input::Effect, Outcome) {
         if let Self::Picker(picker) = self {
             return (picker.key(key, width), Outcome::Changed);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Self::Rbuild(dialog) = self {
+            return (input::Effect::None, dialog.key(key));
         }
         if let Self::Menu(menu) = self {
             return menu.key(key, width);
@@ -383,6 +403,8 @@ impl Overlay {
     ) {
         display.cursor = None;
         match self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Rbuild(dialog) => dialog.render(display, area, theme),
             Self::Picker(picker) => {
                 picker.render(display, area, theme, |hit| message(Hit::Picker(hit)))
             }

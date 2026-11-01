@@ -121,6 +121,17 @@ pub enum Read {
 
 #[derive(Clone, Debug)]
 pub enum Effect {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    HostResources {
+        id: u64,
+        host: String,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    RemoteBuild {
+        request: Request,
+        workspace: PathBuf,
+    },
     HistoryMore(Ticket),
     Menu {
         id: u64,
@@ -160,6 +171,12 @@ pub enum Effect {
 
 #[derive(Clone, Debug)]
 pub enum Reply {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    HostResources {
+        id: u64,
+        host: String,
+        result: Result<kk_remote_build::HostResources, String>,
+    },
     AnnotationCopied {
         id: u64,
         version: u64,
@@ -743,6 +760,14 @@ impl App {
 
     fn overlay_outcome(&mut self, outcome: overlay::Outcome) -> bool {
         match outcome {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            overlay::Outcome::Build(request) => {
+                self.finish_overlay(None);
+                self.effects.push(Effect::RemoteBuild {
+                    request,
+                    workspace: self.revisions.workspace.clone(),
+                });
+            }
             overlay::Outcome::Pick { value, force } => self.apply_picked(value, force),
             overlay::Outcome::ExecuteMenu { request, id, close } => {
                 if close {
@@ -767,7 +792,10 @@ impl App {
                 });
             }
             overlay::Outcome::Close(value) => self.finish_overlay(value),
-            overlay::Outcome::Changed => {}
+            overlay::Outcome::Changed => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                self.query_build_hosts();
+            }
             overlay::Outcome::Unhandled => return false,
         }
         true
@@ -1027,6 +1055,14 @@ impl App {
 
     pub fn complete_reply(&mut self, reply: Reply, report_error: bool) {
         match reply {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Reply::HostResources { id, host, result } => {
+                if let Some(Overlay::Rbuild(dialog)) = &mut self.overlay
+                    && dialog.id == id
+                {
+                    dialog.received(host, result);
+                }
+            }
             Reply::AnnotationCopied {
                 id,
                 version,
@@ -1781,6 +1817,17 @@ impl App {
     }
 
     pub fn event(&mut self, event: Event) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self.password.is_none()
+            && let (Some(Overlay::Rbuild(dialog)), Event::Key(key)) = (&mut self.overlay, &event)
+        {
+            if key.kind != KeyEventKind::Release {
+                let outcome = dialog.key(*key);
+                self.overlay_outcome(outcome);
+            }
+            return;
+        }
+
         if self.password.is_some() {
             match event {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {

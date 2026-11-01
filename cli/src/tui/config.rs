@@ -124,7 +124,12 @@ pub fn builtins() -> Result<BTreeMap<String, Builtin>, String> {
     struct Catalog {
         actions: Vec<Builtin>,
     }
-    let catalog: Catalog = toml::from_str(ACTION_CATALOG).map_err(|error| error.to_string())?;
+    let mut catalog: Catalog = toml::from_str(ACTION_CATALOG).map_err(|error| error.to_string())?;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        catalog
+            .actions
+            .retain(|action| action.name != "ui.open_rbuild");
+    }
     Ok(catalog
         .actions
         .into_iter()
@@ -226,7 +231,15 @@ impl Configuration {
             warnings: Vec::new(),
         };
         config.overlay(DEFAULT_CONFIG, Path::new(""))?;
-        config.overlay(DEFAULT_BINDINGS, Path::new(""))?;
+        let bindings = DEFAULT_BINDINGS
+            .lines()
+            .filter(|line| {
+                cfg!(any(target_os = "linux", target_os = "macos"))
+                    || !line.contains("ui.open_rbuild")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        config.overlay(&bindings, Path::new(""))?;
         Ok(config)
     }
 
@@ -440,7 +453,14 @@ mod tests {
     #[test]
     fn frozen_defaults_cover_the_action_inventory() {
         let catalog = builtins().unwrap();
-        assert_eq!(catalog.len(), 361);
+        assert_eq!(
+            catalog.len(),
+            if cfg!(any(target_os = "linux", target_os = "macos")) {
+                362
+            } else {
+                361
+            }
+        );
         assert!(catalog.values().all(|action| !action.scopes.is_empty()));
         let config = Configuration::embedded(paths(Path::new(""), false)).unwrap();
         assert!(config.bindings.len() > 300);

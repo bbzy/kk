@@ -34,6 +34,11 @@ impl App {
             }
             return true;
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if name == "ui.open_rbuild" {
+            self.open_rbuild();
+            return true;
+        }
         if name == "ui.change_theme" {
             if let Err(error) = self.set_theme(args["name"].as_str().unwrap()) {
                 self.flash.error(error);
@@ -1061,6 +1066,45 @@ impl App {
         };
         if let Some(index) = found {
             self.select(index);
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl App {
+    fn open_rbuild(&mut self) {
+        match kk_remote_build::build_profiles(&self.revisions.workspace) {
+            Ok(profiles) => {
+                self.finish_overlay(None);
+                self.next_dialog = self.next_dialog.wrapping_add(1);
+                let dialog = crate::tui::rbuild::Dialog::new(
+                    self.next_dialog,
+                    self.revisions.workspace.clone(),
+                    profiles,
+                );
+                if dialog.unique() {
+                    self.effects.push(Effect::RemoteBuild {
+                        request: dialog.request(),
+                        workspace: self.revisions.workspace.clone(),
+                    });
+                } else {
+                    self.overlay = Some(Overlay::Rbuild(dialog));
+                    self.query_build_hosts();
+                }
+            }
+            Err(error) => self.flash.error(format!("{error:#}")),
+        }
+    }
+
+    pub(super) fn query_build_hosts(&mut self) {
+        if let Some(Overlay::Rbuild(dialog)) = &mut self.overlay {
+            for (host, cancelled) in dialog.queries() {
+                self.effects.push(Effect::HostResources {
+                    id: dialog.id,
+                    host,
+                    cancelled,
+                });
+            }
         }
     }
 }

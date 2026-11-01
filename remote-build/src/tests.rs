@@ -924,3 +924,38 @@ fn remote_paths_are_interpreted_by_the_receiver() {
     );
     assert_eq!(cfg.remote_dir.unwrap().to_str().unwrap(), r"C:\builds");
 }
+
+#[test]
+fn tui_profiles_are_read_only_sorted_and_inherit_hosts() {
+    let directory = temp();
+    let root = directory.path();
+    assert!(config::build_profiles(root).is_err());
+    assert!(!root.join(".remote-build").exists());
+    fs::write(root.join("remote-build.toml"), "[defaults]\nhost=['apg','bpg']\n[profiles.release]\nhost='release-host'\n[profiles.debug]\n").unwrap();
+    let profiles = config::build_profiles(root).unwrap();
+    assert_eq!(profiles.len(), 2);
+    assert_eq!(profiles[0].name.as_deref(), Some("debug"));
+    assert_eq!(profiles[0].hosts, ["apg", "bpg"]);
+    assert_eq!(profiles[1].hosts, ["release-host"]);
+    assert!(!root.join(".remote-build").exists());
+    fs::create_dir(root.join(".remote-build")).unwrap();
+    fs::write(root.join(".remote-build/remote-build.toml"), "invalid").unwrap();
+    assert!(config::build_profiles(root).is_ok());
+    fs::remove_file(root.join("remote-build.toml")).unwrap();
+    assert!(config::build_profiles(root).is_err());
+    fs::write(
+        root.join(".remote-build/remote-build.toml"),
+        "[defaults]\nhost='only'\n",
+    )
+    .unwrap();
+    let profiles = config::build_profiles(root).unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].name, None);
+    assert_eq!(profiles[0].hosts, ["only"]);
+    fs::write(
+        root.join(".remote-build/remote-build.toml"),
+        "[defaults]\nhost=[]\n",
+    )
+    .unwrap();
+    assert!(config::build_profiles(root).is_err());
+}

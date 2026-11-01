@@ -218,6 +218,12 @@ fn handle(
     writer: &mut impl Write,
 ) -> Result<()> {
     match protocol::receive(reader)? {
+        Request::Resources => protocol::send(
+            writer,
+            &Response::Resources {
+                resources: crate::resources::sample()?,
+            },
+        ),
         Request::Prepare { task } => prepare(source, *task, reader, writer),
         Request::Status { id } => {
             let job = inspect(&id)?;

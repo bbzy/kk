@@ -508,6 +508,21 @@ impl Session {
                 self.snapshots.insert(id);
                 Ok(Some(id))
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            effect @ Effect::RemoteBuild { .. }
+                if self.mutation.is_some()
+                    || !self.snapshots.is_empty()
+                    || (reserved.is_none() && !self.pending_mutations.is_empty()) =>
+            {
+                self.snapshot_cancel.cancel_current();
+                let id = reserved.unwrap_or_else(|| {
+                    self.next_job = self.next_job.wrapping_add(1);
+                    self.next_job
+                });
+                self.pending_mutations
+                    .push_back((id, Mutation::Action(effect)));
+                Ok(Some(id))
+            }
             effect @ (Effect::Execute { .. }
             | Effect::Menu { .. }
             | Effect::Shell { .. }
@@ -524,6 +539,36 @@ impl Session {
                 self.pending_mutations
                     .push_back((id, Mutation::Action(effect)));
                 Ok(Some(id))
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Effect::HostResources {
+                id,
+                host,
+                cancelled,
+            } => {
+                let job = self.spawn(async move {
+                    let query_host = host.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        kk_remote_build::probe_host(&query_host, &cancelled)
+                            .map_err(|error| format!("{error:#}"))
+                    })
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()));
+                    Message::App(Reply::HostResources { id, host, result })
+                });
+                Ok(Some(job))
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Effect::RemoteBuild { request, workspace } => {
+                self.snapshot_cancel.cancel_current();
+                let runner = self.runner(workspace, None);
+                let mut command = external_process(&runner, &request);
+                if let Err(error) = command_result(screen.build_command(&mut command), "kk rbuild")
+                {
+                    app.flash.error(error);
+                }
+                app.refresh(false);
+                Ok(None)
             }
             Effect::Menu {
                 id: menu,
@@ -685,6 +730,7 @@ impl Session {
                 Ok(None)
             }
             Effect::Quit => {
+                app.overlay = None;
                 self.quitting = true;
                 Ok(None)
             }

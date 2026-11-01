@@ -11,6 +11,7 @@ mod client;
 mod config;
 mod protocol;
 mod remote;
+mod resources;
 pub mod source;
 mod util;
 
@@ -19,7 +20,11 @@ use std::path::Path;
 
 use anyhow::Result;
 use anyhow::bail;
+pub use config::BuildProfile;
 pub use config::Cli as RemoteBuildArgs;
+pub use config::build_profiles;
+pub use resources::HostResources;
+pub use resources::probe_host;
 pub use source::Repository;
 pub use source::Source;
 pub use source::SourceBackend;

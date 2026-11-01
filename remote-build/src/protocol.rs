@@ -69,6 +69,7 @@ pub struct RemoteJob {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum Request {
+    Resources,
     Prepare { task: Box<Task> },
     Start,
     Status { id: String },
@@ -80,6 +81,9 @@ pub enum Request {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Response {
+    Resources {
+        resources: crate::resources::HostResources,
+    },
     Hello {
         version: u32,
         platform: String,
