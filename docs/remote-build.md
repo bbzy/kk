@@ -88,8 +88,15 @@ The script does not need to be tracked. Normal kk automatic tracking still appli
 to nonignored source files; use ignore rules for scripts that should stay untracked.
 `command` still runs in `build-dir` (the work root by default), so a nondefault
 `build-dir` needs a corresponding relative script path. Each job captures file
-contents and executable permissions before connecting, streams them over the
-existing SSH connection, and verifies their hashes before execution. There are no
+contents and executable permissions before connecting. It compares content hashes
+with a cache in the remote account's build state directory and streams only missing
+contents over the existing SSH connection. Unchanged content, including renamed
+files or permission-only changes, is reused; identical contents at multiple paths
+are uploaded once. Missing or corrupt cache entries are uploaded again. Each job
+has its own verified copy, so building or cleaning it does not modify the cache.
+This is file-level incremental synchronization implemented by kk, without an rsync
+executable on either end. Changed files are transferred in full; block-level delta
+transfer is not implemented. This cache is independent of repository tracking and commits. There are no
 glob patterns or absolute paths; missing files, symlinks and VCS metadata paths
 are rejected. Do not select the whole `.remote-build` state directory, including
 its jobs; select individual scripts or a dedicated scripts directory.
@@ -116,7 +123,7 @@ The order is `prepend`, the inherited nonempty value, then `append`; the default
 separator is `:`. Missing or empty inherited values add no separator. Extension
 items must be nonempty strings. Profiles and `--env KEY=VALUE` replace the whole
 entry for that key, rather than combining extension lists. Existing string-only
-saved jobs remain readable; both peers must use protocol version 6 for new jobs.
+saved jobs remain readable; both peers must use protocol version 7 for new jobs.
 `host` accepts either a string or a nonempty array of SSH aliases or `user@host`
 strings, for example `host = ["builder-a", "builder-b"]`. All entries must be
 valid hosts. A profile's host list replaces the defaults; `--host builder-c`

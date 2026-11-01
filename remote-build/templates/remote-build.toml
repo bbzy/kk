@@ -1,6 +1,6 @@
 # Remote build configuration. Start with: kk rbuild debug
 # Edit host, command and artifacts below to match your project.
-# Both hosts need Linux, compatible kk, OpenSSH, Git and rsync. The remote
+# Both hosts need Linux or macOS, compatible kk and OpenSSH; no rsync is needed. The remote
 # noninteractive account shell must have the required build tools available.
 #
 # Keep this file in the invocation directory or .remote-build/; the root file
@@ -49,7 +49,8 @@ command = "./build.sh debug"
 
 # Extra files/directories, relative to this TOML file. Directories are recursive.
 # Uploaded separately from repository snapshots, preserving paths under the
-# remote work root. Ignore local scripts if they should remain untracked.
+# remote work root. Content already cached remotely is not uploaded again.
+# Ignore local scripts if they should remain untracked.
 # Existing remote files are never overwritten. Uploaded copies are cleaned up
 # after execution. With build-dir='.', command could be 'sh scripts/build.sh'.
 # build-files = ["scripts/build.sh"]

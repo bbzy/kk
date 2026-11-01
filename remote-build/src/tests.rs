@@ -220,6 +220,71 @@ fn build_files_refuse_symlinks_collisions_and_recursive_staging() {
 }
 
 #[test]
+fn build_file_cache_reuses_contents_and_repairs_corruption() {
+    use super::build_files;
+
+    let directory = temp();
+    let root = directory.path();
+    let cache = root.join("cache");
+    let content = b"#!/bin/sh\nprintf built\n";
+    let mut first = artifacts::Artifact {
+        path: "build.sh".into(),
+        sha256: util::digest(content),
+        size: content.len() as u64,
+        mode: 0o755,
+    };
+    let mut duplicate = first.clone();
+    duplicate.path = "copy.sh".into();
+    let manifest = vec![first.clone(), duplicate];
+    let stage = root.join("first");
+    let missing = build_files::prepare_cached(&cache, &stage, &manifest).unwrap();
+    assert_eq!(missing, [0]);
+    let mut wire = content.as_slice();
+    build_files::receive_cached(&cache, &stage, &manifest, &missing, &mut wire).unwrap();
+    assert!(wire.is_empty());
+    assert_eq!(fs::read(stage.join("copy.sh")).unwrap(), content);
+    first.path = "renamed.sh".into();
+    first.mode = 0o644;
+    let stage = root.join("second");
+    let missing = build_files::prepare_cached(&cache, &stage, &[first.clone()]).unwrap();
+    assert!(missing.is_empty());
+    build_files::receive_cached(&cache, &stage, &[first.clone()], &missing, &mut &b""[..]).unwrap();
+    assert_eq!(fs::read(stage.join("renamed.sh")).unwrap(), content);
+    // Modifying a job copy cannot poison cached contents or another job copy.
+    fs::write(stage.join("renamed.sh"), "modified by build").unwrap();
+    assert_eq!(fs::read(cache.join(&first.sha256)).unwrap(), content);
+    fs::write(cache.join(&first.sha256), vec![b'x'; content.len()]).unwrap();
+    let stage = root.join("repair");
+    let missing = build_files::prepare_cached(&cache, &stage, &[first.clone()]).unwrap();
+    assert_eq!(missing, [0]);
+    build_files::receive_cached(
+        &cache,
+        &stage,
+        &[first.clone()],
+        &missing,
+        &mut content.as_slice(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(cache.join(&first.sha256)).unwrap(), content);
+    first.path = "new.sh".into();
+    first.sha256 = util::digest(b"changed");
+    first.size = 7;
+    let stage = root.join("interrupted");
+    let missing = build_files::prepare_cached(&cache, &stage, &[first.clone()]).unwrap();
+    assert!(
+        build_files::receive_cached(
+            &cache,
+            &stage,
+            &[first.clone()],
+            &missing,
+            &mut &b"short"[..]
+        )
+        .is_err()
+    );
+    assert!(!cache.join(&first.sha256).exists());
+}
+
+#[test]
 fn configuration_paths_overrides_and_shell_text_are_preserved() {
     let directory = temp();
     let root = directory.path();

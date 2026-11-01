@@ -105,6 +105,10 @@ pub fn validate_manifest(manifest: &[Artifact]) -> Result<()> {
             "duplicate build-files path"
         );
         ensure!(item.mode & !0o777 == 0, "invalid build-files permissions");
+        ensure!(
+            item.sha256.len() == 64 && item.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "invalid build-files checksum"
+        );
     }
     for path in &paths {
         ensure!(
@@ -118,11 +122,66 @@ pub fn validate_manifest(manifest: &[Artifact]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn receive(root: &Path, manifest: &[Artifact], input: &mut impl std::io::Read) -> Result<()> {
     validate_manifest(manifest)?;
     util::private_dir(root)?;
     for item in manifest {
         crate::artifacts::receive_file(root, item, input)?;
+    }
+    Ok(())
+}
+
+/// Copy verified cached contents into the job snapshot before negotiating uploads.
+pub fn prepare_cached(cache: &Path, root: &Path, manifest: &[Artifact]) -> Result<Vec<usize>> {
+    validate_manifest(manifest)?;
+    util::private_dir(cache)?;
+    util::private_dir(root)?;
+    let mut missing = Vec::new();
+    let mut requested = BTreeSet::new();
+    for (index, item) in manifest.iter().enumerate() {
+        let blob = cache.join(&item.sha256);
+        let valid = fs::symlink_metadata(&blob)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == item.size)
+            && util::file_digest(&blob).is_ok_and(|digest| digest == item.sha256);
+        if valid {
+            crate::artifacts::receive_file(root, item, &mut File::open(blob)?)?;
+        } else if requested.insert((item.sha256.clone(), item.size)) {
+            missing.push(index);
+        }
+    }
+    Ok(missing)
+}
+
+pub fn receive_cached(
+    cache: &Path,
+    root: &Path,
+    manifest: &[Artifact],
+    missing: &[usize],
+    input: &mut impl std::io::Read,
+) -> Result<()> {
+    for &index in missing {
+        let item = manifest
+            .get(index)
+            .context("invalid missing build-file index")?;
+        crate::artifacts::receive_file(root, item, input)?;
+        let temporary = cache.join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+        let result = (|| -> Result<()> {
+            fs::copy(root.join(&item.path), &temporary)?;
+            fs::rename(&temporary, cache.join(&item.sha256))?;
+            Ok(())
+        })();
+        if result.is_err() {
+            drop(fs::remove_file(&temporary));
+        }
+        result?;
+    }
+    // Identical content at different paths is transmitted only once. Permissions
+    // remain per-file metadata and are applied when installing the job snapshot.
+    for item in manifest {
+        if !root.join(&item.path).exists() {
+            crate::artifacts::receive_file(root, item, &mut File::open(cache.join(&item.sha256))?)?;
+        }
     }
     Ok(())
 }

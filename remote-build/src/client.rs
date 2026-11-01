@@ -174,7 +174,10 @@ pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Re
     match connection.request(&Request::Prepare {
         task: Box::new(task),
     })? {
-        Response::Prepared { destinations } => {
+        Response::Prepared {
+            destinations,
+            missing_build_files,
+        } => {
             ensure!(
                 destinations.len() == sources.len(),
                 "remote synchronization target count mismatch"
@@ -188,8 +191,24 @@ pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Re
                     })?;
             }
             let input = connection.input.as_mut().context("connection closed")?;
+            let mut seen = std::collections::BTreeSet::new();
+            let uploads = missing_build_files
+                .iter()
+                .map(|&index| {
+                    ensure!(seen.insert(index), "duplicate missing build-file index");
+                    build_files
+                        .get(index)
+                        .cloned()
+                        .context("invalid missing build-file index")
+                })
+                .collect::<Result<Vec<_>>>()?;
+            eprintln!(
+                "Uploading {} of {} build files",
+                uploads.len(),
+                build_files.len()
+            );
             protocol::send(input, &Request::Start)?;
-            crate::build_files::send(&directory.join("build-files"), &build_files, input)?;
+            crate::build_files::send(&directory.join("build-files"), &uploads, input)?;
             match protocol::receive(&mut connection.output)? {
                 Response::Started => {}
                 Response::Error { message } => bail!("remote: {message}"),

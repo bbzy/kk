@@ -205,9 +205,19 @@ output-dir = 'output'
             serde_json::to_string(&remote)?
         ),
     )?;
-    for content in ["first build", "updated script data"] {
+    for (content, uploads) in [
+        ("first build", 2),
+        ("first build", 0),
+        ("updated script data", 1),
+    ] {
         fs::write(config_dir.join("scripts/data"), content)?;
-        source.run_jj(["rbuild"]).success();
+        let result = source.run_jj(["rbuild"]).success();
+        assert!(
+            result
+                .stderr
+                .raw()
+                .contains(&format!("Uploading {uploads} of 2 build files"))
+        );
         assert_eq!(
             fs::read_to_string(source.root().join("output/out.txt"))?,
             content

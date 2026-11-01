@@ -400,14 +400,26 @@ fn prepare(
         util::write_json(&inventory, &roots)?;
         job.phase = RemotePhase::Syncing;
         util::write_json(&directory.join("job.json"), &job)?;
-        protocol::send(writer, &Response::Prepared { destinations })?;
+        let cache = state_root()?.join("build-file-cache");
+        let staging = directory.join("build-files");
+        let missing_build_files =
+            crate::build_files::prepare_cached(&cache, &staging, &job.task.build_files)?;
+        protocol::send(
+            writer,
+            &Response::Prepared {
+                destinations,
+                missing_build_files: missing_build_files.clone(),
+            },
+        )?;
         ensure!(
             matches!(protocol::receive::<Request>(reader)?, Request::Start),
             "expected Start after synchronization"
         );
-        crate::build_files::receive(
-            &directory.join("build-files"),
+        crate::build_files::receive_cached(
+            &cache,
+            &staging,
             &job.task.build_files,
+            &missing_build_files,
             reader,
         )?;
         let warnings = source.checkout(&job.task.repositories, &job.targets, &job.work_dir)?;
