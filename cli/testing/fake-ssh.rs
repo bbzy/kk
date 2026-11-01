@@ -3,6 +3,7 @@
 
 //! Test transport that launches the real receiver and records its input.
 
+use std::io::BufRead as _;
 use std::io::Read as _;
 use std::io::Write as _;
 use std::process::Command;
@@ -32,6 +33,28 @@ fn main() -> std::io::Result<()> {
             }
             _ => panic!("Unexpected SSH invocation: {args:?}"),
         };
+        if let Some(path) = std::env::var_os("KK_TEST_RBUILD_CONNECTIONS") {
+            let mut log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?;
+            writeln!(log, "{}", command.join(" "))?;
+        }
+
+        if command == ["remote-build", "--internal-rpc"]
+            && std::env::var_os("KK_TEST_RBUILD_OLD_PROTOCOL").is_some()
+        {
+            println!(r#"{{"result":"hello","version":7,"platform":"linux"}}"#);
+            return Ok(());
+        }
+
+        if command == ["remote-build", "--internal-rpc"]
+            && let Ok(frame) = std::env::var("KK_TEST_RBUILD_DISCONNECT_AFTER")
+        {
+            disconnect_after_response(command, &frame)?;
+            return Ok(());
+        }
+
         let status = Command::new(std::env::var_os("KK_TEST_SYNC_BINARY").unwrap())
             .args(command)
             .status()?;
@@ -80,5 +103,33 @@ fn main() -> std::io::Result<()> {
     }
     let status = child.wait()?;
     writer.join().unwrap()?;
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+fn disconnect_after_response(command: &[&str], frame: &str) -> std::io::Result<()> {
+    let mut child = Command::new(std::env::var_os("KK_TEST_SYNC_BINARY").unwrap())
+        .args(command)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut std::io::stdin(), &mut input));
+    let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        if output.read_line(&mut line)? == 0 {
+            break;
+        }
+
+        let response: serde_json::Value = serde_json::from_str(&line)?;
+        std::io::stdout().write_all(line.as_bytes())?;
+        std::io::stdout().flush()?;
+        if response["result"] == frame {
+            // Closing the transport must leave detached build workers alive.
+            std::process::exit(255);
+        }
+    }
+
+    let status = child.wait()?;
     std::process::exit(status.code().unwrap_or(1));
 }

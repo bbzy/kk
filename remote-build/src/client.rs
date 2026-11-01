@@ -221,12 +221,13 @@ pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Re
         }
         other => bail!("unexpected prepare response: {other:?}"),
     }
-    drop(connection);
-    let code = follow_remote(&job)?;
+
+    let code = follow_remote_connected(&job, &mut connection)?;
     if code != 0 {
         return Ok(code);
     }
-    fetch(&directory, executable)
+
+    fetch_connected(&directory, executable, &job, connection)
 }
 
 pub fn status(job: &LocalJob, directory: &Path) -> Result<serde_json::Value> {
@@ -259,15 +260,17 @@ pub fn status(job: &LocalJob, directory: &Path) -> Result<serde_json::Value> {
 }
 
 pub fn follow_remote(job: &LocalJob) -> Result<i32> {
+    let mut connection = Connection::open(&job.config.host)?;
+    follow_remote_connected(job, &mut connection)
+}
+
+fn follow_remote_connected(job: &LocalJob, connection: &mut Connection) -> Result<i32> {
     let mut offset = 0;
     loop {
-        let response = rpc(
-            &job.config.host,
-            &Request::Logs {
-                id: job.id.clone(),
-                offset,
-            },
-        )?;
+        let response = connection.request(&Request::Logs {
+            id: job.id.clone(),
+            offset,
+        })?;
         let Response::Logs {
             data,
             offset: next,
@@ -291,7 +294,7 @@ pub fn follow_remote(job: &LocalJob) -> Result<i32> {
             std::thread::sleep(Duration::from_millis(400));
         }
     }
-    match rpc(&job.config.host, &Request::Status { id: job.id.clone() })? {
+    match connection.request(&Request::Status { id: job.id.clone() })? {
         Response::Status {
             phase: RemotePhase::Succeeded,
             ..
@@ -318,9 +321,19 @@ pub fn logs(job: &LocalJob, directory: &Path) -> Result<i32> {
 
 pub fn fetch(directory: &Path, executable: &Path) -> Result<i32> {
     let job: LocalJob = util::read_json(&directory.join("job.json"))?;
+    let connection = Connection::open(&job.config.host)?;
+    fetch_connected(directory, executable, &job, connection)
+}
+
+fn fetch_connected(
+    directory: &Path,
+    executable: &Path,
+    job: &LocalJob,
+    mut connection: Connection,
+) -> Result<i32> {
     ensure!(
         matches!(
-            rpc(&job.config.host, &Request::Status { id: job.id.clone() })?,
+            connection.request(&Request::Status { id: job.id.clone() })?,
             Response::Status {
                 phase: RemotePhase::Succeeded,
                 ..
@@ -385,6 +398,7 @@ pub fn fetch(directory: &Path, executable: &Path) -> Result<i32> {
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
     drop(lease);
+    drop(connection);
     follow_local(directory, true, log_offset)
 }
 
@@ -462,10 +476,11 @@ fn finish_local(directory: &Path) -> Result<()> {
         job.error = None;
         job.exit_code = None;
         util::write_json(&directory.join("job.json"), &job)?;
+        let mut connection = Connection::open(&job.config.host)?;
         let Response::Artifacts {
             directory: _,
             manifest,
-        } = rpc(&job.config.host, &Request::Artifacts { id: job.id.clone() })?
+        } = connection.request(&Request::Artifacts { id: job.id.clone() })?
         else {
             bail!("unexpected artifact response");
         };
@@ -474,7 +489,6 @@ fn finish_local(directory: &Path) -> Result<()> {
             let staging = directory.join(format!("download-{}", uuid::Uuid::new_v4().simple()));
             util::private_dir(&staging)?;
             for (index, item) in manifest.iter().enumerate() {
-                let mut connection = Connection::open(&job.config.host)?;
                 let Response::Artifact { size } = connection.request(&Request::Artifact {
                     id: job.id.clone(),
                     index,
@@ -491,6 +505,8 @@ fn finish_local(directory: &Path) -> Result<()> {
             }
             fs::rename(staging, &received)?;
         }
+
+        drop(connection);
         artifacts::publish(
             &received,
             &job.config.output_dir,

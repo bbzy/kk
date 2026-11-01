@@ -40,6 +40,186 @@ fn configuration(remote: &Path) -> String {
     )
 }
 
+#[test]
+fn rpc_sessions_are_reused_for_polling_and_multiple_artifacts() -> TestResult {
+    let mut env = environment();
+    let connections = env.env_root().join("connections");
+    env.add_env_var("KK_TEST_RBUILD_CONNECTIONS", &connections);
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file("binary", b"\0\xff\n{\"result\":\"status\"}\n");
+    source.write_file("empty", b"");
+    // Copy tracked inputs into untracked artifact paths before archiving.
+    source.write_file(
+        "remote-build.toml",
+        format!(
+            "{}artifacts=['result-*']\noutput-dir='output'\n",
+            configuration(&env.env_root().join("remote")).replace(
+                "command='true'",
+                "command='/bin/sleep 1; /bin/cp binary result-binary; /bin/cp empty result-empty'"
+            )
+        ),
+    );
+    let output = source.run_jj(["rbuild"]).success();
+    let id = output
+        .stdout
+        .raw()
+        .lines()
+        .find_map(|line| line.strip_prefix("Job: "))
+        .unwrap();
+    let sessions = fs::read_to_string(&connections)?;
+    assert_eq!(
+        sessions
+            .lines()
+            .filter(|line| *line == "remote-build --internal-rpc")
+            .count(),
+        2
+    );
+    assert_eq!(
+        sessions
+            .lines()
+            .filter(|line| *line == "bundle sync-receive")
+            .count(),
+        1
+    );
+    assert_eq!(
+        fs::read(source.root().join("output/result-binary"))?,
+        fs::read(source.root().join("binary"))?
+    );
+    assert!(fs::read(source.root().join("output/result-empty"))?.is_empty());
+
+    fs::write(&connections, "")?;
+    source.run_jj(["rbuild", "logs", id]).success();
+    assert_eq!(fs::read_to_string(&connections)?.lines().count(), 1);
+    fs::write(&connections, "")?;
+    source.run_jj(["rbuild", "fetch", id]).success();
+    assert_eq!(fs::read_to_string(&connections)?.lines().count(), 1);
+    Ok(())
+}
+
+#[test_case::test_case("", 1, false)]
+#[test_case::test_case(
+    "{\"operation\":\"status\",\"id\":\"JOB\"}\n{\"operation\":\"status\",\"id\":\"JOB\"}\n",
+    3,
+    false
+)]
+#[test_case::test_case("{\"operation\":\"status\",\"id\":\"JOB\"}\n{", 3, true)]
+#[test_case::test_case(
+    "{\"operation\":\"start\"}\n{\"operation\":\"status\",\"id\":\"JOB\"}\n",
+    2,
+    true
+)]
+fn rpc_session_eof_and_errors(input: &str, frames: usize, error: bool) -> TestResult {
+    let env = environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file(
+        "remote-build.toml",
+        configuration(&env.env_root().join("remote")),
+    );
+    let build = source.run_jj(["rbuild"]).success();
+    let id = build
+        .stdout
+        .raw()
+        .lines()
+        .find_map(|line| line.strip_prefix("Job: "))
+        .unwrap();
+    let output = env
+        .new_jj_cmd()
+        .args(["remote-build", "--internal-rpc"])
+        .write_stdin(input.replace("JOB", id))
+        .timeout(std::time::Duration::from_secs(10))
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let responses: Vec<serde_json::Value> = String::from_utf8(output.stdout)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    assert_eq!(responses.len(), frames);
+    assert_eq!(responses[0]["result"], "hello");
+    assert_eq!(responses[0]["version"], 8);
+    assert_eq!(responses.last().unwrap()["result"] == "error", error);
+    Ok(())
+}
+
+#[test]
+fn old_rpc_protocol_is_rejected_before_submission() -> TestResult {
+    let mut env = environment();
+    env.add_env_var("KK_TEST_RBUILD_OLD_PROTOCOL", "1");
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    let remote = env.env_root().join("remote");
+    source.write_file("remote-build.toml", configuration(&remote));
+    let output = source.run_jj(["rbuild"]);
+    assert!(!output.status.success());
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("incompatible remote kk remote-build protocol")
+    );
+    assert!(!remote.exists());
+    Ok(())
+}
+
+#[test_case::test_case("prepared")]
+#[test_case::test_case("started")]
+fn disconnect_preserves_submission_boundary(frame: &str) -> TestResult {
+    let mut env = environment();
+    let connections = env.env_root().join("connections");
+    env.add_env_var("KK_TEST_RBUILD_CONNECTIONS", &connections);
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    let remote = env.env_root().join("remote");
+    source.write_file("input", "input");
+    source.write_file(
+        "remote-build.toml",
+        format!(
+            "{}artifacts=['result']\noutput-dir='output'\n",
+            configuration(&remote).replace(
+                "command='true'",
+                "command='/bin/sleep 1; /bin/cp input result'"
+            )
+        ),
+    );
+    let output = env
+        .new_jj_cmd()
+        .current_dir(source.root())
+        .env("KK_TEST_RBUILD_DISCONNECT_AFTER", frame)
+        .arg("rbuild")
+        .timeout(std::time::Duration::from_secs(20))
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8(output.stdout)?;
+    let id = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Job: "))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(&connections)?
+            .lines()
+            .filter(|line| *line == "remote-build --internal-rpc")
+            .count(),
+        1
+    );
+    if frame == "started" {
+        source.run_jj(["rbuild", "logs", id]).success();
+        source.run_jj(["rbuild", "fetch", id]).success();
+        assert_eq!(fs::read(source.root().join("output/result"))?, b"input");
+    } else {
+        assert!(!source.run_jj(["rbuild", "logs", id]).status.success());
+        assert!(!source.run_jj(["rbuild", "fetch", id]).status.success());
+        assert!(!remote.join("kk-work/source/result").exists());
+        assert!(!source.root().join("output").exists());
+    }
+
+    Ok(())
+}
+
 #[test_case::test_case(false)]
 #[test_case::test_case(true)]
 fn shared_storage_builds_coordinate_work_locks(same_work: bool) -> TestResult {

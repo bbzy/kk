@@ -200,15 +200,18 @@ pub fn serve(
             platform: std::env::consts::OS.into(),
         },
     )?;
-    let result = handle(source, reader, writer);
-    if let Err(error) = result {
-        protocol::send(
-            writer,
-            &Response::Error {
-                message: format!("{error:#}"),
-            },
-        )?;
+    while !reader.fill_buf()?.is_empty() {
+        if let Err(error) = handle(source, reader, writer) {
+            protocol::send(
+                writer,
+                &Response::Error {
+                    message: format!("{error:#}"),
+                },
+            )?;
+            break;
+        }
     }
+
     Ok(())
 }
 

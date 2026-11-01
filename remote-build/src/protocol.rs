@@ -16,7 +16,7 @@ use crate::artifacts::Artifact;
 use crate::source::Repository;
 use crate::source::RepositoryTarget;
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Task {

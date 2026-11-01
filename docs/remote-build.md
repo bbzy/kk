@@ -134,7 +134,7 @@ The order is `prepend`, the inherited nonempty value, then `append`; the default
 separator is `:`. Missing or empty inherited values add no separator. Extension
 items must be nonempty strings. Profiles and `--env KEY=VALUE` replace the whole
 entry for that key, rather than combining extension lists. Existing string-only
-saved jobs remain readable; both peers must use protocol version 7 for new jobs.
+saved jobs remain readable; both peers must use protocol version 8 for new sessions.
 `host` accepts either a string or a nonempty array of SSH aliases or `user@host`
 strings, for example `host = ["builder-a", "builder-b"]`. All entries must be
 valid hosts. A profile's host list replaces the defaults; `--host builder-c`
@@ -291,6 +291,13 @@ copy is stale, update the reported directory with
 `kk -R <workspace-path> workspace update-stale`, then retry the build.
 
 Accepted builds run in detached workers and survive a disconnected client.
+The client reuses one SSH RPC session for submission, log polling and status
+checks. The detached local download worker uses its own session for the manifest
+and all artifact files. Source synchronization uses separate connections.
+Sessions are not automatically reconnected: after a disconnect, use `logs` or
+`fetch` with the saved job ID. Both peers must be upgraded for persistent sessions;
+saved job records remain compatible.
+
 Repeated submission of the same internal task ID is deduplicated. A failed
 synchronization never starts the build. A dead worker is reported as interrupted;
 remote execution is not automatically repeated. Submit a new build when rerunning
