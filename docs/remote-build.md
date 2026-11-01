@@ -134,7 +134,7 @@ The order is `prepend`, the inherited nonempty value, then `append`; the default
 separator is `:`. Missing or empty inherited values add no separator. Extension
 items must be nonempty strings. Profiles and `--env KEY=VALUE` replace the whole
 entry for that key, rather than combining extension lists. Existing string-only
-saved jobs remain readable; both peers must use protocol version 8 for new sessions.
+saved jobs remain readable; both peers must use protocol version 9 for new sessions.
 `host` accepts either a string or a nonempty array of SSH aliases or `user@host`
 strings, for example `host = ["builder-a", "builder-b"]`. All entries must be
 valid hosts. A profile's host list replaces the defaults; `--host builder-c`
@@ -158,7 +158,7 @@ The general kk `--config` and `--config-file` options do not set build settings.
 | `command` | Build command interpreted by the remote account's shell |
 | `build-files` | Extra files/directories relative to the TOML directory; copied under the remote work root |
 | `artifacts` | File globs relative to `build-dir`; every configured glob must match |
-| `output-dir` | Local artifact destination; defaults inside `.remote-build/artifacts/` |
+| `output-dir` | Local artifact destination; defaults to `.remote-build/artifacts/<profile>/` (`default` without a profile) |
 | `post-command` | Optional command run locally after verified retrieval |
 | `post-dir` | Local postprocessing directory; defaults to the invocation directory |
 | `env` | Remote environment table; CLI accepts repeated `--env KEY=VALUE` |
@@ -312,7 +312,12 @@ work from a subsequent job.
 
 Before building, old files matching artifact patterns are removed. Patterns
 that would remove tracked source files are rejected. Successful artifacts are
-archived per job and verified by size and SHA-256 before publication locally.
+verified by size and SHA-256 before publication.
+Each profile retains one artifact set: locally in its fixed output directory,
+and remotely under the account state directory at `artifacts/<project>/<profile>/`.
+New successful builds replace the previous set; failed builds preserve it.
+Downloads hold a shared archive lock so publication cannot replace files during
+a transfer. Download intermediates are removed after local publication.
 An existing output directory must be empty or owned by this configuration.
 
 `fetch` retrieves a successful job without rebuilding it. It can retry failed
@@ -323,5 +328,8 @@ fetch also preserves subsequent local edits to that job's published output.
 If the post-command exits before its completion can be recorded, an explicit
 retry can repeat its side effects, so make retryable commands idempotent.
 
-Task records, archived artifacts, pools, and persistent workspaces are retained;
-there is no automatic cleanup or remote deployment command.
+Task records and logs remain available, but superseded artifacts cannot be fetched.
+Pools and persistent workspaces retain their build caches independently.
+Existing hash-based outputs and per-job archives from older versions are not
+migrated or deleted automatically. Both hosts require protocol version 9.
+There is no remote deployment command.

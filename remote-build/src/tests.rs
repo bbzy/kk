@@ -959,3 +959,69 @@ fn tui_profiles_are_read_only_sorted_and_inherit_hosts() {
     .unwrap();
     assert!(config::build_profiles(root).is_err());
 }
+
+#[test]
+fn artifact_paths_are_readable_and_default_configuration_changes_reuse_output() {
+    let directory = temp();
+    let document =
+        "[defaults]\nhost='builder'\ncommand='true'\n[profiles.release]\n[profiles.default]\n";
+    let first = resolve(directory.path(), document, &["remote-build"]);
+    let second = resolve(
+        directory.path(),
+        document,
+        &["remote-build", "--command", "different"],
+    );
+    assert_eq!(
+        first.output_dir,
+        directory.path().join(".remote-build/artifacts/default")
+    );
+    assert_eq!(first.output_dir, second.output_dir);
+    assert_eq!(first.namespace, second.namespace);
+    let explicit_default = resolve(directory.path(), document, &["remote-build", "default"]);
+    assert_eq!(first.namespace, explicit_default.namespace);
+    assert_eq!(first.output_dir, explicit_default.output_dir);
+    let release = resolve(directory.path(), document, &["remote-build", "release"]);
+    assert_eq!(
+        release.output_dir,
+        directory.path().join(".remote-build/artifacts/release")
+    );
+    assert_eq!(
+        release.artifact_slot,
+        PathBuf::from(directory.path().file_name().unwrap()).join("release")
+    );
+    let bad = "[defaults]\nhost='builder'\ncommand='true'\n[profiles.'../escape']\n";
+    fs::write(
+        directory.path().join(".remote-build/remote-build.toml"),
+        bad,
+    )
+    .unwrap();
+    let cli = config::Cli::try_parse_from(["remote-build", "../escape"]).unwrap();
+    assert!(config::resolve(&cli, directory.path()).is_err());
+}
+
+#[test]
+fn artifact_replacement_removes_stale_files_and_rejects_superseded_jobs() {
+    let directory = temp();
+    let received = directory.path().join("received");
+    let output = directory.path().join("output");
+    fs::create_dir(&received).unwrap();
+    fs::write(received.join("old"), "old").unwrap();
+    let old =
+        artifacts::archive(&received, &directory.path().join("archive"), &["*".into()]).unwrap();
+    artifacts::publish(&received, &output, &old, "owner", "first").unwrap();
+    fs::remove_file(received.join("old")).unwrap();
+    fs::write(received.join("new"), "new").unwrap();
+    let new = [artifacts::Artifact {
+        path: "new".into(),
+        sha256: util::digest(b"new"),
+        size: 3,
+        mode: 0o644,
+    }];
+    artifacts::publish(&received, &output, &new, "owner", "second").unwrap();
+    assert!(!output.join("old").exists());
+    artifacts::verify_published(&output, &new, "owner", "second").unwrap();
+    assert!(artifacts::verify_published(&output, &old, "owner", "first").is_err());
+    fs::write(received.join("new"), "corrupt").unwrap();
+    assert!(artifacts::publish(&received, &output, &new, "owner", "third").is_err());
+    artifacts::verify_published(&output, &new, "owner", "second").unwrap();
+}

@@ -154,7 +154,14 @@ pub fn receive_file(root: &Path, item: &Artifact, input: &mut impl std::io::Read
 }
 
 pub fn verify(root: &Path, manifest: &[Artifact]) -> Result<()> {
+    verify_tree(root, manifest, false)
+}
+
+fn verify_tree(root: &Path, manifest: &[Artifact], owned: bool) -> Result<()> {
     let mut expected = BTreeSet::new();
+    if owned {
+        expected.insert(PathBuf::from(".kk-remote-build-output.json"));
+    }
     for file in manifest {
         util::relative(&file.path)?;
         ensure!(
@@ -204,6 +211,19 @@ pub fn published(output: &Path, namespace: &str, job: &str) -> bool {
         .is_ok_and(|owner| owner.namespace == namespace && owner.job_id == job)
 }
 
+pub fn verify_published(
+    output: &Path,
+    manifest: &[Artifact],
+    namespace: &str,
+    job: &str,
+) -> Result<()> {
+    ensure!(
+        published(output, namespace, job),
+        "artifacts for this job have been replaced by a newer build"
+    );
+    verify_tree(output, manifest, true)
+}
+
 pub fn publish(
     received: &Path,
     output: &Path,
@@ -219,58 +239,64 @@ pub fn publish(
         uuid::Uuid::new_v4().simple()
     ));
     util::private_dir(&staging)?;
-    for item in manifest {
-        let target = staging.join(&item.path);
-        fs::create_dir_all(target.parent().context("artifact has no parent")?)?;
-        fs::copy(received.join(&item.path), &target)?;
-        fs::set_permissions(&target, fs::Permissions::from_mode(item.mode & 0o777))?;
-    }
-    util::write_json(
-        &staging.join(".kk-remote-build-output.json"),
-        &OutputOwner {
-            namespace: namespace.into(),
-            job_id: job_id.into(),
-        },
-    )?;
-    if output.exists() {
-        ensure!(
-            !fs::symlink_metadata(output)?.file_type().is_symlink(),
-            "output-dir cannot be a symlink"
-        );
-        if fs::read_dir(output)?.next().is_none() {
-            fs::rename(staging, output)?;
-            return Ok(());
+    let result = (|| -> Result<()> {
+        for item in manifest {
+            let target = staging.join(&item.path);
+            fs::create_dir_all(target.parent().context("artifact has no parent")?)?;
+            fs::copy(received.join(&item.path), &target)?;
+            fs::set_permissions(&target, fs::Permissions::from_mode(item.mode & 0o777))?;
         }
-        let owner: OutputOwner = util::read_json(&output.join(".kk-remote-build-output.json"))
-            .context(
-                "refusing to replace an output-dir not owned by kk remote-build; select an \
-                 empty/new path",
-            )?;
-        ensure!(
-            owner.namespace == namespace,
-            "output-dir belongs to another configuration"
-        );
-        for entry in WalkDir::new(output).follow_links(false) {
-            let entry = entry?;
+        util::write_json(
+            &staging.join(".kk-remote-build-output.json"),
+            &OutputOwner {
+                namespace: namespace.into(),
+                job_id: job_id.into(),
+            },
+        )?;
+        if output.exists() {
             ensure!(
-                ![".kk", ".git", ".jj"]
-                    .iter()
-                    .any(|name| entry.file_name() == *name),
-                "repository metadata found in output-dir"
+                !fs::symlink_metadata(output)?.file_type().is_symlink(),
+                "output-dir cannot be a symlink"
             );
+            if fs::read_dir(output)?.next().is_none() {
+                fs::rename(&staging, output)?;
+                return Ok(());
+            }
+            let owner: OutputOwner = util::read_json(&output.join(".kk-remote-build-output.json"))
+                .context(
+                    "refusing to replace an output-dir not owned by kk remote-build; select an \
+                     empty/new path",
+                )?;
+            ensure!(
+                owner.namespace == namespace,
+                "output-dir belongs to another configuration"
+            );
+            for entry in WalkDir::new(output).follow_links(false) {
+                let entry = entry?;
+                ensure!(
+                    ![".kk", ".git", ".jj"]
+                        .iter()
+                        .any(|name| entry.file_name() == *name),
+                    "repository metadata found in output-dir"
+                );
+            }
+            let previous = parent.join(format!(
+                ".kk-remote-build-previous-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::rename(output, &previous)?;
+            if let Err(error) = fs::rename(&staging, output) {
+                fs::rename(&previous, output)?;
+                return Err(error.into());
+            }
+            fs::remove_dir_all(previous)?;
+        } else {
+            fs::rename(&staging, output)?;
         }
-        let previous = parent.join(format!(
-            ".kk-remote-build-previous-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::rename(output, &previous)?;
-        if let Err(error) = fs::rename(&staging, output) {
-            fs::rename(&previous, output)?;
-            return Err(error.into());
-        }
-        fs::remove_dir_all(previous)?;
-    } else {
-        fs::rename(staging, output)?;
+        Ok(())
+    })();
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
     }
-    Ok(())
+    result
 }

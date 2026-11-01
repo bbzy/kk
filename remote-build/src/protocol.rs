@@ -16,12 +16,14 @@ use crate::artifacts::Artifact;
 use crate::source::Repository;
 use crate::source::RepositoryTarget;
 
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Task {
     pub id: String,
     pub namespace: String,
+    #[serde(default)]
+    pub artifact_slot: PathBuf,
     pub remote_dir: Option<PathBuf>,
     #[serde(default)]
     pub remote_repo_dir: Option<PathBuf>,

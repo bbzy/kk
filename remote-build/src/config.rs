@@ -98,7 +98,7 @@ pub struct Cli {
     /// Artifact glob relative to build-dir; each must match; repeat to replace the list
     #[arg(long)]
     pub artifacts: Vec<String>,
-    /// Local artifact destination; defaults to .remote-build/artifacts/<configuration-id>
+    /// Local artifact destination; defaults to .remote-build/artifacts/<profile> (default when omitted)
     #[arg(long)]
     pub output_dir: Option<PathBuf>,
     /// String interpreted by the local account's shell after retrieval
@@ -342,6 +342,8 @@ pub struct Config {
     pub build_files: Vec<PathBuf>,
     pub artifacts: Vec<String>,
     pub output_dir: PathBuf,
+    #[serde(default)]
+    pub artifact_slot: PathBuf,
     pub post_command: Option<String>,
     pub post_dir: PathBuf,
     pub env: BTreeMap<String, EnvValue>,
@@ -529,26 +531,24 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
     };
     let machine = fs::read_to_string("/etc/machine-id")
         .unwrap_or_else(|_| std::env::var("HOSTNAME").unwrap_or_default());
-    let selection = match &cli.profile {
-        Some(profile) => profile.clone(),
-        None => util::digest(&serde_json::to_vec(&(
-            &host,
-            &fields.remote_dir,
-            &fields.remote_repo_dir,
-            &fields.remote_work_dir,
-            &build_dir,
-            &command,
-            &build_files,
-            &artifacts,
-            &fields.env,
-        ))?),
-    };
+    let profile = cli.profile.as_deref().unwrap_or("default");
+    ensure!(
+        !profile.is_empty()
+            && profile != "."
+            && profile != ".."
+            && !profile.contains(['/', '\\', '\0']),
+        "profile must be a single directory name"
+    );
     let namespace = util::digest(&serde_json::to_vec(&(
-        identity, machine, &path, selection, &local_dir,
+        identity, machine, &path, profile, &local_dir,
     ))?);
+    let project = local_dir
+        .file_name()
+        .context("source has no directory name")?;
+    let artifact_slot = PathBuf::from(project).join(profile);
     let output_dir = fields
         .output_dir
-        .unwrap_or_else(|| state_dir.join("artifacts").join(&namespace[..16]));
+        .unwrap_or_else(|| state_dir.join("artifacts").join(profile));
     let output_dir = util::absolute(cwd, &output_dir)?;
     ensure!(
         !local_dir.starts_with(&output_dir) && !config_dir.starts_with(&output_dir),
@@ -576,6 +576,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         build_files,
         artifacts,
         output_dir,
+        artifact_slot,
         post_command: fields.post_command,
         post_dir,
         env: fields.env,

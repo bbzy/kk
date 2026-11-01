@@ -50,6 +50,24 @@ fn job_dir(id: &str) -> Result<PathBuf> {
     Ok(state_root()?.join("jobs").join(id))
 }
 
+fn artifact_directory(task: &Task) -> Result<PathBuf> {
+    util::relative(&task.artifact_slot)?;
+    ensure!(
+        task.artifact_slot.components().count() == 2,
+        "invalid artifact slot"
+    );
+    Ok(state_root()?.join("artifacts").join(&task.artifact_slot))
+}
+
+fn artifact_lock(task: &Task) -> Result<File> {
+    let key = util::digest(artifact_directory(task)?.as_os_str().as_encoded_bytes());
+    util::lock_file(
+        &state_root()?
+            .join("locks/artifacts")
+            .join(format!("{key}.lock")),
+    )
+}
+
 fn inspect(id: &str) -> Result<RemoteJob> {
     let directory = job_dir(id)?;
     let mut job: RemoteJob = util::read_json(&directory.join("job.json"))?;
@@ -200,8 +218,9 @@ pub fn serve(
             platform: std::env::consts::OS.into(),
         },
     )?;
+    let mut artifact_lease = None;
     while !reader.fill_buf()?.is_empty() {
-        if let Err(error) = handle(source, reader, writer) {
+        if let Err(error) = handle(source, reader, writer, &mut artifact_lease) {
             protocol::send(
                 writer,
                 &Response::Error {
@@ -219,6 +238,7 @@ fn handle(
     source: &impl SourceBackend,
     reader: &mut impl BufRead,
     writer: &mut impl Write,
+    artifact_lease: &mut Option<(String, File)>,
 ) -> Result<()> {
     match protocol::receive(reader)? {
         Request::Resources => protocol::send(
@@ -269,8 +289,12 @@ fn handle(
                 "remote build has no successful artifacts ({:?})",
                 job.phase
             );
-            let directory = job_dir(&id)?.join("artifacts");
-            artifacts::verify(&directory, &job.manifest)?;
+            artifact_lease.take();
+            let lock = artifact_lock(&job.task)?;
+            lock.lock_shared()?;
+            let directory = artifact_directory(&job.task)?;
+            artifacts::verify_published(&directory, &job.manifest, &job.task.namespace, &id)?;
+            *artifact_lease = Some((id, lock));
             protocol::send(
                 writer,
                 &Response::Artifacts {
@@ -286,7 +310,13 @@ fn handle(
                 "remote build has no successful artifacts"
             );
             let item = job.manifest.get(index).context("invalid artifact index")?;
-            let root = job_dir(&id)?.join("artifacts");
+            ensure!(
+                artifact_lease
+                    .as_ref()
+                    .is_some_and(|(owner, _)| owner == &id),
+                "request artifact manifest before files"
+            );
+            let root = artifact_directory(&job.task)?;
             let path = util::contained(&root, &item.path)?;
             ensure!(
                 fs::symlink_metadata(&path)?.is_file(),
@@ -316,6 +346,7 @@ fn prepare(
         util::relative(&path.path)?;
     }
     ensure!(!task.repositories.is_empty(), "empty repository set");
+    artifact_directory(&task)?;
     artifacts::patterns(&task.artifacts)?;
     crate::build_files::validate_manifest(&task.build_files)?;
     util::private_dir(&directory)?;
@@ -568,12 +599,29 @@ fn execute(
         let code = util::run_shell(&job.task.command, &build, &job.task.env)?;
         job.exit_code = Some(code);
         ensure!(code == 0, "remote command exited with {code}");
-        job.manifest =
-            artifacts::archive(&build, &directory.join("artifacts"), &job.task.artifacts)?;
+        let staging = directory.join("artifacts");
+        job.manifest = artifacts::archive(&build, &staging, &job.task.artifacts)?;
         Ok(())
     })();
     let cleanup = crate::build_files::cleanup(&job.work_dir, &journal);
-    cleanup?;
+    let staging = directory.join("artifacts");
+    if cleanup.is_err() || result.is_err() {
+        if staging.exists() {
+            fs::remove_dir_all(&staging)?;
+        }
+        cleanup?;
+        result?;
+    }
+    let lock = artifact_lock(&job.task)?;
+    lock.lock()?;
+    let result = artifacts::publish(
+        &staging,
+        &artifact_directory(&job.task)?,
+        &job.manifest,
+        &job.task.namespace,
+        &job.task.id,
+    );
+    fs::remove_dir_all(&staging)?;
     result?;
     job.phase = RemotePhase::Succeeded;
     Ok(())

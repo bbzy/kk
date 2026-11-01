@@ -97,6 +97,83 @@ fn rpc_sessions_are_reused_for_polling_and_multiple_artifacts() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn repeated_builds_keep_only_latest_artifacts_locally_and_remotely() -> TestResult {
+    let env = environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file("input", "first");
+    source.write_file(
+        "remote-build.toml",
+        format!(
+            "{}artifacts=['result']\n",
+            configuration(&env.env_root().join("remote"))
+                .replace("command='true'", "command='/bin/cp input result'")
+        ),
+    );
+    let build = source.run_jj(["rbuild"]).success();
+    let first = build
+        .stdout
+        .raw()
+        .lines()
+        .find_map(|line| line.strip_prefix("Job: "))
+        .unwrap()
+        .to_owned();
+    source.write_file("input", "second");
+    let build = source.run_jj(["rbuild"]).success();
+    let second = build
+        .stdout
+        .raw()
+        .lines()
+        .find_map(|line| line.strip_prefix("Job: "))
+        .unwrap()
+        .to_owned();
+    let output = source.root().join(".remote-build/artifacts/default");
+    assert_eq!(fs::read(output.join("result"))?, b"second");
+    let remote_state = env.env_root().join("remote-state/kk/remote-build");
+    assert_eq!(
+        fs::read(remote_state.join("artifacts/source/default/result"))?,
+        b"second"
+    );
+    for id in [&first, &second] {
+        assert!(
+            !source
+                .root()
+                .join(".remote-build/jobs")
+                .join(id)
+                .join("received")
+                .exists()
+        );
+        assert!(
+            !remote_state
+                .join("jobs")
+                .join(id)
+                .join("artifacts")
+                .exists()
+        );
+    }
+    assert!(output.is_dir());
+    let old = source.run_jj(["rbuild", "fetch", &first]);
+    assert!(!old.status.success());
+    assert!(old.stderr.raw().contains("replaced by a newer build"));
+    source.run_jj(["rbuild", "fetch", &second]).success();
+    source.write_file(
+        "remote-build.toml",
+        format!(
+            "{}artifacts=['result']\n",
+            configuration(&env.env_root().join("remote"))
+                .replace("command='true'", "command='exit 1'")
+        ),
+    );
+    assert!(!source.run_jj(["rbuild"]).status.success());
+    assert_eq!(fs::read(output.join("result"))?, b"second");
+    assert_eq!(
+        fs::read(remote_state.join("artifacts/source/default/result"))?,
+        b"second"
+    );
+    Ok(())
+}
+
 #[test_case::test_case("", 1, false)]
 #[test_case::test_case(
     "{\"operation\":\"status\",\"id\":\"JOB\"}\n{\"operation\":\"status\",\"id\":\"JOB\"}\n",
@@ -139,7 +216,7 @@ fn rpc_session_eof_and_errors(input: &str, frames: usize, error: bool) -> TestRe
         .collect::<Result<_, _>>()?;
     assert_eq!(responses.len(), frames);
     assert_eq!(responses[0]["result"], "hello");
-    assert_eq!(responses[0]["version"], 8);
+    assert_eq!(responses[0]["version"], 9);
     assert_eq!(responses.last().unwrap()["result"] == "error", error);
     Ok(())
 }

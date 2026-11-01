@@ -158,6 +158,7 @@ pub fn run(config: Config, source: &impl SourceBackend, executable: &Path) -> Re
     let task = Task {
         id: id.clone(),
         namespace: job.config.namespace.clone(),
+        artifact_slot: job.config.artifact_slot.clone(),
         remote_dir: job.config.remote_dir.clone(),
         remote_repo_dir: job.config.remote_repo_dir.clone(),
         remote_work_dir: job.config.remote_work_dir.clone(),
@@ -357,8 +358,7 @@ fn fetch_connected(
             ensure!(
                 !job.post_completed,
                 "post-command already completed, but output-dir no longer belongs to this job; \
-                 intermediates remain at {}; completed postprocessing will not be repeated",
-                directory.join("received").display()
+                 completed postprocessing will not be repeated"
             );
             let log = OpenOptions::new()
                 .create(true)
@@ -514,6 +514,7 @@ fn finish_local(directory: &Path) -> Result<()> {
             &job.config.namespace,
             &job.id,
         )?;
+        fs::remove_dir_all(&received)?;
         if let Some(command) = &job.config.post_command
             && !job.post_completed
         {

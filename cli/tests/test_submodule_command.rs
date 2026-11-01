@@ -1887,6 +1887,7 @@ fn test_remote_build_prepares_shared_submodule_storage_across_profiles() {
             "operation": "prepare",
             "task": {
                 "id": id, "namespace": namespace, "remote_dir": remote,
+                "artifact_slot": format!("project/{namespace}"),
                 "build_dir": "", "command": "true", "artifacts": [], "env": {},
                 "repositories": [
                     {"path": "", "key": key, "commit": "1".repeat(40), "object_format": "sha1", "parent": null, "url": null, "submodule_name": null},

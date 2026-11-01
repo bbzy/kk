@@ -60,7 +60,8 @@ command = "./build.sh debug"
 # Default: [] (no artifacts). Build success alone does not select any files.
 artifacts = ["out/debug/**/*"]
 
-# Local artifact destination. Default: .remote-build/artifacts/<configuration-id>.
+# Local artifact destination: .remote-build/artifacts/<profile>/ (default when omitted).
+# Each profile keeps only its latest successful artifact set locally and remotely.
 # output-dir = "artifacts"
 
 # Optional local shell command after artifacts are retrieved and verified.
