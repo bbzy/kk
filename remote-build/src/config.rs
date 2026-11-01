@@ -64,10 +64,8 @@ pub struct Cli {
     pub internal_rpc: bool,
     #[command(subcommand)]
     pub action: Option<Action>,
-    /// Profile name, or status / logs / fetch
+    /// Build profile name
     pub profile: Option<String>,
-    /// Job ID for status / logs / fetch
-    pub job_id: Option<String>,
     /// SSH alias or user@host; required in config or CLI (ports/IPv6 via SSH config)
     #[arg(long)]
     pub host: Option<String>,
@@ -118,6 +116,21 @@ pub enum Action {
     /// SSH or create runtime state. You may move the file into .remote-build/
     /// without changing its local relative paths.
     Init,
+    /// Show the status of a previously submitted job
+    Status {
+        /// Job ID printed when the build was submitted
+        job_id: String,
+    },
+    /// Show the logs of a previously submitted job
+    Logs {
+        /// Job ID printed when the build was submitted
+        job_id: String,
+    },
+    /// Retrieve a job's artifacts without rebuilding
+    Fetch {
+        /// Job ID printed when the build was submitted
+        job_id: String,
+    },
 }
 
 const TEMPLATE: &str = include_str!("../templates/remote-build.toml");
@@ -250,10 +263,6 @@ pub fn ensure_ignored(directory: &Path) -> Result<()> {
 }
 
 pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
-    ensure!(
-        cli.job_id.is_none(),
-        "unexpected second positional argument"
-    );
     let path = locate(cwd)?;
     let config_dir = path
         .as_deref()

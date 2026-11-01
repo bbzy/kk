@@ -16,10 +16,8 @@ mod util;
 use std::io;
 use std::path::Path;
 
-use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::bail;
-use anyhow::ensure;
 pub use config::Cli as RemoteBuildArgs;
 pub use source::Repository;
 pub use source::Source;
@@ -48,44 +46,33 @@ pub fn execute(cli: &RemoteBuildArgs, cwd: &Path, source: &impl SourceBackend) -
         Err(_) => {}
     }
     let cwd = cwd.canonicalize()?;
-    if let Some(config::Action::Init) = cli.action {
-        let path = config::init(&cwd)?;
-        println!("Created {}", path.display());
-        println!("Edit host, command and artifacts, then run 'kk rbuild debug'.");
-        return Ok(0);
-    }
-    let executable = std::env::current_exe()?;
-    if let Some(operation @ ("status" | "logs" | "fetch")) = cli.profile.as_deref() {
-        ensure!(
-            cli.host.is_none()
-                && cli.local_dir.is_none()
-                && cli.remote_dir.is_none()
-                && cli.remote_repo_dir.is_none()
-                && cli.remote_work_dir.is_none()
-                && cli.build_dir.is_none()
-                && cli.command.is_none()
-                && cli.artifacts.is_empty()
-                && cli.output_dir.is_none()
-                && cli.post_command.is_none()
-                && cli.post_dir.is_none()
-                && cli.env.is_empty(),
-            "build options cannot change an existing job"
-        );
-        let id = cli.job_id.as_deref().context("job ID is required")?;
-        let (directory, job) = client::load(&config::state_dir(&cwd), id)?;
-        return match operation {
-            "status" => {
+    if let Some(action) = &cli.action {
+        match action {
+            config::Action::Init => {
+                let path = config::init(&cwd)?;
+                println!("Created {}", path.display());
+                println!("Edit host, command and artifacts, then run 'kk rbuild debug'.");
+                return Ok(0);
+            }
+            config::Action::Status { job_id } => {
+                let (directory, job) = client::load(&config::state_dir(&cwd), job_id)?;
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&client::status(&job, &directory)?)?
                 );
-                Ok(0)
+                return Ok(0);
             }
-            "logs" => client::logs(&job, &directory),
-            "fetch" => client::fetch(&directory, &executable),
-            _ => unreachable!(),
-        };
+            config::Action::Logs { job_id } => {
+                let (directory, job) = client::load(&config::state_dir(&cwd), job_id)?;
+                return client::logs(&job, &directory);
+            }
+            config::Action::Fetch { job_id } => {
+                let (directory, _) = client::load(&config::state_dir(&cwd), job_id)?;
+                return client::fetch(&directory, &std::env::current_exe()?);
+            }
+        }
     }
+    let executable = std::env::current_exe()?;
     let config = config::resolve(cli, &cwd)?;
     client::run(config, source, &executable)
 }

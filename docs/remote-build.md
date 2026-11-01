@@ -72,8 +72,10 @@ kk remote-build --host builder --command 'cargo build --release' \
 
 Settings are merged in this order: defaults, selected profile, command line.
 Artifact lists replace the previous list; environment entries merge by key.
-`init`, `status`, `logs`, and `fetch` are reserved names. The latter three take an
-existing job ID. Without a profile, defaults and command-line options apply.
+`init`, `status`, `logs`, and `fetch` are subcommands and reserved profile names.
+`status`, `logs`, and `fetch` each require their own job ID argument and expose
+their usage through `--help`. The build command accepts only an optional profile,
+not a job ID. Without a profile, defaults and command-line options apply.
 The general kk `--config` and `--config-file` options do not set build settings.
 
 | Setting / option | Meaning |

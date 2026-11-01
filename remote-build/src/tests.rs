@@ -13,6 +13,43 @@ use super::config;
 use super::util;
 
 #[test]
+fn job_ids_belong_to_recovery_subcommands() {
+    let id = "0123456789abcdef0123456789abcdef";
+    for operation in ["status", "logs", "fetch"] {
+        let cli = config::Cli::try_parse_from(["remote-build", operation, id]).unwrap();
+        assert!(cli.profile.is_none());
+        let parsed_id = match cli.action.unwrap() {
+            config::Action::Status { job_id } if operation == "status" => job_id,
+            config::Action::Logs { job_id } if operation == "logs" => job_id,
+            config::Action::Fetch { job_id } if operation == "fetch" => job_id,
+            _ => panic!("wrong recovery subcommand"),
+        };
+        assert_eq!(parsed_id, id);
+        assert!(config::Cli::try_parse_from(["remote-build", operation]).is_err());
+        assert!(
+            config::Cli::try_parse_from(["remote-build", operation, id, "--host", "builder"])
+                .is_err()
+        );
+        assert!(
+            config::Cli::try_parse_from(["remote-build", "--host", "builder", operation, id])
+                .is_err()
+        );
+        let help = config::Cli::try_parse_from(["remote-build", operation, "--help"]).unwrap_err();
+        assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+        assert!(help.to_string().contains("<JOB_ID>"));
+    }
+    let cli = config::Cli::try_parse_from(["remote-build", "release"]).unwrap();
+    assert_eq!(cli.profile.as_deref(), Some("release"));
+    assert!(cli.action.is_none());
+    assert!(config::Cli::try_parse_from(["remote-build", "release", id]).is_err());
+    let help = config::Cli::try_parse_from(["remote-build", "--help"])
+        .unwrap_err()
+        .to_string();
+    assert!(!help.contains("[JOB_ID]"));
+    assert!(!help.contains("<JOB_ID>"));
+}
+
+#[test]
 fn flat_configuration_wins_and_nested_defaults_use_current_source_directory() {
     let directory = temp();
     let root = directory.path();

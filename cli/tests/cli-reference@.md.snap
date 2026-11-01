@@ -96,6 +96,9 @@ This document contains the help content for the `kk` command-line program.
 * [`kk remote set-url`↴](#kk-remote-set-url)
 * [`kk remote-build`↴](#kk-remote-build)
 * [`kk remote-build init`↴](#kk-remote-build-init)
+* [`kk remote-build status`↴](#kk-remote-build-status)
+* [`kk remote-build logs`↴](#kk-remote-build-logs)
+* [`kk remote-build fetch`↴](#kk-remote-build-fetch)
 * [`kk resolve`↴](#kk-resolve)
 * [`kk restore`↴](#kk-restore)
 * [`kk revert`↴](#kk-revert)
@@ -3098,7 +3101,7 @@ Set the URL of a Git remote
 
 Build kk projects remotely and finish artifacts locally
 
-**Usage:** `kk remote-build [OPTIONS] [PROFILE] [JOB_ID]
+**Usage:** `kk remote-build [OPTIONS] [PROFILE]
        remote-build <COMMAND>`
 
 **Command Alias:** `rbuild`
@@ -3143,11 +3146,13 @@ the build toolchain must be available to the remote noninteractive shell.
 ###### **Subcommands:**
 
 * `init` — Create an annotated remote-build.toml in the current directory
+* `status` — Show the status of a previously submitted job
+* `logs` — Show the logs of a previously submitted job
+* `fetch` — Retrieve a job's artifacts without rebuilding
 
 ###### **Arguments:**
 
-* `<PROFILE>` — Profile name, or status / logs / fetch
-* `<JOB_ID>` — Job ID for status / logs / fetch
+* `<PROFILE>` — Build profile name
 
 ###### **Options:**
 
@@ -3175,6 +3180,42 @@ Includes every build setting and debug/release profile examples. Edit the host, 
 Refuses to overwrite a config at either remote-build.toml or .remote-build/remote-build.toml. Does not require a repository, connect to SSH or create runtime state. You may move the file into .remote-build/ without changing its local relative paths.
 
 **Usage:** `kk remote-build init`
+
+
+
+## `kk remote-build status`
+
+Show the status of a previously submitted job
+
+**Usage:** `kk remote-build status <JOB_ID>`
+
+###### **Arguments:**
+
+* `<JOB_ID>` — Job ID printed when the build was submitted
+
+
+
+## `kk remote-build logs`
+
+Show the logs of a previously submitted job
+
+**Usage:** `kk remote-build logs <JOB_ID>`
+
+###### **Arguments:**
+
+* `<JOB_ID>` — Job ID printed when the build was submitted
+
+
+
+## `kk remote-build fetch`
+
+Retrieve a job's artifacts without rebuilding
+
+**Usage:** `kk remote-build fetch <JOB_ID>`
+
+###### **Arguments:**
+
+* `<JOB_ID>` — Job ID printed when the build was submitted
 
 
 
