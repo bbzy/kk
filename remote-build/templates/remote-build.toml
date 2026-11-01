@@ -62,9 +62,14 @@ artifacts = ["out/debug/**/*"]
 # post-dir = "."
 
 # Additional remote environment variables. Default: no overrides.
+# Strings replace inherited values. Tables extend the remote worker's value.
+# Order: prepend, inherited nonempty value, append. Default separator: colon.
+# Profiles and --env replace the entire entry for the same key.
 [defaults.env]
 # JAVA_HOME = "/opt/jdk-17"
 # ANDROID_HOME = "/opt/android-sdk"
+# PATH = { prepend = ["/opt/toolchain/bin"], append = ["/opt/extra/bin"] }
+# RUSTFLAGS = { append = ["-C debuginfo=1"], separator = " " }
 
 # Profiles inherit defaults. init, status, logs and fetch are reserved names.
 # Run: kk rbuild debug

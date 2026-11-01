@@ -16,7 +16,7 @@ use crate::artifacts::Artifact;
 use crate::source::Repository;
 use crate::source::RepositoryTarget;
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Task {
@@ -30,7 +30,7 @@ pub struct Task {
     pub build_dir: PathBuf,
     pub command: String,
     pub artifacts: Vec<String>,
-    pub env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, crate::config::EnvValue>,
     pub repositories: Vec<Repository>,
 }
 

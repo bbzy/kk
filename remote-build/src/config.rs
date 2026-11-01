@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -33,6 +35,8 @@ Configuration:
   .remote-build/remote-build.toml. Parent directories are not searched.
   Merge order: [defaults], [profiles.<name>], command-line options.
   Artifact lists replace earlier lists; environment entries merge by key.
+  env values are literal strings or { prepend = [...], append = [...], separator = ":" }.
+  Extensions use the remote worker's inherited value; each key is replaced as a whole.
   host accepts a string or a nonempty string array; the first host is used.
   Profile host lists replace defaults; --host replaces the list with one host.
   Without a profile, use [defaults] plus command-line options.
@@ -137,6 +141,73 @@ pub enum Action {
 
 const TEMPLATE: &str = include_str!("../templates/remote-build.toml");
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum EnvValue {
+    Set(String),
+    Extend(EnvExtension),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EnvExtension {
+    #[serde(default)]
+    pub prepend: Vec<String>,
+    #[serde(default)]
+    pub append: Vec<String>,
+    #[serde(default = "environment_separator")]
+    pub separator: String,
+}
+
+fn environment_separator() -> String {
+    ":".into()
+}
+
+impl EnvValue {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Set(value) => ensure!(!value.contains('\0'), "invalid environment value"),
+            Self::Extend(extension) => {
+                ensure!(
+                    !extension.separator.contains('\0')
+                        && extension
+                            .prepend
+                            .iter()
+                            .chain(&extension.append)
+                            .all(|part| !part.is_empty() && !part.contains('\0')),
+                    "invalid environment extension"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn resolve(&self, inherited: Option<&OsStr>) -> OsString {
+        match self {
+            Self::Set(value) => value.into(),
+            Self::Extend(extension) => {
+                let parts = extension
+                    .prepend
+                    .iter()
+                    .map(OsStr::new)
+                    .chain(inherited.filter(|value| !value.is_empty()))
+                    .chain(extension.append.iter().map(OsStr::new));
+                let mut result = OsString::new();
+                for (index, part) in parts.enumerate() {
+                    if index > 0 {
+                        result.push(&extension.separator);
+                    }
+
+                    result.push(part);
+                }
+
+                result
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 enum Hosts {
@@ -159,7 +230,7 @@ struct Fields {
     post_command: Option<String>,
     post_dir: Option<PathBuf>,
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    env: BTreeMap<String, EnvValue>,
 }
 
 impl Fields {
@@ -216,7 +287,7 @@ pub struct Config {
     pub output_dir: PathBuf,
     pub post_command: Option<String>,
     pub post_dir: PathBuf,
-    pub env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, EnvValue>,
     pub namespace: String,
 }
 
@@ -317,7 +388,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
             !key.is_empty() && !key.contains('\0'),
             "invalid environment key"
         );
-        env.insert(key.into(), value.into());
+        env.insert(key.into(), EnvValue::Set(value.into()));
     }
     fields.overlay(Fields {
         host: cli.host.clone().map(Hosts::One),
@@ -372,9 +443,12 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
     crate::artifacts::patterns(&artifacts)?;
     for (key, value) in &fields.env {
         ensure!(
-            !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
+            !key.is_empty() && !key.contains(['=', '\0']),
             "invalid environment entry"
         );
+        value
+            .validate()
+            .with_context(|| format!("environment {key}"))?;
     }
     let state_dir = state_dir(cwd);
     ensure_ignored(&state_dir)?;

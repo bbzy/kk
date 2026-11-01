@@ -72,6 +72,23 @@ kk remote-build --host builder --command 'cargo build --release' \
 
 Settings are merged in this order: defaults, selected profile, command line.
 Artifact lists replace the previous list; environment entries merge by key.
+
+Environment strings replace the inherited value literally, without expanding
+`$VARIABLE` or shell expressions. To extend a remote environment variable, use:
+
+```toml
+[defaults.env]
+PATH = { prepend = ["/opt/toolchain/bin"], append = ["/opt/extra/bin"] }
+RUSTFLAGS = { append = ["-C debuginfo=1"], separator = " " }
+```
+
+Extensions are resolved on the remote worker before launching the account shell,
+using that worker's inherited environment, not the submitting machine's values.
+The order is `prepend`, the inherited nonempty value, then `append`; the default
+separator is `:`. Missing or empty inherited values add no separator. Extension
+items must be nonempty strings. Profiles and `--env KEY=VALUE` replace the whole
+entry for that key, rather than combining extension lists. Existing string-only
+saved jobs remain readable; both peers must use protocol version 5 for new jobs.
 `host` accepts either a string or a nonempty array of SSH aliases or `user@host`
 strings, for example `host = ["builder-a", "builder-b"]`. All entries must be
 valid hosts. A profile's host list replaces the defaults; `--host builder-c`

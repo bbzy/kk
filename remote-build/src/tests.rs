@@ -129,11 +129,112 @@ A = 'profile'
     assert_eq!(cfg.post_dir, root);
     assert_eq!(cfg.command, "echo '$LITERAL' && true");
     assert_eq!(cfg.artifacts, ["cli/*.apk"]);
-    assert_eq!(cfg.env["A"], "cli");
-    assert_eq!(cfg.env["B"], "retained");
-    assert_eq!(cfg.env["C"], "a=b");
+    assert_eq!(cfg.env["A"], config::EnvValue::Set("cli".into()));
+    assert_eq!(cfg.env["B"], config::EnvValue::Set("retained".into()));
+    assert_eq!(cfg.env["C"], config::EnvValue::Set("a=b".into()));
     let subdir = root.join("other");
     assert_eq!(config::locate(&subdir).unwrap(), None);
+}
+
+#[test]
+fn environment_extensions_preserve_remote_values_and_literal_text() {
+    use std::ffi::OsStr;
+
+    let value: config::EnvValue = serde_json::from_str(
+        r#"{"prepend":["/opt/tool bin", "$(touch sentinel)"],"append":["/opt/last"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        value.resolve(Some(OsStr::new("/usr/bin:/bin"))),
+        "/opt/tool bin:$(touch sentinel):/usr/bin:/bin:/opt/last"
+    );
+    assert_eq!(
+        value.resolve(None),
+        "/opt/tool bin:$(touch sentinel):/opt/last"
+    );
+    assert_eq!(value.resolve(Some(OsStr::new(""))), value.resolve(None));
+    let flags: config::EnvValue =
+        serde_json::from_str(r#"{"append":["-g", "-O2"],"separator":" "}"#).unwrap();
+    assert_eq!(flags.resolve(Some(OsStr::new("-Wall"))), "-Wall -g -O2");
+    let literal = config::EnvValue::Set("$PATH".into());
+    assert_eq!(literal.resolve(Some(OsStr::new("/bin"))), "$PATH");
+    let encoded = serde_json::to_string(&value).unwrap();
+    assert_eq!(
+        serde_json::from_str::<config::EnvValue>(&encoded).unwrap(),
+        value
+    );
+    assert_eq!(serde_json::to_string(&literal).unwrap(), r#""$PATH""#);
+}
+
+#[test]
+fn environment_extensions_merge_by_key_and_cli_replaces_rules() {
+    let directory = temp();
+    let text = r#"
+[defaults]
+host = 'builder'
+command = 'true'
+[defaults.env]
+PATH = { prepend = ['/default/bin'] }
+FLAGS = { append = ['-g'], separator = ' ' }
+[profiles.release.env]
+PATH = { append = ['/profile/bin'] }
+"#;
+    let cfg = resolve(directory.path(), text, &["remote-build", "release"]);
+    assert_eq!(
+        cfg.env["PATH"].resolve(Some(std::ffi::OsStr::new("/bin"))),
+        "/bin:/profile/bin"
+    );
+    assert_eq!(cfg.env["FLAGS"].resolve(None), "-g");
+    let cfg = resolve(
+        directory.path(),
+        text,
+        &["remote-build", "release", "--env", "PATH=/cli/bin"],
+    );
+    assert_eq!(cfg.env["PATH"], config::EnvValue::Set("/cli/bin".into()));
+    for invalid in [
+        "{ prepand = ['/typo'] }",
+        "{ prepend = '/not-an-array' }",
+        "{ append = [''] }",
+        r#"{ separator = "\u0000" }"#,
+    ] {
+        fs::write(
+            directory.path().join(".remote-build/remote-build.toml"),
+            format!("[defaults]\nhost='builder'\ncommand='true'\n[defaults.env]\nPATH={invalid}\n"),
+        )
+        .unwrap();
+        assert!(
+            config::resolve(
+                &config::Cli::try_parse_from(["remote-build"]).unwrap(),
+                directory.path()
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn shell_execution_applies_environment_rules_without_shell_expansion() {
+    let directory = temp();
+    let env = std::collections::BTreeMap::from([(
+        "KK_TEST_ENV_EXTENSION".into(),
+        config::EnvValue::Extend(config::EnvExtension {
+            prepend: vec!["$(touch sentinel)".into()],
+            append: vec!["tail".into()],
+            separator: ":".into(),
+        }),
+    )]);
+    let code = util::run_shell(
+        r#"/bin/sh -c 'printf "%s" "$KK_TEST_ENV_EXTENSION" > output'"#,
+        directory.path(),
+        &env,
+    )
+    .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(
+        fs::read_to_string(directory.path().join("output")).unwrap(),
+        "$(touch sentinel):tail"
+    );
+    assert!(!directory.path().join("sentinel").exists());
 }
 
 #[test]
@@ -314,9 +415,18 @@ fn init_generates_a_complete_parseable_template_without_runtime_state() {
     assert_eq!(cfg.output_dir, directory.path().join("artifacts"));
     assert_eq!(cfg.post_command.as_deref(), Some("./postprocess.sh"));
     assert_eq!(cfg.post_dir, directory.path());
-    assert_eq!(cfg.env["JAVA_HOME"], "/opt/jdk-17");
-    assert_eq!(cfg.env["ANDROID_HOME"], "/opt/android-sdk");
-    assert_eq!(cfg.env["BUILD_MODE"], "release");
+    assert_eq!(
+        cfg.env["JAVA_HOME"],
+        config::EnvValue::Set("/opt/jdk-17".into())
+    );
+    assert_eq!(
+        cfg.env["ANDROID_HOME"],
+        config::EnvValue::Set("/opt/android-sdk".into())
+    );
+    assert_eq!(
+        cfg.env["BUILD_MODE"],
+        config::EnvValue::Set("release".into())
+    );
 }
 
 #[test]

@@ -137,6 +137,40 @@ fn shared_storage_builds_coordinate_work_locks(same_work: bool) -> TestResult {
 }
 
 #[test]
+fn environment_extensions_reach_remote_worker_and_survive_fetch() -> TestResult {
+    let mut env = environment();
+    env.add_env_var("KK_TEST_EXTENDED", "inherited");
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    let remote = env.env_root().join("remote");
+    let config = format!(
+        r#"[defaults]
+host = 'test-host'
+remote-dir = {}
+command = '''/bin/sh -c 'printf "%s" "$KK_TEST_EXTENDED" > artifact.txt' '''
+artifacts = ['artifact.txt']
+output-dir = 'output'
+[defaults.env]
+KK_TEST_EXTENDED = {{ prepend = ['before'], append = ['after'] }}
+"#,
+        serde_json::to_string(&remote)?
+    );
+    source.write_file("remote-build.toml", config);
+    let output = source.run_jj(["rbuild"]).success();
+    let artifact = source.root().join("output/artifact.txt");
+    assert_eq!(fs::read_to_string(&artifact)?, "before:inherited:after");
+    let id = output
+        .stdout
+        .raw()
+        .lines()
+        .find_map(|line| line.strip_prefix("Job: "))
+        .unwrap();
+    source.run_jj(["rbuild", "fetch", id]).success();
+    assert_eq!(fs::read_to_string(&artifact)?, "before:inherited:after");
+    Ok(())
+}
+
+#[test]
 fn incompatible_existing_storage_is_rejected() -> TestResult {
     let env = environment();
     env.run_jj_in(".", ["init", "--object-hash", "sha256", "source"])

@@ -209,8 +209,12 @@ pub fn default_shell() -> Result<PathBuf> {
 pub fn run_shell(
     command: &str,
     cwd: &Path,
-    env: &std::collections::BTreeMap<String, String>,
+    env: &std::collections::BTreeMap<String, crate::config::EnvValue>,
 ) -> Result<i32> {
+    let env = env.iter().map(|(key, value)| {
+        let inherited = std::env::var_os(key);
+        (key, value.resolve(inherited.as_deref()))
+    });
     let status = Command::new(default_shell()?)
         .arg("-c")
         .arg(command)
