@@ -10,7 +10,6 @@ use std::io;
 use std::io::Read as _;
 use std::io::Seek as _;
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::Arc;
 
 use futures::TryStreamExt as _;
@@ -26,10 +25,11 @@ use super::Result;
 use super::TreeSnapshot;
 use super::copy_exact;
 use super::hash_bytes;
+use super::import_pack;
+use super::initialize_pack_repository;
 use super::invalid;
 use super::parse_oid;
 use super::read_u64;
-use super::run_git;
 use super::temporary_directory;
 use super::tree_objects;
 use crate::backend::ChangeId;
@@ -38,7 +38,6 @@ use crate::default_index::DefaultIndexStore;
 use crate::git::GitSubprocessOptions;
 use crate::git::get_git_backend;
 use crate::git_backend::read_bundle_commit;
-use crate::git_subprocess::GitSubprocessContext;
 use crate::lfs;
 use crate::object_id::ObjectId as _;
 use crate::repo::ReadonlyRepo;
@@ -147,7 +146,7 @@ pub(super) fn verified_object(repo: &gix::Repository, id: gix::ObjectId) -> Resu
 pub async fn stage(
     repo: &ReadonlyRepo,
     input: &Path,
-    options: GitSubprocessOptions,
+    _options: GitSubprocessOptions,
     expected: Option<(&super::sync::Inventory, &super::sync::Missing)>,
 ) -> Result<()> {
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
@@ -243,24 +242,9 @@ pub async fn stage(
         }
     }
 
-    let context = GitSubprocessContext::from_git_backend(backend, options);
     let staging = temporary.path().join("git");
-    let staged_context = context.at_git_dir(staging.clone());
-    let mut init = staged_context.create_command();
-    init.args([
-        "init",
-        "--bare",
-        "--quiet",
-        &format!("--object-format={}", manifest.object_format),
-    ])
-    .stdout(Stdio::null());
-    run_git(&staged_context, init)?;
-    let mut index = staged_context.create_command();
-    index
-        .args(["index-pack", "--stdin"])
-        .stdin(File::open(&pack_path)?)
-        .stdout(Stdio::null());
-    run_git(&staged_context, index)?;
+    initialize_pack_repository(&staging, backend.git_repo().object_hash())?;
+    import_pack(&pack_path, &staging, backend.git_repo().object_hash())?;
     // Existing objects are read-only dependencies of the quarantined pack.
     fs::write(
         staging.join("objects/info/alternates"),
@@ -372,12 +356,11 @@ pub async fn stage(
     }
 
     // Only verified immutable content is installed before the durable journal.
-    let mut index = context.create_command();
-    index
-        .args(["index-pack", "--stdin"])
-        .stdin(File::open(&pack_path)?)
-        .stdout(Stdio::null());
-    run_git(&context, index)?;
+    import_pack(
+        &pack_path,
+        backend.git_repo_path(),
+        backend.git_repo().object_hash(),
+    )?;
     for pointer in &pointers {
         if cache.open(pointer)?.is_none() {
             let path = cache.object_path(pointer);

@@ -55,7 +55,7 @@ impl Connection {
                 "BatchMode=yes",
                 "--",
                 host,
-                "env KK_REMOTE_BUILD_INTERNAL=rpc kk remote-build",
+                "kk remote-build --internal-rpc",
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -73,7 +73,8 @@ impl Connection {
             matches!(
                 protocol::receive(&mut connection.output)?,
                 Response::Hello {
-                    version: protocol::VERSION
+                    version: protocol::VERSION,
+                    ..
                 }
             ),
             "incompatible remote kk remote-build protocol"
@@ -431,7 +432,7 @@ fn finish_local(directory: &Path) -> Result<()> {
         job.exit_code = None;
         util::write_json(&directory.join("job.json"), &job)?;
         let Response::Artifacts {
-            directory: remote,
+            directory: _,
             manifest,
         } = rpc(&job.config.host, &Request::Artifacts { id: job.id.clone() })?
         else {
@@ -441,19 +442,18 @@ fn finish_local(directory: &Path) -> Result<()> {
         if !received.exists() || artifacts::verify(&received, &manifest).is_err() {
             let staging = directory.join(format!("download-{}", uuid::Uuid::new_v4().simple()));
             util::private_dir(&staging)?;
-            let source = format!("{}:{}/", job.config.host, remote.display());
-            let status = Command::new("rsync")
-                .args(["-a", "--secluded-args", "--"])
-                .arg(source)
-                .arg(format!("{}/", staging.display()))
-                .stdin(Stdio::null())
-                .status()
-                .context("download artifacts with rsync")?;
-            ensure!(
-                status.success(),
-                "artifact download failed with {}",
-                util::exit_code(status)
-            );
+            for (index, item) in manifest.iter().enumerate() {
+                let mut connection = Connection::open(&job.config.host)?;
+                let Response::Artifact { size } = connection.request(&Request::Artifact {
+                    id: job.id.clone(),
+                    index,
+                })?
+                else {
+                    bail!("unexpected artifact response");
+                };
+                ensure!(size == item.size, "artifact transfer size mismatch");
+                artifacts::receive_file(&staging, item, &mut connection.output)?;
+            }
             artifacts::verify(&staging, &manifest)?;
             if received.exists() {
                 fs::remove_dir_all(&received)?;

@@ -41,7 +41,7 @@ fn temp() -> tempfile::TempDir {
         .unwrap_or_else(std::env::temp_dir);
     tempfile::Builder::new()
         .prefix("kk-remote-build-test-")
-        .tempdir_in(root)
+        .tempdir_in(root.canonicalize().unwrap())
         .unwrap()
 }
 
@@ -380,4 +380,44 @@ fn artifact_publication_preserves_unowned_files_and_accepts_empty_directories() 
     artifacts::publish(&received, &output, &manifest, "owner", "job").unwrap();
     assert!(artifacts::published(&output, "owner", "job"));
     assert!(artifacts::publish(&received, &output, &manifest, "another-owner", "job2").is_err());
+}
+
+#[test]
+fn artifact_stream_is_bounded_and_rejects_invalid_contents() {
+    let directory = temp();
+    let bytes = [0, 255, 10, 13, 0, 127];
+    let item = artifacts::Artifact {
+        path: "nested/中文 binary.dat".into(),
+        sha256: util::digest(&bytes),
+        size: bytes.len() as u64,
+        mode: 0o644,
+    };
+    let mut wire = bytes.to_vec();
+    wire.extend_from_slice(b"next frame");
+    let mut input = std::io::Cursor::new(wire);
+    artifacts::receive_file(directory.path(), &item, &mut input).unwrap();
+    assert_eq!(input.position(), item.size);
+    assert_eq!(fs::read(directory.path().join(&item.path)).unwrap(), bytes);
+    assert!(artifacts::receive_file(directory.path(), &item, &mut &bytes[..]).is_err());
+    for payload in [&bytes[..3], &[1, 2, 3, 4, 5, 6][..]] {
+        let target = temp();
+        assert!(artifacts::receive_file(target.path(), &item, &mut &payload[..]).is_err());
+    }
+    let target = temp();
+    let escaping = artifacts::Artifact {
+        path: "../escape".into(),
+        ..item
+    };
+    assert!(artifacts::receive_file(target.path(), &escaping, &mut &bytes[..]).is_err());
+}
+
+#[test]
+fn remote_paths_are_interpreted_by_the_receiver() {
+    let directory = temp();
+    let cfg = resolve(
+        directory.path(),
+        "[defaults]\nhost='windows'\nremote-dir='C:\\builds'\ncommand='echo ready'\n",
+        &["remote-build"],
+    );
+    assert_eq!(cfg.remote_dir.unwrap().to_str().unwrap(), r"C:\builds");
 }

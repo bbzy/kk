@@ -18,6 +18,8 @@ mod test_bisect_command;
 mod test_bookmark_command;
 mod test_builtin_aliases;
 mod test_bundle_command;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod test_remote_build;
 mod test_clean_command;
 mod test_commit_command;
 mod test_commit_template;

@@ -50,9 +50,11 @@ Examples:
 
 Run job commands from the original invocation directory. They use saved job
 settings and do not accept build overrides. init, status, logs and fetch are
-reserved names. Both hosts need Linux, compatible kk, OpenSSH, Git and rsync;
+reserved names. Both hosts need Linux or macOS, compatible kk and OpenSSH;
 the build toolchain must be available to the remote noninteractive shell."#)]
 pub struct Cli {
+    #[arg(long, hide = true)]
+    pub internal_rpc: bool,
     #[command(subcommand)]
     pub action: Option<Action>,
     /// Profile name, or status / logs / fetch
@@ -312,12 +314,6 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         .canonicalize()
         .context("local-dir does not exist")?;
     ensure!(local_dir.is_dir(), "local-dir is not a directory");
-    if let Some(remote) = &fields.remote_dir {
-        ensure!(
-            remote.is_absolute(),
-            "remote-dir must be an absolute remote path"
-        );
-    }
     let build_dir = fields.build_dir.unwrap_or_else(|| PathBuf::from("."));
     util::relative(&build_dir)?;
     let artifacts = fields.artifacts.unwrap_or_default();

@@ -10,6 +10,33 @@ use std::process::Stdio;
 
 fn main() -> std::io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if std::env::var_os("KK_TEST_RBUILD").is_some() {
+        let command: &[&str] = match args.as_slice() {
+            [flag, option, batch, separator, host, command]
+                if flag == "-T"
+                    && option == "-o"
+                    && batch == "BatchMode=yes"
+                    && separator == "--"
+                    && host == "test-host"
+                    && command == "kk remote-build --internal-rpc" =>
+            {
+                &["remote-build", "--internal-rpc"]
+            }
+            [flag, separator, host, command]
+                if flag == "-T"
+                    && separator == "--"
+                    && host == "test-host"
+                    && command == "kk bundle sync-receive" =>
+            {
+                &["bundle", "sync-receive"]
+            }
+            _ => panic!("Unexpected SSH invocation: {args:?}"),
+        };
+        let status = Command::new(std::env::var_os("KK_TEST_SYNC_BINARY").unwrap())
+            .args(command)
+            .status()?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
     assert_eq!(args, ["-T", "--", "test-host", "kk bundle sync-receive"]);
     let mut child = Command::new(std::env::var_os("KK_TEST_SYNC_BINARY").unwrap())
         .args(["bundle", "sync-receive"])

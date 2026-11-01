@@ -13,9 +13,10 @@ to bpg, builds Linux x86_64 and macOS arm64 binaries, and installs verified
 artifacts to `~/.cargo/bin/kk` on this Mac, apg and bpg. The ignored `.local/`
 directory contains the self-contained Nushell installer and build configuration.
 Run it from any directory with `nu --no-config-file /Users/bbzy/Develop/kk/.local/install`.
-It requires macOS remote-build initiator support, which the current KK binary
-does not yet provide; until that follow-up is implemented, it stops before any
-network or installation work. It does not fall back to apg source or submission.
+It requires a KK binary with macOS remote-build initiator support. Older installed
+binaries stop before network or installation work. The submitting and build hosts
+must use compatible remote-build protocol versions. It does not fall back to apg
+source or submission.
 
 The bpg worker uses `/data/open-source-builds/environment.json` and the existing
 parallel Release caches under `/data/tmp/open-source-builds/cache/cargo-target/kk/`.

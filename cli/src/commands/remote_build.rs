@@ -761,10 +761,6 @@ impl SourceBackend for KkSource<'_> {
 
     fn sync_to(&self, source: &Source, host: &str, destination: &Path) -> Result<()> {
         let _locks = RepositoryLocks(self.command);
-        ensure!(
-            destination.is_absolute(),
-            "remote synchronization destination is not absolute"
-        );
         writeln!(
             self.ui.status(),
             "Synchronizing repository {} to {host}:{}.",

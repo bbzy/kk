@@ -338,7 +338,7 @@ struct CommandHelperData {
 impl CommandHelper {
     /// Detached remote-build phases reopen all repositories between operations.
     /// Release their locks before another process imports or runs a build command.
-    #[cfg(all(feature = "git", target_os = "linux"))]
+    #[cfg(all(feature = "git", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn release_repository_locks(&self) {
         self.data.repository_locks.borrow_mut().clear();
     }

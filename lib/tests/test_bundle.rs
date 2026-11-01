@@ -32,9 +32,11 @@ use testutils::create_tree;
 use testutils::repo_path;
 
 fn options() -> GitSubprocessOptions {
-    GitSettings::from_settings(&testutils::user_settings())
+    let mut options = GitSettings::from_settings(&testutils::user_settings())
         .unwrap()
-        .to_subprocess_options()
+        .to_subprocess_options();
+    options.executable_path = std::env::temp_dir().join("kk-bundle-must-not-execute-git");
+    options
 }
 
 fn apply_snapshot(

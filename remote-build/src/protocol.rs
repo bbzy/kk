@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::artifacts::Artifact;
 use crate::source::Repository;
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Task {
@@ -65,6 +65,7 @@ pub enum Request {
     Status { id: String },
     Logs { id: String, offset: u64 },
     Artifacts { id: String },
+    Artifact { id: String, index: usize },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -72,6 +73,7 @@ pub enum Request {
 pub enum Response {
     Hello {
         version: u32,
+        platform: String,
     },
     Prepared {
         destinations: Vec<PathBuf>,
@@ -93,6 +95,9 @@ pub enum Response {
     Artifacts {
         directory: PathBuf,
         manifest: Vec<Artifact>,
+    },
+    Artifact {
+        size: u64,
     },
     Error {
         message: String,

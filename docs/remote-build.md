@@ -5,8 +5,10 @@ contents over SSH, runs a remote command, and retrieves verified artifacts.
 `kk rbuild` is an alias for `kk remote-build`, with the same arguments and job
 commands.
 The implementation is part of kk; no separate `rbuild` executable is needed.
-This command currently requires Linux on both ends, compatible kk versions,
-OpenSSH, Git, and rsync. The build toolchain must already be available in the remote
+This command currently supports Linux and macOS on both ends and requires
+compatible kk versions and OpenSSH. Source objects and artifacts are transferred
+by kk itself; Git and rsync executables are not required. Windows support is not
+yet implemented. The build toolchain must already be available in the remote
 account's noninteractive environment.
 
 ## Configuration and commands

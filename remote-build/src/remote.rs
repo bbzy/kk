@@ -129,6 +129,7 @@ pub fn serve(
         writer,
         &Response::Hello {
             version: protocol::VERSION,
+            platform: std::env::consts::OS.into(),
         },
     )?;
     let result = handle(source, reader, writer);
@@ -200,6 +201,27 @@ fn handle(
                     manifest: job.manifest,
                 },
             )
+        }
+        Request::Artifact { id, index } => {
+            let job = inspect(&id)?;
+            ensure!(
+                job.phase == RemotePhase::Succeeded,
+                "remote build has no successful artifacts"
+            );
+            let item = job.manifest.get(index).context("invalid artifact index")?;
+            let root = job_dir(&id)?.join("artifacts");
+            let path = util::contained(&root, &item.path)?;
+            ensure!(
+                fs::symlink_metadata(&path)?.is_file(),
+                "artifact is not a regular file"
+            );
+            let file = File::open(path)?;
+            ensure!(file.metadata()?.len() == item.size, "artifact size changed");
+            protocol::send(writer, &Response::Artifact { size: item.size })?;
+            let copied = std::io::copy(&mut file.take(item.size), writer)?;
+            ensure!(copied == item.size, "artifact truncated during transfer");
+            writer.flush()?;
+            Ok(())
         }
         Request::Start => bail!("Start requires an active synchronization reservation"),
     }

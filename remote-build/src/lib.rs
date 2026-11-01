@@ -3,7 +3,7 @@
 
 //! Persistent remote execution, with version-control operations supplied by kk.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod artifacts;
 mod client;
@@ -27,6 +27,10 @@ pub use source::SourceBackend;
 
 /// Runs a public command or a detached worker using the same kk executable.
 pub fn execute(cli: &RemoteBuildArgs, cwd: &Path, source: &impl SourceBackend) -> Result<i32> {
+    if cli.internal_rpc {
+        remote::serve(source, &mut io::stdin().lock(), &mut io::stdout().lock())?;
+        return Ok(0);
+    }
     match std::env::var("KK_REMOTE_BUILD_INTERNAL").as_deref() {
         Ok("rpc") => {
             remote::serve(source, &mut io::stdin().lock(), &mut io::stdout().lock())?;

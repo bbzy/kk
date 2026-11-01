@@ -12,8 +12,6 @@ use std::io::Read as _;
 use std::io::Seek as _;
 use std::io::Write as _;
 use std::path::Path;
-use std::process::Command;
-use std::process::Stdio;
 use std::sync::Arc;
 
 use itertools::Itertools as _;
@@ -32,8 +30,6 @@ use crate::conflict_labels::ConflictLabels;
 use crate::git::GitSubprocessOptions;
 use crate::git::get_git_backend;
 use crate::git_backend::read_bundle_commit;
-use crate::git_subprocess::GitSubprocessContext;
-use crate::git_subprocess::GitSubprocessError;
 use crate::lfs;
 use crate::merge::Merge;
 use crate::merged_tree::MergedTree;
@@ -67,9 +63,6 @@ pub enum BundleError {
     /// Repository object access failed.
     #[error(transparent)]
     Backend(#[from] backend::BackendError),
-    /// Git object packing failed.
-    #[error(transparent)]
-    Git(#[from] GitSubprocessError),
 }
 
 type Result<T> = std::result::Result<T, BundleError>;
@@ -272,13 +265,76 @@ fn temporary_directory() -> io::Result<TempDir> {
     }
 }
 
-fn run_git(context: &GitSubprocessContext, command: Command) -> Result<()> {
-    let output = context.spawn_cmd(command)?.wait_with_output()?;
-    if !output.status.success() {
-        return Err(invalid(format!(
-            "Git bundle object transfer failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+fn write_pack(
+    backend: &crate::git_backend::GitBackend,
+    objects: BTreeSet<gix::ObjectId>,
+    path: &Path,
+) -> Result<()> {
+    use gix::error::ErrorExt as _;
+    use gix_pack::data::output;
+
+    let count = u32::try_from(objects.len()).map_err(|_| invalid("Too many pack objects"))?;
+    let git = backend.git_repo();
+    let entries = objects.into_iter().map(|id| {
+        let object = git.find_object(id).map_err(|err| err.raise_erased())?;
+        let count = output::Count {
+            id,
+            entry_pack_location: output::count::PackLocation::NotLookedUp,
+        };
+        let entry = output::Entry::from_data(
+            &count,
+            &gix::objs::Data {
+                kind: object.kind,
+                data: &object.data,
+                object_hash: git.object_hash(),
+            },
+            output::entry::iter_from_counts::Options::default().compression,
+        )?;
+        Ok(vec![entry])
+    });
+    let mut file = File::create(path)?;
+    for result in output::bytes::FromEntriesIter::new(
+        entries,
+        &mut file,
+        count,
+        gix_pack::data::Version::V2,
+        git.object_hash(),
+    ) {
+        result.map_err(|err| invalid(format!("Pack objects: {err}")))?;
+    }
+    file.sync_all()?;
+    Ok(())
+}
+
+fn initialize_pack_repository(path: &Path, hash: gix::hash::Kind) -> Result<()> {
+    gix::ThreadSafeRepository::init_opts(
+        path,
+        gix::create::Kind::Bare,
+        gix::create::Options {
+            object_hash: Some(hash),
+            ..Default::default()
+        },
+        gix::open::Options::isolated(),
+    )
+    .map_err(|err| invalid(format!("Initialize pack repository: {err}")))?;
+    Ok(())
+}
+
+fn import_pack(path: &Path, repository: &Path, hash: gix::hash::Kind) -> Result<()> {
+    let directory = repository.join("objects/pack");
+    fs::create_dir_all(&directory)?;
+    let outcome = gix_pack::Bundle::write_to_directory(
+        &mut io::BufReader::new(File::open(path)?),
+        Some(&directory),
+        &mut gix::progress::Discard,
+        &std::sync::atomic::AtomicBool::new(false),
+        None::<gix::Repository>,
+        hash,
+        Default::default(),
+    )
+    .map_err(|err| invalid(format!("Import pack: {err:?}")))?;
+    if let Some(keep) = outcome.keep_path {
+        fs::remove_file(keep)?;
     }
     Ok(())
 }
@@ -563,7 +619,7 @@ fn write_bundle(
     objects: BTreeSet<gix::ObjectId>,
     pointers: &BTreeMap<String, PayloadSource>,
     output: &Path,
-    options: GitSubprocessOptions,
+    _options: GitSubprocessOptions,
     magic: &[u8; 8],
 ) -> Result<()> {
     let cache = lfs::Cache::from_backend(backend)?;
@@ -572,20 +628,8 @@ fn write_bundle(
         return Err(invalid("Bundle manifest exceeds the supported size"));
     }
     let temporary = temporary_directory()?;
-    let ids_path = temporary.path().join("objects");
-    let mut ids = File::create(&ids_path)?;
-    for id in objects {
-        writeln!(ids, "{id}")?;
-    }
-    drop(ids);
     let pack_path = temporary.path().join("objects.pack");
-    let context = GitSubprocessContext::from_git_backend(backend, options);
-    let mut command = context.create_command();
-    command
-        .args(["pack-objects", "--stdout"])
-        .stdin(File::open(ids_path)?)
-        .stdout(File::create(&pack_path)?);
-    run_git(&context, command)?;
+    write_pack(backend, objects, &pack_path)?;
 
     let output_parent = output
         .parent()
@@ -633,7 +677,7 @@ pub async fn apply(
     repo: &mut MutableRepo,
     input: &Path,
     onto: Option<&Commit>,
-    options: GitSubprocessOptions,
+    _options: GitSubprocessOptions,
 ) -> Result<ApplyResult> {
     let store = repo.store().clone();
     let backend = get_git_backend(&store).map_err(|err| invalid(err.to_string()))?;
@@ -777,24 +821,9 @@ pub async fn apply(
             )));
         }
     }
-    let context = GitSubprocessContext::from_git_backend(backend, options);
     let staging = temporary.path().join("git");
-    let staged_context = context.at_git_dir(staging.clone());
-    let mut init = staged_context.create_command();
-    init.args([
-        "init",
-        "--bare",
-        "--quiet",
-        &format!("--object-format={}", manifest.object_format),
-    ])
-    .stdout(Stdio::null());
-    run_git(&staged_context, init)?;
-    let mut index = staged_context.create_command();
-    index
-        .args(["index-pack", "--stdin"])
-        .stdin(File::open(&pack_path)?)
-        .stdout(Stdio::null());
-    run_git(&staged_context, index)?;
+    initialize_pack_repository(&staging, backend.git_repo().object_hash())?;
+    import_pack(&pack_path, &staging, backend.git_repo().object_hash())?;
     let staged_repo = gix::open(&staging).map_err(|err| invalid(err.to_string()))?;
     let mut commits = Vec::new();
     let mut roots = BTreeSet::new();
@@ -885,12 +914,11 @@ pub async fn apply(
 
     // Only content-addressed objects/caches are installed before the transaction.
     // Failed or interrupted imports therefore cannot expose a partial commit graph.
-    let mut index = context.create_command();
-    index
-        .args(["index-pack", "--stdin"])
-        .stdin(File::open(&pack_path)?)
-        .stdout(Stdio::null());
-    run_git(&context, index)?;
+    import_pack(
+        &pack_path,
+        backend.git_repo_path(),
+        backend.git_repo().object_hash(),
+    )?;
     let cache = lfs::Cache::from_backend(backend)?;
     for pointer in &pointers {
         if cache.open(pointer)?.is_some() {

@@ -130,6 +130,29 @@ pub fn archive(build: &Path, destination: &Path, rules: &[String]) -> Result<Vec
     Ok(result)
 }
 
+/// Receive one length-delimited file without buffering its contents in memory.
+pub fn receive_file(root: &Path, item: &Artifact, input: &mut impl std::io::Read) -> Result<()> {
+    util::relative(&item.path)?;
+    ensure!(
+        !item.path.as_os_str().is_empty() && item.path != Path::new(".kk-remote-build-output.json"),
+        "invalid artifact path"
+    );
+    let path = util::contained(root, &item.path)?;
+    fs::create_dir_all(path.parent().context("artifact has no parent")?)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    let copied = std::io::copy(&mut std::io::Read::take(input, item.size), &mut file)?;
+    ensure!(copied == item.size, "artifact download truncated");
+    file.sync_all()?;
+    ensure!(
+        util::file_digest(&path)? == item.sha256,
+        "artifact checksum mismatch"
+    );
+    Ok(())
+}
+
 pub fn verify(root: &Path, manifest: &[Artifact]) -> Result<()> {
     let mut expected = BTreeSet::new();
     for file in manifest {
