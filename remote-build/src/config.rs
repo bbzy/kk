@@ -33,6 +33,8 @@ Configuration:
   .remote-build/remote-build.toml. Parent directories are not searched.
   Merge order: [defaults], [profiles.<name>], command-line options.
   Artifact lists replace earlier lists; environment entries merge by key.
+  host accepts a string or a nonempty string array; the first host is used.
+  Profile host lists replace defaults; --host replaces the list with one host.
   Without a profile, use [defaults] plus command-line options.
 
   Local paths in TOML and CLI options are relative to the invocation directory,
@@ -135,10 +137,17 @@ pub enum Action {
 
 const TEMPLATE: &str = include_str!("../templates/remote-build.toml");
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum Hosts {
+    One(String),
+    Many(Vec<String>),
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Fields {
-    host: Option<String>,
+    host: Option<Hosts>,
     local_dir: Option<PathBuf>,
     remote_dir: Option<PathBuf>,
     remote_repo_dir: Option<PathBuf>,
@@ -191,6 +200,8 @@ struct Document {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Config {
     pub host: String,
+    #[serde(default)]
+    pub hosts: Vec<String>,
     pub config_dir: PathBuf,
     pub state_dir: PathBuf,
     pub local_dir: PathBuf,
@@ -309,7 +320,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         env.insert(key.into(), value.into());
     }
     fields.overlay(Fields {
-        host: cli.host.clone(),
+        host: cli.host.clone().map(Hosts::One),
         local_dir: cli
             .local_dir
             .as_ref()
@@ -334,8 +345,17 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
             .transpose()?,
         env,
     });
-    let host = fields.host.context("host is required (--host or config)")?;
-    util::check_host(&host)?;
+    let hosts = match fields.host.context("host is required (--host or config)")? {
+        Hosts::One(host) => vec![host],
+        Hosts::Many(hosts) => hosts,
+    };
+    let host = hosts
+        .first()
+        .context("host array must not be empty")?
+        .clone();
+    for host in &hosts {
+        util::check_host(host)?;
+    }
     let command = fields
         .command
         .context("command is required (--command or config)")?;
@@ -407,6 +427,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
     }
     Ok(Config {
         host,
+        hosts,
         config_dir,
         state_dir,
         local_dir,

@@ -3116,6 +3116,8 @@ Configuration:
   .remote-build/remote-build.toml. Parent directories are not searched.
   Merge order: [defaults], [profiles.<name>], command-line options.
   Artifact lists replace earlier lists; environment entries merge by key.
+  host accepts a string or a nonempty string array; the first host is used.
+  Profile host lists replace defaults; --host replaces the list with one host.
   Without a profile, use [defaults] plus command-line options.
 
   Local paths in TOML and CLI options are relative to the invocation directory,

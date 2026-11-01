@@ -72,6 +72,12 @@ kk remote-build --host builder --command 'cargo build --release' \
 
 Settings are merged in this order: defaults, selected profile, command line.
 Artifact lists replace the previous list; environment entries merge by key.
+`host` accepts either a string or a nonempty array of SSH aliases or `user@host`
+strings, for example `host = ["builder-a", "builder-b"]`. All entries must be
+valid hosts. A profile's host list replaces the defaults; `--host builder-c`
+overrides it with one host. Currently the first entry is selected, without load
+balancing or failover. The job saves its selected host, so later status, logs and
+fetch operations keep using that host even if the configuration changes.
 `init`, `status`, `logs`, and `fetch` are subcommands and reserved profile names.
 `status`, `logs`, and `fetch` each require their own job ID argument and expose
 their usage through `--help`. The build command accepts only an optional profile,
@@ -80,7 +86,7 @@ The general kk `--config` and `--config-file` options do not set build settings.
 
 | Setting / option | Meaning |
 | --- | --- |
-| `host` | SSH alias or `user@host`; use SSH configuration for ports and IPv6 |
+| `host` | SSH alias or `user@host`, or a nonempty array of them; first entry is used; SSH config supplies ports and IPv6 |
 | `local-dir` | Source directory; defaults to the invocation directory |
 | `remote-dir` | Absolute remote storage root; defaults to remote `TMPDIR`, then the system temporary directory |
 | `remote-repo-dir` | Exact repo directory for one independent repo; flat parent for multiple repos; defaults to `<remote-dir>/kk-repo/<clone-name>` |

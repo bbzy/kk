@@ -163,6 +163,40 @@ remote-work-dir = '/profile-work'
 }
 
 #[test]
+fn host_strings_arrays_and_overrides_preserve_order() {
+    let directory = temp();
+    let text = r#"
+[defaults]
+host = ['builder-a', 'builder-b']
+command = 'true'
+[profiles.release]
+host = ['builder-c', 'builder-d']
+[profiles.single]
+host = 'builder-e'
+"#;
+    let defaults = resolve(directory.path(), text, &["remote-build"]);
+    assert_eq!(defaults.host, "builder-a");
+    assert_eq!(defaults.hosts, ["builder-a", "builder-b"]);
+    let profile = resolve(directory.path(), text, &["remote-build", "release"]);
+    assert_eq!(profile.host, "builder-c");
+    assert_eq!(profile.hosts, ["builder-c", "builder-d"]);
+    let single = resolve(directory.path(), text, &["remote-build", "single"]);
+    assert_eq!(single.hosts, ["builder-e"]);
+    let overridden = resolve(
+        directory.path(),
+        text,
+        &["remote-build", "release", "--host", "user@builder-f"],
+    );
+    assert_eq!(overridden.host, "user@builder-f");
+    assert_eq!(overridden.hosts, ["user@builder-f"]);
+
+    let mut historical = serde_json::to_value(&defaults).unwrap();
+    historical.as_object_mut().unwrap().remove("hosts");
+    let restored: config::Config = serde_json::from_value(historical).unwrap();
+    assert_eq!(restored.host, "builder-a");
+}
+
+#[test]
 fn historical_jobs_keep_saved_paths_without_new_directory_fields() {
     let job: super::protocol::RemoteJob = serde_json::from_value(serde_json::json!({
         "task": {
@@ -420,6 +454,11 @@ fn invalid_configuration_fails_before_execution() {
     for bad in [
         "[defaults]\nhost='bpg'\nlocal_dir='..'\ncommand='true'",
         "[defaults]\nhost='bpg'\ncommand=['true']",
+        "[defaults]\nhost=[]\ncommand='true'",
+        "[defaults]\nhost=['valid', '']\ncommand='true'",
+        "[defaults]\nhost=['valid', '-oProxyCommand=touch']\ncommand='true'",
+        "[defaults]\nhost=['valid', 1]\ncommand='true'",
+        "[defaults]\nhost=[['nested']]\ncommand='true'",
     ] {
         fs::write(
             directory.path().join(".remote-build/remote-build.toml"),

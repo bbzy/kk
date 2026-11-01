@@ -395,9 +395,9 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
         String::new()
     };
     let config = format!(
-        "[defaults]\nhost='test-host'\n{remote_setting}command=\"/bin/sh -c 'printf artifact-contents > artifact.txt'\"\nartifacts=['artifact.txt']\noutput-dir='output'\npost-command=\"/bin/sh -c 'printf post-done > post.txt'\"\n",
+        "[defaults]\nhost=['test-host', 'unused-host']\n{remote_setting}command=\"/bin/sh -c 'printf artifact-contents > artifact.txt'\"\nartifacts=['artifact.txt']\noutput-dir='output'\npost-command=\"/bin/sh -c 'printf post-done > post.txt'\"\n",
     );
-    source.write_file("remote-build.toml", config);
+    source.write_file("remote-build.toml", &config);
     let output = source.run_jj(["rbuild"]).success();
     let storage = if explicit_remote_dir {
         &remote
@@ -431,11 +431,30 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
     );
     assert_eq!(fs::read(source.root().join("post.txt"))?, b"post-done");
     fs::write(source.root().join("post.txt"), "user edit")?;
+    let job: serde_json::Value = serde_json::from_slice(&fs::read(
+        source
+            .root()
+            .join(".remote-build/jobs")
+            .join(id)
+            .join("job.json"),
+    )?)?;
+    assert_eq!(job["config"]["host"], "test-host");
+    assert_eq!(
+        job["config"]["hosts"],
+        serde_json::json!(["test-host", "unused-host"])
+    );
+    source.write_file(
+        "remote-build.toml",
+        config.replace(
+            "['test-host', 'unused-host']",
+            "['unused-host', 'test-host']",
+        ),
+    );
     source.run_jj(["rbuild", "fetch", id]).success();
     assert_eq!(fs::read(source.root().join("post.txt"))?, b"user edit");
     source.run_jj(["rbuild", "status", id]).success();
     source.run_jj(["rbuild", "logs", id]).success();
     source.write_file("input.txt", "updated source\n");
-    source.run_jj(["rbuild"]).success();
+    source.run_jj(["rbuild", "--host", "test-host"]).success();
     Ok(())
 }

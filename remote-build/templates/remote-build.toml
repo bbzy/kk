@@ -15,6 +15,9 @@
 [defaults]
 # Required: SSH alias or user@host. Configure ports/IPv6 in your SSH config.
 host = "builder"
+# Or replace the string with a nonempty list: ["builder-a", "builder-b"].
+# Currently the first host is used; no load balancing or failover is performed.
+# A profile replaces the entire list; --host overrides it with a single host.
 
 # Source root containing one or more kk repositories. Default: invocation dir.
 # local-dir = "."
