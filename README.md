@@ -11,7 +11,9 @@ cargo build -p jj-cli --bin kk
 For this local development checkout, `.local/install` submits the local source
 to bpg, builds Linux x86_64 and macOS arm64 binaries, and installs verified
 artifacts to `~/.cargo/bin/kk` on this Mac, apg and bpg. The ignored `.local/`
-directory contains the self-contained Nushell installer and build configuration.
+directory contains the Nushell installer, deployment script and shared helpers.
+Remote build scripts, configuration and job state live separately in
+`.remote-build/`; both directories are ignored.
 Run it from any directory with `nu --no-config-file /Users/bbzy/Develop/kk/.local/install`.
 It requires a KK binary with macOS remote-build initiator support. Older installed
 binaries stop before network or installation work. The submitting and build hosts
@@ -23,7 +25,7 @@ parallel Release caches under `/data/tmp/open-source-builds/cache/cargo-target/k
 Release incremental compilation uses 16 codegen units with LTO disabled.
 Run records and the latest installation receipt are kept in `.local/runs/` and
 `.local/installed.json`. Failed runs retain their remote helper files for recovery;
-run `kk rbuild status/logs/fetch JOB_ID` from `.local/` to inspect or fetch a job.
+run `kk rbuild status/logs/fetch JOB_ID` from the repository root to inspect or fetch a job.
 Installation is atomic per executable, but not a transaction across all hosts;
 `.local/runs/<run-id>/status.json` records completed hosts.
 
