@@ -8,6 +8,18 @@ Build from this directory:
 cargo build -p jj-cli --bin kk
 ```
 
+The local `.remote-build/remote-build.toml` also defines a complete default remote
+build: run `kk rbuild` from this directory without additional arguments. It builds
+Linux x86_64 and macOS arm64 binaries, reuses the configured server toolchains and
+Cargo caches, and retrieves `target/remote-build/linux/kk` and
+`target/remote-build/macos/kk` into the job's local artifact directory. The command
+is self-contained; it does not depend on installer staging or ignored helper
+scripts being present remotely. The first configured host is selected unless
+`--host` overrides it. Building alone does not install either binary.
+The default command runs parallel builds with `/bin/sh` and explicitly configured
+toolchain paths. It invokes the native Zig executable directly, without requiring
+Nushell or a Python interpreter on the build server.
+
 For this local development checkout, `.local/install` submits the local source
 to bpg, builds Linux x86_64 and macOS arm64 binaries, and installs verified
 artifacts to `~/.cargo/bin/kk` on this Mac, apg and bpg. The ignored `.local/`
