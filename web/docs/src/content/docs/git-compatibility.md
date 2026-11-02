@@ -191,6 +191,7 @@ kk submodule add <URL> <PATH>
 kk submodule load --recursive
 kk submodule list --recursive
 kk submodule unload <PATH>
+kk submodule unload --all
 kk submodule remove <PATH>
 ```
 
@@ -204,6 +205,8 @@ it does not reset an existing repository to a different owner pin. Already loade
 `load` never fetches, snapshots, or changes their revision, even when the owner's
 gitlink points elsewhere. Use kk commands inside the child to change revisions
 or fetch remote updates. Owner checkout also moves loaded children to its pins.
+`load --all` explicitly selects all direct submodules, like `load` without paths.
+It can be combined with `--recursive`, but not with paths or `--revision`.
 `load` and `list` accept optional paths and `--recursive`;
 without recursion they operate on direct children. `init`, `update`, and `status`
 are not submodule commands.
@@ -212,6 +215,8 @@ are not submodule commands.
 files and metadata under `submodules/workspaces/<owner-id>/<key>/working_copy/`,
 and leaves an empty directory at the original path. Shared repositories stay in
 place. Nested working copies, unpublished commits and ignored files are retained.
+`unload --all` unloads every direct submodule, including nested contents.
+Specify either paths or `--all`; omitting both is an error.
 `load` restores the cache offline even when the parent's current pin differs.
 Non-empty destinations are refused. `remove` protects the selected working copies'
 local files and unpublished work, then removes their declarations, gitlinks and

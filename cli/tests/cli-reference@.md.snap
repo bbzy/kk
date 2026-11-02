@@ -3813,11 +3813,15 @@ Unload submodule working copies and leave empty directories
 
 Keeps declarations, gitlinks and shared repositories. Local files and working-copy metadata are cached for this workspace; `kk submodule load` restores them.
 
-**Usage:** `kk submodule unload <PATH>...`
+**Usage:** `kk submodule unload [OPTIONS] [PATH]...`
 
 ###### **Arguments:**
 
 * `<PATH>` — Submodule paths to unload, including their nested contents
+
+###### **Options:**
+
+* `--all` — Unload all direct submodules, including their nested contents
 
 
 
@@ -3834,6 +3838,7 @@ Create or restore missing submodule working copies
 ###### **Options:**
 
 * `--recursive` — Include nested submodules
+* `--all` — Load all direct submodules (also the default when no paths are given)
 * `--revision <REVISION>` — Load one submodule at a full Git commit ID, origin branch, or tag and update its pin
 
    Requires exactly one PATH. Use refs/heads/NAME or refs/tags/NAME to disambiguate names. With --recursive, descendants use their recorded pins.

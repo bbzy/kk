@@ -89,6 +89,9 @@ pub(crate) struct PathsArgs {
 pub(crate) struct LoadArgs {
     #[command(flatten)]
     paths: PathsArgs,
+    /// Load all direct submodules (also the default when no paths are given)
+    #[arg(long, conflicts_with_all = ["paths", "revision"])]
+    all: bool,
     /// Load one submodule at a full Git commit ID, origin branch, or tag and update its pin
     ///
     /// Requires exactly one PATH. Use refs/heads/NAME or refs/tags/NAME to
@@ -112,8 +115,11 @@ pub(crate) struct RemoveArgs {
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct UnloadArgs {
     /// Submodule paths to unload, including their nested contents
-    #[arg(required = true, value_name = "PATH", value_hint = clap::ValueHint::DirPath)]
+    #[arg(required_unless_present = "all", value_name = "PATH", value_hint = clap::ValueHint::DirPath)]
     paths: Vec<String>,
+    /// Unload all direct submodules, including their nested contents
+    #[arg(long, conflicts_with = "paths")]
+    all: bool,
 }
 
 pub(crate) async fn cmd_submodule(

@@ -429,6 +429,101 @@ fn test_clone_load_and_git_roundtrip() {
 }
 
 #[test]
+fn test_load_all_and_recursive() {
+    let (env, url, _) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "load", "--all"]).success();
+    for path in ["first", "second"] {
+        parent.run_jj(["submodule", "add", &url, path]).success();
+    }
+
+    parent.run_jj(["submodule", "unload", "--all"]).success();
+    parent.run_jj(["submodule", "load", "--all"]).success();
+    for path in ["first", "second"] {
+        assert!(parent.root().join(path).join(".kk").is_dir());
+        assert!(!parent.root().join(path).join("nested/.kk").exists());
+    }
+
+    parent
+        .run_jj(["submodule", "load", "--all", "--recursive"])
+        .success();
+    for path in ["first", "second"] {
+        assert!(parent.root().join(path).join("nested/.kk").is_dir());
+    }
+}
+
+#[test]
+fn test_load_all_rejects_paths_and_revision() {
+    let (env, _, _) = fixture();
+    let parent = env.work_dir("parent");
+    for args in [vec!["child"], vec!["--revision", "main"]] {
+        let output = parent.run_jj(["submodule", "load", "--all"].into_iter().chain(args));
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stderr.raw().contains("cannot be used with"));
+    }
+}
+
+#[test]
+fn test_unload_requires_paths_or_all() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let missing = parent.run_jj(["submodule", "unload"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(missing.stderr.raw().contains("<PATH>"));
+    let conflict = parent.run_jj(["submodule", "unload", "--all", "child"]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(conflict.stderr.raw().contains("cannot be used with"));
+    assert!(parent.root().join("child/.kk").is_dir());
+}
+
+#[test]
+fn test_unload_all_preserves_and_restores_multiple_subtrees() {
+    let (env, url, _) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "unload", "--all"]).success();
+    for path in ["first", "second", "cached"] {
+        parent.run_jj(["submodule", "add", &url, path]).success();
+    }
+
+    parent
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    for path in ["first", "second", "cached"] {
+        env.work_dir(format!("parent/{path}/nested"))
+            .write_file("scratch", "retained nested work\n");
+    }
+
+    parent.run_jj(["submodule", "unload", "cached"]).success();
+    let before = current(&env, "parent");
+    let modules = std::fs::read(parent.root().join(".gitmodules")).unwrap();
+    parent.run_jj(["submodule", "unload", "--all"]).success();
+    parent.run_jj(["submodule", "unload", "--all"]).success();
+    for path in ["first", "second", "cached"] {
+        assert_eq!(
+            std::fs::read_dir(parent.root().join(path)).unwrap().count(),
+            0
+        );
+    }
+
+    parent.run_jj(["status"]).success();
+    assert_eq!(current(&env, "parent"), before);
+    assert_eq!(
+        std::fs::read(parent.root().join(".gitmodules")).unwrap(),
+        modules
+    );
+    std::fs::rename(&url, format!("{url}.offline")).unwrap();
+    parent.run_jj(["submodule", "load"]).success();
+    for path in ["first", "second", "cached"] {
+        assert!(parent.root().join(path).join("nested/.kk").is_dir());
+        assert_eq!(
+            std::fs::read_to_string(parent.root().join(path).join("nested/scratch")).unwrap(),
+            "retained nested work\n"
+        );
+    }
+}
+
+#[test]
 fn test_unload_preserves_parent_and_restores_without_remote() {
     let (env, url, id) = fixture();
     let parent = env.work_dir("parent");
