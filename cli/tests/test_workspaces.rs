@@ -1375,6 +1375,151 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
 }
 
 #[test]
+fn test_workspaces_update_stale_all() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "main"]).success();
+    let main = test_env.work_dir("main");
+    main.write_file("base", "original\n");
+    main.run_jj(["new"]).success();
+    for name in ["secondary", "third", "forgotten"] {
+        main.run_jj(["workspace", "add", &format!("../{name}")])
+            .success();
+    }
+
+    main.run_jj(["workspace", "forget", "forgotten"]).success();
+    let secondary = test_env.work_dir("secondary");
+    let third = test_env.work_dir("third");
+    secondary.write_file("local", "unsaved secondary\n");
+    third.write_file("local", "unsaved third\n");
+    main.write_file("base", "updated\n");
+    main.run_jj(["squash"]).success();
+    assert!(
+        secondary
+            .run_jj(["status"])
+            .stderr
+            .raw()
+            .contains("working copy is stale")
+    );
+    assert!(
+        third
+            .run_jj(["status"])
+            .stderr
+            .raw()
+            .contains("working copy is stale")
+    );
+
+    // The command must also work when invoked from a stale linked workspace.
+    secondary
+        .run_jj(["workspace", "update-stale", "--all"])
+        .success();
+    for dir in [&main, &secondary, &third] {
+        dir.run_jj(["status"]).success();
+        assert_eq!(dir.read_file("base"), "updated\n");
+    }
+
+    // Recovery preserves dirty snapshots as divergent revisions, matching the
+    // single-workspace command rather than merging them into the fresh checkout.
+    let saved = main
+        .run_jj([
+            "log",
+            "-r",
+            "files(local)",
+            "--no-graph",
+            "-T",
+            "commit_id ++ '\n'",
+        ])
+        .success();
+    let mut contents = saved
+        .stdout
+        .raw()
+        .lines()
+        .map(|id| {
+            main.run_jj(["file", "show", "-r", id, "local"])
+                .success()
+                .stdout
+                .raw()
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    contents.sort();
+    assert_eq!(contents, ["unsaved secondary\n", "unsaved third\n"]);
+    assert_eq!(
+        test_env.work_dir("forgotten").read_file("base"),
+        "original\n"
+    );
+    main.run_jj(["workspace", "update-stale", "--all"])
+        .success();
+}
+
+#[test]
+fn test_workspaces_update_stale_all_invalid_target() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "main"]).success();
+    let main = test_env.work_dir("main");
+    main.run_jj(["workspace", "add", "../missing"]).success();
+    std::fs::remove_dir_all(test_env.work_dir("missing").root()).unwrap();
+    main.write_file("local", "not snapshotted\n");
+    let before = main
+        .run_jj([
+            "--ignore-working-copy",
+            "log",
+            "-r",
+            "@",
+            "-T",
+            "commit_id",
+            "--no-graph",
+        ])
+        .success();
+    let output = main.run_jj(["workspace", "update-stale", "--all"]);
+    assert!(!output.status.success());
+    let after = main
+        .run_jj([
+            "--ignore-working-copy",
+            "log",
+            "-r",
+            "@",
+            "-T",
+            "commit_id",
+            "--no-graph",
+        ])
+        .success();
+    assert_eq!(before.stdout, after.stdout);
+    assert_eq!(main.read_file("local"), "not snapshotted\n");
+
+    // Replacing the missing path with an unrelated repository is also rejected.
+    test_env.run_jj_in(".", ["init", "missing"]).success();
+    let output = main.run_jj(["workspace", "update-stale", "--all"]);
+    assert!(!output.status.success());
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("does not identify that workspace")
+    );
+}
+
+#[test]
+fn test_workspaces_update_stale_all_requires_writable_current_operation() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "main"]).success();
+    let main = test_env.work_dir("main");
+    for option in [
+        "--ignore-working-copy",
+        "--no-integrate-operation",
+        "--at-op=@-",
+    ] {
+        let output = main.run_jj(["workspace", "update-stale", "--all", option]);
+        assert!(!output.status.success());
+        assert!(
+            output
+                .stderr
+                .raw()
+                .contains("requires the current operation")
+        );
+    }
+}
+
+#[test]
 fn test_workspaces_update_stale_noop() {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "main"]).success();

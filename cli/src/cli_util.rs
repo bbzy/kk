@@ -830,6 +830,14 @@ impl CommandHelper {
         ui: &Ui,
     ) -> Result<(WorkspaceCommandHelper, SnapshotStats), CommandError> {
         let workspace = self.load_workspace()?;
+        self.recover_stale_working_copy_from(ui, workspace).await
+    }
+
+    pub(crate) async fn recover_stale_working_copy_from(
+        &self,
+        ui: &Ui,
+        workspace: Workspace,
+    ) -> Result<(WorkspaceCommandHelper, SnapshotStats), CommandError> {
         let env = self.workspace_environment(ui, &workspace)?;
         self.recover_stale_working_copy_impl(ui, workspace, env)
             .await

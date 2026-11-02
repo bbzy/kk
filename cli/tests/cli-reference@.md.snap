@@ -4568,7 +4568,11 @@ See the [stale working copy documentation] for more information.
 
 [stale working copy documentation]: https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy
 
-**Usage:** `kk workspace update-stale`
+**Usage:** `kk workspace update-stale [OPTIONS]`
+
+###### **Options:**
+
+* `--all` — Update all registered workspaces in this repository
 
 
 
