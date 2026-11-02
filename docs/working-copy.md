@@ -171,6 +171,14 @@ even if every workspace has been forgotten. Only the current workspace is
 repaired by default; `kk workspace repair <path>...` selects other directories.
 Paths are relative to the directory where the command was invoked.
 
+Use `kk workspace repair --all` from any workspace to repair all known
+workspaces together. It includes recorded paths (even forgotten registrations),
+the current workspace, and the main workspace containing the shared repository,
+even when the main workspace has no recorded path. Symlinks are resolved and
+duplicate paths are processed once. `--all` cannot be combined with explicit
+paths. Missing or invalid targets stop the command before any repairs; if an
+additional workspace has no known path, repair it by explicit path first.
+
 Repair uses the workspace name, operation, and tree baseline in
 `.kk/working_copy` to find its original working-copy commit. It restores that
 commit, including an abandoned empty commit, without reverting later repository

@@ -43,6 +43,13 @@ pub struct WorkspaceRepairArgs {
     /// Paths to existing workspaces (defaults to the current workspace)
     #[arg(value_name = "PATH", value_hint = clap::ValueHint::DirPath)]
     paths: Vec<PathBuf>,
+
+    /// Repair all known workspaces, including the main workspace
+    ///
+    /// Uses recorded paths plus the current and main workspace directories.
+    /// Missing or invalid workspaces stop the repair before any updates.
+    #[arg(long, conflicts_with = "paths")]
+    all: bool,
 }
 
 struct RepairTarget {
@@ -82,7 +89,38 @@ pub async fn cmd_workspace_repair(
     let repo_path = workspace_command.repo_path();
     let store = repo.loader().workspace_store();
     let recorded_paths = store.workspace_paths()?;
-    let paths = if args.paths.is_empty() {
+    let paths = if args.all {
+        let mut paths = recorded_paths.clone();
+        let current = workspace_command.workspace();
+        paths.insert(
+            current.workspace_name().to_owned(),
+            current.workspace_root().to_owned(),
+        );
+
+        // Shared submodule storage need not live inside a main workspace.
+        if let Some(metadata_dir) = repo_path.parent()
+            && metadata_dir.file_name().is_some_and(|name| name == ".kk")
+            && let Some(root) = metadata_dir.parent()
+        {
+            let main = command.load_workspace_for_repair(ui, root, repo_path)?;
+            paths.insert(main.workspace_name().to_owned(), root.to_owned());
+        }
+
+        for name in repo.view().wc_commit_ids().keys() {
+            if !paths.contains_key(name) {
+                return Err(user_error(format!(
+                    "Workspace '{}' has no recorded path.",
+                    name.as_symbol(),
+                ))
+                .hinted("Run `kk workspace repair <path>` for that workspace, then retry --all."));
+            }
+        }
+
+        paths
+            .into_values()
+            .map(|path| dunce::canonicalize(&path).context(path))
+            .try_collect()?
+    } else if args.paths.is_empty() {
         BTreeSet::from([workspace_command.workspace_root().to_owned()])
     } else {
         args.paths
@@ -130,6 +168,23 @@ pub async fn cmd_workspace_repair(
             update_path: recorded_path != Some(&path),
             finish_checkout,
         });
+    }
+
+    if args.all {
+        for name in repo
+            .view()
+            .wc_commit_ids()
+            .keys()
+            .chain(recorded_paths.keys())
+        {
+            if !names.contains(name) {
+                return Err(user_error(format!(
+                    "Cannot locate workspace '{}' at its recorded path.",
+                    name.as_symbol(),
+                ))
+                .hinted("Run `kk workspace repair <path>` for that workspace, then retry --all."));
+            }
+        }
     }
 
     let restored_names = targets

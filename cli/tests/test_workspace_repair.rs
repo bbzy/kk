@@ -486,3 +486,128 @@ fn test_workspace_repair_holds_exclusive_maintenance_lock() {
     lock.unlock().unwrap();
     main.run_jj(["workspace", "repair"]).success();
 }
+
+#[test]
+fn test_workspace_repair_all_from_linked_discovers_main() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "main"]).success();
+    let main = env.work_dir("main");
+    main.run_jj(["workspace", "add", "../linked"]).success();
+    main.run_jj(["workspace", "add", "../forgotten"]).success();
+    main.run_jj(["workspace", "forget", "forgotten"]).success();
+    let linked = env.work_dir("linked");
+    let forgotten = env.work_dir("forgotten");
+    let store = workspace_store(&main);
+    store.forget_paths(&["default".as_ref()]).unwrap();
+    fs::write(forgotten.root().join(".kk/repo"), "broken").unwrap();
+    main.write_file("unsaved", "main edit");
+    linked.write_file("unsaved", "linked edit");
+    let main_commit = commit(&main, "@");
+    let linked_commit = commit(&linked, "@");
+    let tree = fs::read(main.root().join(".kk/working_copy/tree_state")).unwrap();
+
+    linked.run_jj(["workspace", "repair", "--all"]).success();
+    assert_eq!(
+        store
+            .get_workspace_path("default".as_ref())
+            .unwrap()
+            .unwrap(),
+        main.root()
+    );
+    assert_eq!(commit(&main, "@"), main_commit);
+    assert_eq!(commit(&linked, "@"), linked_commit);
+    assert_eq!(
+        fs::read(main.root().join(".kk/working_copy/tree_state")).unwrap(),
+        tree
+    );
+    assert_eq!(
+        fs::read_to_string(main.root().join("unsaved")).unwrap(),
+        "main edit"
+    );
+    assert_eq!(
+        fs::read_to_string(linked.root().join("unsaved")).unwrap(),
+        "linked edit"
+    );
+    forgotten
+        .run_jj(["--ignore-working-copy", "log", "-r", "@"])
+        .success();
+    let after = operation(&linked);
+    assert!(
+        linked
+            .run_jj(["workspace", "repair", "--all"])
+            .success()
+            .stderr
+            .raw()
+            .contains("Nothing changed.")
+    );
+    assert_eq!(operation(&linked), after);
+}
+
+#[test_case(false; "unknown_path")]
+#[test_case(true; "missing_directory")]
+fn test_workspace_repair_all_preflight(missing_directory: bool) {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "main"]).success();
+    let main = env.work_dir("main");
+    main.run_jj(["workspace", "add", "../linked"]).success();
+    let store = workspace_store(&main);
+    store.forget_paths(&["default".as_ref()]).unwrap();
+    if missing_directory {
+        fs::remove_dir_all(env.work_dir("linked").root()).unwrap();
+    } else {
+        store.forget_paths(&["linked".as_ref()]).unwrap();
+    }
+
+    let before = operation(&main);
+    let index = fs::read(main.root().join(".kk/repo/workspace_store/index")).unwrap();
+    let output = main.run_jj(["workspace", "repair", "--all"]);
+    assert_eq!(output.status.code(), Some(1), "{output}");
+    assert!(output.stderr.raw().contains("linked"), "{output}");
+    assert_eq!(operation(&main), before);
+    assert_eq!(
+        fs::read(main.root().join(".kk/repo/workspace_store/index")).unwrap(),
+        index
+    );
+    let output = main.run_jj(["workspace", "repair", "--all", "."]);
+    assert_eq!(output.status.code(), Some(2), "{output}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_workspace_repair_all_symlinked_main_and_duplicate_paths() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "main"]).success();
+    let main = env.work_dir("main");
+    main.run_jj(["workspace", "add", "../linked"]).success();
+    let linked = env.work_dir("linked");
+    fs::rename(main.root(), env.env_root().join("moved")).unwrap();
+    std::os::unix::fs::symlink("moved", main.root()).unwrap();
+    let moved = env.work_dir("moved");
+    let store = workspace_store(&moved);
+    store.forget_paths(&["default".as_ref()]).unwrap();
+    std::os::unix::fs::symlink("linked", env.env_root().join("alias")).unwrap();
+    store
+        .add("linked".as_ref(), &env.env_root().join("alias"))
+        .unwrap();
+
+    linked.run_jj(["workspace", "repair", "--all"]).success();
+    assert_eq!(
+        store
+            .get_workspace_path("default".as_ref())
+            .unwrap()
+            .unwrap(),
+        moved.root()
+    );
+    assert_eq!(
+        store
+            .get_workspace_path("linked".as_ref())
+            .unwrap()
+            .unwrap(),
+        linked.root()
+    );
+    assert_eq!(
+        fs::read_to_string(linked.root().join(".kk/repo")).unwrap(),
+        "../../main/.kk/repo"
+    );
+    linked.run_jj(["shallow", "--dry-run"]).success();
+}
