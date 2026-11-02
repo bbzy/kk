@@ -124,6 +124,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk submodule load`↴](#kk-submodule-load)
 * [`kk submodule list`↴](#kk-submodule-list)
 * [`kk submodule remove`↴](#kk-submodule-remove)
+* [`kk submodule shallow`↴](#kk-submodule-shallow)
 * [`kk tag`↴](#kk-tag)
 * [`kk tag delete`↴](#kk-tag-delete)
 * [`kk tag list`↴](#kk-tag-list)
@@ -3791,6 +3792,7 @@ Manage Git-compatible submodules using kk child repositories
 * `load` — Create or restore missing submodule working copies
 * `list` — List recorded and actual submodule revisions
 * `remove` — Remove declarations and clean, published working copies, retaining shared repositories
+* `shallow` — Remove eligible published immutable history from submodule repositories
 
 
 
@@ -3870,6 +3872,29 @@ Remove declarations and clean, published working copies, retaining shared reposi
 ###### **Arguments:**
 
 * `<PATH>` — Submodule paths to remove
+
+
+
+## `kk submodule shallow`
+
+Remove eligible published immutable history from submodule repositories
+
+Handles loaded and cached working copies without changing their loaded state. Preserves locally available pins from the owner's existing history. Shared repositories are processed once. Never downloads missing submodules.
+
+**Usage:** `kk submodule shallow [OPTIONS] [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Submodule paths to shallow
+
+###### **Options:**
+
+* `--all` — Shallow all direct submodules
+* `--recursive` — Include nested submodules
+* `--before <DATE>` — Only remove commits older than this date (for example, "7 days ago")
+
+   Without this option, removes all eligible ancestors of immutable heads. Dates use committer timestamps and the local time zone.
+* `-n`, `--dry-run` — Show what would be removed without changing history
 
 
 

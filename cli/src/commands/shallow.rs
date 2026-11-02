@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
+use std::path::Path;
 use std::time::SystemTime;
 
 use futures::TryStreamExt as _;
@@ -53,6 +54,25 @@ pub async fn cmd_shallow(
     command: &CommandHelper,
     args: &ShallowArgs,
 ) -> Result<(), CommandError> {
+    let workspace = command.load_workspace()?;
+    shallow_at(
+        ui,
+        command,
+        args,
+        workspace.workspace_root(),
+        &BTreeSet::new(),
+    )
+    .await
+}
+
+/// Runs maintenance on an existing workspace without changing its placement.
+pub(crate) async fn shallow_at(
+    ui: &mut Ui,
+    command: &CommandHelper,
+    args: &ShallowArgs,
+    root: &Path,
+    extra_pins: &BTreeSet<CommitId>,
+) -> Result<(), CommandError> {
     let cutoff = args
         .before
         .as_deref()
@@ -65,7 +85,8 @@ pub async fn cmd_shallow(
     }
     // Loading acquires the same repository lock held by other CLI commands.
     // Do not snapshot: maintenance never changes workspace files or revisions.
-    let workspace = command.load_workspace()?;
+    let (settings, _) = command.settings_for_new_workspace(ui, root)?;
+    let workspace = command.load_workspace_at(root, &settings)?;
     let repo_path = workspace.repo_path().to_owned();
     let loader = workspace.repo_loader();
     let index_store = loader
@@ -75,6 +96,13 @@ pub async fn cmd_shallow(
     let backend = git::get_git_backend(loader.store())?;
     let git_path = backend.git_repo_path().to_owned();
     let mut journal = ShallowJournal::load(&repo_path)?;
+    if let Some(journal) = &journal
+        && !extra_pins.is_subset(&journal.retained)
+    {
+        return Err(user_error(
+            "Submodule pins changed during interrupted shallow maintenance",
+        ));
+    }
     if args.dry_run && journal.is_some() {
         return Err(user_error(
             "Cannot preview interrupted shallow maintenance; run `kk shallow` to resume",
@@ -86,12 +114,14 @@ pub async fn cmd_shallow(
         if loader.op_heads_store().get_op_heads().await?.len() != 1 {
             return Err(user_error("Shallow requires a single current operation"));
         }
-        let helper = command.workspace_helper_no_snapshot(ui).await?;
+        let helper = command
+            .workspace_helper_readonly_from(ui, command.load_workspace_at(root, &settings)?)
+            .await?;
         let repo = helper.repo();
         if repo.op_heads_store().get_op_heads().await? != vec![repo.op_id().clone()] {
             return Err(user_error("Shallow requires a single current operation"));
         }
-        let history = shallow::collect_history(repo).await?;
+        let history = shallow::collect_history_with_pins(repo, extra_pins).await?;
         let mut immutable: BTreeSet<CommitId> = history.keys().cloned().collect();
         let mut records = Vec::new();
         for (name, expected) in repo.view().wc_commit_ids() {
@@ -147,7 +177,12 @@ pub async fn cmd_shallow(
             .flat_map(|(_, remote)| remote.bookmarks.values().chain(remote.tags.values()))
             .flat_map(|remote_ref| remote_ref.target.present_adds().cloned());
         let covered = shallow::ancestors(&history, remote_heads);
-        let pinned = repo.view().all_referenced_commit_ids().cloned().collect();
+        let pinned = repo
+            .view()
+            .all_referenced_commit_ids()
+            .chain(extra_pins)
+            .cloned()
+            .collect();
         let plan = ShallowPlan::calculate(&history, &immutable, &covered, &pinned, cutoff);
         if plan.discarded.is_empty() {
             writeln!(ui.status(), "No history can be removed.")?;
@@ -280,7 +315,7 @@ pub async fn cmd_shallow(
     backend.validate_snapshots(&journal.retained)?;
     index_store.reinit().map_err(user_error)?;
     // Reopen the backend: shallow roots are cached for its entire lifetime.
-    let fresh_workspace = command.load_workspace()?;
+    let fresh_workspace = command.load_workspace_at(root, &settings)?;
     let fresh_loader = fresh_workspace.repo_loader();
     let data = fresh_loader
         .op_store()

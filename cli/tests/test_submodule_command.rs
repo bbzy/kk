@@ -429,6 +429,147 @@ fn test_clone_load_and_git_roundtrip() {
 }
 
 #[test]
+fn test_submodule_shallow_argument_validation() {
+    let (env, _, _) = fixture();
+    let parent = env.work_dir("parent");
+    for args in [vec![], vec!["--all", "child"]] {
+        let output = parent.run_jj(["submodule", "shallow"].into_iter().chain(args));
+        assert_eq!(output.status.code(), Some(2));
+    }
+
+    parent
+        .run_jj(["submodule", "shallow", "--all", "-n"])
+        .success();
+}
+
+#[test_case(false, false; "loaded")]
+#[test_case(true, false; "cached")]
+#[test_case(true, true; "resume cached")]
+fn test_submodule_shallow_preserves_pins_and_work(cached: bool, interrupted: bool) {
+    let (env, url, old) = fixture();
+    env.add_config("[revset-aliases]\n'immutable_heads()' = 'remote_bookmarks()'\n");
+    let source = gix::open(&url).unwrap();
+    let old = gix::ObjectId::from_hex(old.as_bytes()).unwrap();
+    let pin = testutils::git::add_commit(
+        &source,
+        "refs/heads/main",
+        "file",
+        b"pinned\n",
+        "pin",
+        &[old],
+    )
+    .commit_id;
+    let middle = testutils::git::add_commit(
+        &source,
+        "refs/heads/main",
+        "file",
+        b"middle\n",
+        "middle",
+        &[pin],
+    )
+    .commit_id;
+    let tip = testutils::git::add_commit(
+        &source,
+        "refs/heads/main",
+        "file",
+        b"tip\n",
+        "tip",
+        &[middle],
+    )
+    .commit_id;
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent
+        .run_jj(["submodule", "load", "child", "--revision", &pin.to_string()])
+        .success();
+    let historical_parent = current(&env, "parent");
+    parent.run_jj(["new"]).success();
+    parent
+        .run_jj(["submodule", "load", "child", "--revision", &tip.to_string()])
+        .success();
+    let child = env.work_dir("parent/child");
+    let git_path = child.git_dir();
+    parent.run_jj(["workspace", "add", "../second"]).success();
+    let second = env.work_dir("second");
+    second.run_jj(["submodule", "load"]).success();
+    let second_before = current(&env, "second/child");
+    env.work_dir("second/child")
+        .write_file("scratch", "other workspace\n");
+    child.write_file("scratch", "local work\n");
+    if cached {
+        parent.run_jj(["submodule", "unload", "child"]).success();
+    }
+
+    let before = current(&env, "parent");
+    parent
+        .run_jj([
+            "submodule",
+            "shallow",
+            "--all",
+            "--before",
+            "2100-01-01",
+            "-n",
+        ])
+        .success();
+    assert!(gix::open(&git_path).unwrap().find_object(old).is_ok());
+    assert_eq!(current(&env, "parent"), before);
+    if interrupted {
+        let failed = parent.run_jj([
+            "--config=git.executable-path='missing-git-binary'",
+            "submodule",
+            "shallow",
+            "child",
+        ]);
+        assert!(!failed.status.success(), "{failed}");
+        assert!(
+            stored_repository(&env, "second/child")
+                .join("shallow-journal")
+                .exists()
+        );
+    }
+
+    parent.run_jj(["submodule", "shallow", "child"]).success();
+    let backing = gix::open(&git_path).unwrap();
+    assert!(backing.find_object(old).is_err());
+    assert!(backing.find_object(pin).is_ok());
+    assert!(backing.find_object(tip).is_ok());
+    assert_eq!(current(&env, "parent"), before);
+    assert_eq!(child.root().join(".kk").exists(), !cached);
+    assert_eq!(current(&env, "second/child"), second_before);
+    assert_eq!(
+        std::fs::read_to_string(second.root().join("child/scratch")).unwrap(),
+        "other workspace\n"
+    );
+    if cached {
+        parent.run_jj(["submodule", "load", "child"]).success();
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(child.root().join("scratch")).unwrap(),
+        "local work\n"
+    );
+    parent.run_jj(["new", &historical_parent]).success();
+    assert_eq!(current(&env, "parent/child"), pin.to_string());
+}
+
+#[test]
+fn test_submodule_shallow_recursive_cached() {
+    let (env, url, _) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    parent.run_jj(["submodule", "unload", "child"]).success();
+    let output = parent
+        .run_jj(["submodule", "shallow", "--all", "--recursive", "-n"])
+        .success();
+    assert!(output.stderr.raw().contains("Submodule child:"));
+    assert!(output.stderr.raw().contains("Submodule child/nested:"));
+    assert!(!parent.root().join("child/.kk").exists());
+}
+
+#[test]
 fn test_load_all_and_recursive() {
     let (env, url, _) = nested_fixture();
     let parent = env.work_dir("parent");

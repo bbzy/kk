@@ -206,6 +206,8 @@ kk submodule load --recursive
 kk submodule list --recursive
 kk submodule unload <PATH>
 kk submodule unload --all
+kk submodule shallow <PATH> --dry-run
+kk submodule shallow --all --recursive
 kk submodule remove <PATH>
 ```
 
@@ -236,6 +238,21 @@ Non-empty destinations are refused. `remove` protects the selected working copie
 local files and unpublished work, then removes their declarations, gitlinks and
 working copies. It retains shared repositories, including when the last working
 copy is removed. Other workspaces and their unpublished work are unaffected.
+
+`shallow` requires paths or `--all` and accepts `--recursive`, `--before`, and
+`--dry-run` (`-n`) with the same retention policy as `kk shallow`. It operates
+on loaded and cached child workspaces without loading, unloading, or downloading
+them. Never-initialized children are skipped; initialized children without an
+available working copy must be repaired first. Shared repositories are processed
+once, with all their active workspace baselines checked and updated.
+
+Locally available gitlinks in the owner's existing indexed history, including
+hidden history and conflicting pins, are conservatively protected. Run the
+owner's `kk shallow` first if that history is no longer needed. Child mutable
+and unpublished work remains protected. Cleanup resets each child's old operation
+history and does not remove LFS payloads. Repositories are processed sequentially;
+if a later repository fails, earlier cleanup remains completed. Retry the same
+command after resolving the error to resume interrupted cleanup.
 
 Each `list` row contains `STATE PATH TARGET_CHANGE TARGET_COMMIT ACTUAL_CHANGE
 ACTUAL_COMMIT`. TARGET identifies the revision recorded by the owner's gitlink;

@@ -125,12 +125,21 @@ impl ShallowPlan {
 pub async fn collect_history(
     repo: &ReadonlyRepo,
 ) -> BackendResult<BTreeMap<CommitId, HistoryEntry>> {
+    collect_history_with_pins(repo, &BTreeSet::new()).await
+}
+
+/// Includes externally pinned commits even when they are not indexed heads.
+pub async fn collect_history_with_pins(
+    repo: &ReadonlyRepo,
+    pins: &BTreeSet<CommitId>,
+) -> BackendResult<BTreeMap<CommitId, HistoryEntry>> {
     let mut pending: Vec<_> = repo
         .index()
         .all_heads_for_gc()
         .map_err(|err| crate::backend::BackendError::Other(err.into()))?
         .collect();
     pending.extend(repo.view().all_referenced_commit_ids().cloned());
+    pending.extend(pins.iter().cloned());
     let mut history = BTreeMap::new();
     while let Some(id) = pending.pop() {
         if id == *repo.store().root_commit_id() || history.contains_key(&id) {

@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use jj_lib::backend::CommitId;
@@ -62,6 +65,27 @@ pub(crate) enum SubmoduleCommand {
     /// List recorded and actual submodule revisions
     List(PathsArgs),
     Remove(RemoveArgs),
+    Shallow(SubmoduleShallowArgs),
+}
+
+/// Remove eligible published immutable history from submodule repositories
+///
+/// Handles loaded and cached working copies without changing their loaded state.
+/// Preserves locally available pins from the owner's existing history. Shared
+/// repositories are processed once. Never downloads missing submodules.
+#[derive(clap::Args, Clone, Debug)]
+pub(crate) struct SubmoduleShallowArgs {
+    /// Submodule paths to shallow
+    #[arg(required_unless_present = "all", value_name = "PATH", value_hint = clap::ValueHint::DirPath)]
+    paths: Vec<String>,
+    /// Shallow all direct submodules
+    #[arg(long, conflicts_with = "paths")]
+    all: bool,
+    /// Include nested submodules
+    #[arg(long)]
+    recursive: bool,
+    #[command(flatten)]
+    shallow: super::shallow::ShallowArgs,
 }
 
 /// Add a kk repository as a submodule
@@ -127,6 +151,10 @@ pub(crate) async fn cmd_submodule(
     command: &CommandHelper,
     args: &SubmoduleCommand,
 ) -> Result<(), CommandError> {
+    if let SubmoduleCommand::Shallow(args) = args {
+        return shallow_submodules(ui, command, args).await;
+    }
+
     let mut parent = command.workspace_helper(ui).await?;
     if !matches!(args, SubmoduleCommand::List(_)) {
         parent.check_working_copy_writable()?;
@@ -155,7 +183,124 @@ pub(crate) async fn cmd_submodule(
             list(ui, &parent, modules, args.recursive, "").await
         }
         SubmoduleCommand::Remove(args) => remove(ui, &mut parent, &args.paths).await,
+        SubmoduleCommand::Shallow(_) => unreachable!(),
     }
+}
+
+struct ShallowTarget {
+    root: PathBuf,
+    label: String,
+    pins: BTreeSet<CommitId>,
+}
+
+async fn shallow_submodules(
+    ui: &mut Ui,
+    command: &CommandHelper,
+    args: &SubmoduleShallowArgs,
+) -> Result<(), CommandError> {
+    if !command.is_at_head_operation()
+        || command.global_args().ignore_working_copy
+        || command.global_args().no_integrate_operation
+    {
+        return Err(user_error(
+            "Shallow requires the current operation and all working-copy baselines",
+        ));
+    }
+
+    let workspace = command.load_workspace()?;
+    if workspace.repo_path().join("shallow-journal").exists() {
+        return Err(user_error(
+            "Run `kk shallow` to finish the owner's interrupted maintenance first",
+        ));
+    }
+    let parent = command
+        .workspace_helper_readonly_from(ui, workspace)
+        .await?;
+    let modules = select(&parent, &args.paths)?;
+    let mut pending = vec![(parent, modules, String::new())];
+    let mut targets = BTreeMap::<PathBuf, ShallowTarget>::new();
+    let mut visited = BTreeSet::new();
+    let mut owner_pins = BTreeMap::<PathBuf, BTreeSet<CommitId>>::new();
+    let mut lifecycle_locks = Vec::new();
+    let mut locked_repositories = BTreeSet::new();
+    while let Some((owner, modules, prefix)) = pending.pop() {
+        if !visited.insert(owner.workspace_root().to_owned()) {
+            continue;
+        }
+
+        if !owner_pins.contains_key(owner.repo_path()) {
+            let mut pins = BTreeSet::new();
+            let history = jj_lib::shallow::collect_history(owner.repo()).await?;
+            for id in history.keys() {
+                for (_, value) in owner.repo().store().get_commit(id)?.tree().entries() {
+                    for value in value?.iter().flatten() {
+                        if let TreeValue::GitSubmodule(id) = value {
+                            pins.insert(id.clone());
+                        }
+                    }
+                }
+            }
+            owner_pins.insert(owner.repo_path().to_owned(), pins);
+        }
+
+        for module in modules {
+            let label = format!("{prefix}{}", module.path.as_internal_file_string());
+            if !submodule::has_binding(owner.workspace_root(), &module.path)? {
+                writeln!(ui.status(), "Skipped submodule {label}: not initialized.")?;
+                continue;
+            }
+
+            let repository = submodule::repository_path(owner.workspace_root(), &module.path)?;
+            if locked_repositories.insert(repository) {
+                lifecycle_locks.push(submodule::lock_binding(
+                    owner.workspace_root(),
+                    &module.path,
+                )?);
+            }
+            let disk = submodule::child_path(owner.workspace_root(), &module.path)?;
+            let root = if workspace_metadata_dir(&disk).is_dir() {
+                disk
+            } else if submodule::has_cached_working_copy(owner.workspace_root(), &module.path)? {
+                submodule::working_copy_cache_path(owner.workspace_root(), &module.path)?
+            } else {
+                return Err(user_error(format!(
+                    "Submodule {label} has storage but no available working copy"
+                )));
+            };
+            submodule::validate_working_copy(owner.workspace_root(), &module.path, &root)?;
+            let (settings, _) = command.settings_for_new_workspace(ui, &root)?;
+            let workspace = command.load_workspace_at(&root, &settings)?;
+            let repository = workspace.repo_path().to_owned();
+            let child = command
+                .workspace_helper_readonly_from(ui, workspace)
+                .await?;
+            let target = targets.entry(repository).or_insert_with(|| ShallowTarget {
+                root,
+                label: label.clone(),
+                pins: BTreeSet::new(),
+            });
+            for pin in &owner_pins[owner.repo_path()] {
+                match child.repo().store().get_commit(pin) {
+                    Ok(_) => {
+                        target.pins.insert(pin.clone());
+                    }
+                    Err(jj_lib::backend::BackendError::ObjectNotFound { .. }) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+
+            if args.recursive {
+                let modules = select(&child, &[])?;
+                pending.push((child, modules, format!("{label}/")));
+            }
+        }
+    }
+
+    for target in targets.values() {
+        writeln!(ui.status(), "Submodule {}:", target.label)?;
+        super::shallow::shallow_at(ui, command, &args.shallow, &target.root, &target.pins).await?;
+    }
+    Ok(())
 }
 
 fn select(

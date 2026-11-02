@@ -351,6 +351,12 @@ impl CommandHelper {
 
     fn lock_repository_impl(&self, path: &Path, read_only: bool) -> Result<(), CommandError> {
         let path = dunce::canonicalize(path)?;
+        let shallow = self.data.matches.subcommand_name() == Some("shallow")
+            || self
+                .data
+                .matches
+                .subcommand_matches("submodule")
+                .is_some_and(|matches| matches.subcommand_name() == Some("shallow"));
         let unshallow = self
             .data
             .matches
@@ -391,11 +397,7 @@ impl CommandHelper {
                 .is_some_and(|matches| {
                     matches!(matches.subcommand_name(), Some("prune" | "repair"))
                 });
-            let result = if self.data.matches.subcommand_name() == Some("shallow")
-                || workspace_maintenance
-                || unshallow
-                || snapshot_import
-            {
+            let result = if shallow || workspace_maintenance || unshallow || snapshot_import {
                 lock.try_lock()
             } else {
                 lock.try_lock_shared()
@@ -405,9 +407,7 @@ impl CommandHelper {
             })?;
             locks.insert(path.clone(), lock);
         }
-        if path.join("shallow-journal").exists()
-            && self.data.matches.subcommand_name() != Some("shallow")
-        {
+        if path.join("shallow-journal").exists() && !shallow {
             return Err(user_error(
                 "Interrupted shallow maintenance; run `kk shallow` to resume",
             ));
