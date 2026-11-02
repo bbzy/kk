@@ -18,8 +18,8 @@ use super::layout::List;
 use super::render::Display;
 use super::theme::Theme;
 
-mod push_failure;
-pub use push_failure::PushFailure;
+mod command_failure;
+pub use command_failure::CommandFailure;
 
 #[derive(Clone, Debug)]
 pub enum Hit {
@@ -40,7 +40,7 @@ pub struct InputDialog {
 
 #[derive(Clone, Debug)]
 pub struct Choice {
-    pub push_failure: Option<PushFailure>,
+    pub command_failure: Option<CommandFailure>,
     pub id: u64,
     pub title: String,
     pub options: Vec<String>,
@@ -137,7 +137,7 @@ impl Overlay {
             None => false,
         };
         Ok(Self::Choose(Choice {
-            push_failure: None,
+            command_failure: None,
             id,
             title: text("title"),
             visible: (0..options.len()).collect(),
@@ -170,7 +170,9 @@ impl Overlay {
             Self::Rbuild(_) => ("rbuild", false, Leak::None),
             Self::Picker(_) => ("revisions.target_picker", false, Leak::None),
             Self::Input(_) => ("input", false, Leak::None),
-            Self::Choose(dialog) if dialog.push_failure.is_some() => ("choose", false, Leak::None),
+            Self::Choose(dialog) if dialog.command_failure.is_some() => {
+                ("choose", false, Leak::None)
+            }
             Self::Choose(dialog) => ("choose", dialog.filtering, Leak::All),
             Self::Help(dialog) => ("help", dialog.filtering, Leak::All),
             Self::Confirmation(dialog) => (dialog.command, false, Leak::None),
@@ -229,7 +231,7 @@ impl Overlay {
                 _ => return Outcome::Unhandled,
             },
             Self::Choose(dialog) => match action {
-                "choose.filter" if dialog.push_failure.is_none() => dialog.filtering = true,
+                "choose.filter" if dialog.command_failure.is_none() => dialog.filtering = true,
                 "choose.cancel" | "ui.cancel" if dialog.filtering => {
                     dialog.filtering = false;
                     dialog.input.set("");
@@ -290,7 +292,7 @@ impl Overlay {
             }
         }
         if let Self::Choose(dialog) = self {
-            if let Some(failure) = &mut dialog.push_failure {
+            if let Some(failure) = &mut dialog.command_failure {
                 match key.code {
                     KeyCode::PageUp => failure.scroll = failure.scroll.saturating_sub(10),
                     KeyCode::PageDown => failure.scroll = failure.scroll.saturating_add(10),
@@ -350,8 +352,8 @@ impl Overlay {
                 dialog.cursor = index;
                 Outcome::Close(dialog.selected())
             }
-            (Self::Choose(dialog), Hit::Scroll) if dialog.push_failure.is_some() => {
-                let failure = dialog.push_failure.as_mut().unwrap();
+            (Self::Choose(dialog), Hit::Scroll) if dialog.command_failure.is_some() => {
+                let failure = dialog.command_failure.as_mut().unwrap();
                 failure.scroll = failure.scroll.saturating_add_signed(delta);
                 Outcome::Changed
             }
@@ -502,8 +504,8 @@ impl Overlay {
                 );
             }
             Self::Choose(dialog) => {
-                if dialog.push_failure.is_some() {
-                    dialog.render_push_failure(display, area, theme, message);
+                if dialog.command_failure.is_some() {
+                    dialog.render_command_failure(display, area, theme, message);
                     return;
                 }
                 let title_height = usize::from(!dialog.title.is_empty());

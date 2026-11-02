@@ -727,8 +727,8 @@ impl App {
     fn finish_overlay(&mut self, value: Option<String>) {
         if let Some(overlay) = self.overlay.take() {
             if let Overlay::Choose(dialog) = &overlay {
-                if let Some(failure) = &dialog.push_failure {
-                    if value.as_deref() == Some("Allow empty descriptions and retry")
+                if let Some(failure) = &dialog.command_failure {
+                    if value.as_deref() == Some(failure.retry_label)
                         && failure.workspace == self.revisions.workspace
                     {
                         if let Some(request) = &failure.retry {
@@ -1054,19 +1054,20 @@ impl App {
         self.complete_reply(reply, true);
     }
 
-    fn push_failed(&mut self, request: &Request, error: &str) {
-        if request.command != "push" {
-            return;
-        }
-        self.finish_overlay(None);
-        self.next_dialog = self.next_dialog.wrapping_add(1);
-        self.overlay = Some(overlay::PushFailure::dialog(
-            self.next_dialog,
+    fn command_failed(&mut self, request: &Request, error: &str) -> bool {
+        let Some(dialog) = overlay::CommandFailure::dialog(
+            self.next_dialog.wrapping_add(1),
             self.revisions.workspace.clone(),
             request.clone(),
             error,
-        ));
+        ) else {
+            return false;
+        };
+        self.finish_overlay(None);
+        self.next_dialog = self.next_dialog.wrapping_add(1);
+        self.overlay = Some(dialog);
         self.dispatcher.reset();
+        true
     }
 
     pub fn complete_reply(&mut self, reply: Reply, report_error: bool) {
@@ -1106,17 +1107,14 @@ impl App {
                 }
                 self.refresh(false);
                 if let Err(error) = result {
-                    if let Some(request) = &command.request {
-                        self.push_failed(request, &error);
-                    }
+                    let handled = command
+                        .request
+                        .as_ref()
+                        .is_some_and(|request| self.command_failed(request, &error));
                     if report_error {
                         self.flash.error(error);
                     }
-                    if command
-                        .request
-                        .as_ref()
-                        .is_some_and(|request| request.command == "push")
-                    {
+                    if handled {
                         return;
                     }
                     if command.generation == self.prompt_generation && self.prompt.is_none() {
@@ -1138,7 +1136,7 @@ impl App {
                     self.last_closed_applied = true;
                 }
                 if let Err(error) = result {
-                    self.push_failed(&request, &error);
+                    self.command_failed(&request, &error);
                     if report_error {
                         self.flash.error(error);
                     }
@@ -1213,7 +1211,7 @@ impl App {
                         self.request_preview();
                     }
                     Err(error) => {
-                        self.push_failed(&applied.request, &error);
+                        self.command_failed(&applied.request, &error);
                         if report_error {
                             self.flash.error(error);
                         }

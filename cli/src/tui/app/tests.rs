@@ -2821,6 +2821,91 @@ fn cancelling_abandon_preserves_checks() {
 }
 
 #[test]
+fn bookmark_failure_confirmation_preserves_request_and_input() {
+    let error = "\x1b[31mError: \x1b[0mRefusing to move bookmark backwards or sideways: topic\nHint: Use --allow-backwards to allow it.";
+    for subcommand in ["set", "move"] {
+        for cancel in [KeyCode::Enter, KeyCode::Esc] {
+            let mut app = loaded();
+            app.drain_effects();
+            let mut input = bookmarks::Set::new(app.current().unwrap(), "topic");
+            input.input.set("topic");
+            app.start_operation(Operation::SetBookmark(input));
+            let request =
+                Request::new("bookmark", [subcommand, "-r", "one", "--", "topic;quote\""]);
+            assert!(app.command_failed(&request, error));
+            key(&mut app, cancel, KeyModifiers::empty());
+            assert!(app.overlay.is_none());
+            assert!(app.drain_effects().is_empty());
+            let Some(Operation::SetBookmark(input)) = &app.operation else {
+                panic!("bookmark input was lost");
+            };
+            assert_eq!(input.input.value(), "topic");
+            app.command_failed(&request, error);
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
+            app.render(&mut buffer).unwrap();
+            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            assert!(text.contains("Bookmark move failed"));
+            assert!(text.contains("Add --allow-backwards and retry?"));
+            key(&mut app, KeyCode::Down, KeyModifiers::empty());
+            key(&mut app, KeyCode::Enter, KeyModifiers::empty());
+            let effects = app.drain_effects();
+            let requests: Vec<_> = effects
+                .iter()
+                .filter_map(|effect| match effect {
+                    Effect::Execute { applied, .. } => Some(&applied.request),
+                    _ => None,
+                })
+                .collect();
+            let expected = Request::new(
+                "bookmark",
+                [
+                    subcommand,
+                    "-r",
+                    "one",
+                    "--allow-backwards",
+                    "--",
+                    "topic;quote\"",
+                ],
+            );
+            assert_eq!(requests, [&expected]);
+            assert!(app.overlay.is_none());
+        }
+    }
+}
+
+#[test]
+fn bookmark_failure_limits_overrides_and_rejects_stale_workspace() {
+    let mut app = loaded();
+    app.drain_effects();
+    let error = "Error: Refusing to move bookmark backwards or sideways: topic";
+    for flag in ["--allow-backwards", "-B"] {
+        let request = Request::new("bookmark", ["set", flag, "topic"]);
+        assert!(app.command_failed(&request, error));
+        let Some(Overlay::Choose(dialog)) = &app.overlay else {
+            panic!("missing error dialog");
+        };
+        assert_eq!(dialog.options, ["Close"]);
+        assert!(dialog.command_failure.as_ref().unwrap().retry.is_none());
+        app.finish_overlay(None);
+    }
+    for (request, message) in [
+        (
+            Request::new("bookmark", ["set", "topic"]),
+            "Error: revision does not exist",
+        ),
+        (Request::new("bookmark", ["delete", "topic"]), error),
+        (Request::new("new", ["topic"]), error),
+    ] {
+        assert!(!app.command_failed(&request, message));
+        assert!(app.overlay.is_none());
+    }
+    app.command_failed(&Request::new("bookmark", ["set", "topic"]), error);
+    app.revisions.workspace = "/another-repository".into();
+    app.finish_overlay(Some("Allow backwards or sideways move and retry".into()));
+    assert!(app.drain_effects().is_empty());
+}
+
+#[test]
 fn push_failure_requires_confirmation_and_preserves_request() {
     let mut app = loaded();
     app.drain_effects();
@@ -2830,11 +2915,11 @@ fn push_failure_requires_confirmation_and_preserves_request() {
     );
     let error = "\x1b[31mError: \x1b[0mWon't push commit abc123 since it has no \
                  description\nHint: Rejected commit: abc123";
-    app.push_failed(&request, error);
+    app.command_failed(&request, error);
     key(&mut app, KeyCode::Enter, KeyModifiers::empty());
     assert!(app.overlay.is_none());
     assert!(app.drain_effects().is_empty());
-    app.push_failed(&request, error);
+    app.command_failed(&request, error);
     key(&mut app, KeyCode::Down, KeyModifiers::empty());
     key(&mut app, KeyCode::Enter, KeyModifiers::empty());
     let effects = app.drain_effects();
@@ -2874,15 +2959,15 @@ fn push_failure_does_not_offer_unrelated_or_repeated_overrides() {
             "Error: Won't push commit abc since it has no description",
         ),
     ] {
-        app.push_failed(&request, error);
+        app.command_failed(&request, error);
         let Some(Overlay::Choose(dialog)) = &app.overlay else {
             panic!("missing failure dialog")
         };
         assert_eq!(dialog.options, ["Close"]);
-        assert!(dialog.push_failure.as_ref().unwrap().retry.is_none());
+        assert!(dialog.command_failure.as_ref().unwrap().retry.is_none());
     }
     app.drain_effects();
-    app.push_failed(
+    app.command_failed(
         &Request::new("push", ["--remote", "origin"]),
         "Error: Won't push commit abc since it has no description",
     );
@@ -2892,62 +2977,87 @@ fn push_failure_does_not_offer_unrelated_or_repeated_overrides() {
 }
 
 #[test]
-fn push_failure_routes_all_entries_and_renders_mouse_retry() {
-    for entry in 0..3 {
-        let mut app = loaded();
-        app.drain_effects();
-        let request = Request::new("push", ["--bookmark", "topic"]);
-        let workspace = app.revisions.workspace.clone();
-        let error = "Error: Won't push commit abc since it has no description".to_owned();
-        let reply = match entry {
-            0 => Reply::Menu {
-                id: 9,
-                workspace,
-                request,
-                result: Err(error),
-            },
-            1 => Reply::PromptCommand {
-                command: PromptCommand {
-                    kind: PromptKind::Kk,
-                    line: request.display(),
-                    request: Some(request),
-                    environment: Default::default(),
+fn command_failure_routes_all_entries_and_renders_mouse_retry() {
+    for (request, error, title, label, flag) in [
+        (
+            Request::new("push", ["--bookmark", "topic"]),
+            "Error: Won't push commit abc since it has no description",
+            "Push failed",
+            "Allow empty descriptions and retry",
+            "--allow-empty-description",
+        ),
+        (
+            Request::new("bookmark", ["set", "-r", "one", "topic"]),
+            "Error: Refusing to move bookmark backwards or sideways: topic",
+            "Bookmark move failed",
+            "Allow backwards or sideways move and retry",
+            "--allow-backwards",
+        ),
+        (
+            Request::new("bookmark", ["move", "--to", "one", "topic"]),
+            "Error: Refusing to move bookmark backwards or sideways: topic",
+            "Bookmark move failed",
+            "Allow backwards or sideways move and retry",
+            "--allow-backwards",
+        ),
+    ] {
+        for entry in 0..3 {
+            let mut app = loaded();
+            app.drain_effects();
+            let request = request.clone();
+            let workspace = app.revisions.workspace.clone();
+            let error = error.to_owned();
+            let reply = match entry {
+                0 => Reply::Menu {
+                    id: 9,
                     workspace,
-                    generation: app.prompt_generation,
-                },
-                result: Err(error),
-            },
-            _ => Reply::Executed {
-                workspace,
-                applied: Applied {
                     request,
-                    interactive: false,
-                    select: None,
-                    display_diff: false,
-                    keep_operation: false,
-                    on_success: None,
+                    result: Err(error),
                 },
-                abandon_checked: Vec::new(),
-                operation_generation: app.operation_generation,
-                selection_generation: app.selection_generation,
-                result: Err(error),
-            },
-        };
-        app.flash.error(error_for_push_test());
-        app.complete_reply(reply, false);
-        let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
-        app.render(&mut buffer).unwrap();
-        let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
-        assert!(text.contains("Push failed"));
-        assert!(text.contains("Allow empty descriptions and retry"));
-        app.drain_effects();
-        let outcome = app
-            .overlay
-            .as_mut()
-            .unwrap()
-            .mouse(overlay::Hit::Choice(1), 0);
-        app.overlay_outcome(outcome);
-        assert!(app.drain_effects().iter().any(|effect| matches!(effect, Effect::Execute { applied, .. } if applied.request.arguments.iter().any(|arg| arg == "--allow-empty-description"))));
+                1 => Reply::PromptCommand {
+                    command: PromptCommand {
+                        kind: PromptKind::Kk,
+                        line: request.display(),
+                        request: Some(request),
+                        environment: Default::default(),
+                        workspace,
+                        generation: app.prompt_generation,
+                    },
+                    result: Err(error),
+                },
+                _ => Reply::Executed {
+                    workspace,
+                    applied: Applied {
+                        request,
+                        interactive: false,
+                        select: None,
+                        display_diff: false,
+                        keep_operation: false,
+                        on_success: None,
+                    },
+                    abandon_checked: Vec::new(),
+                    operation_generation: app.operation_generation,
+                    selection_generation: app.selection_generation,
+                    result: Err(error),
+                },
+            };
+            app.flash.error(error_for_push_test());
+            app.complete_reply(reply, false);
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
+            app.render(&mut buffer).unwrap();
+            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            assert!(text.contains(title));
+            assert!(text.contains(label));
+            assert!(app.prompt.is_none());
+            app.drain_effects();
+            let outcome = app
+                .overlay
+                .as_mut()
+                .unwrap()
+                .mouse(overlay::Hit::Choice(1), 0);
+            app.overlay_outcome(outcome);
+            assert!(app.drain_effects().iter().any(|effect| matches!(effect, Effect::Execute { applied, .. } if applied.request.arguments.iter().any(|arg| arg == flag))));
+        }
     }
 }
 
