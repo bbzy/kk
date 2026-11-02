@@ -32,6 +32,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk bundle pack`↴](#kk-bundle-pack)
 * [`kk bundle apply`↴](#kk-bundle-apply)
 * [`kk bundle sync-to`↴](#kk-bundle-sync-to)
+* [`kk bundle sync-from`↴](#kk-bundle-sync-from)
 * [`kk clean`↴](#kk-clean)
 * [`kk clone`↴](#kk-clone)
 * [`kk commit`↴](#kk-commit)
@@ -760,6 +761,7 @@ Transfer commit graphs and LFS contents through files or SSH
 * `pack` — Pack commits with one external parent, including replay baselines and LFS contents
 * `apply` — Restore a bundle at its original parent or replay it onto another commit
 * `sync-to` — Synchronize commits and LFS contents to a kk workspace over SSH
+* `sync-from` — Synchronize commits and LFS contents from a kk workspace over SSH
 
 
 
@@ -810,6 +812,25 @@ Defaults to the current revision only. Select ancestors explicitly with `-r '::@
 
 * `-r <REVSET>` — Exact revisions to synchronize; use '::@' to include ancestors [default: @]
 * `--no-edit` — Leave the remote working-copy revision and files unchanged
+
+
+
+## `kk bundle sync-from`
+
+Synchronize commits and LFS contents from a kk workspace over SSH
+
+Snapshots the remote working copy and defaults to its current revision only. Revisions are resolved remotely. Saves local changes before switching to the selected revision. Outside a workspace, initializes an empty destination with the source's hash algorithm. Bookmarks and configuration are not transferred.
+
+**Usage:** `kk bundle sync-from [OPTIONS] <SOURCE>`
+
+###### **Arguments:**
+
+* `<SOURCE>` — SSH source in [user@]host:path form
+
+###### **Options:**
+
+* `-r <REVSET>` — Exact remote revisions to synchronize; use '::@' to include ancestors [default: @]
+* `--no-edit` — Leave the local working-copy revision and files unchanged
 
 
 

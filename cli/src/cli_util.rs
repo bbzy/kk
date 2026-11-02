@@ -361,7 +361,10 @@ impl CommandHelper {
                 .matches
                 .subcommand_matches("bundle")
                 .is_some_and(|matches| {
-                    matches!(matches.subcommand_name(), Some("apply" | "sync-receive"))
+                    matches!(
+                        matches.subcommand_name(),
+                        Some("apply" | "sync-receive" | "sync-from")
+                    )
                 })
                 || self.data.matches.subcommand_name() == Some("remote-build");
         let mut locks = self.data.repository_locks.borrow_mut();
@@ -417,8 +420,8 @@ impl CommandHelper {
         }
         if path.join("bundle-import-journal").exists() && !snapshot_import {
             return Err(user_error(
-                "Interrupted snapshot import; retry bundle sync-to, bundle apply, or remote-build \
-                 to resume",
+                "Interrupted snapshot import; retry bundle sync-to, bundle sync-from, bundle apply, \
+                 or remote-build to resume",
             ));
         }
         Ok(())
@@ -4728,16 +4731,26 @@ impl<'a> CliRunner<'a> {
             // TODO: maybe path should be canonicalized by WorkspaceLoader?
             let abs_path = cwd.join(path);
             let abs_path = dunce::canonicalize(&abs_path).unwrap_or(abs_path);
-            // Invalid -R path is an error. No need to proceed.
             let loader = self
                 .workspace_loader_factory
                 .create(&abs_path)
-                .map_err(|err| map_workspace_load_error(err, Some(path)))?;
-            config_env.reset_repo_path(loader.repo_path());
-            config_env.reload_repo_config(ui, &mut raw_config)?;
-            config_env.reset_workspace_path(loader.workspace_root())?;
-            config_env.reload_workspace_config(ui, &mut raw_config)?;
-            Ok(loader)
+                .map_err(|err| map_workspace_load_error(err, Some(path)));
+            let sync_from = matches
+                .subcommand_matches("bundle")
+                .is_some_and(|matches| matches.subcommand_name() == Some("sync-from"));
+            match loader {
+                Ok(loader) => {
+                    config_env.reset_repo_path(loader.repo_path());
+                    config_env.reload_repo_config(ui, &mut raw_config)?;
+                    config_env.reset_workspace_path(loader.workspace_root())?;
+                    config_env.reload_workspace_config(ui, &mut raw_config)?;
+                    Ok(loader)
+                }
+                // sync-from validates and initializes empty destinations after
+                // receiving the source's object format.
+                Err(err) if sync_from => Err(err),
+                Err(err) => return Err(err),
+            }
         } else {
             maybe_cwd_workspace_loader
         };

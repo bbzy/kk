@@ -3,7 +3,8 @@
 `kk bundle` transfers a selected commit graph and its LFS contents through a
 single file. It needs no remote configuration, server branch, or network access.
 The versioned `.kkbundle` format is specific to kk; it is not a Git bundle.
-`sync-to` automates incremental transfer over SSH using the same container.
+`sync-to` and `sync-from` automate incremental transfer over SSH using the same
+container.
 
 ```shell
 kk bundle pack 'base..tip' ../work.kkbundle
@@ -82,6 +83,38 @@ An existing external parent may itself be a shallow boundary, provided its
 snapshot is available. Replay onto another available parent does not restore
 the source's omitted ancestors.
 
+## Pulling from another workspace
+
+```shell
+kk bundle sync-from build-host:~/project
+kk bundle sync-from user@build-host:/work/project -r '::@' --no-edit
+kk -R ./empty-directory bundle sync-from build-host:~/project
+```
+
+`sync-from` is the reverse of `sync-to`. It snapshots the remote working copy
+and selects remote `@` by default. `-r REVSET` is resolved in the remote
+workspace, including its aliases, and selects exactly those commits. The source
+must be an existing kk workspace root; it is never initialized automatically.
+
+The local destination is the current workspace (including invocation from a
+subdirectory), or the workspace selected by `-R`. Outside a workspace, an empty
+current directory or absent/empty `-R` destination is initialized using the
+source's object hash algorithm. Nonempty non-kk destinations are rejected.
+
+By default, local changes are saved before editing the unique selected head,
+or remote `@` if several heads are selected and it is among them. Otherwise,
+use `--no-edit`: this imports only the graph and LFS cache, without snapshotting
+or changing local files or the working-copy revision. Immutable targets also
+require `--no-edit`. Operation and working-copy overrides (`--at-operation`,
+`--no-integrate-operation`, `--ignore-working-copy`) are rejected.
+
+Both directions use the incremental transfer, shallow-history, LFS, checkout,
+and recovery rules below. Source bookmarks, configuration and operation history
+are not copied. Pulling requires a remote kk version supporting `sync-from`;
+an older endpoint fails without falling back to a different transfer method.
+A lost completion response or failed SSH exit is an error even if local import
+has already completed; retrying negotiates the remaining objects again.
+
 ## Synchronizing over SSH
 
 ```shell
@@ -91,8 +124,8 @@ kk bundle sync-to build-host:~/project -r 'feature_a | feature_b' --no-edit
 ```
 
 Both machines need a compatible kk installation, and the remote noninteractive
-shell must find `kk` on its PATH. The sender invokes the system `ssh` executable,
-so SSH aliases, keys, agent authentication, ports and jump hosts configured in
+shell must find `kk` on its PATH. The initiating machine invokes the system
+`ssh` executable, so SSH aliases, keys, agent authentication, ports and jump hosts configured in
 OpenSSH work normally. Destinations use `[user@]host:path` syntax, including
 bracketed IPv6 addresses. Relative paths resolve from the remote login directory;
 `~/` resolves from the remote home directory. Paths travel as protocol data, so
@@ -149,7 +182,7 @@ bookmarks that refer to rewritten commits; source bookmarks are never copied.
 The receiver validates the full bundle before publishing its graph in one
 transaction. Boundary and index updates hold the exclusive maintenance lock and
 use a durable recovery journal. An interruption blocks ordinary commands until
-`sync-to`, `bundle apply`, or `remote-build` resumes the pending import. Existing
+`sync-to`, `sync-from`, `bundle apply`, or `remote-build` resumes the pending import. Existing
 workspace files and refs are preserved during recovery. Checkout follows
 publication. Blocked files, checkout errors, and
 lost SSH completion responses are reported as failures; commits may already
@@ -157,8 +190,8 @@ have been imported. Retrying renegotiates the missing identities. A zero-bundle
 retry can still switch the working copy and materialize cached LFS contents.
 Other remote commands cannot run during the import's exclusive maintenance lock.
 
-Sync uses the hidden `bundle sync-receive` protocol endpoint. It transfers commit
-objects and LFS contents, not the `.kk` directory, configuration, bookmarks,
+Both directions use the hidden `bundle sync-receive` protocol endpoint. It
+transfers commit objects and LFS contents, not the `.kk` directory, configuration, bookmarks,
 tags, or operation/evolution history. Protocol V2 streams object inventories in
 bounded frames and requires compatible versions at both ends. Sync produces V3
 snapshot bundles, whose object dependencies may already exist at the receiver.

@@ -26,6 +26,7 @@ pub(crate) enum BundleCommand {
     Pack(PackArgs),
     Apply(ApplyArgs),
     SyncTo(sync::SyncToArgs),
+    SyncFrom(sync::SyncFromArgs),
     #[command(hide = true)]
     SyncReceive,
 }
@@ -60,13 +61,17 @@ pub(crate) async fn cmd_bundle(
     command: &CommandHelper,
     args: &BundleCommand,
 ) -> Result<(), CommandError> {
-    if matches!(args, BundleCommand::SyncTo(_) | BundleCommand::SyncReceive) {
+    if matches!(
+        args,
+        BundleCommand::SyncTo(_) | BundleCommand::SyncFrom(_) | BundleCommand::SyncReceive
+    ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         return runtime.block_on(async {
             match args {
                 BundleCommand::SyncTo(args) => sync::send(ui, command, args).await,
+                BundleCommand::SyncFrom(args) => sync::pull(ui, command, args).await,
                 BundleCommand::SyncReceive => sync::receive(ui, command).await,
                 _ => unreachable!(),
             }
@@ -154,7 +159,9 @@ pub(crate) async fn cmd_bundle(
             tx.finish(ui, "apply bundle").await?;
             report_apply(ui, result)?;
         }
-        BundleCommand::SyncTo(_) | BundleCommand::SyncReceive => unreachable!(),
+        BundleCommand::SyncTo(_) | BundleCommand::SyncFrom(_) | BundleCommand::SyncReceive => {
+            unreachable!()
+        }
     }
     Ok(())
 }

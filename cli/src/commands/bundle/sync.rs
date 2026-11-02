@@ -65,6 +65,40 @@ pub(crate) struct SyncToArgs {
     no_edit: bool,
 }
 
+/// Synchronize commits and LFS contents from a kk workspace over SSH
+///
+/// Snapshots the remote working copy and defaults to its current revision only.
+/// Revisions are resolved remotely. Saves local changes before switching to the
+/// selected revision. Outside a workspace, initializes an empty destination with
+/// the source's hash algorithm. Bookmarks and configuration are not transferred.
+#[derive(clap::Args, Clone, Debug)]
+pub(crate) struct SyncFromArgs {
+    /// SSH source in [user@]host:path form
+    source: String,
+    /// Exact remote revisions to synchronize; use '::@' to include ancestors [default: @]
+    #[arg(short = 'r', value_name = "REVSET")]
+    revisions: Option<String>,
+    /// Leave the local working-copy revision and files unchanged
+    #[arg(long)]
+    no_edit: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum EndpointRequest {
+    Push(Request),
+    Pull(PullRequest),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PullRequest {
+    version: u32,
+    path: String,
+    revisions: Option<String>,
+    no_edit: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -86,6 +120,11 @@ enum Reply {
     Hello {
         version: u32,
     },
+    Offer {
+        object_format: String,
+        edit: Option<String>,
+    },
+    Finished,
     Need,
     Done {
         commits: usize,
@@ -221,8 +260,28 @@ pub(super) async fn send(
     }
     parse_destination(&args.destination)?;
     let workspace = command.workspace_helper(ui).await?;
+    let (plan, edit) =
+        prepare_selection(ui, &workspace, args.revisions.as_ref(), args.no_edit).await?;
+    let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
+    send_plan(
+        ui,
+        workspace.repo().as_ref(),
+        &plan,
+        options,
+        &args.destination,
+        edit,
+    )
+    .await
+}
+
+async fn prepare_selection(
+    ui: &Ui,
+    workspace: &WorkspaceCommandHelper,
+    revisions: Option<&RevisionArg>,
+    no_edit: bool,
+) -> Result<(SyncPlan, Option<String>), CommandError> {
     let selection = workspace
-        .parse_revset(ui, args.revisions.as_ref().unwrap_or(&RevisionArg::AT))?
+        .parse_revset(ui, revisions.unwrap_or(&RevisionArg::AT))?
         .resolve().await?;
     let selected: BTreeSet<_> = selection
         .clone()
@@ -243,7 +302,7 @@ pub(super) async fn send(
         .stream()
         .try_collect()
         .await?;
-    let edit = if args.no_edit {
+    let edit = if no_edit {
         None
     } else if let [head] = heads.as_slice() {
         Some(head.hex())
@@ -274,16 +333,7 @@ pub(super) async fn send(
     )
     .await
     .map_err(user_error)?;
-    let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
-    send_plan(
-        ui,
-        workspace.repo().as_ref(),
-        &plan,
-        options,
-        &args.destination,
-        edit,
-    )
-    .await
+    Ok((plan, edit))
 }
 
 /// Transfers an already captured source selection without accessing a working copy.
@@ -303,78 +353,22 @@ pub(crate) async fn send_plan(
         object_format: inventory.object_format.clone(),
         edit,
     };
-    let mut process = std::process::Command::new("ssh");
-    process
-        .args(["-T", "--", &host, "kk bundle sync-receive"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-    jj_lib::subprocess_util::suppress_console_window(&mut process);
-    let mut child = tokio::process::Command::from(process)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| user_error_with_message("Failed to start SSH", err))?;
-    let result = async {
+    let mut child = start_ssh(&host)?;
+    let result: Result<_, CommandError> = async {
         let mut input = child.stdin.take().expect("piped SSH stdin");
         let mut output = child.stdout.take().expect("piped SSH stdout");
-        match read_reply(&mut output).await? {
-            Reply::Hello {
-                version: PROTOCOL_VERSION,
-            } => {}
-            _ => return Err(user_error("Incompatible remote kk sync protocol")),
-        }
+        expect_hello(&mut output).await?;
         write_frame(&mut input, &request).await?;
-        write_list(&mut input, &inventory.commits).await?;
-        write_list(&mut input, &inventory.objects).await?;
-        write_list(&mut input, &inventory.lfs).await?;
-        let Reply::Need = read_reply(&mut output).await? else {
-            return Err(user_error("Expected remote sync inventory"));
-        };
-        let missing = Missing {
-            commits: read_list(&mut output).await?,
-            objects: read_list(&mut output).await?,
-            lfs: read_list(&mut output).await?,
-        };
-        writeln!(
-            ui.status(),
-            "Remote needs {} commits, {} Git objects and {} LFS objects.",
-            missing.commits.len(),
-            missing.objects.len(),
-            missing.lfs.len()
-        )?;
-        let temporary = temporary_directory()?;
-        let file = temporary.path().join("sync.kkbundle");
-        let bytes = if missing.is_empty() {
-            0
-        } else {
-            plan.pack(repo, &missing, &file, options)
-                .map_err(user_error)?;
-            fs::metadata(&file)?.len()
-        };
-        write_frame(&mut input, &Transfer { bytes }).await?;
-        if bytes != 0 {
-            writeln!(ui.status(), "Sending one bundle ({bytes} bytes).")?;
-            tokio::io::copy(&mut tokio::fs::File::open(&file).await?, &mut input).await?;
-            input.flush().await?;
-        }
-        let Reply::Done {
-            commits,
-            lfs,
-            objects,
-            edited,
-        } = read_reply(&mut output).await?
-        else {
-            return Err(user_error("Expected remote sync completion"));
-        };
-        if commits != missing.commits.len()
-            || objects != missing.objects.len()
-            || lfs != missing.lfs.len()
-            || edited != request.edit
-        {
-            return Err(user_error(
-                "Remote sync completion does not match the requested transfer",
-            ));
-        }
+        let (commits, lfs, edited) = send_transfer(
+            ui,
+            repo,
+            plan,
+            options,
+            request.edit.as_ref(),
+            &mut output,
+            &mut input,
+        )
+        .await?;
         input.shutdown().await?;
         Ok((commits, lfs, edited))
     }
@@ -397,6 +391,257 @@ pub(crate) async fn send_plan(
         writeln!(ui.status(), "Remote working copy: {id}")?;
     }
     Ok(())
+}
+
+pub(super) async fn pull(
+    ui: &Ui,
+    command: &CommandHelper,
+    args: &SyncFromArgs,
+) -> Result<(), CommandError> {
+    if command.global_args().no_integrate_operation
+        || command.global_args().ignore_working_copy
+        || command.global_args().at_operation.is_some()
+    {
+        return Err(user_error(
+            "bundle sync-from does not accept operation or working-copy overrides; use --no-edit",
+        ));
+    }
+
+    let (host, source) = parse_destination(&args.source)?;
+    let path = match command.workspace_loader() {
+        Ok(loader) => loader.workspace_root().to_owned(),
+        Err(err) => {
+            let path = command
+                .cwd()
+                .join(command.global_args().repository.as_deref().unwrap_or("."));
+            // Only an absent or empty directory can bypass workspace discovery errors.
+            if path.try_exists()? && fs::read_dir(&path)?.next().transpose()?.is_some() {
+                return Err(err);
+            }
+
+            path
+        }
+    };
+    let request = PullRequest {
+        version: PROTOCOL_VERSION,
+        path: source.to_owned(),
+        revisions: args.revisions.clone(),
+        no_edit: args.no_edit,
+    };
+    let mut child = start_ssh(&host)?;
+    let result: Result<_, CommandError> = async {
+        let mut input = child.stdout.take().expect("piped SSH stdout");
+        let mut output = child.stdin.take().expect("piped SSH stdin");
+        expect_hello(&mut input).await?;
+        write_frame(&mut output, &request).await?;
+        let Reply::Offer {
+            object_format,
+            edit,
+        } = read_reply(&mut input)
+            .await
+            .map_err(|err| err.hinted("The remote kk must support bundle sync-from."))?
+        else {
+            return Err(user_error(
+                "Expected remote sync offer; check the remote kk version",
+            ));
+        };
+        if args.no_edit != edit.is_none() {
+            return Err(user_error(
+                "Remote sync offer does not match the requested checkout",
+            ));
+        }
+
+        let inventory = Inventory {
+            object_format,
+            commits: read_list(&mut input).await?,
+            objects: read_list(&mut input).await?,
+            lfs: read_list(&mut input).await?,
+        };
+        let done = receive_transfer(
+            ui,
+            command,
+            &path,
+            edit.as_ref(),
+            inventory,
+            &mut input,
+            &mut output,
+        )
+        .await?;
+        if !matches!(read_reply(&mut input).await?, Reply::Finished) {
+            return Err(user_error("Expected remote sync completion"));
+        }
+
+        output.shutdown().await?;
+        Ok(done)
+    }
+    .await;
+    if result.is_err() {
+        drop(child.kill().await);
+    }
+
+    let status = child.wait().await?;
+    let done = result.map_err(|err: CommandError| {
+        err.hinted(
+            "Local commits may already be published; retry sync-from to finish synchronization.",
+        )
+    })?;
+    if !status.success() {
+        return Err(user_error(format!(
+            "SSH exited with {status}; local commits may already be published; retry sync-from"
+        )));
+    }
+
+    if let Reply::Done {
+        commits,
+        lfs,
+        edited,
+        ..
+    } = done
+    {
+        writeln!(
+            ui.status(),
+            "Synchronized {commits} commits and {lfs} LFS objects from {}.",
+            args.source
+        )?;
+        if let Some(id) = edited {
+            writeln!(ui.status(), "Local working copy: {id}")?;
+        }
+    }
+
+    Ok(())
+}
+
+fn start_ssh(host: &str) -> Result<tokio::process::Child, CommandError> {
+    let mut process = std::process::Command::new("ssh");
+    process
+        .args(["-T", "--", host, "kk bundle sync-receive"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    jj_lib::subprocess_util::suppress_console_window(&mut process);
+    tokio::process::Command::from(process)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| user_error_with_message("Failed to start SSH", err))
+}
+
+async fn expect_hello(input: &mut (impl AsyncRead + Unpin)) -> Result<(), CommandError> {
+    match read_reply(input).await? {
+        Reply::Hello {
+            version: PROTOCOL_VERSION,
+        } => Ok(()),
+        _ => Err(user_error("Incompatible remote kk sync protocol")),
+    }
+}
+
+async fn serve_pull(
+    ui: &Ui,
+    command: &CommandHelper,
+    request: PullRequest,
+    input: &mut (impl AsyncRead + Unpin),
+    output: &mut (impl AsyncWrite + Unpin),
+) -> Result<(), CommandError> {
+    if request.version != PROTOCOL_VERSION {
+        return Err(user_error("Incompatible kk sync protocol"));
+    }
+
+    let path = destination_path(command, &request.path)?;
+    let root = dunce::canonicalize(path)?;
+    if !root.join(".kk").is_dir() {
+        return Err(user_error(
+            "Sync source must be an existing kk workspace root",
+        ));
+    }
+
+    let mut workspace = open_sync_workspace(ui, command, &root).await?;
+    workspace.maybe_snapshot(ui).await?;
+    let revisions = request.revisions.map(RevisionArg::from);
+    let (plan, edit) =
+        prepare_selection(ui, &workspace, revisions.as_ref(), request.no_edit).await?;
+    let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
+    write_frame(
+        output,
+        &Reply::Offer {
+            object_format: plan.inventory().object_format,
+            edit: edit.clone(),
+        },
+    )
+    .await?;
+    send_transfer(
+        ui,
+        workspace.repo().as_ref(),
+        &plan,
+        options,
+        edit.as_ref(),
+        input,
+        output,
+    )
+    .await?;
+    write_frame(output, &Reply::Finished).await
+}
+
+async fn send_transfer(
+    ui: &Ui,
+    repo: &dyn jj_lib::repo::Repo,
+    plan: &SyncPlan,
+    options: jj_lib::git::GitSubprocessOptions,
+    edit: Option<&String>,
+    input: &mut (impl AsyncRead + Unpin),
+    output: &mut (impl AsyncWrite + Unpin),
+) -> Result<(usize, usize, Option<String>), CommandError> {
+    let inventory = plan.inventory();
+    write_list(output, &inventory.commits).await?;
+    write_list(output, &inventory.objects).await?;
+    write_list(output, &inventory.lfs).await?;
+    let Reply::Need = read_reply(input).await? else {
+        return Err(user_error("Expected remote sync inventory"));
+    };
+    let missing = Missing {
+        commits: read_list(input).await?,
+        objects: read_list(input).await?,
+        lfs: read_list(input).await?,
+    };
+    writeln!(
+        ui.status(),
+        "Receiver needs {} commits, {} Git objects and {} LFS objects.",
+        missing.commits.len(),
+        missing.objects.len(),
+        missing.lfs.len()
+    )?;
+    let temporary = temporary_directory()?;
+    let file = temporary.path().join("sync.kkbundle");
+    let bytes = if missing.is_empty() {
+        0
+    } else {
+        plan.pack(repo, &missing, &file, options)
+            .map_err(user_error)?;
+        fs::metadata(&file)?.len()
+    };
+    write_frame(output, &Transfer { bytes }).await?;
+    if bytes != 0 {
+        writeln!(ui.status(), "Sending one bundle ({bytes} bytes).")?;
+        tokio::io::copy(&mut tokio::fs::File::open(&file).await?, output).await?;
+        output.flush().await?;
+    }
+    let Reply::Done {
+        commits,
+        lfs,
+        objects,
+        edited,
+    } = read_reply(input).await?
+    else {
+        return Err(user_error("Expected remote sync completion"));
+    };
+    if commits != missing.commits.len()
+        || objects != missing.objects.len()
+        || lfs != missing.lfs.len()
+        || edited.as_ref() != edit
+    {
+        return Err(user_error(
+            "Remote sync completion does not match the requested transfer",
+        ));
+    }
+    Ok((commits, lfs, edited))
 }
 
 fn destination_path(command: &CommandHelper, path: &str) -> Result<PathBuf, CommandError> {
@@ -438,10 +683,18 @@ async fn open_destination(
         Workspace::init_internal_git(&settings, &root, kind).await?;
         writeln!(
             ui.status(),
-            "Initialized remote kk workspace at {}.",
+            "Initialized kk workspace at {}.",
             root.display()
         )?;
     }
+    open_sync_workspace(ui, command, path).await
+}
+
+async fn open_sync_workspace(
+    ui: &Ui,
+    command: &CommandHelper,
+    path: &Path,
+) -> Result<WorkspaceCommandHelper, CommandError> {
     let root = dunce::canonicalize(path)?;
     let (settings, _) = command.settings_for_new_workspace(ui, &root)?;
     let mut workspace = command.load_workspace_at(&root, &settings)?;
@@ -455,7 +708,7 @@ async fn open_destination(
             .map_err(user_error)?;
     }
     if workspace.workspace_root() != root {
-        return Err(user_error("Sync destination must be a kk workspace root"));
+        return Err(user_error("Sync requires a kk workspace root"));
     }
     let repo = workspace.repo_loader().load_at_head().await?;
     command.for_workable_repo(ui, workspace, repo)
@@ -500,7 +753,12 @@ async fn receive_inner(
             "Sync receiver does not accept operation or working-copy overrides",
         ));
     }
-    let request: Request = read_frame(input).await?;
+    let request: Request = match read_frame(input).await? {
+        EndpointRequest::Push(request) => request,
+        EndpointRequest::Pull(request) => {
+            return serve_pull(ui, command, request, input, output).await;
+        }
+    };
     if request.version != PROTOCOL_VERSION {
         return Err(user_error("Incompatible kk sync protocol"));
     }
@@ -510,20 +768,38 @@ async fn receive_inner(
         objects: read_list(input).await?,
         lfs: read_list::<LfsObject>(input).await?,
     };
+    let path = destination_path(command, &request.path)?;
+    receive_transfer(
+        ui,
+        command,
+        &path,
+        request.edit.as_ref(),
+        inventory,
+        input,
+        output,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn receive_transfer(
+    ui: &Ui,
+    command: &CommandHelper,
+    path: &Path,
+    edit: Option<&String>,
+    inventory: Inventory,
+    input: &mut (impl AsyncRead + Unpin),
+    output: &mut (impl AsyncWrite + Unpin),
+) -> Result<Reply, CommandError> {
     if inventory.commits.is_empty() {
         return Err(user_error("Sync requires at least one selected commit"));
     }
-    if request
-        .edit
-        .as_ref()
-        .is_some_and(|id| !inventory.commits.contains(id))
-    {
+    if edit.is_some_and(|id| !inventory.commits.contains(id)) {
         return Err(user_error(
             "Sync edit target is outside the offered history",
         ));
     }
-    let path = destination_path(command, &request.path)?;
-    let workspace = open_destination(ui, command, &path, &inventory.object_format).await?;
+    let workspace = open_destination(ui, command, path, &inventory.object_format).await?;
     let missing = bundle::sync::missing(workspace.repo().as_ref(), &inventory)
         .await
         .map_err(user_error)?;
@@ -553,10 +829,10 @@ async fn receive_inner(
         staged.flush().await?;
         staged.sync_all().await?;
     }
-    // Reload after negotiation so concurrent remote operations are not overwritten.
-    let mut workspace = open_destination(ui, command, &path, &inventory.object_format).await?;
+    // Reload after negotiation so concurrent receiver operations are not overwritten.
+    let mut workspace = open_destination(ui, command, path, &inventory.object_format).await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
-    if request.edit.is_some() {
+    if edit.is_some() {
         workspace.maybe_snapshot(ui).await?;
     }
     if transfer.bytes != 0 {
@@ -569,7 +845,7 @@ async fn receive_inner(
         .await
         .map_err(user_error)?;
         drop(workspace);
-        workspace = open_destination(ui, command, &path, &inventory.object_format).await?;
+        workspace = open_destination(ui, command, path, &inventory.object_format).await?;
     }
     let env = command.workspace_environment(ui, workspace.workspace())?;
     let name = workspace.workspace_name().to_owned();
@@ -588,15 +864,15 @@ async fn receive_inner(
             "Bundle did not satisfy the negotiated commit and LFS inventory",
         ));
     }
-    // Snapshotting remote edits can hide an offered commit that was present at
-    // negotiation time. Retain both that exact version and the saved remote work.
+    // Snapshotting receiver edits can hide an offered commit that was present at
+    // negotiation time. Retain both that exact version and the saved receiver work.
     let mut retained = Vec::new();
     for hex in &remaining.commits {
         let id = CommitId::try_from_hex(hex).expect("validated inventory ID");
         retained.push(tx.repo().store().get_commit_async(&id).await?);
     }
     tx.repo_mut().add_heads(&retained).await?;
-    if let Some(hex) = &request.edit {
+    if let Some(hex) = edit {
         let id =
             CommitId::try_from_hex(hex).ok_or_else(|| user_error("Invalid sync edit target"))?;
         let immutable = env.resolve_immutable_expression(tx.repo())?;
@@ -605,18 +881,16 @@ async fn receive_inner(
             .evaluate(tx.repo())?
             .is_empty()?
         {
-            return Err(user_error("Remote sync target is immutable; use --no-edit"));
+            return Err(user_error("Sync target is immutable; use --no-edit"));
         }
-        // Retain the old workspace commit, including empty remote-only work.
+        // Retain the old workspace commit, including empty receiver-only work.
         tx.repo_mut().set_wc_commit(name, id)?;
         tx.request_submodule_checkout();
         let stats = tx
             .finish_with_checkout_stats(ui, "sync bundle and edit")
             .await
             .map_err(|err| {
-                err.hinted(
-                    "Remote sync could not finish checkout; commits may already be published.",
-                )
+                err.hinted("Sync could not finish checkout; commits may already be published.")
             })?;
         if stats.skipped_files != 0 {
             return Err(user_error(
@@ -646,16 +920,14 @@ async fn receive_inner(
             tx.commit("sync bundle").await?;
         }
     }
-    write_frame(
-        output,
-        &Reply::Done {
-            commits: expected_commits,
-            lfs: expected_lfs,
-            objects: expected_objects,
-            edited: request.edit,
-        },
-    )
-    .await
+    let done = Reply::Done {
+        commits: expected_commits,
+        lfs: expected_lfs,
+        objects: expected_objects,
+        edited: edit.cloned(),
+    };
+    write_frame(output, &done).await?;
+    Ok(done)
 }
 
 #[cfg(test)]

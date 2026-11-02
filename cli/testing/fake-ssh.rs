@@ -1,7 +1,7 @@
 // Copyright 2026 The kk Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Test transport that launches the real receiver and records its input.
+//! Test transport that launches the real endpoint and records bundle transfers.
 
 use std::io::BufRead as _;
 use std::io::Read as _;
@@ -61,6 +61,13 @@ fn main() -> std::io::Result<()> {
         std::process::exit(status.code().unwrap_or(1));
     }
     assert_eq!(args, ["-T", "--", "test-host", "kk bundle sync-receive"]);
+    if std::env::var_os("KK_TEST_SYNC_OLD_PROTOCOL").is_some() {
+        let hello = br#"{"type":"hello","version":1}"#;
+        std::io::stdout().write_all(&(hello.len() as u64).to_le_bytes())?;
+        std::io::stdout().write_all(hello)?;
+        return Ok(());
+    }
+
     let mut child = Command::new(std::env::var_os("KK_TEST_SYNC_BINARY").unwrap())
         .args(["bundle", "sync-receive"])
         .stdin(Stdio::piped())
@@ -94,12 +101,38 @@ fn main() -> std::io::Result<()> {
         let mut body = vec![0; size as usize];
         output.read_exact(&mut body)?;
         let frame: serde_json::Value = serde_json::from_slice(&body)?;
-        if frame["type"] == "done" && std::env::var_os("KK_TEST_SYNC_DROP_ACK").is_some() {
+        if (frame["type"] == "done" || frame["type"] == "finished")
+            && std::env::var_os("KK_TEST_SYNC_DROP_ACK").is_some()
+        {
             std::process::exit(255);
         }
         std::io::stdout().write_all(&header)?;
         std::io::stdout().write_all(&body)?;
         std::io::stdout().flush()?;
+        if let Some(bytes) = frame["bytes"].as_u64() {
+            let capture =
+                std::fs::File::create(std::env::var_os("KK_TEST_SYNC_BUNDLE_CAPTURE").unwrap())?;
+            let mut capture = std::io::BufWriter::new(capture);
+            let truncate = std::env::var_os("KK_TEST_SYNC_TRUNCATE").is_some();
+            let length = if truncate { bytes / 2 } else { bytes };
+            let mut remaining = length;
+            let mut buffer = [0; 65536];
+            while remaining != 0 {
+                let size = remaining.min(buffer.len() as u64) as usize;
+                output.read_exact(&mut buffer[..size])?;
+                capture.write_all(&buffer[..size])?;
+                std::io::stdout().write_all(&buffer[..size])?;
+                remaining -= size as u64;
+            }
+
+            capture.flush()?;
+            std::io::stdout().flush()?;
+            if truncate {
+                child.kill()?;
+                child.wait()?;
+                std::process::exit(255);
+            }
+        }
     }
     let status = child.wait()?;
     writer.join().unwrap()?;

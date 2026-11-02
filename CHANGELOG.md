@@ -71,6 +71,11 @@ Changes that have not been released yet are described in the
 
 ### New features
 
+* `kk bundle sync-from [user@]host:path` pulls selected remote snapshots and LFS
+  contents incrementally over SSH. It defaults to remote `@`, saves local work
+  before switching, and supports `-r` and `--no-edit`. Empty local destinations
+  are initialized automatically using the source hash format.
+
 * `kk squash-range --from REVSET --into REV FILE` moves a file's aggregate changes
   across a continuous linear range into an existing earlier or later commit.
   `--begin N --end M` selects inclusive lines, and `--side original` selects
