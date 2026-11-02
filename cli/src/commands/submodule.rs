@@ -53,6 +53,7 @@ use crate::command_error::user_error;
 use crate::formatter::FormatterExt as _;
 use crate::git_util::GitSubprocessUi;
 use crate::git_util::load_git_import_options;
+use crate::progress::ProgressWriter;
 use crate::ui::Ui;
 
 /// Manage Git-compatible submodules using kk child repositories
@@ -229,9 +230,18 @@ async fn shallow_submodules(
         }
 
         if !owner_pins.contains_key(owner.repo_path()) {
+            writeln!(
+                ui.status(),
+                "Scanning submodule references in {}...",
+                owner.workspace_root().display()
+            )?;
             let mut pins = BTreeSet::new();
             let history = jj_lib::shallow::collect_history(owner.repo()).await?;
-            for id in history.keys() {
+            let mut progress = ProgressWriter::new(ui, "Scanning history:");
+            for (index, id) in history.keys().enumerate() {
+                if let Some(progress) = &mut progress {
+                    progress.display(&format!("{}/{} commits", index, history.len()))?;
+                }
                 for (_, value) in owner.repo().store().get_commit(id)?.tree().entries() {
                     for value in value?.iter().flatten() {
                         if let TreeValue::GitSubmodule(id) = value {
@@ -240,6 +250,8 @@ async fn shallow_submodules(
                     }
                 }
             }
+            drop(progress);
+            writeln!(ui.status(), "Scanned {} commits.", history.len())?;
             owner_pins.insert(owner.repo_path().to_owned(), pins);
         }
 
