@@ -75,6 +75,11 @@ pub enum Read {
     Preview(u64),
     Description(u64),
     BookmarkSuggestions(u64),
+    CommandCompletion {
+        generation: u64,
+        value: String,
+        cursor: usize,
+    },
     BookmarkPane(u64),
     BookmarkTrack {
         generation: u64,
@@ -620,6 +625,17 @@ impl App {
     }
 
     pub fn drain_effects(&mut self) -> Vec<Effect> {
+        if let Some(prompt) = &mut self.prompt
+            && let Some(completion) = &mut prompt.command_completion
+            && let Some(arguments) = completion.query(&prompt.input)
+        {
+            let kind = Read::CommandCompletion {
+                generation: self.prompt_generation,
+                value: prompt.input.value(),
+                cursor: prompt.input.cursor,
+            };
+            self.read(kind, Request::new("--", arguments));
+        }
         std::mem::take(&mut self.effects)
     }
 
@@ -1218,6 +1234,23 @@ impl App {
     }
 
     fn complete_read(&mut self, kind: Read, result: Result<Vec<u8>, String>) {
+        if let Read::CommandCompletion {
+            generation,
+            value,
+            cursor,
+        } = kind
+        {
+            if generation == self.prompt_generation
+                && let Some(prompt) = &mut self.prompt
+                && prompt.input.value() == value
+                && prompt.input.cursor == cursor
+                && let Some(completion) = &mut prompt.command_completion
+                && let Ok(bytes) = result
+            {
+                completion.loaded(&prompt.input, &String::from_utf8_lossy(&bytes));
+            }
+            return;
+        }
         if matches!(
             kind,
             Read::RevsetSource { .. } | Read::RevsetValidation { .. }
@@ -1535,6 +1568,7 @@ impl App {
             Read::Diff | Read::DiffSummary(_) => unreachable!(),
             Read::History(_)
             | Read::Annotation { .. }
+            | Read::CommandCompletion { .. }
             | Read::RevsetSource { .. }
             | Read::RevsetValidation { .. } => unreachable!(),
         }

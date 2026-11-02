@@ -26,6 +26,7 @@ pub struct Completion {
     usage: String,
     value_hint: Option<String>,
     styles: clap::builder::Styles,
+    requested: Option<(String, usize)>,
 }
 
 // Keep character offsets, like Input, and tolerate unfinished shell quotes.
@@ -79,6 +80,7 @@ impl Completion {
             usage: String::new(),
             value_hint: None,
             styles: clap::builder::Styles::default(),
+            requested: None,
         }
     }
 
@@ -221,6 +223,54 @@ impl Completion {
         });
     }
 
+    pub fn query(&mut self, input: &Input) -> Option<Vec<String>> {
+        self.refresh(input);
+        if self.requested.as_ref() == Some(&self.source) {
+            return None;
+        }
+        self.requested = Some(self.source.clone());
+        let mut arguments: Vec<_> = words(&input.value())
+            .into_iter()
+            .take_while(|(range, _)| range.start < self.range.start)
+            .map(|(_, word)| word)
+            .collect();
+        let current: String = input
+            .value()
+            .chars()
+            .skip(self.range.start)
+            .take(input.cursor - self.range.start)
+            .collect();
+        arguments.push(
+            words(&current)
+                .into_iter()
+                .next()
+                .map(|(_, word)| word)
+                .unwrap_or_default(),
+        );
+        Some(arguments)
+    }
+
+    pub fn loaded(&mut self, input: &Input, output: &str) {
+        self.refresh(input);
+        self.candidates = output
+            .lines()
+            .filter_map(|line| {
+                let (value, help) = line.split_once('\t').unwrap_or((line, ""));
+                if value.is_empty() || shlex::try_quote(value).is_err() {
+                    return None;
+                }
+                Some(Candidate {
+                    value: value.into(),
+                    help: help.into(),
+                })
+            })
+            .collect();
+        self.selected = None;
+        if !self.candidates.is_empty() {
+            self.value_hint = None;
+        }
+    }
+
     pub fn complete(&mut self, input: &mut Input, reverse: bool) {
         self.refresh(input);
         if self.candidates.is_empty() {
@@ -244,15 +294,18 @@ impl Completion {
                 }
             }
         };
-        let replacement = &self.candidates[selected].value;
+        let Ok(replacement) = shlex::try_quote(&self.candidates[selected].value) else {
+            return;
+        };
         let value = input.value();
         let updated = value.chars().take(self.range.start).collect::<String>()
-            + replacement
+            + &replacement
             + &value.chars().skip(self.range.end).collect::<String>();
         input.set(&updated);
         self.range.end = self.range.start + replacement.chars().count();
         input.cursor = self.range.end;
         self.source = (updated, input.cursor);
+        self.requested = Some(self.source.clone());
         self.selected = Some(selected);
     }
 
@@ -448,6 +501,51 @@ mod tests {
         assert!(candidates("log --revision=@").is_empty());
         assert!(candidates("does-not-exist").is_empty());
         assert!(!candidates("").contains(&"debug".into()));
+    }
+
+    #[test]
+    fn dynamic_completion_replaces_only_the_current_argument() {
+        for (source, cursor, query, result, expected) in [
+            (
+                "log -r ma --limit 5",
+                9,
+                vec!["log", "-r", "ma"],
+                "main\tMain branch\n",
+                "log -r main --limit 5",
+            ),
+            (
+                "log --revision=ma",
+                17,
+                vec!["log", "--revision=ma"],
+                "--revision=main\n",
+                "log '--revision=main'",
+            ),
+            ("new 'ma", 7, vec!["new", "ma"], "main\n", "new main"),
+            (
+                "bookmark delete 分",
+                17,
+                vec!["bookmark", "delete", "分"],
+                "分支\n",
+                "bookmark delete '分支'",
+            ),
+            (
+                "bookmark set ",
+                13,
+                vec!["bookmark", "set", ""],
+                "feature one\n",
+                "bookmark set 'feature one'",
+            ),
+        ] {
+            let mut completion = Completion::new();
+            let mut input = Input::new(source, false);
+            input.cursor = cursor;
+            assert_eq!(completion.query(&input).unwrap(), query);
+            assert!(completion.query(&input).is_none());
+            completion.loaded(&input, result);
+            completion.complete(&mut input, false);
+            assert_eq!(input.value(), expected);
+            assert!(completion.query(&input).is_none());
+        }
     }
 
     #[test]

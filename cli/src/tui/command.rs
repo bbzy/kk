@@ -171,6 +171,7 @@ pub struct Prepared {
     receiver: watch::Receiver<Generation>,
     generation: Generation,
     askpass: bool,
+    completion: bool,
 }
 
 fn cancelled() -> io::Error {
@@ -178,6 +179,18 @@ fn cancelled() -> io::Error {
 }
 
 impl Runner {
+    pub fn prepare_completion(&self, mut request: Request) -> Prepared {
+        let mut runner = self.clone();
+        let mut arguments = vec!["kk".into()];
+        arguments.append(&mut runner.global_args);
+        arguments.append(&mut request.arguments);
+        request.arguments = arguments;
+        Prepared {
+            completion: true,
+            ..runner.prepare(request)
+        }
+    }
+
     pub fn prepare_feedback(&self, mut request: Request) -> Prepared {
         if !self
             .global_args
@@ -205,6 +218,7 @@ impl Runner {
             receiver,
             generation,
             askpass: false,
+            completion: false,
         }
     }
 }
@@ -230,7 +244,9 @@ impl Prepared {
         if self.generation.closed || *self.receiver.borrow() != self.generation {
             return Err(cancelled());
         }
-        if self.request.command.is_empty() || self.request.command.starts_with('-') {
+        if !self.completion
+            && (self.request.command.is_empty() || self.request.command.starts_with('-'))
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "TUI backend requires an explicit kk subcommand",
@@ -253,6 +269,9 @@ impl Prepared {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if self.completion {
+            command.env("COMPLETE", "fish");
+        }
         #[cfg(unix)]
         command.process_group(0);
 
@@ -463,6 +482,66 @@ mod tests {
             environment: Vec::new(),
             cancellation: Cancellation::default(),
             askpass: None,
+        }
+    }
+
+    #[test]
+    #[ignore = "requires KK_TEST_BINARY pointing to a built kk executable"]
+    fn command_completion_uses_cli_bookmark_and_revset_candidates() {
+        let binary = std::env::var_os("KK_TEST_BINARY").unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let global_args: Vec<OsString> = [
+            "--config",
+            "user.name=Test",
+            "--config",
+            "user.email=test@example.com",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        for args in [vec!["init", "."], vec!["bookmark", "create", "main"]] {
+            let output = std::process::Command::new(&binary)
+                .current_dir(directory.path())
+                .env("JJ_CONFIG", "")
+                .args(&global_args)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let runner = Runner {
+            executable: binary.into(),
+            global_args,
+            environment: vec![("JJ_CONFIG".into(), "".into())],
+            ..runner(directory.path())
+        };
+        for (args, expected) in [
+            (vec!["log", "-r", "ma"], "main"),
+            (vec!["log", "--revision=ma"], "--revision=main"),
+            (vec!["new", "ma"], "main"),
+            (vec!["bookmark", "delete", "ma"], "main"),
+            (vec!["bookmark", "set", "ma"], "main"),
+        ] {
+            let output = runtime()
+                .block_on(
+                    runner
+                        .prepare_completion(Request::new("--", args.clone()))
+                        .execute(),
+                )
+                .unwrap()
+                .success()
+                .unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(
+                output
+                    .lines()
+                    .any(|line| line.split('\t').next() == Some(expected)),
+                "{args:?}: {output}"
+            );
         }
     }
 

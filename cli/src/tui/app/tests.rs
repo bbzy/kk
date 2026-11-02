@@ -2590,6 +2590,52 @@ fn command_completion_keys_fill_input_and_enter_executes_it() {
 }
 
 #[test]
+fn command_completion_discards_stale_replies_and_completes_bookmarks() {
+    let mut app = app();
+    app.open_command_prompt(PromptKind::Kk, "log -r ma");
+    let take_query = |app: &mut App| {
+        app.drain_effects()
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Read {
+                    kind: kind @ Read::CommandCompletion { .. },
+                    request,
+                    ..
+                } => Some((kind, request)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (old, request) = take_query(&mut app);
+    assert_eq!(request.arguments, ["log", "-r", "ma"]);
+    app.prompt.as_mut().unwrap().input.set("bookmark delete fe");
+    let (current, _) = take_query(&mut app);
+    app.complete_read(old, Ok(b"main\n".to_vec()));
+    app.complete_read(current.clone(), Ok(b"feature\tFeature work\n".to_vec()));
+    app.event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+    assert_eq!(
+        app.prompt.as_ref().unwrap().input.value(),
+        "bookmark delete feature"
+    );
+    app.event(Event::Key(KeyEvent::new(
+        KeyCode::BackTab,
+        KeyModifiers::SHIFT,
+    )));
+    assert_eq!(
+        app.prompt.as_ref().unwrap().input.value(),
+        "bookmark delete feature"
+    );
+
+    app.open_command_prompt(PromptKind::Kk, "bookmark delete fe");
+    app.complete_read(current, Ok(b"feature\n".to_vec()));
+    app.event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+    assert_eq!(
+        app.prompt.as_ref().unwrap().input.value(),
+        "bookmark delete fe"
+    );
+}
+
+#[test]
 fn command_hints_render_and_survive_small_terminals() {
     let mut app = app();
     app.open_command_prompt(PromptKind::Kk, "remote ");

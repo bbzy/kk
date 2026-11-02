@@ -133,6 +133,7 @@ pub struct Session {
     history_control: Option<(super::history::Ticket, tokio::sync::mpsc::Sender<()>)>,
     ready_streams: std::collections::BTreeSet<u64>,
     preview_cancel: Cancellation,
+    completion_cancel: Cancellation,
     mutation: Option<u64>,
     pending_mutations: std::collections::VecDeque<(u64, Mutation)>,
     pending_snapshot: Option<super::history::Ticket>,
@@ -225,6 +226,7 @@ impl Session {
                 history_control: None,
                 ready_streams: std::collections::BTreeSet::new(),
                 preview_cancel: Cancellation::default(),
+                completion_cancel: Cancellation::default(),
                 mutation: None,
                 pending_mutations: std::collections::VecDeque::new(),
                 pending_snapshot: None,
@@ -400,6 +402,10 @@ impl Session {
                 workspace,
             } => {
                 let cancellation = match kind {
+                    Read::CommandCompletion { .. } => {
+                        self.completion_cancel.cancel_current();
+                        Some(self.completion_cancel.clone())
+                    }
                     Read::History(_) => {
                         self.history_control.take();
                         self.history_cancel.cancel_current();
@@ -411,9 +417,12 @@ impl Session {
                     }
                     _ => None,
                 };
-                let prepared = self
-                    .runner(workspace.clone(), cancellation)
-                    .prepare(request);
+                let runner = self.runner(workspace.clone(), cancellation);
+                let prepared = if matches!(kind, Read::CommandCompletion { .. }) {
+                    runner.prepare_completion(request)
+                } else {
+                    runner.prepare(request)
+                };
                 if let Read::History(ticket) = &kind {
                     if let Some(batch_size) = app.log_batch_size() {
                         let ticket = ticket.clone();
@@ -454,7 +463,7 @@ impl Session {
                         return Ok(Some(result));
                     }
                 }
-                let delay = matches!(kind, Read::Preview(_));
+                let delay = matches!(kind, Read::Preview(_) | Read::CommandCompletion { .. });
                 let id = self.spawn(async move {
                     if delay {
                         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1129,6 +1138,7 @@ impl Session {
         self.snapshot_cancel.close();
         self.history_cancel.close();
         self.preview_cancel.close();
+        self.completion_cancel.close();
         self.lua.close();
         let jobs = std::mem::take(&mut self.jobs);
         self.runtime.block_on(async {
