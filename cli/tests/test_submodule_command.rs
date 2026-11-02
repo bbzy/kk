@@ -110,6 +110,36 @@ fn fixture() -> (TestEnvironment, String, String) {
 }
 
 #[test]
+fn test_submodule_load_after_clearing_storage_creates_new_layout() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    let legacy_store = parent.root().join(".kk/repo/submodule_store");
+    assert!(!legacy_store.exists());
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let before = current(&env, "parent");
+    parent.run_jj(["submodule", "unload", "child"]).success();
+
+    std::fs::create_dir_all(&legacy_store).unwrap();
+    std::fs::write(legacy_store.join("type"), "obsolete").unwrap();
+    parent.run_jj(["status"]).success();
+    std::fs::remove_dir_all(&legacy_store).unwrap();
+    std::fs::remove_dir_all(parent.root().join(".kk/repo/submodules")).unwrap();
+
+    parent.run_jj(["submodule", "load", "child"]).success();
+    assert!(!legacy_store.exists());
+    assert_eq!(current(&env, "parent"), before);
+    assert_eq!(
+        std::fs::read_to_string(parent.root().join(".kk/repo/submodules/format")).unwrap(),
+        "shared-v1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(parent.root().join("child/file")).unwrap(),
+        "original\n"
+    );
+    assert!(stored_repository(&env, "parent/child").is_dir());
+}
+
+#[test]
 fn test_gc_collects_removed_submodule_only_after_owner_history_is_discarded() {
     let (env, url, _) = fixture();
     let parent = env.work_dir("parent");

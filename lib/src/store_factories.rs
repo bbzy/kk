@@ -45,7 +45,6 @@ use crate::repo::RepoLoader;
 use crate::signing_factory::SignInitError;
 use crate::signing_factory::signer_from_settings;
 use crate::simple_workspace_store::SimpleWorkspaceStore;
-use crate::submodule_store::SubmoduleStore;
 
 /// Sets up a new `Backend` store for the given `UserSettings` and `path`.
 pub type BackendInitializer<'a> =
@@ -74,10 +73,6 @@ pub type OpHeadsStoreInitializer<'a> =
 pub type IndexStoreInitializer<'a> =
     dyn Fn(&UserSettings, &Path) -> Result<Box<dyn IndexStore>, BackendInitError> + 'a;
 
-/// Sets up a new `SubmoduleStore` for the given `UserSettings` and `path`.
-pub type SubmoduleStoreInitializer<'a> =
-    dyn Fn(&UserSettings, &Path) -> Result<Box<dyn SubmoduleStore>, BackendInitError> + 'a;
-
 /// Loads an existing `Backend` for the given `UserSettings` and `path`.
 type BackendFactory =
     Box<dyn Fn(&UserSettings, &Path) -> Result<Box<dyn Backend>, BackendLoadError>>;
@@ -100,10 +95,6 @@ type OpHeadsStoreFactory =
 type IndexStoreFactory =
     Box<dyn Fn(&UserSettings, &Path) -> Result<Box<dyn IndexStore>, BackendLoadError>>;
 
-/// Loads an existing `SubmoduleStore` for the given `UserSettings` and `path`.
-type SubmoduleStoreFactory =
-    Box<dyn Fn(&UserSettings, &Path) -> Result<Box<dyn SubmoduleStore>, BackendLoadError>>;
-
 /// Merges `ext` into `base`. Panics if a name already is registered in `base`.
 pub fn merge_factories_map<F>(base: &mut HashMap<String, F>, ext: HashMap<String, F>) {
     for (name, factory) in ext {
@@ -125,7 +116,6 @@ pub struct StoreFactories {
     op_store_factories: HashMap<String, OpStoreFactory>,
     op_heads_store_factories: HashMap<String, OpHeadsStoreFactory>,
     index_store_factories: HashMap<String, IndexStoreFactory>,
-    submodule_store_factories: HashMap<String, SubmoduleStoreFactory>,
 }
 
 /// An error which occurs when trying to load a specific store from `StoreFactories`.
@@ -164,7 +154,6 @@ impl StoreFactories {
             op_store_factories: HashMap::new(),
             op_heads_store_factories: HashMap::new(),
             index_store_factories: HashMap::new(),
-            submodule_store_factories: HashMap::new(),
         }
     }
 
@@ -177,7 +166,6 @@ impl StoreFactories {
             op_store_factories,
             op_heads_store_factories,
             index_store_factories,
-            submodule_store_factories,
         } = ext;
 
         merge_factories_map(&mut self.backend_factories, backend_factories);
@@ -188,10 +176,6 @@ impl StoreFactories {
         merge_factories_map(&mut self.op_store_factories, op_store_factories);
         merge_factories_map(&mut self.op_heads_store_factories, op_heads_store_factories);
         merge_factories_map(&mut self.index_store_factories, index_store_factories);
-        merge_factories_map(
-            &mut self.submodule_store_factories,
-            submodule_store_factories,
-        );
     }
 
     /// Registers a new `Backend` for the given `name` and `factory`.
@@ -312,29 +296,6 @@ impl StoreFactories {
         Ok(index_store_factory(settings, store_path)?)
     }
 
-    /// Registers a `SubmoduleStore` for the given `name` and `factory`.
-    pub fn add_submodule_store(&mut self, name: &str, factory: SubmoduleStoreFactory) {
-        self.submodule_store_factories
-            .insert(name.to_string(), factory);
-    }
-
-    /// Loads a registered `SubmoduleStore` for the given `settings` and `store_path`.
-    pub fn load_submodule_store(
-        &self,
-        settings: &UserSettings,
-        store_path: &Path,
-    ) -> Result<Box<dyn SubmoduleStore>, StoreLoadError> {
-        let submodule_store_type = read_store_type("submodule_store", store_path.join("type"))?;
-        let submodule_store_factory = self
-            .submodule_store_factories
-            .get(&submodule_store_type)
-            .ok_or_else(|| StoreLoadError::UnsupportedType {
-                store: "submodule_store",
-                store_type: submodule_store_type.clone(),
-            })?;
-
-        Ok(submodule_store_factory(settings, store_path)?)
-    }
 
     /// Creates a `RepoLoader` for the repo at `repo_path` by reading the
     /// various `.kk/repo/<backend>/type` files and loading the right
@@ -360,8 +321,6 @@ impl StoreFactories {
         let op_heads_store =
             Arc::from(self.load_op_heads_store(settings, &repo_path.join("op_heads"))?);
         let index_store = Arc::from(self.load_index_store(settings, &repo_path.join("index"))?);
-        let submodule_store =
-            Arc::from(self.load_submodule_store(settings, &repo_path.join("submodule_store"))?);
         Ok(RepoLoader::new(
             settings.clone(),
             store,
@@ -369,7 +328,6 @@ impl StoreFactories {
             op_store,
             op_heads_store,
             index_store,
-            submodule_store,
         ))
     }
 }
@@ -401,8 +359,6 @@ pub struct StoreInitializers<'a> {
     pub op_heads_store: &'a OpHeadsStoreInitializer<'a>,
     /// Initializes the index store.
     pub index_store: &'a IndexStoreInitializer<'a>,
-    /// Initializes the submodule store.
-    pub submodule_store: &'a SubmoduleStoreInitializer<'a>,
 }
 
 impl StoreInitializers<'_> {
@@ -458,13 +414,6 @@ impl StoreInitializers<'_> {
         fs::write(&index_type_path, index_store.name()).context(&index_type_path)?;
         let index_store: Arc<dyn IndexStore> = Arc::from(index_store);
 
-        let submodule_store_path = repo_path.join("submodule_store");
-        fs::create_dir(&submodule_store_path).context(&submodule_store_path)?;
-        let submodule_store = (self.submodule_store)(settings, &submodule_store_path)?;
-        let submodule_store_type_path = submodule_store_path.join("type");
-        fs::write(&submodule_store_type_path, submodule_store.name())
-            .context(&submodule_store_type_path)?;
-        let submodule_store = Arc::from(submodule_store);
 
         let loader = RepoLoader::new(
             settings.clone(),
@@ -473,7 +422,6 @@ impl StoreInitializers<'_> {
             op_store,
             op_heads_store,
             index_store,
-            submodule_store,
         );
 
         let root_operation = loader.root_operation().await;

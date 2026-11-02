@@ -25,7 +25,6 @@ use jj_simple_stores::simple_op_heads_store::SimpleOpHeadsStore;
 use jj_simple_stores::simple_op_store::SimpleOpStore;
 use jj_working_copy::working_copy::WorkingCopyFactory;
 
-use crate::default_submodule_store::DefaultSubmoduleStore;
 use crate::simple_workspace_store::SimpleWorkspaceStore;
 use crate::store_factories::BackendInitializer;
 use crate::store_factories::IndexStoreInitializer;
@@ -33,7 +32,6 @@ use crate::store_factories::OpHeadsStoreInitializer;
 use crate::store_factories::OpStoreInitializer;
 use crate::store_factories::StoreFactories;
 use crate::store_factories::StoreInitializers;
-use crate::store_factories::SubmoduleStoreInitializer;
 use crate::store_factories::WorkspaceStoreInitializer;
 use crate::workspace::DefaultWorkspaceLoaderFactory;
 use crate::workspace::WorkingCopyFactories;
@@ -96,12 +94,6 @@ pub fn default_backend_factories() -> StoreFactories {
         Box::new(|_settings, store_path| Ok(Box::new(DefaultIndexStore::load(store_path)))),
     );
 
-    // SubmoduleStores
-    factories.add_submodule_store(
-        DefaultSubmoduleStore::NAME,
-        Box::new(|_settings, store_path| Ok(Box::new(DefaultSubmoduleStore::load(store_path)))),
-    );
-
     factories
 }
 
@@ -113,7 +105,6 @@ pub fn default_store_initializers() -> StoreInitializers<'static> {
         op_store: default_op_store_initializer(),
         op_heads_store: default_op_heads_store_initializer(),
         index_store: default_index_store_initializer(),
-        submodule_store: default_submodule_store_initializer(),
     }
 }
 
@@ -147,11 +138,6 @@ pub fn default_op_heads_store_initializer() -> &'static OpHeadsStoreInitializer<
 /// Returns the initializer for the default index store.
 pub fn default_index_store_initializer() -> &'static IndexStoreInitializer<'static> {
     &|_settings, store_path| Ok(Box::new(DefaultIndexStore::init(store_path)?))
-}
-
-/// Returns the initializer for the default submodule store.
-pub fn default_submodule_store_initializer() -> &'static SubmoduleStoreInitializer<'static> {
-    &|_settings, store_path| Ok(Box::new(DefaultSubmoduleStore::init(store_path)))
 }
 
 /// Returns default working copy factories.

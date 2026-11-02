@@ -99,7 +99,6 @@ use crate::rewrite::RebasedCommit;
 use crate::rewrite::RewriteRefsOptions;
 use crate::rewrite::merge_commit_trees;
 use crate::rewrite::rebase_commit_with_options;
-use crate::submodule_store::SubmoduleStore;
 use crate::transaction::Transaction;
 use crate::transaction::TransactionCommitError;
 
@@ -121,9 +120,6 @@ pub trait Repo {
 
     /// Returns the view, i.e. the heads, bookmarks, tags, working-copy commits, etc.
     fn view(&self) -> &View;
-
-    /// Returns the submodule store.
-    fn submodule_store(&self) -> &Arc<dyn SubmoduleStore>;
 
     /// Looks up the commits associated with the given full `change_id`.
     async fn resolve_change_id(
@@ -265,10 +261,6 @@ impl Repo for ReadonlyRepo {
         &self.view
     }
 
-    fn submodule_store(&self) -> &Arc<dyn SubmoduleStore> {
-        self.loader.submodule_store()
-    }
-
     async fn resolve_change_id_prefix(
         &self,
         prefix: &HexPrefix,
@@ -319,7 +311,6 @@ pub struct RepoLoader {
     op_store: Arc<dyn OpStore>,
     op_heads_store: Arc<dyn OpHeadsStore>,
     index_store: Arc<dyn IndexStore>,
-    submodule_store: Arc<dyn SubmoduleStore>,
 }
 
 impl RepoLoader {
@@ -331,7 +322,6 @@ impl RepoLoader {
         op_store: Arc<dyn OpStore>,
         op_heads_store: Arc<dyn OpHeadsStore>,
         index_store: Arc<dyn IndexStore>,
-        submodule_store: Arc<dyn SubmoduleStore>,
     ) -> Self {
         Self {
             settings,
@@ -340,7 +330,6 @@ impl RepoLoader {
             op_store,
             op_heads_store,
             index_store,
-            submodule_store,
         }
     }
 
@@ -372,11 +361,6 @@ impl RepoLoader {
     /// Returns the operation heads store.
     pub fn op_heads_store(&self) -> &Arc<dyn OpHeadsStore> {
         &self.op_heads_store
-    }
-
-    /// Returns the submodule store.
-    pub fn submodule_store(&self) -> &Arc<dyn SubmoduleStore> {
-        &self.submodule_store
     }
 
     /// Loads the repo at the current head operation. If there are multiple
@@ -1873,10 +1857,6 @@ impl Repo for MutableRepo {
 
     fn view(&self) -> &View {
         &self.view
-    }
-
-    fn submodule_store(&self) -> &Arc<dyn SubmoduleStore> {
-        self.base_repo.submodule_store()
     }
 
     async fn resolve_change_id_prefix(

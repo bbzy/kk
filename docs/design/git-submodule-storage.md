@@ -32,6 +32,12 @@ are independent. Native kk multi-workspace semantics apply: rewriting a change
 shared by two workspaces is visible to both. Use `kk new` for independent work.
 Nested submodules follow the same model under their immediate parent repository.
 
+Repository initialization and loading do not create or read `submodule_store`.
+That obsolete directory is not required, including its former `type` marker.
+After deliberately discarding old child storage and working copies,
+`kk submodule load` creates the current shared layout from the owner's recorded
+pins. No old storage is imported or migrated.
+
 ## Lifecycle
 
 `load` restores its own cached workspace or creates its own registered workspace

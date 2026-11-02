@@ -437,7 +437,6 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
     require_type(repo, "op_store", SimpleOpStore::NAME)?;
     require_type(repo, "op_heads", SimpleOpHeadsStore::NAME)?;
     require_type(repo, "index", crate::default_index::DefaultIndexStore::NAME)?;
-    require_type(repo, "submodule_store", "default")?;
     if let Some(kind) = optional_read(&repo.join("workspace_store/type"))?
         && kind != crate::simple_workspace_store::SimpleWorkspaceStore::NAME.as_bytes()
     {
