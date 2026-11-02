@@ -960,7 +960,7 @@ impl App {
             .map(|prompt| match prompt.kind {
                 PromptKind::Files => "rev file".to_owned(),
                 PromptKind::Search => "search".to_owned(),
-                PromptKind::Kk => "exec kk".to_owned(),
+                PromptKind::Kk => "exec".to_owned(),
                 PromptKind::Shell => "exec sh".to_owned(),
                 PromptKind::Revset => unreachable!(),
             })
