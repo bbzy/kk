@@ -236,6 +236,69 @@ impl GitSubprocessContext {
         Ok(maybe_branch.map(Into::into))
     }
 
+    /// Lists exact branch targets at the push destination without fetching objects.
+    pub(crate) fn query_push_branches(
+        &self,
+        remote: &RemoteName,
+        names: &[String],
+        callback: &mut dyn GitSubprocessCallback,
+    ) -> Result<Vec<(RefNameBuf, gix::ObjectId)>, GitSubprocessError> {
+        let mut command = self.create_command();
+        command.args([
+            "remote",
+            "get-url",
+            "--push",
+            "--all",
+            "--",
+            remote.as_str(),
+        ]);
+        command.stdout(Stdio::piped());
+        let output = wait_with_output(self.spawn_cmd(command)?)?;
+        if !output.status.success() {
+            return Err(external_git_error(&output.stderr));
+        }
+
+        let urls = output.stdout.lines().collect_vec();
+        let [url] = urls.as_slice() else {
+            return Err(GitSubprocessError::External(
+                "Direct branch deletion requires exactly one push URL per remote".to_owned(),
+            ));
+        };
+        let mut command = self.create_command();
+        command.args(["ls-remote", "--refs", "--"]);
+        command.arg(
+            url.to_os_str()
+                .map_err(|err| GitSubprocessError::External(err.to_string()))?,
+        );
+        command.args(names.iter().map(|name| format!("refs/heads/{name}")));
+        command.stdout(Stdio::piped());
+        let output = wait_with_progress(self.spawn_cmd(command)?, callback)?;
+        if !output.status.success() {
+            return Err(external_git_error(&output.stderr));
+        }
+
+        let mut branches = Vec::new();
+        for line in output.stdout.lines() {
+            let line = std::str::from_utf8(line)
+                .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+            let Some((oid, name)) = line.split_once('\t') else {
+                return Err(GitSubprocessError::External(
+                    "Invalid ls-remote output".to_owned(),
+                ));
+            };
+            let Some(name) = name.strip_prefix("refs/heads/") else {
+                continue;
+            };
+            if names.iter().any(|requested| requested == name) {
+                let oid = gix::ObjectId::from_hex(oid.as_bytes())
+                    .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+                branches.push((name.into(), oid));
+            }
+        }
+
+        Ok(branches)
+    }
+
     /// Push references to git
     ///
     /// All pushes are forced, using --force-with-lease to perform a test&set

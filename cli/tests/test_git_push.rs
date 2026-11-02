@@ -64,6 +64,244 @@ fn set_up(test_env: &TestEnvironment) {
 }
 
 #[test]
+fn test_git_push_delete_without_fetch() {
+    let test_env = TestEnvironment::default();
+    let remote_path = test_env.env_root().join("remote.git");
+    let remote = git::init_bare(&remote_path);
+    let commit = git::add_commit(&remote, "refs/heads/topic", "file", b"data", "remote", &[]);
+    test_env.run_jj_in(".", ["init", "local"]).success();
+    let local = test_env.work_dir("local");
+    local
+        .run_jj(["remote", "add", "origin", remote_path.to_str().unwrap()])
+        .success();
+    let backing = git::open(local.git_dir());
+    assert!(backing.find_object(commit.commit_id).is_err());
+    let before = local
+        .run_jj(["op", "log", "--no-graph", "-T", "id", "-n", "1"])
+        .success()
+        .stdout;
+    let preview = local
+        .run_jj(["push", "--delete", "topic", "--dry-run"])
+        .success();
+    assert!(preview.stderr.raw().contains("delete from"));
+    assert!(remote.find_reference("refs/heads/topic").is_ok());
+    assert_eq!(
+        before,
+        local
+            .run_jj(["op", "log", "--no-graph", "-T", "id", "-n", "1"])
+            .success()
+            .stdout
+    );
+    local
+        .run_jj(["push", "--delete", "topic", "--delete", "topic"])
+        .success();
+    assert!(remote.find_reference("refs/heads/topic").is_err());
+    assert!(backing.find_object(commit.commit_id).is_err());
+    let absent = local.run_jj(["push", "--delete", "topic"]).success();
+    assert!(absent.stderr.raw().contains("already absent"));
+}
+
+#[test]
+fn test_git_push_delete_preserves_local_bookmark() {
+    for tracked in [false, true] {
+        let test_env = TestEnvironment::default();
+        set_up(&test_env);
+        let local = test_env.work_dir("local");
+        if !tracked {
+            local
+                .run_jj(["bookmark", "untrack", "bookmark1@origin"])
+                .success();
+        }
+
+        let before = local
+            .run_jj(["log", "-r", "bookmark1", "--no-graph", "-T", "commit_id"])
+            .success()
+            .stdout;
+        local
+            .run_jj([
+                "push",
+                "--delete",
+                "bookmark1",
+                "--config=git.sign-on-push=true",
+            ])
+            .success();
+        assert_eq!(
+            before,
+            local
+                .run_jj(["log", "-r", "bookmark1", "--no-graph", "-T", "commit_id"])
+                .success()
+                .stdout
+        );
+        let remote = git::open(test_env.work_dir("origin").git_dir());
+        assert!(remote.find_reference("refs/heads/bookmark1").is_err());
+        assert!(remote.find_reference("refs/heads/bookmark2").is_ok());
+        assert!(
+            git::open(local.git_dir())
+                .find_reference("refs/remotes/origin/bookmark1")
+                .is_err()
+        );
+        assert!(
+            !local
+                .run_jj(["log", "-r", "bookmark1@origin"])
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn test_git_push_delete_arguments() {
+    let test_env = TestEnvironment::default();
+    set_up(&test_env);
+    let local = test_env.work_dir("local");
+    for selector in [
+        vec!["--all"],
+        vec!["--tracked"],
+        vec!["--deleted"],
+        vec!["--bookmark", "bookmark1"],
+        vec!["--tag", "tag"],
+        vec!["--revision", "@"],
+        vec!["--change", "@"],
+        vec!["--named", "foo=@"],
+    ] {
+        let output = local.run_jj(
+            ["push", "--delete", "bookmark1"]
+                .into_iter()
+                .chain(selector),
+        );
+        assert!(!output.status.success(), "{output}");
+        assert!(output.stderr.raw().contains("cannot be used"), "{output}");
+    }
+
+    for name in ["", "*", "topic..bad", "refs/heads/../bad", "topic:bad"] {
+        let output = local.run_jj(["push", "--delete", name]);
+        assert!(!output.status.success(), "{output}");
+    }
+
+    assert!(
+        git::open(test_env.work_dir("origin").git_dir())
+            .find_reference("refs/heads/bookmark1")
+            .is_ok()
+    );
+}
+
+#[test]
+fn test_git_push_delete_push_url_and_multiple_remotes() {
+    use std::io::Write as _;
+
+    let test_env = TestEnvironment::default();
+    set_up(&test_env);
+    let local = test_env.work_dir("local");
+    let destination = test_env.env_root().join("push.git");
+    let push_repo = git::init_bare(&destination);
+    git::add_commit(
+        &push_repo,
+        "refs/heads/bookmark1",
+        "file",
+        b"new",
+        "not fetched",
+        &[],
+    );
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(local.git_dir().join("config"))
+        .unwrap();
+    writeln!(
+        config,
+        "\n[remote \"origin\"]\n pushurl = {}",
+        destination.display()
+    )
+    .unwrap();
+    local.run_jj(["push", "--delete", "bookmark1"]).success();
+    assert!(push_repo.find_reference("refs/heads/bookmark1").is_err());
+    let fetch_repo = git::open(test_env.work_dir("origin").git_dir());
+    assert!(fetch_repo.find_reference("refs/heads/bookmark1").is_ok());
+
+    local
+        .run_jj([
+            "remote",
+            "add",
+            "second",
+            test_env.work_dir("origin").git_dir().to_str().unwrap(),
+        ])
+        .success();
+    local
+        .run_jj([
+            "push",
+            "--remote",
+            "origin",
+            "--remote",
+            "second",
+            "--delete",
+            "bookmark1",
+        ])
+        .success();
+    assert!(fetch_repo.find_reference("refs/heads/bookmark1").is_err());
+    assert!(fetch_repo.find_reference("refs/heads/bookmark2").is_ok());
+
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(local.git_dir().join("config"))
+        .unwrap();
+    writeln!(
+        config,
+        "\n[remote \"origin\"]\n pushurl = {}",
+        test_env.work_dir("origin").git_dir().display()
+    )
+    .unwrap();
+    let output = local.run_jj(["push", "--remote", "origin", "--delete", "bookmark2"]);
+    assert!(!output.status.success());
+    assert!(output.stderr.raw().contains("exactly one push URL"));
+    assert!(fetch_repo.find_reference("refs/heads/bookmark2").is_ok());
+}
+
+#[test]
+fn test_git_push_delete_partial_success() {
+    use std::io::Write as _;
+
+    let test_env = TestEnvironment::default();
+    set_up(&test_env);
+    let local = test_env.work_dir("local");
+    let rejected = test_env.work_dir("origin").git_dir();
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(rejected.join("config"))
+        .unwrap();
+    writeln!(config, "\n[receive]\n denyDeletes = true").unwrap();
+    let allowed = test_env.env_root().join("allowed.git");
+    let allowed_repo = git::init_bare(&allowed);
+    git::add_commit(
+        &allowed_repo,
+        "refs/heads/bookmark1",
+        "file",
+        b"data",
+        "remote",
+        &[],
+    );
+    local
+        .run_jj(["remote", "add", "allowed", allowed.to_str().unwrap()])
+        .success();
+    let output = local.run_jj([
+        "push",
+        "--remote",
+        "origin",
+        "--remote",
+        "allowed",
+        "--delete",
+        "bookmark1",
+    ]);
+    assert!(!output.status.success(), "{output}");
+    assert!(
+        git::open(rejected)
+            .find_reference("refs/heads/bookmark1")
+            .is_ok()
+    );
+    assert!(allowed_repo.find_reference("refs/heads/bookmark1").is_err());
+    local.run_jj(["log", "-r", "bookmark1@origin"]).success();
+    local.run_jj(["log", "-r", "bookmark1"]).success();
+}
+
+#[test]
 fn test_git_push_nothing() {
     let test_env = TestEnvironment::default();
     set_up(&test_env);

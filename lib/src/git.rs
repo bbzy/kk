@@ -2731,6 +2731,44 @@ pub struct GitPushOptions {
     pub remote_push_options: Vec<String>,
 }
 
+/// Queries exact remote branch targets to prepare leased deletions without fetch.
+pub fn query_remote_branch_deletions(
+    repo: &dyn Repo,
+    subprocess_options: GitSubprocessOptions,
+    remote: &RemoteName,
+    names: &[String],
+    callback: &mut dyn GitSubprocessCallback,
+) -> Result<GitPushRefTargets, GitPushError> {
+    validate_remote_name(remote)?;
+    for name in names {
+        let full_name = format!("refs/heads/{name}");
+        if name.is_empty()
+            || name.starts_with('-')
+            || gix::refs::FullName::try_from(full_name.as_str()).is_err()
+        {
+            return Err(
+                GitSubprocessError::External(format!("Invalid branch name: {name:?}")).into(),
+            );
+        }
+    }
+
+    let backend = get_git_backend(repo.store())?;
+    let ctx = GitSubprocessContext::from_git_backend(backend, subprocess_options);
+    let branches = ctx.query_push_branches(remote, names, callback)?;
+    Ok(GitPushRefTargets {
+        bookmarks: branches
+            .into_iter()
+            .map(|(name, oid)| {
+                (
+                    name,
+                    Diff::new(Some(CommitId::from_bytes(oid.as_bytes())), None),
+                )
+            })
+            .collect(),
+        tags: Vec::new(),
+    })
+}
+
 /// Pushes the specified refs and updates the repo view accordingly.
 pub fn push_refs(
     mut_repo: &mut MutableRepo,

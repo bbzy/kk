@@ -2677,6 +2677,50 @@ fn test_push_bookmarks_success() -> TestResult {
 }
 
 #[test]
+fn test_query_remote_branch_deletions_race() -> TestResult {
+    let settings = testutils::user_settings();
+    let temp_dir = testutils::new_temp_dir();
+    let setup = set_up_push_repos(&settings, &temp_dir);
+    let source = testutils::git::open(&setup.source_repo_dir);
+    empty_git_commit(&source, "refs/heads/other", &[]);
+    let options = GitSubprocessOptions::from_settings(&settings)?;
+    let targets = git::query_remote_branch_deletions(
+        setup.jj_repo.as_ref(),
+        options.clone(),
+        "origin".as_ref(),
+        &["main".to_owned(), "other".to_owned()],
+        &mut NullCallback,
+    )?;
+    assert_eq!(
+        targets.bookmarks[0].1.before.as_ref(),
+        Some(setup.main_commit.id())
+    );
+    let moved = empty_git_commit(&source, "refs/heads/main", &[git_id(&setup.main_commit)]);
+    let mut tx = setup.jj_repo.start_transaction();
+    let stats = git::push_refs(
+        tx.repo_mut(),
+        options,
+        "origin".as_ref(),
+        &targets,
+        &mut NullCallback,
+        &GitPushOptions::default(),
+    )?;
+    assert!(!stats.all_ok());
+    assert!(stats.some_exported());
+    assert!(source.find_reference("refs/heads/other").is_err());
+    assert_eq!(source.find_reference("refs/heads/main")?.id(), moved);
+    assert_eq!(
+        tx.repo()
+            .view()
+            .get_remote_bookmark(remote_symbol("main", "origin"))
+            .target
+            .as_normal(),
+        Some(setup.main_commit.id())
+    );
+    Ok(())
+}
+
+#[test]
 fn test_push_bookmarks_deletion() -> TestResult {
     let settings = testutils::user_settings();
     let temp_dir = testutils::new_temp_dir();

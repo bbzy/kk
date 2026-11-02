@@ -169,6 +169,19 @@ current bookmark commit, even if it isn't entirely accurate.
 
 ## Pushing bookmarks: Safety checks
 
+To delete a remote branch directly while keeping the local bookmark, use:
+
+```shell
+kk push --remote origin --delete feature/foo
+```
+
+This does not require fetching or tracking the branch. The name is exact, not a
+pattern; repeat `--delete` to select more branches. kk queries the push destination
+and refuses the deletion if the branch moves afterward. An absent branch is a
+successful no-op. Use `--dry-run` to preview without changing references.
+Each selected remote must have exactly one push URL. This option cannot be mixed
+with other push selectors; `--deleted` retains its existing meaning.
+
 Before `kk push` actually moves, creates, or deletes a remote bookmark, it
 makes several safety checks.
 

@@ -2714,6 +2714,9 @@ Before the command actually moves, creates, or deletes a remote bookmark, it mak
 * `--deleted` — Push all deleted bookmarks and tags
 
    Only tracked bookmarks and tags can be successfully deleted on the remote. A warning will be printed if any untracked bookmarks or tags on the remote correspond to missing local bookmarks or tags.
+* `--delete <BRANCH>` — Delete an exact remote branch name, keeping the local bookmark (can be repeated)
+
+   Queries the push destination without fetching or tracking the branch. The deletion is rejected if the branch moves after the query. An absent branch is a successful no-op. Patterns are not supported. Each selected remote must have exactly one push URL.
 * `--allow-empty-description` — Allow pushing commits with empty descriptions
 * `--allow-private` — Allow pushing commits that are private
 

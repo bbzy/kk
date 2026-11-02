@@ -189,6 +189,15 @@ pub struct PushArgs {
     #[arg(long, conflicts_with = "specific")]
     deleted: bool,
 
+    /// Delete an exact remote branch name, keeping the local bookmark (can be repeated)
+    ///
+    /// Queries the push destination without fetching or tracking the branch.
+    /// The deletion is rejected if the branch moves after the query. An absent
+    /// branch is a successful no-op. Patterns are not supported. Each selected
+    /// remote must have exactly one push URL.
+    #[arg(long, value_name = "BRANCH", conflicts_with_all = ["specific", "what", "deleted"])]
+    delete: Vec<String>,
+
     /// Allow pushing commits with empty descriptions
     #[arg(long)]
     allow_empty_description: bool,
@@ -339,7 +348,33 @@ pub async fn cmd_push(
     let mut tx = workspace_command.start_transaction();
     let mut by_remote = Vec::with_capacity(matching_remotes.len());
 
-    if args.all || args.tracked || args.deleted {
+    if !args.delete.is_empty() {
+        let settings = GitSettings::from_settings(tx.settings())?;
+        for remote in &matching_remotes {
+            let updates = git::query_remote_branch_deletions(
+                tx.repo(),
+                settings.to_subprocess_options(),
+                remote,
+                &args.delete,
+                &mut GitSubprocessUi::new(ui),
+            )?;
+            for name in args.delete.iter().unique() {
+                if !updates
+                    .bookmarks
+                    .iter()
+                    .any(|(found, _)| found.as_str() == name)
+                {
+                    writeln!(
+                        ui.status(),
+                        "Branch {name} is already absent on {remote}.",
+                        remote = remote.as_symbol()
+                    )?;
+                }
+            }
+
+            by_remote.push((*remote, PushPlan { updates }));
+        }
+    } else if args.all || args.tracked || args.deleted {
         let workspace_helper = tx.base_workspace_helper();
 
         let params = ClassifyParams {
@@ -536,7 +571,7 @@ pub async fn cmd_push(
 
     let has_updates = by_remote.iter().any(|(_, plan)| !plan.is_unchanged());
 
-    if has_updates && !args.dry_run {
+    if has_updates && !args.dry_run && args.delete.is_empty() {
         let to_push_exprs = by_remote
             .iter()
             .map(|(remote, plan)| ready_to_push_revset_expression(&tx, remote, &plan.updates))
