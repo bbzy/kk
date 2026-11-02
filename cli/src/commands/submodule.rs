@@ -235,24 +235,19 @@ async fn shallow_submodules(
                 "Scanning submodule references in {}...",
                 owner.workspace_root().display()
             )?;
-            let mut pins = BTreeSet::new();
+            let mut pins = submodule::PinCollector::default();
             let history = jj_lib::shallow::collect_history(owner.repo()).await?;
             let mut progress = ProgressWriter::new(ui, "Scanning history:");
             for (index, id) in history.keys().enumerate() {
                 if let Some(progress) = &mut progress {
                     progress.display(&format!("{}/{} commits", index, history.len()))?;
                 }
-                for (_, value) in owner.repo().store().get_commit(id)?.tree().entries() {
-                    for value in value?.iter().flatten() {
-                        if let TreeValue::GitSubmodule(id) = value {
-                            pins.insert(id.clone());
-                        }
-                    }
-                }
+                pins.collect(&owner.repo().store().get_commit(id)?.tree())
+                    .await?;
             }
             drop(progress);
             writeln!(ui.status(), "Scanned {} commits.", history.len())?;
-            owner_pins.insert(owner.repo_path().to_owned(), pins);
+            owner_pins.insert(owner.repo_path().to_owned(), pins.into_pins());
         }
 
         for module in modules {

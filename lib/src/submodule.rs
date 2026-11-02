@@ -15,6 +15,7 @@
 //! Git-compatible submodule declarations and workspace-local synchronization.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -29,10 +30,15 @@ use serde::Deserialize;
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::backend::BackendResult;
 use crate::backend::CommitId;
+use crate::backend::TreeId;
 use crate::backend::TreeValue;
 use crate::git;
 use crate::matchers::EverythingMatcher;
+use crate::merge::Merge;
+use crate::merged_tree::MergedTree;
+use crate::merged_tree::all_tree_entries;
 use crate::object_id::ObjectId as _;
 use crate::ref_name::WorkspaceNameBuf;
 use crate::repo::Repo;
@@ -69,6 +75,58 @@ pub struct Submodule {
     pub path: RepoPathBuf,
     /// Source repository URL, possibly relative to the parent's remote.
     pub url: String,
+}
+
+/// Collects historical submodule pins from trees in one repository.
+/// Shared directory trees are scanned only once, including merged tree states.
+#[derive(Default)]
+pub struct PinCollector {
+    visited_trees: HashSet<Merge<TreeId>>,
+    pins: BTreeSet<CommitId>,
+}
+
+impl PinCollector {
+    /// Adds pins from a snapshot without rescanning previously visited trees.
+    pub async fn collect(&mut self, tree: &MergedTree) -> BackendResult<()> {
+        let store = tree.store();
+        let mut pending = vec![(RepoPathBuf::root(), tree.tree_ids().clone())];
+        let mut visited = HashSet::new();
+        let mut pins = BTreeSet::new();
+        while let Some((dir, ids)) = pending.pop() {
+            if self.visited_trees.contains(&ids) || !visited.insert(ids.clone()) {
+                continue;
+            }
+
+            let trees = ids
+                .try_map_async(|id| store.get_tree(dir.clone(), id))
+                .await?;
+            for (name, values) in all_tree_entries(&trees) {
+                let subtree_ids = values.try_map(|value| match value {
+                    Some(TreeValue::Tree(id)) => Ok(id.clone()),
+                    None => Ok(store.empty_tree_id().clone()),
+                    Some(_) => Err(()),
+                });
+                if let Ok(ids) = subtree_ids {
+                    pending.push((dir.join(name), ids));
+                } else {
+                    for value in values.iter().flatten() {
+                        if let TreeValue::GitSubmodule(id) = value {
+                            pins.insert(id.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        self.visited_trees.extend(visited);
+        self.pins.extend(pins);
+        Ok(())
+    }
+
+    /// Returns every collected pin, including historical conflict terms.
+    pub fn into_pins(self) -> BTreeSet<CommitId> {
+        self.pins
+    }
 }
 
 /// A parsed modules file retaining comments and unrelated configuration.

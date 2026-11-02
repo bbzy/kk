@@ -428,7 +428,7 @@ pub type TreeEntriesStream<'matcher> =
 /// ones) can fetch trees asynchronously.
 pub type TreeDiffStream<'matcher> = BoxStream<'matcher, TreeDiffEntry>;
 
-fn all_tree_entries(
+pub(crate) fn all_tree_entries(
     trees: &Merge<Tree>,
 ) -> impl Iterator<Item = (&RepoPathComponent, MergedTreeVal<'_>)> {
     if let Some(tree) = trees.as_resolved() {
