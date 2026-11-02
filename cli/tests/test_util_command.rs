@@ -73,13 +73,38 @@ fn test_gc_args() {
     [exit status: 1]
     ");
 
-    let output = work_dir.run_jj(["util", "gc", "--expire=foobar"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: --expire only accepts 'now'
-    [EOF]
-    [exit status: 1]
-    ");
+    let output = work_dir.run_jj(["util", "gc", "--expire=now"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("unexpected argument '--expire'")
+    );
+    let help = work_dir.run_jj(["util", "gc", "--help"]).success();
+    assert!(!help.stdout.raw().contains("--expire"));
+    assert!(help.stdout.raw().contains("deleted immediately"));
+
+    let markdown = work_dir.run_jj(["util", "markdown-help"]).success();
+    let actual = markdown
+        .stdout
+        .raw()
+        .split_once("## `kk util gc`\n")
+        .unwrap()
+        .1
+        .split("\n## ")
+        .next()
+        .unwrap()
+        .trim();
+    let expected = include_str!("cli-reference@.md.snap")
+        .split_once("## `kk util gc`\n")
+        .unwrap()
+        .1
+        .split("\n## ")
+        .next()
+        .unwrap()
+        .trim();
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -106,7 +131,7 @@ fn test_gc_operation_log() {
 
     // Remove some operations.
     work_dir.run_jj(["operation", "abandon", "..@-"]).success();
-    work_dir.run_jj(["util", "gc", "--expire=now"]).success();
+    work_dir.run_jj(["util", "gc"]).success();
 
     // Now this doesn't work.
     let output = work_dir.run_jj(["debug", "object", "operation", &op_to_remove]);
@@ -119,6 +144,123 @@ fn test_gc_operation_log() {
     [EOF]
     [exit status: 255]
     ");
+}
+
+#[test]
+fn test_gc_lfs_retains_history_and_immediately_collects_orphans() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.write_file(".gitattributes", "*.bin filter=lfs\n");
+    work.write_file("old.bin", "historical payload");
+    let encoded = work
+        .run_jj(["file", "show", "old.bin"])
+        .success()
+        .stdout
+        .into_raw();
+    let pointer = jj_lib::lfs::Pointer::parse(encoded.as_bytes()).unwrap();
+    let oid = pointer.oid.to_string();
+    let payload = work
+        .git_dir()
+        .join("lfs/objects")
+        .join(&oid[..2])
+        .join(&oid[2..4])
+        .join(&oid);
+    fs::remove_file(work.root().join("old.bin")).unwrap();
+    work.run_jj(["status"]).success();
+    // Only old operation history still needs this version.
+    work.run_jj(["util", "gc"]).success();
+    assert!(payload.exists());
+    work.run_jj(["new"]).success();
+    work.run_jj(["op", "abandon", "..@-"]).success();
+    work.run_jj(["util", "gc"]).success();
+    assert!(!payload.exists());
+    work.run_jj(["util", "gc"]).success();
+}
+
+#[test]
+fn test_gc_lfs_ignores_payload_age_and_keeps_current_references() {
+    use std::time::Duration;
+    use std::time::SystemTime;
+
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.write_file(".gitattributes", "*.bin filter=lfs\n");
+    work.write_file("keep.bin", "referenced payload");
+    let encoded = work
+        .run_jj(["file", "show", "keep.bin"])
+        .success()
+        .stdout
+        .into_raw();
+    let pointer = jj_lib::lfs::Pointer::parse(encoded.as_bytes()).unwrap();
+    let oid = pointer.oid.to_string();
+    let objects = work.git_dir().join("lfs/objects");
+    let referenced = objects.join(&oid[..2]).join(&oid[2..4]).join(&oid);
+    let orphan_oid = "a".repeat(64);
+    let orphan = objects.join("aa/aa").join(&orphan_oid);
+    fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    fs::write(&orphan, "fresh orphan").unwrap();
+    // Clock skew must not make an unreferenced payload permanent.
+    let future = SystemTime::now() + Duration::from_secs(30 * 86400);
+    for path in [&referenced, &orphan] {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(future))
+            .unwrap();
+    }
+    work.run_jj(["util", "gc"]).success();
+    assert!(referenced.exists());
+    assert!(!orphan.exists());
+    assert_eq!(
+        fs::read_to_string(work.root().join("keep.bin")).unwrap(),
+        "referenced payload"
+    );
+}
+
+#[test]
+fn test_gc_lfs_keeps_external_storage() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    let storage = env.env_root().join("shared-lfs");
+    fs::create_dir_all(&storage).unwrap();
+    let git = gix::open(work.git_dir()).unwrap();
+    let mut config = git.config_snapshot().clone();
+    config
+        .set_raw_value("lfs.storage", storage.to_str().unwrap())
+        .unwrap();
+    fs::write(work.git_dir().join("config"), config.to_string()).unwrap();
+    let orphan = storage.join("objects/aa/aa").join("a".repeat(64));
+    fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    fs::write(&orphan, "another repository's payload").unwrap();
+    work.run_jj(["util", "gc"]).success();
+    assert!(orphan.exists());
+}
+
+#[test]
+fn test_gc_requires_exclusive_maintenance_lock() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(work.root().join(".kk/repo/maintenance.lock"))
+        .unwrap();
+    lock.lock_shared().unwrap();
+    let output = work.run_jj(["util", "gc"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Cannot lock repository for maintenance")
+    );
 }
 
 #[test]

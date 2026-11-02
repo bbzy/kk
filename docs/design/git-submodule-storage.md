@@ -74,7 +74,18 @@ unpublished work in the selected working copies, then removes their declarations
 gitlinks and registrations. Shared repository storage is retained even after the
 last working copy is removed. Other workspaces' unpublished commits do not block
 this removal. Retained pins remain protected from Git object collection. This
-change does not introduce shared-repository garbage collection.
+retention is reconciled by `kk util gc` against the owner's surviving Git objects.
+
+`kk util gc` recursively processes permanent repositories, including detached and
+unloaded children. Storage is removed immediately once retained owner declarations
+and available gitlinks no longer refer to it, no live or cached workspaces remain,
+and every retained nonempty or described child commit is published. Unpublished
+history and retained descendants protect the containing storage. GC removes stale
+bindings with collected repositories; a later load creates a fresh binding.
+Maintenance and lifecycle locks serialize collection with commands in parent and
+child repositories.
+Collected repositories are atomically moved to `submodules/gc/<key>` before
+recursive deletion. A later GC finishes any interrupted deletion from there.
 
 Parent checkout preserves old placements when a declaration or source changes;
 it never repoints another workspace's repository. Loaded children with unchanged

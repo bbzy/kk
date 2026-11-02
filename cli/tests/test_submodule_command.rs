@@ -109,6 +109,179 @@ fn fixture() -> (TestEnvironment, String, String) {
     (env, url, id.to_string())
 }
 
+#[test]
+fn test_gc_collects_removed_submodule_only_after_owner_history_is_discarded() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let repository = stored_repository(&env, "parent/child");
+    parent.run_jj(["submodule", "remove", "child"]).success();
+    parent.run_jj(["util", "gc"]).success();
+    assert!(
+        repository.exists(),
+        "old owner operations protect the child"
+    );
+    parent.run_jj(["new"]).success();
+    parent.run_jj(["op", "abandon", "..@-"]).success();
+    parent.run_jj(["util", "gc"]).success();
+    assert!(!repository.exists());
+    // A fresh load must not reuse the collected binding's checkout metadata.
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    assert!(env.work_dir("parent/child").root().join(".kk").is_dir());
+}
+
+#[test_case(false; "loaded")]
+#[test_case(true; "cached")]
+fn test_gc_recurses_without_removing_submodule_work(cached: bool) {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    child.write_file("local", "keep local work");
+    child.run_jj(["status"]).success();
+    let repository = stored_repository(&env, "parent/child");
+    let oid = "a".repeat(64);
+    let orphan = child.git_dir().join("lfs/objects/aa/aa").join(&oid);
+    std::fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    std::fs::write(&orphan, "orphaned payload").unwrap();
+    let root = if cached {
+        parent.run_jj(["submodule", "unload", "child"]).success();
+        jj_lib::submodule::working_copy_cache_path(
+            parent.root(),
+            &jj_lib::repo_path::RepoPathBuf::from_internal_string("child").unwrap(),
+        )
+        .unwrap()
+    } else {
+        child.root().to_owned()
+    };
+    parent.run_jj(["util", "gc"]).success();
+    assert!(repository.exists());
+    assert!(!orphan.exists(), "child LFS cache must be collected too");
+    assert_eq!(
+        std::fs::read_to_string(root.join("local")).unwrap(),
+        "keep local work"
+    );
+    parent.run_jj(["submodule", "load", "child"]).success();
+    assert_eq!(
+        std::fs::read_to_string(child.root().join("local")).unwrap(),
+        "keep local work"
+    );
+}
+
+#[test]
+fn test_gc_retains_unpublished_history_in_detached_submodule() {
+    let (env, url, published) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    let repository = stored_repository(&env, "parent/child");
+    child
+        .run_jj(["workspace", "add", "../../unpublished"])
+        .success();
+    let other = env.work_dir("unpublished");
+    other.write_file("secret", "unpublished work");
+    other.run_jj(["commit", "-m", "local work"]).success();
+    child
+        .run_jj(["workspace", "forget", "unpublished"])
+        .success();
+    std::fs::remove_dir_all(other.root()).unwrap();
+    child
+        .run_jj(["--ignore-immutable", "edit", &published])
+        .success();
+    parent.run_jj(["submodule", "remove", "child"]).success();
+    parent.run_jj(["new"]).success();
+    parent.run_jj(["op", "abandon", "..@-"]).success();
+    parent.run_jj(["util", "gc"]).success();
+    assert!(
+        repository.exists(),
+        "unpublished child history is independent of owner pins"
+    );
+}
+
+#[test]
+fn test_gc_submodule_lock_failure_precedes_payload_deletion() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let repository = stored_repository(&env, "parent/child");
+    let lock = std::fs::File::open(repository.join("maintenance.lock")).unwrap();
+    lock.lock_shared().unwrap();
+    let orphan = parent
+        .git_dir()
+        .join("lfs/objects/aa/aa")
+        .join("a".repeat(64));
+    std::fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    std::fs::write(&orphan, "orphan").unwrap();
+    let output = parent.run_jj(["util", "gc"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(orphan.exists());
+}
+
+#[test]
+fn test_gc_collects_unreferenced_published_submodule_subtree() {
+    let (env, url, _) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    let repository = stored_repository(&env, "parent/child");
+    let nested = stored_repository(&env, "parent/child/nested");
+    parent.run_jj(["submodule", "remove", "child"]).success();
+    parent.run_jj(["new"]).success();
+    parent.run_jj(["op", "abandon", "..@-"]).success();
+    parent.run_jj(["util", "gc"]).success();
+    assert!(!repository.exists());
+    assert!(!nested.exists());
+}
+
+#[test]
+fn test_gc_finishes_partially_deleted_submodule_storage() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let repository = stored_repository(&env, "parent/child");
+    let retired = parent
+        .root()
+        .join(".kk/repo/submodules/gc")
+        .join("a".repeat(128));
+    std::fs::create_dir_all(retired.join("repo/store")).unwrap();
+    std::fs::write(
+        retired.join("repo/store/leftover"),
+        "partially deleted storage",
+    )
+    .unwrap();
+    parent.run_jj(["util", "gc"]).success();
+    assert!(!retired.exists());
+    assert!(repository.exists());
+}
+
+#[test_case("[submodule \"child\"]\npath = same\nurl = first\n[submodule \"child\"]\npath = same\nurl = second\n"; "duplicate declarations")]
+#[test_case("[submodule \"child\"]\npath = same\nurl =\n[submodule \"other\"]\npath = same/nested\n"; "incomplete overlapping declarations")]
+#[test_case("[submodule \"child\"\n"; "unreadable declarations")]
+fn test_gc_historical_declarations_do_not_block_other_collection(declarations: &str) {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let repository = stored_repository(&env, "parent/child");
+    parent.run_jj(["submodule", "remove", "child"]).success();
+    parent.create_dir_all("historical");
+    parent.write_file("historical/.gitmodules", declarations);
+    parent.run_jj(["status"]).success();
+    parent.run_jj(["new"]).success();
+    parent.run_jj(["op", "abandon", "..@-"]).success();
+    let orphan = parent
+        .git_dir()
+        .join("lfs/objects/aa/aa")
+        .join("a".repeat(64));
+    std::fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    std::fs::write(&orphan, "orphan").unwrap();
+    let output = parent.run_jj(["util", "gc"]).success();
+    assert!(!orphan.exists());
+    assert!(repository.exists());
+    assert!(!output.stderr.raw().contains("Enumerating objects"));
+}
+
 fn nested_fixture() -> (TestEnvironment, String, String) {
     let (env, url, leaf) = fixture();
     let source = gix::open(&url).unwrap();
@@ -876,7 +1049,7 @@ fn test_retains_mutable_gitlinks_across_child_gc() {
     child.run_jj(["status"]).success();
     parent.run_jj(["status"]).success();
     let child = env.work_dir("parent/child");
-    child.run_jj(["util", "gc", "--expire", "now"]).success();
+    child.run_jj(["util", "gc"]).success();
     let backing = child.git_dir().display().to_string();
     let repo = gix::open(backing).unwrap();
     assert!(

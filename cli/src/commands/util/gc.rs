@@ -12,61 +12,137 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::slice;
-use std::time::Duration;
+#[cfg(feature = "git")]
+use std::collections::BTreeMap;
+#[cfg(feature = "git")]
+use std::collections::BTreeSet;
+#[cfg(feature = "git")]
+use std::io::Write as _;
+#[cfg(feature = "git")]
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use itertools::Itertools as _;
+#[cfg(feature = "git")]
+use jj_lib::lfs::RetainedObjects;
 use jj_lib::repo::Repo as _;
+#[cfg(feature = "git")]
+use jj_lib::submodule;
 
 use crate::cli_util::CommandHelper;
+#[cfg(feature = "git")]
+use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
 use crate::ui::Ui;
 
-/// Run backend-dependent garbage collection.
-///
-/// To garbage-collect old operations and the commits/objects referenced by
-/// them, run `kk op abandon ..<some old operation>` before `kk util gc`.
-///
-/// Use `kk migrate` to remove obsolete Git metadata left by migration.
-#[derive(clap::Args, Clone, Debug)]
-pub struct UtilGcArgs {
-    /// Time threshold
-    ///
-    /// By default, only obsolete objects and operations older than 2 weeks are
-    /// pruned.
-    ///
-    /// Only the string "now" can be passed to this parameter. Support for
-    /// arbitrary absolute and relative timestamps will come in a subsequent
-    /// release.
-    #[arg(long)]
-    expire: Option<String>,
-}
-
-pub async fn cmd_util_gc(
-    ui: &mut Ui,
-    command: &CommandHelper,
-    args: &UtilGcArgs,
-) -> Result<(), CommandError> {
+pub async fn cmd_util_gc(ui: &mut Ui, command: &CommandHelper) -> Result<(), CommandError> {
     if !command.is_at_head_operation() {
         return Err(user_error(
             "Cannot garbage collect from a non-head operation",
         ));
     }
-    let keep_newer = match args.expire.as_deref() {
-        None => SystemTime::now() - Duration::from_secs(14 * 86400),
-        Some("now") => SystemTime::now() - Duration::ZERO,
-        _ => return Err(user_error("--expire only accepts 'now'")),
-    };
     let workspace_command = command.workspace_helper(ui).await?;
 
+    #[cfg(feature = "git")]
+    if jj_lib::git::get_git_backend(workspace_command.repo().store()).is_ok() {
+        return collect_git(ui, command, &workspace_command).await;
+    }
     let repo = workspace_command.repo();
     repo.op_store()
-        .gc(slice::from_ref(repo.op_id()), keep_newer)
+        .gc(std::slice::from_ref(repo.op_id()), SystemTime::now())
         .await?;
 
     let new_heads = repo.index().all_heads_for_gc()?.collect_vec();
-    repo.store().backend().gc(&new_heads, keep_newer).await?;
+    repo.store().backend().gc(&new_heads, SystemTime::now()).await?;
+    Ok(())
+}
+
+#[cfg(feature = "git")]
+async fn collect_git(
+    ui: &mut Ui,
+    command: &CommandHelper,
+    workspace_command: &WorkspaceCommandHelper,
+) -> Result<(), CommandError> {
+    let root = workspace_command.repo_path().to_owned();
+    let mut targets = vec![(root.clone(), workspace_command.repo().clone(), None)];
+    let mut lifecycle_locks = Vec::new();
+    // Acquire every repository lock and validate layouts before collecting anything.
+    let paths = submodule::stored_repositories(&root)?;
+    for path in &paths {
+        let lock = jj_lib::lock::FileLock::try_lock(
+            path.parent()
+                .expect("shared repository has parent")
+                .join("lifecycle.lock"),
+        )
+        .map_err(|err| user_error(format!("Cannot lock submodule lifecycle: {err}")))?
+        .ok_or_else(|| user_error(format!("Submodule repository is busy: {}", path.display())))?;
+        lifecycle_locks.push(lock);
+        let (settings, _) = command.settings_for_workspace_repository(
+            ui,
+            workspace_command.workspace_root(),
+            path,
+        )?;
+        let loader = command.load_submodule_repository(&settings, path)?;
+        let candidate = submodule::gc::Candidate::load(path)?;
+        let repo = loader.load_at_head().await?;
+        jj_lib::git::get_git_backend(repo.store())?;
+        targets.push((path.clone(), repo, Some(candidate)));
+    }
+    if paths.iter().collect::<BTreeSet<_>>()
+        != submodule::stored_repositories(&root)?
+            .iter()
+            .collect::<BTreeSet<_>>()
+    {
+        return Err(user_error(
+            "Submodule storage changed while acquiring locks; retry GC",
+        ));
+    }
+
+    let mut objects = BTreeMap::<PathBuf, RetainedObjects>::new();
+    let mut payloads = 0;
+    for (path, repo, candidate) in &targets {
+        if let Some(candidate) = candidate {
+            submodule::gc::synchronize_pins(repo, &objects[candidate.owner()])?;
+        }
+        let now = SystemTime::now();
+        repo.op_store()
+            .gc(std::slice::from_ref(repo.op_id()), now)
+            .await?;
+        if let Ok(backend) = jj_lib::git::get_git_backend(repo.store()) {
+            backend.gc(repo.index(), now)?;
+            let retained = RetainedObjects::scan(backend)?;
+            payloads += retained.collect_payloads(backend)?;
+            objects.insert(path.clone(), retained);
+        }
+    }
+
+    let mut protected = BTreeSet::new();
+    let mut repositories = 0;
+    for (path, _, _) in &targets {
+        repositories += submodule::gc::collect_retired(path)?;
+    }
+    let mut collected = BTreeSet::new();
+    for (path, repo, candidate) in targets.iter().rev() {
+        let Some(candidate) = candidate else { continue };
+        let discardable = !protected.contains(path) && candidate.can_discard(repo).await?;
+        if discardable && !candidate.is_referenced(repo, &objects[candidate.owner()])? {
+            candidate.collect()?;
+            for (descendant, _, _) in &targets {
+                if descendant.starts_with(path) && collected.insert(descendant) {
+                    repositories += 1;
+                }
+            }
+        } else if !discardable {
+            // Independent local work also protects every containing repository.
+            protected.insert(candidate.owner().to_owned());
+        }
+    }
+    if payloads > 0 || repositories > 0 {
+        writeln!(
+            ui.status(),
+            "Collected {payloads} LFS objects and {repositories} submodule repositories."
+        )?;
+    }
     Ok(())
 }

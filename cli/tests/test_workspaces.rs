@@ -1259,7 +1259,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
 
     // Abandon ops, including the one the secondary workspace is currently on.
     main_dir.run_jj(["operation", "abandon", "..@-"]).success();
-    main_dir.run_jj(["util", "gc", "--expire=now"]).success();
+    main_dir.run_jj(["util", "gc"]).success();
 
     insta::allow_duplicates! {
         insta::assert_snapshot!(get_log_output(&main_dir), @"

@@ -46,9 +46,11 @@ pub use jj_git_backend::lfs::{Cache, Pointer};
 use jj_local_working_copy::lfs::WorkingCopyConversion;
 const POINTER_LIMIT: u64 = 1024;
 
+mod gc;
 mod push;
 mod push_context;
 pub(crate) use jj_git_backend::lfs_state as state;
+pub use gc::RetainedObjects;
 pub use push::PushObjects;
 pub use push::PushScanner;
 

@@ -59,9 +59,9 @@ a comparison with Git, including how workflows are different, see the
   area](git-comparison.md#the-index).
 * **Garbage collection: Yes.** Use `kk util gc` to clean up unreachable kk
   metadata and Git objects. Commits retained by kk's operation history remain
-  protected. Obsolete objects and operations retain the default two-week grace
-  period unless `--expire=now` is specified. Migration cleanup belongs to
-  `kk migrate`; garbage collection does not remove Git indexes or local refs.
+  protected. Unreferenced objects and operations are removed immediately.
+  Migration cleanup belongs to `kk migrate`; garbage collection does not remove
+  Git indexes or local refs.
 * **Bare repositories: Yes.** kk uses internal bare storage and can clone
   an existing bare Git repository.
 * **Submodules: Yes.** Use `kk submodule` to manage Git-compatible gitlinks
@@ -177,8 +177,13 @@ history. See [derived repository data](technical/derived-data.md) for cache
 invalidation, transfer eligibility and storage tradeoffs.
 
 LFS stream-extension pointers remain intact and are not natively materialized.
-kk does not migrate existing history or automatically prune LFS objects. Each
-loaded submodule uses its own repository and LFS cache; commands do not recurse.
+kk does not migrate existing history. `kk util gc` collects unreferenced LFS
+payloads after Git object collection, including caches in stored submodule
+repositories. Payloads referenced by retained history, old operations, conflict
+alternatives, or other surviving Git objects are preserved. Unreferenced payloads
+are removed immediately, regardless of their age.
+External `lfs.storage` directories are preserved because other repositories may
+share them. Other LFS commands operate only on the selected repository.
 
 ## Submodules
 
@@ -238,6 +243,16 @@ Non-empty destinations are refused. `remove` protects the selected working copie
 local files and unpublished work, then removes their declarations, gitlinks and
 working copies. It retains shared repositories, including when the last working
 copy is removed. Other workspaces and their unpublished work are unaffected.
+
+`kk util gc` recursively collects objects and LFS caches in all stored child
+repositories, including unloaded and detached children. It also immediately deletes
+shared repositories after their last retained owner reference disappears, provided
+they contain no loaded or cached working copy and no unpublished historical work.
+Retained owner declarations and locally available gitlinks protect child storage;
+retained descendants protect their containing repositories. Old owner operations
+can therefore keep removed submodules alive until those operations are abandoned.
+GC requires exclusive maintenance locks and never downloads or removes working
+files. A failure stops collection; earlier successful collection remains completed.
 
 `shallow` requires paths or `--all` and accepts `--recursive`, `--before`, and
 `--dry-run` (`-n`) with the same retention policy as `kk shallow`. It operates

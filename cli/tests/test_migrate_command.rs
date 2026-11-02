@@ -362,7 +362,7 @@ fn test_migrate_cleans_git_refs(packed: bool, detached: bool, object_hash: &str)
     }
 
     work_dir.run_jj(["migrate"]).success();
-    work_dir.run_jj(["util", "gc", "--expire=now"]).success();
+    work_dir.run_jj(["util", "gc"]).success();
     let git_repo = git::open(&git_dir);
     for reference in [
         "refs/heads/main",
@@ -578,7 +578,7 @@ fn test_migrate_cleans_reflogs_without_collecting_objects() {
     root.run_jj(["fetch"]).success();
     assert!(!git_dir.join("logs").exists());
     assert!(!git_dir.join("FETCH_HEAD").exists());
-    root.run_jj(["util", "gc", "--expire=now"]).success();
+    root.run_jj(["util", "gc"]).success();
     assert!(git::open(&git_dir).find_object(object).is_err());
 }
 
@@ -598,7 +598,7 @@ fn test_gc_leaves_conversion_metadata_for_migrate() {
     run_git(&git_dir, &["read-tree", &commit]);
     run_git(&git_dir, &["update-ref", "refs/heads/main", &commit]);
     run_git(&git_dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    root.run_jj(["util", "gc", "--expire=now"]).success();
+    root.run_jj(["util", "gc"]).success();
     assert!(git_dir.join("index").exists());
     assert!(!git::open(&git_dir).head().unwrap().is_unborn());
     root.run_jj(["migrate"]).success();

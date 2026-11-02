@@ -35,7 +35,6 @@ use self::diff::UtilDiffArgs;
 use self::diff::cmd_util_diff;
 use self::exec::UtilExecArgs;
 use self::exec::cmd_util_exec;
-use self::gc::UtilGcArgs;
 use self::gc::cmd_util_gc;
 use self::install_man_pages::UtilInstallManPagesArgs;
 use self::install_man_pages::cmd_util_install_man_pages;
@@ -56,7 +55,19 @@ pub(crate) enum UtilCommand {
     ConfigSchema(UtilConfigSchemaArgs),
     Diff(UtilDiffArgs),
     Exec(UtilExecArgs),
-    Gc(UtilGcArgs),
+    /// Clean up unreferenced repository storage.
+    ///
+    /// Unreferenced objects are deleted immediately, without an age limit.
+    /// To garbage-collect old operations and the commits/objects referenced by
+    /// them, run `kk op abandon ..<some old operation>` before `kk util gc`.
+    ///
+    /// Also collects unreferenced LFS payloads and recursively processes stored
+    /// submodule repositories. Retained history, loaded and cached working copies,
+    /// and unpublished child commits protect submodule storage from deletion.
+    /// External LFS storage is retained because other repositories may share it.
+    ///
+    /// Use `kk migrate` to remove obsolete Git metadata left by migration.
+    Gc,
     InstallManPages(UtilInstallManPagesArgs),
     MarkdownHelp(UtilMarkdownHelp),
     Snapshot(UtilSnapshotArgs),
@@ -74,7 +85,7 @@ pub(crate) async fn cmd_util(
         UtilCommand::ConfigSchema(args) => cmd_util_config_schema(ui, command, args).await,
         UtilCommand::Diff(args) => cmd_util_diff(ui, command, args).await,
         UtilCommand::Exec(args) => cmd_util_exec(ui, command, args).await,
-        UtilCommand::Gc(args) => cmd_util_gc(ui, command, args).await,
+        UtilCommand::Gc => cmd_util_gc(ui, command).await,
         UtilCommand::InstallManPages(args) => cmd_util_install_man_pages(ui, command, args).await,
         UtilCommand::MarkdownHelp(args) => cmd_util_markdown_help(ui, command, args).await,
         UtilCommand::Snapshot(args) => cmd_util_snapshot(ui, command, args).await,

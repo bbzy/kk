@@ -4279,21 +4279,15 @@ echo "args: $@"
 
 ## `kk util gc`
 
-Run backend-dependent garbage collection.
+Clean up unreferenced repository storage.
 
-To garbage-collect old operations and the commits/objects referenced by them, run `kk op abandon ..<some old operation>` before `kk util gc`.
+Unreferenced objects are deleted immediately, without an age limit. To garbage-collect old operations and the commits/objects referenced by them, run `kk op abandon ..<some old operation>` before `kk util gc`.
+
+Also collects unreferenced LFS payloads and recursively processes stored submodule repositories. Retained history, loaded and cached working copies, and unpublished child commits protect submodule storage from deletion. External LFS storage is retained because other repositories may share it.
 
 Use `kk migrate` to remove obsolete Git metadata left by migration.
 
-**Usage:** `kk util gc [OPTIONS]`
-
-###### **Options:**
-
-* `--expire <EXPIRE>` — Time threshold
-
-   By default, only obsolete objects and operations older than 2 weeks are pruned.
-
-   Only the string "now" can be passed to this parameter. Support for arbitrary absolute and relative timestamps will come in a subsequent release.
+**Usage:** `kk util gc`
 
 
 

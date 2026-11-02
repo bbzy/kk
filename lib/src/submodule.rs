@@ -49,6 +49,8 @@ use crate::workspace::WorkspaceLoaderFactory as _;
 use crate::workspace::workspace_metadata_dir;
 use crate::workspace_store::WorkspaceStore as _;
 
+pub mod gc;
+
 /// An invalid declaration or failed local submodule operation.
 #[derive(Debug, Error)]
 #[error("{0}")]

@@ -397,7 +397,12 @@ impl CommandHelper {
                 .is_some_and(|matches| {
                     matches!(matches.subcommand_name(), Some("prune" | "repair"))
                 });
-            let result = if shallow || workspace_maintenance || unshallow || snapshot_import {
+            let gc = self
+                .data
+                .matches
+                .subcommand_matches("util")
+                .is_some_and(|matches| matches.subcommand_name() == Some("gc"));
+            let result = if shallow || workspace_maintenance || unshallow || snapshot_import || gc {
                 lock.try_lock()
             } else {
                 lock.try_lock_shared()
