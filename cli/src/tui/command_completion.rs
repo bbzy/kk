@@ -1,6 +1,8 @@
 use std::ops::Range;
 
+use ansi_to_tui::IntoText as _;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::text::Text;
 
@@ -23,6 +25,7 @@ pub struct Completion {
     source: (String, usize),
     usage: String,
     value_hint: Option<String>,
+    styles: clap::builder::Styles,
 }
 
 // Keep character offsets, like Input, and tolerate unfinished shell quotes.
@@ -75,6 +78,7 @@ impl Completion {
             source: (String::new(), usize::MAX),
             usage: String::new(),
             value_hint: None,
+            styles: clap::builder::Styles::default(),
         }
     }
 
@@ -141,7 +145,8 @@ impl Completion {
             }
         }
 
-        self.usage = command.clone().render_usage().to_string();
+        self.usage = command.clone().render_usage().ansi().to_string();
+        self.styles = command.get_styles().clone();
         let attached = prefix
             .split_once('=')
             .and_then(|(name, _)| find_option(command, name))
@@ -157,8 +162,9 @@ impl Completion {
                 }
             });
         if let Some(arg) = pending.or(attached) {
+            let placeholder = self.styles.get_placeholder();
             self.value_hint = Some(format!(
-                "Value: {}",
+                "Value: {placeholder}{}{placeholder:#}",
                 arg.get_value_names()
                     .map(|names| {
                         names
@@ -270,9 +276,9 @@ impl Completion {
             .unwrap_or(0)
             .saturating_sub(capacity.saturating_sub(1));
         let style = theme.style("status", "", "dimmed", false);
-        let mut lines = vec![Line::styled(self.usage.clone(), style)];
+        let mut lines = vec![help_line(&self.usage, style)];
         if let Some(hint) = &self.value_hint {
-            lines.push(Line::styled(hint.clone(), style));
+            lines.push(help_line(hint, style));
         } else if self.candidates.is_empty() {
             lines.push(Line::styled("No matching commands or options", style));
         } else {
@@ -283,9 +289,10 @@ impl Completion {
                 .skip(start)
                 .take(capacity)
             {
-                lines.push(Line::styled(
-                    format!(
-                        "{}  {}",
+                let literal = self.styles.get_literal();
+                lines.push(help_line(
+                    &format!(
+                        "{literal}{}{literal:#}  {}",
                         candidate.value,
                         candidate.help.lines().next().unwrap_or_default()
                     ),
@@ -322,6 +329,20 @@ impl Completion {
     }
 }
 
+fn help_line(content: &str, base: Style) -> Line<'static> {
+    let mut line = content
+        .into_text()
+        .ok()
+        .and_then(|text| text.lines.into_iter().next())
+        .unwrap_or_else(|| Line::raw(content.to_owned()));
+    line.style = base;
+    for span in &mut line.spans {
+        span.style = super::render::inherit_ansi(base, span.style);
+    }
+
+    line
+}
+
 fn find_option<'a>(command: &'a clap::Command, name: &str) -> Option<&'a clap::Arg> {
     command.get_arguments().find(|arg| {
         arg.get_long()
@@ -339,7 +360,74 @@ fn find_option<'a>(command: &'a clap::Command, name: &str) -> Option<&'a clap::A
 
 #[cfg(test)]
 mod tests {
+    use ratatui::buffer::Buffer;
+    use ratatui::style::Color;
+    use ratatui::style::Modifier;
+
     use super::*;
+
+    fn render_completion(value: &str, selected: bool, width: u16) -> Buffer {
+        let mut completion = Completion::new();
+        let input = Input::new(value, false);
+        completion.refresh(&input);
+        if selected {
+            completion.selected = Some(0);
+        }
+
+        let mut theme = Theme::default();
+        theme
+            .colors
+            .insert("status dimmed".into(), Style::new().fg(Color::DarkGray));
+        theme.colors.insert(
+            ":selected".into(),
+            Style::new().fg(Color::White).bg(Color::Blue),
+        );
+        let area = Rect::new(0, 0, width, 9);
+        let mut display = Display::<()>::default();
+        completion.render(&input, None, &mut display, area, &theme);
+        let mut buffer = Buffer::empty(area);
+        display.render(&mut buffer).unwrap();
+        buffer
+    }
+
+    fn cell_at_text<'a>(buffer: &'a Buffer, text: &str) -> &'a ratatui::buffer::Cell {
+        for y in 0..buffer.area.height {
+            let row: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            if let Some(x) = row.find(text) {
+                return &buffer[(x as u16, y)];
+            }
+        }
+        panic!("missing rendered text: {text}");
+    }
+
+    #[test]
+    fn completion_help_preserves_cli_colors_and_selection() {
+        for width in [24, 100] {
+            for selected in [false, true] {
+                for (input, literal) in [("lo", "log  "), ("log --revi", "--revision  ")] {
+                    let buffer = render_completion(input, selected, width);
+                    let usage = cell_at_text(&buffer, "Usage:");
+                    assert_eq!(usage.fg, Color::Yellow);
+                    assert!(usage.modifier.contains(Modifier::BOLD));
+                    let name = cell_at_text(&buffer, literal);
+                    assert_eq!(name.fg, Color::Green);
+                    assert!(name.modifier.contains(Modifier::BOLD));
+                    if selected {
+                        assert_eq!(name.bg, Color::Blue);
+                    }
+                }
+            }
+        }
+
+        let buffer = render_completion("log -r ", false, 100);
+        let placeholder = cell_at_text(&buffer, "REVSETS");
+        assert_eq!(placeholder.fg, Color::Green);
+        assert!(!placeholder.modifier.contains(Modifier::BOLD));
+        let buffer = render_completion("lo", false, 100);
+        assert_eq!(cell_at_text(&buffer, "Show").fg, Color::DarkGray);
+    }
 
     fn candidates(value: &str) -> Vec<String> {
         let mut completion = Completion::new();
