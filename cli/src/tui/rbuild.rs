@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -36,7 +35,7 @@ pub struct Dialog {
     profile: usize,
     host: usize,
     focus: usize,
-    resources: BTreeMap<String, Option<Result<HostResources, String>>>,
+    resources: kk_remote_build::HostQueries,
     lifetime: Arc<Lifetime>,
 }
 
@@ -50,7 +49,7 @@ impl Dialog {
             profile: 0,
             host: 0,
             focus,
-            resources: BTreeMap::new(),
+            resources: kk_remote_build::HostQueries::default(),
             lifetime: Arc::new(Lifetime(Arc::new(AtomicBool::new(false)))),
         }
     }
@@ -61,7 +60,7 @@ impl Dialog {
 
     pub fn request(&self) -> Request {
         let profile = &self.profiles[self.profile];
-        let mut args = Vec::new();
+        let mut args = vec!["build".into()];
         if let Some(name) = &profile.name {
             args.push(name.clone());
         }
@@ -76,19 +75,15 @@ impl Dialog {
             return Vec::new();
         }
 
-        let mut queries = Vec::new();
-        for host in hosts {
-            if !self.resources.contains_key(host) {
-                self.resources.insert(host.clone(), None);
-                queries.push((host.clone(), self.lifetime.0.clone()));
-            }
-        }
-
-        queries
+        self.resources
+            .pending(hosts)
+            .into_iter()
+            .map(|host| (host, self.lifetime.0.clone()))
+            .collect()
     }
 
     pub fn received(&mut self, host: String, result: Result<HostResources, String>) {
-        self.resources.insert(host, Some(result));
+        self.resources.received(host, result);
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Outcome {
@@ -164,17 +159,7 @@ impl Dialog {
         ];
         let start = self.host.saturating_sub(9);
         for (index, host) in hosts.iter().enumerate().skip(start).take(10) {
-            let status = match self.resources.get(host) {
-                Some(Some(Ok(value))) => format!(
-                    "CPU {:.0}%  Memory {:.1}/{:.1} GiB",
-                    value.cpu_percent,
-                    value.memory_used as f64 / 1073741824.0,
-                    value.memory_total as f64 / 1073741824.0
-                ),
-                Some(Some(Err(error))) => format!("unavailable: {error}"),
-                Some(None) => "querying…".into(),
-                None => String::new(),
-            };
+            let status = self.resources.status(host);
             lines.push(Line::styled(
                 format!(
                     "Host {} {}  {}",
@@ -262,7 +247,7 @@ mod tests {
             panic!("expected build")
         };
         assert_eq!(request.command, "rbuild");
-        assert_eq!(request.arguments, ["release", "--host", "bpg"]);
+        assert_eq!(request.arguments, ["build", "release", "--host", "bpg"]);
         assert!(!queries[0].1.load(Ordering::Relaxed));
         drop(dialog);
         assert!(queries.iter().all(|(_, flag)| flag.load(Ordering::Relaxed)));
@@ -281,7 +266,7 @@ mod tests {
         );
         assert!(dialog.unique());
         assert!(dialog.queries().is_empty());
-        assert_eq!(dialog.request().arguments, ["--host", "apg"]);
+        assert_eq!(dialog.request().arguments, ["build", "--host", "apg"]);
         assert_eq!(key(&mut dialog, KeyCode::Esc), Outcome::Close(None));
     }
 
@@ -307,7 +292,7 @@ mod tests {
         let Outcome::Build(request) = key(&mut profiles, KeyCode::Enter) else {
             panic!("single host should not require confirmation")
         };
-        assert_eq!(request.arguments, ["release", "--host", "bpg"]);
+        assert_eq!(request.arguments, ["build", "release", "--host", "bpg"]);
 
         let mut hosts = Dialog::new(
             2,
@@ -323,7 +308,7 @@ mod tests {
         let Outcome::Build(request) = key(&mut hosts, KeyCode::Enter) else {
             panic!("host confirmation should start the build")
         };
-        assert_eq!(request.arguments, ["--host", "bpg"]);
+        assert_eq!(request.arguments, ["build", "--host", "bpg"]);
     }
 
     #[test]

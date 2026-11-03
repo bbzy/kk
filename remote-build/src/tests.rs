@@ -27,12 +27,10 @@ fn job_ids_belong_to_recovery_subcommands() {
         assert_eq!(parsed_id, id);
         assert!(config::Cli::try_parse_from(["rbuild", operation]).is_err());
         assert!(
-            config::Cli::try_parse_from(["rbuild", operation, id, "--host", "builder"])
-                .is_err()
+            config::Cli::try_parse_from(["rbuild", operation, id, "--host", "builder"]).is_err()
         );
         assert!(
-            config::Cli::try_parse_from(["rbuild", "--host", "builder", operation, id])
-                .is_err()
+            config::Cli::try_parse_from(["rbuild", "--host", "builder", operation, id]).is_err()
         );
         let help = config::Cli::try_parse_from(["rbuild", operation, "--help"]).unwrap_err();
         assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
@@ -103,11 +101,7 @@ fn build_files_replace_profile_lists_and_reject_escaping_paths() {
     ] {
         let text =
             format!("[defaults]\nhost='builder'\ncommand='true'\nbuild-files=['{invalid}']\n");
-        fs::write(
-            directory.path().join(".kk-rbuild/kk-rbuild.toml"),
-            text,
-        )
-        .unwrap();
+        fs::write(directory.path().join(".kk-rbuild/kk-rbuild.toml"), text).unwrap();
         assert!(
             config::resolve(
                 &config::Cli::try_parse_from(["rbuild"]).unwrap(),
@@ -823,11 +817,7 @@ fn invalid_configuration_fails_before_execution() {
         "[defaults]\nhost=['valid', 1]\ncommand='true'",
         "[defaults]\nhost=[['nested']]\ncommand='true'",
     ] {
-        fs::write(
-            directory.path().join(".kk-rbuild/kk-rbuild.toml"),
-            bad,
-        )
-        .unwrap();
+        fs::write(directory.path().join(".kk-rbuild/kk-rbuild.toml"), bad).unwrap();
         assert!(
             config::resolve(
                 &config::Cli::try_parse_from(["rbuild"]).unwrap(),
@@ -990,11 +980,7 @@ fn artifact_paths_are_readable_and_default_configuration_changes_reuse_output() 
         PathBuf::from(directory.path().file_name().unwrap()).join("release")
     );
     let bad = "[defaults]\nhost='builder'\ncommand='true'\n[profiles.'../escape']\n";
-    fs::write(
-        directory.path().join(".kk-rbuild/kk-rbuild.toml"),
-        bad,
-    )
-    .unwrap();
+    fs::write(directory.path().join(".kk-rbuild/kk-rbuild.toml"), bad).unwrap();
     let cli = config::Cli::try_parse_from(["rbuild", "../escape"]).unwrap();
     assert!(config::resolve(&cli, directory.path()).is_err());
 }
@@ -1024,4 +1010,30 @@ fn artifact_replacement_removes_stale_files_and_rejects_superseded_jobs() {
     fs::write(received.join("new"), "corrupt").unwrap();
     assert!(artifacts::publish(&received, &output, &new, "owner", "third").is_err());
     artifacts::verify_published(&output, &new, "owner", "second").unwrap();
+}
+
+#[test]
+fn list_parses_and_shared_queries_deduplicate_hosts() {
+    assert!(config::Cli::try_parse_from(["rbuild", "list"]).is_ok());
+    let mut queries = crate::HostQueries::default();
+    assert_eq!(
+        queries.pending(&["a".into(), "a".into(), "b".into()]),
+        vec!["a", "b"]
+    );
+    assert_eq!(queries.status("a"), "querying…");
+    queries.received("a".into(), Err("offline".into()));
+    assert_eq!(queries.status("a"), "unavailable: offline");
+    assert!(queries.pending(&["a".into(), "b".into()]).is_empty());
+}
+
+#[test]
+fn explicit_build_accepts_subcommand_names_as_profiles() {
+    for name in ["list", "build", "init", "status", "logs", "fetch"] {
+        let cli = config::Cli::try_parse_from(["rbuild", "build", name, "--host", "builder"]).unwrap();
+        let Some(config::Action::Build(args)) = cli.action else { panic!("expected build") };
+        assert_eq!(args.as_cli().profile.as_deref(), Some(name));
+        assert_eq!(args.as_cli().host.as_deref(), Some("builder"));
+    }
+    assert!(config::Cli::try_parse_from(["rbuild", "build"]).is_ok());
+    assert!(config::Cli::try_parse_from(["rbuild", "debug"]).is_ok());
 }

@@ -64,8 +64,8 @@ Examples:
   kk rbuild fetch <job-id>
 
 Run job commands from the original invocation directory. They use saved job
-settings and do not accept build overrides. init, status, logs and fetch are
-reserved names. Both hosts need Linux or macOS, compatible kk and OpenSSH;
+settings and do not accept build overrides. Use explicit build for profiles
+whose names match subcommands, for example kk rbuild build list. Both hosts need Linux or macOS, compatible kk and OpenSSH;
 the build toolchain must be available to the remote noninteractive shell."#)]
 pub struct Cli {
     #[arg(long, hide = true)]
@@ -112,8 +112,74 @@ pub struct Cli {
     pub env: Vec<String>,
 }
 
+#[derive(Clone, Debug, clap::Args)]
+pub struct BuildArgs {
+    /// Build profile name
+    pub profile: Option<String>,
+    /// SSH alias or user@host; required in config or CLI (ports/IPv6 via SSH config)
+    #[arg(long)]
+    pub host: Option<String>,
+    /// Source root containing kk repositories; defaults to the invocation directory
+    #[arg(long)]
+    pub local_dir: Option<PathBuf>,
+    /// Absolute remote storage root; defaults to remote TMPDIR, then system temp
+    #[arg(long)]
+    pub remote_dir: Option<PathBuf>,
+    /// Override <remote-dir>/kk-repo/<clone-name>; exact repo for one, flat parent for multiple repos
+    #[arg(long)]
+    pub remote_repo_dir: Option<PathBuf>,
+    /// Exact remote work root; defaults to <remote-dir>/kk-work[/<repository-name>]
+    #[arg(long)]
+    pub remote_work_dir: Option<PathBuf>,
+    /// Build directory relative to the remote source layout; defaults to '.'
+    #[arg(long)]
+    pub build_dir: Option<PathBuf>,
+    /// Required build command, interpreted by the remote account's shell
+    #[arg(long)]
+    pub command: Option<String>,
+    /// Artifact glob relative to build-dir; each must match; repeat to replace the list
+    #[arg(long)]
+    pub artifacts: Vec<String>,
+    /// Local artifact destination; defaults to .kk-rbuild/artifacts/<profile> (default when omitted)
+    #[arg(long)]
+    pub output_dir: Option<PathBuf>,
+    /// String interpreted by the local account's shell after retrieval
+    #[arg(long)]
+    pub post_command: Option<String>,
+    /// Local postprocessing directory; defaults to the invocation directory
+    #[arg(long)]
+    pub post_dir: Option<PathBuf>,
+    /// Remote environment KEY=VALUE; repeat to override individual keys
+    #[arg(long, value_name = "KEY=VALUE")]
+    pub env: Vec<String>,
+}
+
+impl BuildArgs {
+    pub fn as_cli(&self) -> Cli {
+        Cli {
+            internal_rpc: false,
+            action: None,
+            profile: self.profile.clone(),
+            host: self.host.clone(),
+            local_dir: self.local_dir.clone(),
+            remote_dir: self.remote_dir.clone(),
+            remote_repo_dir: self.remote_repo_dir.clone(),
+            remote_work_dir: self.remote_work_dir.clone(),
+            build_dir: self.build_dir.clone(),
+            command: self.command.clone(),
+            artifacts: self.artifacts.clone(),
+            output_dir: self.output_dir.clone(),
+            post_command: self.post_command.clone(),
+            post_dir: self.post_dir.clone(),
+            env: self.env.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Subcommand)]
 pub enum Action {
+    /// Run a remote build (the build keyword may be omitted)
+    Build(BuildArgs),
     /// Create an annotated kk-rbuild.toml in the current directory
     ///
     /// Includes every build setting and debug/release profile examples. Edit the
@@ -124,6 +190,8 @@ pub enum Action {
     /// SSH or create runtime state. You may move the file into .kk-rbuild/
     /// without changing its local relative paths.
     Init,
+    /// List build profiles, hosts and their current CPU and memory usage
+    List,
     /// Show the status of a previously submitted job
     Status {
         /// Job ID printed when the build was submitted
@@ -300,12 +368,6 @@ pub fn build_profiles(cwd: &Path) -> Result<Vec<BuildProfile>> {
     profiles
         .into_iter()
         .map(|(name, fields)| {
-            ensure!(
-                !name
-                    .as_deref()
-                    .is_some_and(|name| ["init", "status", "logs", "fetch"].contains(&name)),
-                "reserved profile name"
-            );
             let hosts = match fields
                 .host
                 .context("host is required in build configuration")?
@@ -418,10 +480,6 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
     };
     let mut fields = document.defaults;
     if let Some(profile) = &cli.profile {
-        ensure!(
-            !["init", "status", "logs", "fetch"].contains(&profile.as_str()),
-            "reserved profile name"
-        );
         fields.overlay(
             document
                 .profiles

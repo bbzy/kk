@@ -139,7 +139,9 @@ valid hosts. A profile's host list replaces the defaults; `--host builder-c`
 overrides it with one host. Currently the first entry is selected, without load
 balancing or failover. The job saves its selected host, so later status, logs and
 fetch operations keep using that host even if the configuration changes.
-`init`, `status`, `logs`, and `fetch` are subcommands and reserved profile names.
+`kk rbuild build [PROFILE]` runs a build; `build` may be omitted.
+Subcommands take precedence in shorthand form. Use `kk rbuild build list`
+to build a profile named `list` (likewise for other subcommand names).
 `status`, `logs`, and `fetch` each require their own job ID argument and expose
 their usage through `--help`. The build command accepts only an optional profile,
 not a job ID. Without a profile, defaults and command-line options apply.
@@ -331,3 +333,10 @@ Pools and persistent workspaces retain their build caches independently.
 Existing hash-based outputs and per-job archives from older versions are not
 migrated or deleted automatically. Both hosts require protocol version 9.
 There is no remote deployment command.
+
+### List build hosts
+
+`kk rbuild list` prints profiles and their hosts, followed by a separate target
+list with current CPU and memory usage. Each target is shown and queried once
+over SSH. Unreachable
+hosts display `unavailable`; no build or job state is created.

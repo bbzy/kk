@@ -394,3 +394,40 @@ mod tests {
         assert!(resources.memory_used <= resources.memory_total);
     }
 }
+
+/// Shared query cache for CLI listings and the interactive picker.
+#[derive(Clone, Debug, Default)]
+pub struct HostQueries {
+    values: std::collections::BTreeMap<String, Option<Result<HostResources, String>>>,
+}
+
+impl HostQueries {
+    pub fn pending(&mut self, hosts: &[String]) -> Vec<String> {
+        let mut pending = Vec::new();
+        for host in hosts {
+            if !self.values.contains_key(host) {
+                self.values.insert(host.clone(), None);
+                pending.push(host.clone());
+            }
+        }
+        pending
+    }
+
+    pub fn received(&mut self, host: String, result: Result<HostResources, String>) {
+        self.values.insert(host, Some(result));
+    }
+
+    pub fn status(&self, host: &str) -> String {
+        match self.values.get(host) {
+            Some(Some(Ok(value))) => format!(
+                "CPU {:.0}%  Memory {:.1}/{:.1} GiB",
+                value.cpu_percent,
+                value.memory_used as f64 / 1073741824.0,
+                value.memory_total as f64 / 1073741824.0
+            ),
+            Some(Some(Err(error))) => format!("unavailable: {error}"),
+            Some(None) => "querying…".into(),
+            None => String::new(),
+        }
+    }
+}
