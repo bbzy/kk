@@ -34,7 +34,8 @@ use crate::ui::Ui;
 /// Keeps complete boundary snapshots and all mutable or unpublished commits.
 /// Resets old operation history and protects ordinary fetches from restoring
 /// the discarded commits. Use `kk fetch --unshallow` to restore available remote
-/// history explicitly. Does not remove LFS payloads or submodule repositories.
+/// history explicitly. Recursively processes initialized submodules, including
+/// cached working copies, with the same options. Does not remove LFS payloads.
 #[derive(clap::Args, Clone, Debug)]
 pub struct ShallowArgs {
     /// Only remove commits older than this date (for example, "7 days ago")
@@ -55,6 +56,18 @@ pub async fn cmd_shallow(
     args: &ShallowArgs,
 ) -> Result<(), CommandError> {
     let workspace = command.load_workspace()?;
+    if workspace.repo_path().join("shallow-journal").exists() {
+        shallow_at(
+            ui,
+            command,
+            args,
+            workspace.workspace_root(),
+            &BTreeSet::new(),
+        )
+        .await?;
+    }
+
+    super::submodule::shallow_submodules(ui, command, args).await?;
     shallow_at(
         ui,
         command,
@@ -78,7 +91,10 @@ pub(crate) async fn shallow_at(
         .as_deref()
         .map(|value| parse_date_argument(value, command.settings()))
         .transpose()?;
-    if !command.is_at_head_operation() || command.global_args().ignore_working_copy {
+    if !command.is_at_head_operation()
+        || command.global_args().ignore_working_copy
+        || command.global_args().no_integrate_operation
+    {
         return Err(user_error(
             "Shallow requires the current operation and all working-copy baselines",
         ));

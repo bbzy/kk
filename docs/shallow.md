@@ -33,8 +33,15 @@ loose and packed Git objects. Old `undo` and operation-restore positions are los
 Workspace files and unsnapshotted edits are preserved. Every workspace in the
 current repository view must have a recorded path, be accessible, and have current
 revision/tree baselines. Path registrations for forgotten workspaces are ignored
-and left unchanged. LFS caches and submodule repositories are outside this
-command's scope.
+and left unchanged. LFS caches are preserved.
+
+Initialized submodules are processed recursively, including cached working copies,
+with the same date cutoff and dry-run options. Shared repositories are processed
+once; never-initialized children are skipped without downloading. Existing owner
+history pins protect locally available child commits. Submodules are processed
+before the owner, preserving their loaded state and local work. Repositories are
+processed sequentially; a failure retains earlier completed cleanup. Resolve the
+error and rerun `kk shallow` to resume.
 
 Other kk commands hold shared repository locks; shallow maintenance requires
 an exclusive lock. If interrupted after recording its intent, the repository

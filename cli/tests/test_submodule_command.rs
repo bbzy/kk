@@ -632,17 +632,20 @@ fn test_clone_load_and_git_roundtrip() {
 }
 
 #[test]
-fn test_submodule_shallow_argument_validation() {
+fn test_submodule_shallow_command_removed() {
     let (env, _, _) = fixture();
     let parent = env.work_dir("parent");
-    for args in [vec![], vec!["--all", "child"]] {
-        let output = parent.run_jj(["submodule", "shallow"].into_iter().chain(args));
-        assert_eq!(output.status.code(), Some(2));
-    }
-
-    parent
-        .run_jj(["submodule", "shallow", "--all", "-n"])
-        .success();
+    let output = parent.run_jj(["submodule", "shallow"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        !parent
+            .run_jj(["submodule", "--help"])
+            .success()
+            .stdout
+            .raw()
+            .contains("shallow")
+    );
+    parent.run_jj(["shallow", "-n"]).success();
 }
 
 #[test_case(false, false; "loaded")]
@@ -705,23 +708,14 @@ fn test_submodule_shallow_preserves_pins_and_work(cached: bool, interrupted: boo
 
     let before = current(&env, "parent");
     parent
-        .run_jj([
-            "submodule",
-            "shallow",
-            "--all",
-            "--before",
-            "2100-01-01",
-            "-n",
-        ])
+        .run_jj(["shallow", "--before", "2100-01-01", "-n"])
         .success();
     assert!(gix::open(&git_path).unwrap().find_object(old).is_ok());
     assert_eq!(current(&env, "parent"), before);
     if interrupted {
         let failed = parent.run_jj([
             "--config=git.executable-path='missing-git-binary'",
-            "submodule",
             "shallow",
-            "child",
         ]);
         assert!(!failed.status.success(), "{failed}");
         assert!(
@@ -731,7 +725,7 @@ fn test_submodule_shallow_preserves_pins_and_work(cached: bool, interrupted: boo
         );
     }
 
-    parent.run_jj(["submodule", "shallow", "child"]).success();
+    parent.run_jj(["shallow"]).success();
     let backing = gix::open(&git_path).unwrap();
     assert!(backing.find_object(old).is_err());
     assert!(backing.find_object(pin).is_ok());
@@ -764,9 +758,11 @@ fn test_submodule_shallow_recursive_cached() {
         .run_jj(["submodule", "load", "--recursive"])
         .success();
     parent.run_jj(["submodule", "unload", "child"]).success();
-    let output = parent
-        .run_jj(["submodule", "shallow", "--all", "--recursive", "-n"])
-        .success();
+    let output = parent.run_jj(["shallow", "-n"]).success();
+    assert!(output.stderr.raw().contains("Submodule child:"));
+    assert!(output.stderr.raw().contains("Submodule child/nested:"));
+    assert!(!parent.root().join("child/.kk").exists());
+    let output = parent.run_jj(["shallow"]).success();
     assert!(output.stderr.raw().contains("Submodule child:"));
     assert!(output.stderr.raw().contains("Submodule child/nested:"));
     assert!(!parent.root().join("child/.kk").exists());

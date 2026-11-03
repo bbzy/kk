@@ -351,12 +351,7 @@ impl CommandHelper {
 
     fn lock_repository_impl(&self, path: &Path, read_only: bool) -> Result<(), CommandError> {
         let path = dunce::canonicalize(path)?;
-        let shallow = self.data.matches.subcommand_name() == Some("shallow")
-            || self
-                .data
-                .matches
-                .subcommand_matches("submodule")
-                .is_some_and(|matches| matches.subcommand_name() == Some("shallow"));
+        let shallow = self.data.matches.subcommand_name() == Some("shallow");
         let unshallow = self
             .data
             .matches

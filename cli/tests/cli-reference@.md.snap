@@ -96,7 +96,9 @@ This document contains the help content for the `kk` command-line program.
 * [`kk remote rename`↴](#kk-remote-rename)
 * [`kk remote set-url`↴](#kk-remote-set-url)
 * [`kk rbuild`↴](#kk-rbuild)
+* [`kk rbuild build`↴](#kk-rbuild-build)
 * [`kk rbuild init`↴](#kk-rbuild-init)
+* [`kk rbuild list`↴](#kk-rbuild-list)
 * [`kk rbuild status`↴](#kk-rbuild-status)
 * [`kk rbuild logs`↴](#kk-rbuild-logs)
 * [`kk rbuild fetch`↴](#kk-rbuild-fetch)
@@ -124,7 +126,6 @@ This document contains the help content for the `kk` command-line program.
 * [`kk submodule load`↴](#kk-submodule-load)
 * [`kk submodule list`↴](#kk-submodule-list)
 * [`kk submodule remove`↴](#kk-submodule-remove)
-* [`kk submodule shallow`↴](#kk-submodule-shallow)
 * [`kk tag`↴](#kk-tag)
 * [`kk tag delete`↴](#kk-tag-delete)
 * [`kk tag list`↴](#kk-tag-list)
@@ -3138,12 +3139,16 @@ Configuration:
   Read kk-rbuild.toml in the current directory, otherwise
   .kk-rbuild/kk-rbuild.toml. Parent directories are not searched.
   Merge order: [defaults], [profiles.<name>], command-line options.
-  Artifact lists replace earlier lists; environment entries merge by key.
+  Artifact and build-files lists replace earlier lists; environment entries merge by key.
+  build-files accepts files/directories relative to the TOML file's directory.
+  Uploads preserve relative paths under the remote work root and are cleaned after use.
+  env values are literal strings or { prepend = [...], append = [...], separator = ":" }.
+  Extensions use the remote worker's inherited value; each key is replaced as a whole.
   host accepts a string or a nonempty string array; the first host is used.
   Profile host lists replace defaults; --host replaces the list with one host.
   Without a profile, use [defaults] plus command-line options.
 
-  Local paths in TOML and CLI options are relative to the invocation directory,
+  Other local paths in TOML and CLI options are relative to the invocation directory,
   regardless of the config location. build-dir is relative to the remote source
   layout; artifacts are relative to build-dir. Remote directory options must be absolute.
   remote-dir defaults to remote TMPDIR, then the system temporary directory.
@@ -3164,13 +3169,15 @@ Examples:
   kk rbuild fetch <job-id>
 
 Run job commands from the original invocation directory. They use saved job
-settings and do not accept build overrides. init, status, logs and fetch are
-reserved names. Both hosts need Linux or macOS, compatible kk and OpenSSH;
+settings and do not accept build overrides. Use explicit build for profiles
+whose names match subcommands, for example kk rbuild build list. Both hosts need Linux or macOS, compatible kk and OpenSSH;
 the build toolchain must be available to the remote noninteractive shell.
 
 ###### **Subcommands:**
 
+* `build` — Run a remote build (the build keyword may be omitted)
 * `init` — Create an annotated kk-rbuild.toml in the current directory
+* `list` — List build profiles, hosts and their current CPU and memory usage
 * `status` — Show the status of a previously submitted job
 * `logs` — Show the logs of a previously submitted job
 * `fetch` — Retrieve a job's artifacts without rebuilding
@@ -3189,7 +3196,34 @@ the build toolchain must be available to the remote noninteractive shell.
 * `--build-dir <BUILD_DIR>` — Build directory relative to the remote source layout; defaults to '.'
 * `--command <COMMAND>` — Required build command, interpreted by the remote account's shell
 * `--artifacts <ARTIFACTS>` — Artifact glob relative to build-dir; each must match; repeat to replace the list
-* `--output-dir <OUTPUT_DIR>` — Local artifact destination; defaults to .kk-rbuild/artifacts/<configuration-id>
+* `--output-dir <OUTPUT_DIR>` — Local artifact destination; defaults to .kk-rbuild/artifacts/<profile> (default when omitted)
+* `--post-command <POST_COMMAND>` — String interpreted by the local account's shell after retrieval
+* `--post-dir <POST_DIR>` — Local postprocessing directory; defaults to the invocation directory
+* `--env <KEY=VALUE>` — Remote environment KEY=VALUE; repeat to override individual keys
+
+
+
+## `kk rbuild build`
+
+Run a remote build (the build keyword may be omitted)
+
+**Usage:** `kk rbuild build [OPTIONS] [PROFILE]`
+
+###### **Arguments:**
+
+* `<PROFILE>` — Build profile name
+
+###### **Options:**
+
+* `--host <HOST>` — SSH alias or user@host; required in config or CLI (ports/IPv6 via SSH config)
+* `--local-dir <LOCAL_DIR>` — Source root containing kk repositories; defaults to the invocation directory
+* `--remote-dir <REMOTE_DIR>` — Absolute remote storage root; defaults to remote TMPDIR, then system temp
+* `--remote-repo-dir <REMOTE_REPO_DIR>` — Override <remote-dir>/kk-repo/<clone-name>; exact repo for one, flat parent for multiple repos
+* `--remote-work-dir <REMOTE_WORK_DIR>` — Exact remote work root; defaults to <remote-dir>/kk-work[/<repository-name>]
+* `--build-dir <BUILD_DIR>` — Build directory relative to the remote source layout; defaults to '.'
+* `--command <COMMAND>` — Required build command, interpreted by the remote account's shell
+* `--artifacts <ARTIFACTS>` — Artifact glob relative to build-dir; each must match; repeat to replace the list
+* `--output-dir <OUTPUT_DIR>` — Local artifact destination; defaults to .kk-rbuild/artifacts/<profile> (default when omitted)
 * `--post-command <POST_COMMAND>` — String interpreted by the local account's shell after retrieval
 * `--post-dir <POST_DIR>` — Local postprocessing directory; defaults to the invocation directory
 * `--env <KEY=VALUE>` — Remote environment KEY=VALUE; repeat to override individual keys
@@ -3205,6 +3239,14 @@ Includes every build setting and debug/release profile examples. Edit the host, 
 Refuses to overwrite a config at either kk-rbuild.toml or .kk-rbuild/kk-rbuild.toml. Does not require a repository, connect to SSH or create runtime state. You may move the file into .kk-rbuild/ without changing its local relative paths.
 
 **Usage:** `kk rbuild init`
+
+
+
+## `kk rbuild list`
+
+List build profiles, hosts and their current CPU and memory usage
+
+**Usage:** `kk rbuild list`
 
 
 
@@ -3412,7 +3454,7 @@ $ kk run -j 4 -- pre-commit run .github/pre-commit.yaml
 
 Remove eligible published immutable history
 
-Keeps complete boundary snapshots and all mutable or unpublished commits. Resets old operation history and protects ordinary fetches from restoring the discarded commits. Use `kk fetch --unshallow` to restore available remote history explicitly. Does not remove LFS payloads or submodule repositories.
+Keeps complete boundary snapshots and all mutable or unpublished commits. Resets old operation history and protects ordinary fetches from restoring the discarded commits. Use `kk fetch --unshallow` to restore available remote history explicitly. Recursively processes initialized submodules, including cached working copies, with the same options. Does not remove LFS payloads.
 
 **Usage:** `kk shallow [OPTIONS]`
 
@@ -3790,7 +3832,6 @@ Manage Git-compatible submodules using kk child repositories
 * `load` — Create or restore missing submodule working copies
 * `list` — List recorded and actual submodule revisions
 * `remove` — Remove declarations and clean, published working copies, retaining shared repositories
-* `shallow` — Remove eligible published immutable history from submodule repositories
 
 
 
@@ -3870,29 +3911,6 @@ Remove declarations and clean, published working copies, retaining shared reposi
 ###### **Arguments:**
 
 * `<PATH>` — Submodule paths to remove
-
-
-
-## `kk submodule shallow`
-
-Remove eligible published immutable history from submodule repositories
-
-Handles loaded and cached working copies without changing their loaded state. Preserves locally available pins from the owner's existing history. Shared repositories are processed once. Never downloads missing submodules.
-
-**Usage:** `kk submodule shallow [OPTIONS] [PATH]...`
-
-###### **Arguments:**
-
-* `<PATH>` — Submodule paths to shallow
-
-###### **Options:**
-
-* `--all` — Shallow all direct submodules
-* `--recursive` — Include nested submodules
-* `--before <DATE>` — Only remove commits older than this date (for example, "7 days ago")
-
-   Without this option, removes all eligible ancestors of immutable heads. Dates use committer timestamps and the local time zone.
-* `-n`, `--dry-run` — Show what would be removed without changing history
 
 
 
@@ -4123,7 +4141,7 @@ Infrequently used commands such as for generating shell completions
 * `config-schema` — Print the JSON schema for the kk TOML config format
 * `diff` — Compare two files on disk
 * `exec` — Execute an external command via kk
-* `gc` — Run backend-dependent garbage collection
+* `gc` — Clean up unreferenced repository storage
 * `install-man-pages` — Install kk's manpages to the provided path
 * `markdown-help` — Print the CLI help for all subcommands in Markdown
 * `snapshot` — Snapshot the working copy if needed
@@ -4502,11 +4520,11 @@ Remove a workspace and its working-copy files from disk
 
 The workspace directory and its contents are removed from disk. The working-copy state is snapshotted into a commit before the workspace is removed. The main workspace cannot be removed.
 
-**Usage:** `kk workspace remove <WORKSPACES>...`
+**Usage:** `kk workspace remove [WORKSPACES]...`
 
 ###### **Arguments:**
 
-* `<WORKSPACES>` — Names of the workspaces to remove
+* `<WORKSPACES>` — Names of the workspaces to remove. By default, removes only the current workspace (selected by the current directory or --repository)
 
 
 
@@ -4532,11 +4550,17 @@ Files are never snapshotted or checked out. Missing history or invalid working-c
 
 All targets are validated before repairs begin. If a metadata write fails, rerun the command to finish the repair. Undo affects registrations, but does not undo corrected paths or repository pointers.
 
-**Usage:** `kk workspace repair [PATH]...`
+**Usage:** `kk workspace repair [OPTIONS] [PATH]...`
 
 ###### **Arguments:**
 
 * `<PATH>` — Paths to existing workspaces (defaults to the current workspace)
+
+###### **Options:**
+
+* `--all` — Repair all known workspaces, including the main workspace
+
+   Uses recorded paths plus the current and main workspace directories. Missing or invalid workspaces stop the repair before any updates.
 
 
 

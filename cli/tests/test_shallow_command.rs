@@ -126,6 +126,72 @@ fn metadata_files(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 #[test]
+fn test_shallow_collects_owner_and_submodule_history() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj([
+        "submodule",
+        "add",
+        fixture.remote.path().to_str().unwrap(),
+        "child",
+    ])
+    .success();
+    let child = env.work_dir("repo/child");
+    let owner_before = current(&work);
+    let child_before = current(&child);
+    let output = work
+        .run_jj(["shallow", "--before", "1970-01-01", "-n"])
+        .success();
+    assert_eq!(
+        output
+            .stderr
+            .raw()
+            .matches("No history can be removed.")
+            .count(),
+        2
+    );
+    let output = work.run_jj(["shallow", "-n"]).success();
+    assert_eq!(
+        output
+            .stderr
+            .raw()
+            .matches("Would remove 3 commits;")
+            .count(),
+        2
+    );
+    assert!(
+        gix::open(work.git_dir())
+            .unwrap()
+            .find_object(fixture.discarded)
+            .is_ok()
+    );
+    assert!(
+        gix::open(child.git_dir())
+            .unwrap()
+            .find_object(fixture.discarded)
+            .is_ok()
+    );
+
+    let output = work.run_jj(["shallow"]).success();
+    assert_eq!(output.stderr.raw().matches("Removed 3 commits;").count(), 2);
+    assert!(
+        gix::open(work.git_dir())
+            .unwrap()
+            .find_object(fixture.discarded)
+            .is_err()
+    );
+    assert!(
+        gix::open(child.git_dir())
+            .unwrap()
+            .find_object(fixture.discarded)
+            .is_err()
+    );
+    assert_eq!(current(&work), owner_before);
+    assert_eq!(current(&child), child_before);
+}
+
+#[test]
 fn test_shallow_dry_run_preserves_repository_and_workspaces() {
     let env = TestEnvironment::default();
     setup(&env);

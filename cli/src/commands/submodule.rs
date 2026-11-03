@@ -66,27 +66,6 @@ pub(crate) enum SubmoduleCommand {
     /// List recorded and actual submodule revisions
     List(PathsArgs),
     Remove(RemoveArgs),
-    Shallow(SubmoduleShallowArgs),
-}
-
-/// Remove eligible published immutable history from submodule repositories
-///
-/// Handles loaded and cached working copies without changing their loaded state.
-/// Preserves locally available pins from the owner's existing history. Shared
-/// repositories are processed once. Never downloads missing submodules.
-#[derive(clap::Args, Clone, Debug)]
-pub(crate) struct SubmoduleShallowArgs {
-    /// Submodule paths to shallow
-    #[arg(required_unless_present = "all", value_name = "PATH", value_hint = clap::ValueHint::DirPath)]
-    paths: Vec<String>,
-    /// Shallow all direct submodules
-    #[arg(long, conflicts_with = "paths")]
-    all: bool,
-    /// Include nested submodules
-    #[arg(long)]
-    recursive: bool,
-    #[command(flatten)]
-    shallow: super::shallow::ShallowArgs,
 }
 
 /// Add a kk repository as a submodule
@@ -152,10 +131,6 @@ pub(crate) async fn cmd_submodule(
     command: &CommandHelper,
     args: &SubmoduleCommand,
 ) -> Result<(), CommandError> {
-    if let SubmoduleCommand::Shallow(args) = args {
-        return shallow_submodules(ui, command, args).await;
-    }
-
     let mut parent = command.workspace_helper(ui).await?;
     if !matches!(args, SubmoduleCommand::List(_)) {
         parent.check_working_copy_writable()?;
@@ -184,7 +159,6 @@ pub(crate) async fn cmd_submodule(
             list(ui, &parent, modules, args.recursive, "").await
         }
         SubmoduleCommand::Remove(args) => remove(ui, &mut parent, &args.paths).await,
-        SubmoduleCommand::Shallow(_) => unreachable!(),
     }
 }
 
@@ -194,10 +168,10 @@ struct ShallowTarget {
     pins: BTreeSet<CommitId>,
 }
 
-async fn shallow_submodules(
+pub(crate) async fn shallow_submodules(
     ui: &mut Ui,
     command: &CommandHelper,
-    args: &SubmoduleShallowArgs,
+    args: &super::shallow::ShallowArgs,
 ) -> Result<(), CommandError> {
     if !command.is_at_head_operation()
         || command.global_args().ignore_working_copy
@@ -209,15 +183,21 @@ async fn shallow_submodules(
     }
 
     let workspace = command.load_workspace()?;
-    if workspace.repo_path().join("shallow-journal").exists() {
-        return Err(user_error(
-            "Run `kk shallow` to finish the owner's interrupted maintenance first",
-        ));
+    if workspace
+        .repo_loader()
+        .op_heads_store()
+        .get_op_heads()
+        .await?
+        .len()
+        != 1
+    {
+        return Err(user_error("Shallow requires a single current operation"));
     }
+
     let parent = command
         .workspace_helper_readonly_from(ui, workspace)
         .await?;
-    let modules = select(&parent, &args.paths)?;
+    let modules = select(&parent, &[])?;
     let mut pending = vec![(parent, modules, String::new())];
     let mut targets = BTreeMap::<PathBuf, ShallowTarget>::new();
     let mut visited = BTreeSet::new();
@@ -225,7 +205,7 @@ async fn shallow_submodules(
     let mut lifecycle_locks = Vec::new();
     let mut locked_repositories = BTreeSet::new();
     while let Some((owner, modules, prefix)) = pending.pop() {
-        if !visited.insert(owner.workspace_root().to_owned()) {
+        if modules.is_empty() || !visited.insert(owner.workspace_root().to_owned()) {
             continue;
         }
 
@@ -278,6 +258,17 @@ async fn shallow_submodules(
             let (settings, _) = command.settings_for_new_workspace(ui, &root)?;
             let workspace = command.load_workspace_at(&root, &settings)?;
             let repository = workspace.repo_path().to_owned();
+            if workspace
+                .repo_loader()
+                .op_heads_store()
+                .get_op_heads()
+                .await?
+                .len()
+                != 1
+            {
+                return Err(user_error("Shallow requires a single current operation"));
+            }
+
             let child = command
                 .workspace_helper_readonly_from(ui, workspace)
                 .await?;
@@ -296,16 +287,14 @@ async fn shallow_submodules(
                 }
             }
 
-            if args.recursive {
-                let modules = select(&child, &[])?;
-                pending.push((child, modules, format!("{label}/")));
-            }
+            let modules = select(&child, &[])?;
+            pending.push((child, modules, format!("{label}/")));
         }
     }
 
     for target in targets.values() {
         writeln!(ui.status(), "Submodule {}:", target.label)?;
-        super::shallow::shallow_at(ui, command, &args.shallow, &target.root, &target.pins).await?;
+        super::shallow::shallow_at(ui, command, args, &target.root, &target.pins).await?;
     }
     Ok(())
 }

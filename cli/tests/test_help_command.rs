@@ -118,7 +118,10 @@ fn test_remote_build_setup_help() {
     for args in [["rbuild", "--help"], ["help", "rbuild"]] {
         assert_eq!(help, test_env.run_jj_in(".", args).success());
     }
-    test_env.run_jj_in(".", ["remote-build", "--help"]).failure();
+    assert_eq!(
+        test_env.run_jj_in(".", ["remote-build", "--help"]).status.code(),
+        Some(2)
+    );
     let text = help.stdout.raw();
     assert!(text.contains("kk rbuild init"));
     assert!(text.contains(".kk-rbuild/kk-rbuild.toml"));
