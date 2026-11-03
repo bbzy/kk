@@ -51,7 +51,7 @@ fn rpc_sessions_are_reused_for_polling_and_multiple_artifacts() -> TestResult {
     source.write_file("empty", b"");
     // Copy tracked inputs into untracked artifact paths before archiving.
     source.write_file(
-        "remote-build.toml",
+        "kk-rbuild.toml",
         format!(
             "{}artifacts=['result-*']\noutput-dir='output'\n",
             configuration(&env.env_root().join("remote")).replace(
@@ -71,7 +71,7 @@ fn rpc_sessions_are_reused_for_polling_and_multiple_artifacts() -> TestResult {
     assert_eq!(
         sessions
             .lines()
-            .filter(|line| *line == "remote-build --internal-rpc")
+            .filter(|line| *line == "rbuild --internal-rpc")
             .count(),
         2
     );
@@ -104,7 +104,7 @@ fn repeated_builds_keep_only_latest_artifacts_locally_and_remotely() -> TestResu
     let source = env.work_dir("source");
     source.write_file("input", "first");
     source.write_file(
-        "remote-build.toml",
+        "kk-rbuild.toml",
         format!(
             "{}artifacts=['result']\n",
             configuration(&env.env_root().join("remote"))
@@ -128,7 +128,7 @@ fn repeated_builds_keep_only_latest_artifacts_locally_and_remotely() -> TestResu
         .find_map(|line| line.strip_prefix("Job: "))
         .unwrap()
         .to_owned();
-    let output = source.root().join(".remote-build/artifacts/default");
+    let output = source.root().join(".kk-rbuild/artifacts/default");
     assert_eq!(fs::read(output.join("result"))?, b"second");
     let remote_state = env.env_root().join("remote-state/kk/remote-build");
     assert_eq!(
@@ -139,7 +139,7 @@ fn repeated_builds_keep_only_latest_artifacts_locally_and_remotely() -> TestResu
         assert!(
             !source
                 .root()
-                .join(".remote-build/jobs")
+                .join(".kk-rbuild/jobs")
                 .join(id)
                 .join("received")
                 .exists()
@@ -158,7 +158,7 @@ fn repeated_builds_keep_only_latest_artifacts_locally_and_remotely() -> TestResu
     assert!(old.stderr.raw().contains("replaced by a newer build"));
     source.run_jj(["rbuild", "fetch", &second]).success();
     source.write_file(
-        "remote-build.toml",
+        "kk-rbuild.toml",
         format!(
             "{}artifacts=['result']\n",
             configuration(&env.env_root().join("remote"))
@@ -191,7 +191,7 @@ fn rpc_session_eof_and_errors(input: &str, frames: usize, error: bool) -> TestRe
     env.run_jj_in(".", ["init", "source"]).success();
     let source = env.work_dir("source");
     source.write_file(
-        "remote-build.toml",
+        "kk-rbuild.toml",
         configuration(&env.env_root().join("remote")),
     );
     let build = source.run_jj(["rbuild"]).success();
@@ -203,7 +203,7 @@ fn rpc_session_eof_and_errors(input: &str, frames: usize, error: bool) -> TestRe
         .unwrap();
     let output = env
         .new_jj_cmd()
-        .args(["remote-build", "--internal-rpc"])
+        .args(["rbuild", "--internal-rpc"])
         .write_stdin(input.replace("JOB", id))
         .timeout(std::time::Duration::from_secs(10))
         .assert()
@@ -228,14 +228,14 @@ fn old_rpc_protocol_is_rejected_before_submission() -> TestResult {
     env.run_jj_in(".", ["init", "source"]).success();
     let source = env.work_dir("source");
     let remote = env.env_root().join("remote");
-    source.write_file("remote-build.toml", configuration(&remote));
+    source.write_file("kk-rbuild.toml", configuration(&remote));
     let output = source.run_jj(["rbuild"]);
     assert!(!output.status.success());
     assert!(
         output
             .stderr
             .raw()
-            .contains("incompatible remote kk remote-build protocol")
+            .contains("incompatible remote kk rbuild protocol")
     );
     assert!(!remote.exists());
     Ok(())
@@ -252,7 +252,7 @@ fn disconnect_preserves_submission_boundary(frame: &str) -> TestResult {
     let remote = env.env_root().join("remote");
     source.write_file("input", "input");
     source.write_file(
-        "remote-build.toml",
+        "kk-rbuild.toml",
         format!(
             "{}artifacts=['result']\noutput-dir='output'\n",
             configuration(&remote).replace(
@@ -279,7 +279,7 @@ fn disconnect_preserves_submission_boundary(frame: &str) -> TestResult {
     assert_eq!(
         fs::read_to_string(&connections)?
             .lines()
-            .filter(|line| *line == "remote-build --internal-rpc")
+            .filter(|line| *line == "rbuild --internal-rpc")
             .count(),
         1
     );
@@ -313,7 +313,7 @@ fn shared_storage_builds_coordinate_work_locks(same_work: bool) -> TestResult {
             .success();
         let work = remote.join(if same_work { "shared" } else { name });
         source.write_file(
-            "remote-build.toml",
+            "kk-rbuild.toml",
             format!(
                 "{}remote-work-dir={}\n",
                 configuration(&remote),
@@ -412,7 +412,7 @@ KK_TEST_EXTENDED = {{ prepend = ['before'], append = ['after'] }}
 "#,
         serde_json::to_string(&remote)?
     );
-    source.write_file("remote-build.toml", config);
+    source.write_file("kk-rbuild.toml", config);
     let output = source.run_jj(["rbuild"]).success();
     let artifact = source.root().join("output/artifact.txt");
     assert_eq!(fs::read_to_string(&artifact)?, "before:inherited:after");
@@ -435,10 +435,10 @@ fn ignored_build_files_follow_toml_directory_and_are_cleaned(nested: bool) -> Te
     let env = environment();
     env.run_jj_in(".", ["init", "source"]).success();
     let source = env.work_dir("source");
-    source.write_file(".gitignore", "scripts/\n.remote-build/\n");
+    source.write_file(".gitignore", "scripts/\n.kk-rbuild/\n");
     source.write_file("project/input", "tracked source");
     let config_dir = if nested {
-        source.root().join(".remote-build")
+        source.root().join(".kk-rbuild")
     } else {
         source.root().to_owned()
     };
@@ -448,7 +448,7 @@ fn ignored_build_files_follow_toml_directory_and_are_cleaned(nested: bool) -> Te
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
     let remote = env.env_root().join("remote");
     fs::write(
-        config_dir.join("remote-build.toml"),
+        config_dir.join("kk-rbuild.toml"),
         format!(
             r#"[defaults]
 host = 'test-host'
@@ -502,7 +502,7 @@ fn incompatible_existing_storage_is_rejected() -> TestResult {
         .success();
     let source = env.work_dir("source");
     source.write_file(
-        "remote-build.toml",
+        "kk-rbuild.toml",
         format!(
             "{}remote-repo-dir={}\n",
             configuration(&env.env_root().join("remote")),
@@ -542,7 +542,7 @@ fn formal_submodules_keep_parent_storage_with_exact_pool_override() -> TestResul
     let remote = env.env_root().join("remote");
     let pool = remote.join("exact-repo");
     source.write_file(
-        "remote-build.toml",
+        "kk-rbuild.toml",
         format!(
             "{}remote-repo-dir={}\n",
             configuration(&remote),
@@ -576,7 +576,7 @@ fn url_names_share_storage_across_workspaces() -> TestResult {
         source.run_jj(["remote", "add", "origin", url]).success();
         source.write_file("input.txt", format!("input {index}"));
         source.write_file(
-            "remote-build.toml",
+            "kk-rbuild.toml",
             format!(
                 "{}remote-work-dir={}\n",
                 configuration(&remote),
@@ -620,7 +620,7 @@ fn existing_work_storage_is_reused_and_edits_are_saved(attached: bool) -> TestRe
     let blocked = env.env_root().join("not-a-directory");
     fs::write(&blocked, "must not be accessed as a repo")?;
     source.write_file(
-        "remote-build.toml",
+        "kk-rbuild.toml",
         format!(
             "{}remote-repo-dir={}\nremote-work-dir={}\n",
             configuration(&env.env_root().join("unused")),
@@ -681,7 +681,7 @@ fn multiple_repositories_use_flat_pools_and_relative_work_paths(overrides: bool)
             serde_json::to_string(&work)?
         ));
     }
-    source.write_file("remote-build.toml", config);
+    source.write_file("kk-rbuild.toml", config);
     source.run_jj(["rbuild"]).success();
     assert_eq!(store(&work.join("alpha")), store(&pool.join("alpha")));
     assert_eq!(store(&work.join("nested/beta")), store(&pool.join("beta")));
@@ -697,7 +697,7 @@ fn exact_pool_override_and_invalid_work_are_respected() -> TestResult {
     let pool = env.env_root().join("exact-repo");
     let work = env.env_root().join("exact-work");
     source.write_file(
-        "remote-build.toml",
+        "kk-rbuild.toml",
         format!(
             "{}remote-repo-dir={}\nremote-work-dir={}\n",
             configuration(&env.env_root().join("unused")),
@@ -754,7 +754,7 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
     let config = format!(
         "[defaults]\nhost=['test-host', 'unused-host']\n{remote_setting}command=\"/bin/sh -c 'printf artifact-contents > artifact.txt'\"\nartifacts=['artifact.txt']\noutput-dir='output'\npost-command=\"/bin/sh -c 'printf post-done > post.txt'\"\n",
     );
-    source.write_file("remote-build.toml", &config);
+    source.write_file("kk-rbuild.toml", &config);
     let output = source.run_jj(["rbuild"]).success();
     let storage = if explicit_remote_dir {
         &remote
@@ -791,7 +791,7 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
     let job: serde_json::Value = serde_json::from_slice(&fs::read(
         source
             .root()
-            .join(".remote-build/jobs")
+            .join(".kk-rbuild/jobs")
             .join(id)
             .join("job.json"),
     )?)?;
@@ -801,7 +801,7 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
         serde_json::json!(["test-host", "unused-host"])
     );
     source.write_file(
-        "remote-build.toml",
+        "kk-rbuild.toml",
         config.replace(
             "['test-host', 'unused-host']",
             "['unused-host', 'test-host']",

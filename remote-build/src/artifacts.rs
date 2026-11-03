@@ -264,7 +264,7 @@ pub fn publish(
             }
             let owner: OutputOwner = util::read_json(&output.join(".kk-remote-build-output.json"))
                 .context(
-                    "refusing to replace an output-dir not owned by kk remote-build; select an \
+                    "refusing to replace an output-dir not owned by kk rbuild; select an \
                      empty/new path",
                 )?;
             ensure!(

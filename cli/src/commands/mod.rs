@@ -183,7 +183,7 @@ enum Command {
     #[command(subcommand)]
     Remote(remote::RemoteCommand),
     #[cfg(all(feature = "git", any(target_os = "linux", target_os = "macos")))]
-    #[command(visible_alias = "rbuild")]
+    #[command(name = "rbuild")]
     RemoteBuild(kk_remote_build::RemoteBuildArgs),
     Resolve(resolve::ResolveArgs),
     Restore(restore::RestoreArgs),

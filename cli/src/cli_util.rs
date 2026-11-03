@@ -372,7 +372,7 @@ impl CommandHelper {
                         Some("apply" | "sync-receive" | "sync-from")
                     )
                 })
-                || self.data.matches.subcommand_name() == Some("remote-build");
+                || self.data.matches.subcommand_name() == Some("rbuild");
         let mut locks = self.data.repository_locks.borrow_mut();
         if !locks.contains_key(&path) {
             let lock = std::fs::OpenOptions::new()
@@ -426,7 +426,7 @@ impl CommandHelper {
         if path.join("bundle-import-journal").exists() && !snapshot_import {
             return Err(user_error(
                 "Interrupted snapshot import; retry bundle sync-to, bundle sync-from, bundle apply, \
-                 or remote-build to resume",
+                 or rbuild to resume",
             ));
         }
         Ok(())

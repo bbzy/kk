@@ -3070,7 +3070,7 @@ fn error_for_push_test() -> String {
 fn remote_build_dialog_dispatches_current_workspace_and_ignores_stale_probes() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
-        directory.path().join("remote-build.toml"),
+        directory.path().join("kk-rbuild.toml"),
         "[defaults]\nhost=['apg','bpg']\n[profiles.debug]\n[profiles.release]\n",
     )
     .unwrap();

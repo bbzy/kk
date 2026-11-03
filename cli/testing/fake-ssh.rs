@@ -19,9 +19,9 @@ fn main() -> std::io::Result<()> {
                     && batch == "BatchMode=yes"
                     && separator == "--"
                     && host == "test-host"
-                    && command == "kk remote-build --internal-rpc" =>
+                    && command == "kk rbuild --internal-rpc" =>
             {
-                &["remote-build", "--internal-rpc"]
+                &["rbuild", "--internal-rpc"]
             }
             [flag, separator, host, command]
                 if flag == "-T"
@@ -41,14 +41,14 @@ fn main() -> std::io::Result<()> {
             writeln!(log, "{}", command.join(" "))?;
         }
 
-        if command == ["remote-build", "--internal-rpc"]
+        if command == ["rbuild", "--internal-rpc"]
             && std::env::var_os("KK_TEST_RBUILD_OLD_PROTOCOL").is_some()
         {
             println!(r#"{{"result":"hello","version":7,"platform":"linux"}}"#);
             return Ok(());
         }
 
-        if command == ["remote-build", "--internal-rpc"]
+        if command == ["rbuild", "--internal-rpc"]
             && let Ok(frame) = std::env::var("KK_TEST_RBUILD_DISCONNECT_AFTER")
         {
             disconnect_after_response(command, &frame)?;

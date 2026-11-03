@@ -501,7 +501,7 @@ fn spawn_worker(directory: &Path, work: &[File], lease: &File, pools: &[File]) -
         .append(true)
         .open(directory.join("build.log"))?;
     let mut command = Command::new(std::env::current_exe()?);
-    command.arg("remote-build");
+    command.arg("rbuild");
     command
         .env("KK_REMOTE_BUILD_INTERNAL", "remote-worker")
         .env("KK_REMOTE_BUILD_JOB", directory)
@@ -560,7 +560,7 @@ pub fn worker(source: &impl SourceBackend) -> Result<()> {
     if let Err(error) = result {
         job.phase = RemotePhase::Failed;
         job.error = Some(format!("{error:#}"));
-        eprintln!("kk remote-build: {error:#}");
+        eprintln!("kk rbuild: {error:#}");
     }
     let result = util::write_json(&directory.join("job.json"), &job);
     // Closing our copies leaves inherited locks held by background descendants.

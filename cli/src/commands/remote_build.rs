@@ -57,7 +57,7 @@ pub(crate) fn cmd_remote_build(
 ) -> Result<(), CommandError> {
     if command.global_args().no_integrate_operation {
         return Err(user_error(
-            "remote-build does not support --no-integrate-operation",
+            "rbuild does not support --no-integrate-operation",
         ));
     }
     let backend = KkSource {
@@ -103,7 +103,7 @@ fn relative(path: &Path) -> Result<()> {
     ensure!(
         path.components().all(|part| match part {
             Component::CurDir => true,
-            Component::Normal(name) => ![".kk", ".jj", ".git", ".remote-build"]
+            Component::Normal(name) => ![".kk", ".jj", ".git", ".kk-rbuild"]
                 .iter()
                 .any(|value| name == *value),
             _ => false,
@@ -140,7 +140,7 @@ fn repository_walk(
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|entry| {
-            ![".kk", ".jj", ".git", ".remote-build", ".AGENT_PLAYGROUND"]
+            ![".kk", ".jj", ".git", ".kk-rbuild", ".AGENT_PLAYGROUND"]
                 .iter()
                 .any(|name| entry.file_name() == *name)
         })
@@ -165,8 +165,8 @@ fn check_runtime_files(root: &Path, state: &Path, entries: &[(PathBuf, TreeValue
         let path = root.join(file);
         if let Ok(relative) = path.strip_prefix(state) {
             ensure!(
-                relative == Path::new("remote-build.toml") || relative == Path::new(".gitignore"),
-                "remote-build state directory contains tracked runtime file: {}",
+                relative == Path::new("kk-rbuild.toml") || relative == Path::new(".gitignore"),
+                "rbuild state directory contains tracked runtime file: {}",
                 path.display()
             );
         }

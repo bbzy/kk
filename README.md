@@ -8,7 +8,7 @@ Build from this directory:
 cargo build -p jj-cli --bin kk
 ```
 
-The local `.remote-build/remote-build.toml` also defines a complete default remote
+The local `.kk-rbuild/kk-rbuild.toml` also defines a complete default remote
 build: run `kk rbuild` from this directory without additional arguments. It builds
 Linux x86_64 and macOS arm64 binaries, reuses the configured server toolchains and
 Cargo caches, and retrieves `target/remote-build/linux/kk` and
@@ -28,14 +28,14 @@ Installation uses the same `build-files`, command and artifacts as `kk rbuild`;
 `build-remote.sh` is the only build implementation. The installer verifies the
 downloaded binaries and revision before signing, deploying and writing receipts.
 Remote build scripts, configuration and job state live separately in
-`.remote-build/`; both directories are ignored.
+`.kk-rbuild/`; both directories are ignored.
 Run it from any directory with `nu --no-config-file /Users/bbzy/Develop/kk/.local/install`.
 It requires a KK binary with `build-files` support. Older installed
 binaries stop before network or installation work. The submitting and build hosts
 must use compatible remote-build protocol versions. It does not fall back to apg
 source or submission.
 
-The bpg worker uses the toolchain environment in `.remote-build/remote-build.toml` and the existing
+The bpg worker uses the toolchain environment in `.kk-rbuild/kk-rbuild.toml` and the existing
 parallel Release caches under `/data/tmp/open-source-builds/cache/cargo-target/kk/`.
 Release incremental compilation uses 16 codegen units.
 Run records and the latest installation receipt are kept in `.local/runs/` and

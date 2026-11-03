@@ -26,13 +26,13 @@ use crate::util;
 #[command(args_conflicts_with_subcommands = true, disable_help_subcommand = true)]
 #[command(after_help = "Start with 'kk rbuild init'; use --help for configuration and examples.")]
 #[command(after_long_help = r#"Getting started:
-  1. Run 'kk rbuild init' to create an annotated remote-build.toml.
+  1. Run 'kk rbuild init' to create an annotated kk-rbuild.toml.
   2. Edit host, command and artifacts to match your project and build server.
   3. Run 'kk rbuild debug' (or another configured profile).
 
 Configuration:
-  Read remote-build.toml in the current directory, otherwise
-  .remote-build/remote-build.toml. Parent directories are not searched.
+  Read kk-rbuild.toml in the current directory, otherwise
+  .kk-rbuild/kk-rbuild.toml. Parent directories are not searched.
   Merge order: [defaults], [profiles.<name>], command-line options.
   Artifact and build-files lists replace earlier lists; environment entries merge by key.
   build-files accepts files/directories relative to the TOML file's directory.
@@ -98,7 +98,7 @@ pub struct Cli {
     /// Artifact glob relative to build-dir; each must match; repeat to replace the list
     #[arg(long)]
     pub artifacts: Vec<String>,
-    /// Local artifact destination; defaults to .remote-build/artifacts/<profile> (default when omitted)
+    /// Local artifact destination; defaults to .kk-rbuild/artifacts/<profile> (default when omitted)
     #[arg(long)]
     pub output_dir: Option<PathBuf>,
     /// String interpreted by the local account's shell after retrieval
@@ -114,14 +114,14 @@ pub struct Cli {
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum Action {
-    /// Create an annotated remote-build.toml in the current directory
+    /// Create an annotated kk-rbuild.toml in the current directory
     ///
     /// Includes every build setting and debug/release profile examples. Edit the
     /// host, command and artifacts before running 'kk rbuild debug'.
     ///
-    /// Refuses to overwrite a config at either remote-build.toml or
-    /// .remote-build/remote-build.toml. Does not require a repository, connect to
-    /// SSH or create runtime state. You may move the file into .remote-build/
+    /// Refuses to overwrite a config at either kk-rbuild.toml or
+    /// .kk-rbuild/kk-rbuild.toml. Does not require a repository, connect to
+    /// SSH or create runtime state. You may move the file into .kk-rbuild/
     /// without changing its local relative paths.
     Init,
     /// Show the status of a previously submitted job
@@ -141,7 +141,7 @@ pub enum Action {
     },
 }
 
-const TEMPLATE: &str = include_str!("../templates/remote-build.toml");
+const TEMPLATE: &str = include_str!("../templates/kk-rbuild.toml");
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(untagged)]
@@ -351,7 +351,7 @@ pub struct Config {
 }
 
 pub fn locate(cwd: &Path) -> Result<Option<PathBuf>> {
-    for name in ["remote-build.toml", ".remote-build/remote-build.toml"] {
+    for name in ["kk-rbuild.toml", ".kk-rbuild/kk-rbuild.toml"] {
         let path = cwd.join(name);
         match path.symlink_metadata() {
             Ok(_) => return Ok(Some(path)),
@@ -368,7 +368,7 @@ pub fn init(cwd: &Path) -> Result<PathBuf> {
     if let Some(path) = locate(cwd)? {
         bail!("configuration already exists: {}", path.display());
     }
-    let path = cwd.join("remote-build.toml");
+    let path = cwd.join("kk-rbuild.toml");
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -385,7 +385,7 @@ pub fn init(cwd: &Path) -> Result<PathBuf> {
 }
 
 pub fn state_dir(cwd: &Path) -> PathBuf {
-    cwd.join(".remote-build")
+    cwd.join(".kk-rbuild")
 }
 
 pub fn ensure_ignored(directory: &Path) -> Result<()> {

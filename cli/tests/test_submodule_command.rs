@@ -2338,7 +2338,7 @@ fn test_remote_build_prepares_shared_submodule_storage_across_profiles() {
             .new_jj_cmd()
             .env("KK_REMOTE_BUILD_INTERNAL", "rpc")
             .env("XDG_STATE_HOME", &state)
-            .args(["remote-build"])
+            .args(["rbuild"])
             .write_stdin(format!("{request}\n"))
             .output()
             .unwrap();

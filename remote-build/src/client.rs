@@ -55,7 +55,7 @@ impl Connection {
                 "BatchMode=yes",
                 "--",
                 host,
-                "kk remote-build --internal-rpc",
+                "kk rbuild --internal-rpc",
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -77,7 +77,7 @@ impl Connection {
                     ..
                 }
             ),
-            "incompatible remote kk remote-build protocol"
+            "incompatible remote kk rbuild protocol"
         );
         Ok(connection)
     }
@@ -366,7 +366,7 @@ fn fetch_connected(
                 .open(directory.join("local.log"))?;
             let fd = lease.as_raw_fd();
             let mut command = Command::new(executable);
-            command.arg("remote-build");
+            command.arg("rbuild");
             command
                 .env("KK_REMOTE_BUILD_INTERNAL", "local-worker")
                 .env("KK_REMOTE_BUILD_JOB", directory)
@@ -533,7 +533,7 @@ fn finish_local(directory: &Path) -> Result<()> {
     if let Err(error) = result {
         job.phase = LocalPhase::Failed;
         job.error = Some(format!("{error:#}"));
-        eprintln!("kk remote-build: {error:#}");
+        eprintln!("kk rbuild: {error:#}");
     }
     if let Some(output_lock) = output_lock {
         output_lock.unlock()?;

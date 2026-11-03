@@ -44,7 +44,7 @@ pub fn probe_host(host: &str, cancelled: &AtomicBool) -> Result<HostResources> {
         "ConnectTimeout=5",
         "--",
         host,
-        "kk remote-build --internal-rpc",
+        "kk rbuild --internal-rpc",
     ]);
     probe_command(&mut command, cancelled, Duration::from_secs(8))
 }

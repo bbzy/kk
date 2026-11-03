@@ -95,11 +95,11 @@ This document contains the help content for the `kk` command-line program.
 * [`kk remote remove`↴](#kk-remote-remove)
 * [`kk remote rename`↴](#kk-remote-rename)
 * [`kk remote set-url`↴](#kk-remote-set-url)
-* [`kk remote-build`↴](#kk-remote-build)
-* [`kk remote-build init`↴](#kk-remote-build-init)
-* [`kk remote-build status`↴](#kk-remote-build-status)
-* [`kk remote-build logs`↴](#kk-remote-build-logs)
-* [`kk remote-build fetch`↴](#kk-remote-build-fetch)
+* [`kk rbuild`↴](#kk-rbuild)
+* [`kk rbuild init`↴](#kk-rbuild-init)
+* [`kk rbuild status`↴](#kk-rbuild-status)
+* [`kk rbuild logs`↴](#kk-rbuild-logs)
+* [`kk rbuild fetch`↴](#kk-rbuild-fetch)
 * [`kk resolve`↴](#kk-resolve)
 * [`kk restore`↴](#kk-restore)
 * [`kk revert`↴](#kk-revert)
@@ -208,7 +208,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `rebase` — Move revisions to different parent(s)
 * `redo` — Redo the most recently undone operation
 * `remote` — Manage Git remotes
-* `remote-build` — Build kk projects remotely and finish artifacts locally
+* `rbuild` — Build kk projects remotely and finish artifacts locally
 * `resolve` — Resolve conflicted files with an external merge tool
 * `restore` — Restore paths from another revision
 * `revert` — Apply the reverse of the given revision(s)
@@ -3122,23 +3122,21 @@ Set the URL of a Git remote
 
 
 
-## `kk remote-build`
+## `kk rbuild`
 
 Build kk projects remotely and finish artifacts locally
 
-**Usage:** `kk remote-build [OPTIONS] [PROFILE]
-       remote-build <COMMAND>`
-
-**Command Alias:** `rbuild`
+**Usage:** `kk rbuild [OPTIONS] [PROFILE]
+       rbuild <COMMAND>`
 
 Getting started:
-  1. Run 'kk rbuild init' to create an annotated remote-build.toml.
+  1. Run 'kk rbuild init' to create an annotated kk-rbuild.toml.
   2. Edit host, command and artifacts to match your project and build server.
   3. Run 'kk rbuild debug' (or another configured profile).
 
 Configuration:
-  Read remote-build.toml in the current directory, otherwise
-  .remote-build/remote-build.toml. Parent directories are not searched.
+  Read kk-rbuild.toml in the current directory, otherwise
+  .kk-rbuild/kk-rbuild.toml. Parent directories are not searched.
   Merge order: [defaults], [profiles.<name>], command-line options.
   Artifact lists replace earlier lists; environment entries merge by key.
   host accepts a string or a nonempty string array; the first host is used.
@@ -3172,7 +3170,7 @@ the build toolchain must be available to the remote noninteractive shell.
 
 ###### **Subcommands:**
 
-* `init` — Create an annotated remote-build.toml in the current directory
+* `init` — Create an annotated kk-rbuild.toml in the current directory
 * `status` — Show the status of a previously submitted job
 * `logs` — Show the logs of a previously submitted job
 * `fetch` — Retrieve a job's artifacts without rebuilding
@@ -3191,30 +3189,30 @@ the build toolchain must be available to the remote noninteractive shell.
 * `--build-dir <BUILD_DIR>` — Build directory relative to the remote source layout; defaults to '.'
 * `--command <COMMAND>` — Required build command, interpreted by the remote account's shell
 * `--artifacts <ARTIFACTS>` — Artifact glob relative to build-dir; each must match; repeat to replace the list
-* `--output-dir <OUTPUT_DIR>` — Local artifact destination; defaults to .remote-build/artifacts/<configuration-id>
+* `--output-dir <OUTPUT_DIR>` — Local artifact destination; defaults to .kk-rbuild/artifacts/<configuration-id>
 * `--post-command <POST_COMMAND>` — String interpreted by the local account's shell after retrieval
 * `--post-dir <POST_DIR>` — Local postprocessing directory; defaults to the invocation directory
 * `--env <KEY=VALUE>` — Remote environment KEY=VALUE; repeat to override individual keys
 
 
 
-## `kk remote-build init`
+## `kk rbuild init`
 
-Create an annotated remote-build.toml in the current directory
+Create an annotated kk-rbuild.toml in the current directory
 
 Includes every build setting and debug/release profile examples. Edit the host, command and artifacts before running 'kk rbuild debug'.
 
-Refuses to overwrite a config at either remote-build.toml or .remote-build/remote-build.toml. Does not require a repository, connect to SSH or create runtime state. You may move the file into .remote-build/ without changing its local relative paths.
+Refuses to overwrite a config at either kk-rbuild.toml or .kk-rbuild/kk-rbuild.toml. Does not require a repository, connect to SSH or create runtime state. You may move the file into .kk-rbuild/ without changing its local relative paths.
 
-**Usage:** `kk remote-build init`
+**Usage:** `kk rbuild init`
 
 
 
-## `kk remote-build status`
+## `kk rbuild status`
 
 Show the status of a previously submitted job
 
-**Usage:** `kk remote-build status <JOB_ID>`
+**Usage:** `kk rbuild status <JOB_ID>`
 
 ###### **Arguments:**
 
@@ -3222,11 +3220,11 @@ Show the status of a previously submitted job
 
 
 
-## `kk remote-build logs`
+## `kk rbuild logs`
 
 Show the logs of a previously submitted job
 
-**Usage:** `kk remote-build logs <JOB_ID>`
+**Usage:** `kk rbuild logs <JOB_ID>`
 
 ###### **Arguments:**
 
@@ -3234,11 +3232,11 @@ Show the logs of a previously submitted job
 
 
 
-## `kk remote-build fetch`
+## `kk rbuild fetch`
 
 Retrieve a job's artifacts without rebuilding
 
-**Usage:** `kk remote-build fetch <JOB_ID>`
+**Usage:** `kk rbuild fetch <JOB_ID>`
 
 ###### **Arguments:**
 

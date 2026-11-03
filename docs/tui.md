@@ -96,8 +96,8 @@ recall command history. Revision, bookmark and path values are not completed.
 
 On Linux and macOS, press **Alt+B** in the revision view to build the current
 workspace (`ui.open_rbuild`, customizable through the normal bindings).
-Configuration is read from the current workspace root: `remote-build.toml`, then
-`.remote-build/remote-build.toml`. Missing configuration is reported with a hint
+Configuration is read from the current workspace root: `kk-rbuild.toml`, then
+`.kk-rbuild/kk-rbuild.toml`. Missing configuration is reported with a hint
 to run `kk rbuild init`.
 
 One dialog contains both the profile and host choices, with a highlighted row

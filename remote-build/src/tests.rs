@@ -16,7 +16,7 @@ use super::util;
 fn job_ids_belong_to_recovery_subcommands() {
     let id = "0123456789abcdef0123456789abcdef";
     for operation in ["status", "logs", "fetch"] {
-        let cli = config::Cli::try_parse_from(["remote-build", operation, id]).unwrap();
+        let cli = config::Cli::try_parse_from(["rbuild", operation, id]).unwrap();
         assert!(cli.profile.is_none());
         let parsed_id = match cli.action.unwrap() {
             config::Action::Status { job_id } if operation == "status" => job_id,
@@ -25,24 +25,24 @@ fn job_ids_belong_to_recovery_subcommands() {
             _ => panic!("wrong recovery subcommand"),
         };
         assert_eq!(parsed_id, id);
-        assert!(config::Cli::try_parse_from(["remote-build", operation]).is_err());
+        assert!(config::Cli::try_parse_from(["rbuild", operation]).is_err());
         assert!(
-            config::Cli::try_parse_from(["remote-build", operation, id, "--host", "builder"])
+            config::Cli::try_parse_from(["rbuild", operation, id, "--host", "builder"])
                 .is_err()
         );
         assert!(
-            config::Cli::try_parse_from(["remote-build", "--host", "builder", operation, id])
+            config::Cli::try_parse_from(["rbuild", "--host", "builder", operation, id])
                 .is_err()
         );
-        let help = config::Cli::try_parse_from(["remote-build", operation, "--help"]).unwrap_err();
+        let help = config::Cli::try_parse_from(["rbuild", operation, "--help"]).unwrap_err();
         assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
         assert!(help.to_string().contains("<JOB_ID>"));
     }
-    let cli = config::Cli::try_parse_from(["remote-build", "release"]).unwrap();
+    let cli = config::Cli::try_parse_from(["rbuild", "release"]).unwrap();
     assert_eq!(cli.profile.as_deref(), Some("release"));
     assert!(cli.action.is_none());
-    assert!(config::Cli::try_parse_from(["remote-build", "release", id]).is_err());
-    let help = config::Cli::try_parse_from(["remote-build", "--help"])
+    assert!(config::Cli::try_parse_from(["rbuild", "release", id]).is_err());
+    let help = config::Cli::try_parse_from(["rbuild", "--help"])
         .unwrap_err()
         .to_string();
     assert!(!help.contains("[JOB_ID]"));
@@ -53,16 +53,16 @@ fn job_ids_belong_to_recovery_subcommands() {
 fn flat_configuration_wins_and_nested_defaults_use_current_source_directory() {
     let directory = temp();
     let root = directory.path();
-    let args = config::Cli::try_parse_from(["remote-build"]).unwrap();
+    let args = config::Cli::try_parse_from(["rbuild"]).unwrap();
     let nested = resolve(
         root,
         "[defaults]\nhost='nested'\ncommand='true'\n",
-        &["remote-build"],
+        &["rbuild"],
     );
     assert_eq!(nested.local_dir, root);
     assert_eq!(nested.post_dir, root);
     fs::write(
-        root.join("remote-build.toml"),
+        root.join("kk-rbuild.toml"),
         "[defaults]\nhost='flat'\ncommand='true'\n",
     )
     .unwrap();
@@ -81,8 +81,8 @@ fn temp() -> tempfile::TempDir {
 }
 
 fn resolve(root: &Path, text: &str, args: &[&str]) -> config::Config {
-    fs::create_dir_all(root.join(".remote-build")).unwrap();
-    fs::write(root.join(".remote-build/remote-build.toml"), text).unwrap();
+    fs::create_dir_all(root.join(".kk-rbuild")).unwrap();
+    fs::write(root.join(".kk-rbuild/kk-rbuild.toml"), text).unwrap();
     config::resolve(&config::Cli::try_parse_from(args).unwrap(), root).unwrap()
 }
 
@@ -90,9 +90,9 @@ fn resolve(root: &Path, text: &str, args: &[&str]) -> config::Config {
 fn build_files_replace_profile_lists_and_reject_escaping_paths() {
     let directory = temp();
     let text = "[defaults]\nhost='builder'\ncommand='true'\nbuild-files=['scripts']\n[profiles.release]\nbuild-files=['release.sh']\n";
-    let cfg = resolve(directory.path(), text, &["remote-build", "release"]);
+    let cfg = resolve(directory.path(), text, &["rbuild", "release"]);
     assert_eq!(cfg.build_files, [PathBuf::from("release.sh")]);
-    let defaults = resolve(directory.path(), text, &["remote-build"]);
+    let defaults = resolve(directory.path(), text, &["rbuild"]);
     assert_eq!(defaults.build_files, [PathBuf::from("scripts")]);
     for invalid in [
         "../outside",
@@ -104,13 +104,13 @@ fn build_files_replace_profile_lists_and_reject_escaping_paths() {
         let text =
             format!("[defaults]\nhost='builder'\ncommand='true'\nbuild-files=['{invalid}']\n");
         fs::write(
-            directory.path().join(".remote-build/remote-build.toml"),
+            directory.path().join(".kk-rbuild/kk-rbuild.toml"),
             text,
         )
         .unwrap();
         assert!(
             config::resolve(
-                &config::Cli::try_parse_from(["remote-build"]).unwrap(),
+                &config::Cli::try_parse_from(["rbuild"]).unwrap(),
                 directory.path()
             )
             .is_err()
@@ -363,7 +363,7 @@ output-dir = 'downloads'
 A = 'profile'
 "#,
         &[
-            "remote-build",
+            "rbuild",
             "debug",
             "--local-dir",
             "other",
@@ -432,7 +432,7 @@ FLAGS = { append = ['-g'], separator = ' ' }
 [profiles.release.env]
 PATH = { append = ['/profile/bin'] }
 "#;
-    let cfg = resolve(directory.path(), text, &["remote-build", "release"]);
+    let cfg = resolve(directory.path(), text, &["rbuild", "release"]);
     assert_eq!(
         cfg.env["PATH"].resolve(Some(std::ffi::OsStr::new("/bin"))),
         "/bin:/profile/bin"
@@ -441,7 +441,7 @@ PATH = { append = ['/profile/bin'] }
     let cfg = resolve(
         directory.path(),
         text,
-        &["remote-build", "release", "--env", "PATH=/cli/bin"],
+        &["rbuild", "release", "--env", "PATH=/cli/bin"],
     );
     assert_eq!(cfg.env["PATH"], config::EnvValue::Set("/cli/bin".into()));
     for invalid in [
@@ -451,13 +451,13 @@ PATH = { append = ['/profile/bin'] }
         r#"{ separator = "\u0000" }"#,
     ] {
         fs::write(
-            directory.path().join(".remote-build/remote-build.toml"),
+            directory.path().join(".kk-rbuild/kk-rbuild.toml"),
             format!("[defaults]\nhost='builder'\ncommand='true'\n[defaults.env]\nPATH={invalid}\n"),
         )
         .unwrap();
         assert!(
             config::resolve(
-                &config::Cli::try_parse_from(["remote-build"]).unwrap(),
+                &config::Cli::try_parse_from(["rbuild"]).unwrap(),
                 directory.path()
             )
             .is_err()
@@ -506,7 +506,7 @@ remote-work-dir = '/default-work'
 remote-repo-dir = '/profile-repo'
 remote-work-dir = '/profile-work'
 "#,
-        &["remote-build", "release", "--remote-work-dir", "/cli-work"],
+        &["rbuild", "release", "--remote-work-dir", "/cli-work"],
     );
     assert_eq!(cfg.remote_dir.as_deref(), Some(Path::new("/base")));
     assert_eq!(
@@ -528,18 +528,18 @@ host = ['builder-c', 'builder-d']
 [profiles.single]
 host = 'builder-e'
 "#;
-    let defaults = resolve(directory.path(), text, &["remote-build"]);
+    let defaults = resolve(directory.path(), text, &["rbuild"]);
     assert_eq!(defaults.host, "builder-a");
     assert_eq!(defaults.hosts, ["builder-a", "builder-b"]);
-    let profile = resolve(directory.path(), text, &["remote-build", "release"]);
+    let profile = resolve(directory.path(), text, &["rbuild", "release"]);
     assert_eq!(profile.host, "builder-c");
     assert_eq!(profile.hosts, ["builder-c", "builder-d"]);
-    let single = resolve(directory.path(), text, &["remote-build", "single"]);
+    let single = resolve(directory.path(), text, &["rbuild", "single"]);
     assert_eq!(single.hosts, ["builder-e"]);
     let overridden = resolve(
         directory.path(),
         text,
-        &["remote-build", "release", "--host", "user@builder-f"],
+        &["rbuild", "release", "--host", "user@builder-f"],
     );
     assert_eq!(overridden.host, "user@builder-f");
     assert_eq!(overridden.hosts, ["user@builder-f"]);
@@ -606,14 +606,14 @@ local-dir = 'source'
 output-dir = 'downloads'
 post-dir = 'post'
 "#,
-        &["remote-build"],
+        &["rbuild"],
     );
     fs::rename(
-        root.join(".remote-build/remote-build.toml"),
-        root.join("remote-build.toml"),
+        root.join(".kk-rbuild/kk-rbuild.toml"),
+        root.join("kk-rbuild.toml"),
     )
     .unwrap();
-    let args = config::Cli::try_parse_from(["remote-build"]).unwrap();
+    let args = config::Cli::try_parse_from(["rbuild"]).unwrap();
     let flat = config::resolve(&args, root).unwrap();
     assert_eq!(flat.local_dir, root.join("source"));
     assert_eq!(flat.output_dir, root.join("downloads"));
@@ -635,14 +635,14 @@ fn obsolete_configuration_location_is_not_discovered() {
 fn init_generates_a_complete_parseable_template_without_runtime_state() {
     let directory = temp();
     let path = config::init(directory.path()).unwrap();
-    assert_eq!(path, directory.path().join("remote-build.toml"));
+    assert_eq!(path, directory.path().join("kk-rbuild.toml"));
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     let text = fs::read_to_string(&path).unwrap();
     for (profile, command, artifacts) in [
         ("debug", "./build.sh debug", "out/debug/**/*"),
         ("release", "./build.sh release", "out/release/**/*"),
     ] {
-        let args = config::Cli::try_parse_from(["remote-build", profile]).unwrap();
+        let args = config::Cli::try_parse_from(["rbuild", profile]).unwrap();
         let cfg = config::resolve(&args, directory.path()).unwrap();
         assert_eq!(cfg.host, "builder");
         assert_eq!(cfg.command, command);
@@ -660,7 +660,7 @@ fn init_generates_a_complete_parseable_template_without_runtime_state() {
         .collect::<Vec<_>>()
         .join("\n");
     fs::write(&path, &complete).unwrap();
-    let args = config::Cli::try_parse_from(["remote-build", "release"]).unwrap();
+    let args = config::Cli::try_parse_from(["rbuild", "release"]).unwrap();
     let cfg = config::resolve(&args, directory.path()).unwrap();
     assert_eq!(cfg.local_dir, directory.path());
     assert_eq!(cfg.remote_dir, Some(PathBuf::from("/data/builds")));
@@ -686,7 +686,7 @@ fn init_generates_a_complete_parseable_template_without_runtime_state() {
 fn init_preserves_existing_configs_directories_and_symlinks() {
     use std::os::unix::fs::symlink;
 
-    for name in ["remote-build.toml", ".remote-build/remote-build.toml"] {
+    for name in ["kk-rbuild.toml", ".kk-rbuild/kk-rbuild.toml"] {
         for kind in ["file", "directory", "symlink", "dangling"] {
             let directory = temp();
             let root = directory.path();
@@ -715,8 +715,8 @@ fn init_preserves_existing_configs_directories_and_symlinks() {
                 "dangling" => assert!(!target.exists()),
                 _ => unreachable!(),
             }
-            if name.starts_with(".remote-build/") {
-                assert!(!root.join("remote-build.toml").exists());
+            if name.starts_with(".kk-rbuild/") {
+                assert!(!root.join("kk-rbuild.toml").exists());
             }
         }
     }
@@ -741,21 +741,21 @@ fn concurrent_init_creates_one_complete_config() {
             .sum::<usize>();
         assert_eq!(successes, 1);
     });
-    let args = config::Cli::try_parse_from(["remote-build", "debug"]).unwrap();
+    let args = config::Cli::try_parse_from(["rbuild", "debug"]).unwrap();
     assert!(config::resolve(&args, directory.path()).is_ok());
 }
 
 #[test]
 fn custom_ignore_rules_are_preserved() {
-    for rules in ["", "# User rules\n*\n!remote-build.toml\n!.gitignore\n"] {
+    for rules in ["", "# User rules\n*\n!kk-rbuild.toml\n!.gitignore\n"] {
         let directory = temp();
-        let state = directory.path().join(".remote-build");
+        let state = directory.path().join(".kk-rbuild");
         fs::create_dir(&state).unwrap();
         fs::write(state.join(".gitignore"), rules).unwrap();
         resolve(
             directory.path(),
             "[defaults]\nhost='builder'\ncommand='true'\n",
-            &["remote-build"],
+            &["rbuild"],
         );
         assert_eq!(fs::read_to_string(state.join(".gitignore")).unwrap(), rules);
     }
@@ -772,17 +772,17 @@ fn ten_profiles_have_stable_distinct_remote_namespaces() {
     let mut seen = std::collections::BTreeSet::new();
     for index in 0..10 {
         let name = format!("p{index}");
-        let first = resolve(directory.path(), &document, &["remote-build", &name]);
+        let first = resolve(directory.path(), &document, &["rbuild", &name]);
         let second = resolve(
             directory.path(),
             &document,
-            &["remote-build", &name, "--command", "different command"],
+            &["rbuild", &name, "--command", "different command"],
         );
         assert_eq!(first.namespace, second.namespace);
         assert!(seen.insert(first.namespace));
     }
     let other = temp();
-    let config = resolve(other.path(), &document, &["remote-build", "p0"]);
+    let config = resolve(other.path(), &document, &["rbuild", "p0"]);
     assert!(!seen.contains(&config.namespace));
 }
 
@@ -790,7 +790,7 @@ fn ten_profiles_have_stable_distinct_remote_namespaces() {
 fn cli_without_configuration_creates_ignored_local_state() {
     let directory = temp();
     let cli = config::Cli::try_parse_from([
-        "remote-build",
+        "rbuild",
         "--host",
         "bpg",
         "--command",
@@ -807,13 +807,13 @@ fn cli_without_configuration_creates_ignored_local_state() {
         fs::read_to_string(first.state_dir.join(".gitignore")).unwrap(),
         "*\n"
     );
-    assert!(!first.state_dir.join("remote-build.toml").exists());
+    assert!(!first.state_dir.join("kk-rbuild.toml").exists());
 }
 
 #[test]
 fn invalid_configuration_fails_before_execution() {
     let directory = temp();
-    fs::create_dir(directory.path().join(".remote-build")).unwrap();
+    fs::create_dir(directory.path().join(".kk-rbuild")).unwrap();
     for bad in [
         "[defaults]\nhost='bpg'\nlocal_dir='..'\ncommand='true'",
         "[defaults]\nhost='bpg'\ncommand=['true']",
@@ -824,13 +824,13 @@ fn invalid_configuration_fails_before_execution() {
         "[defaults]\nhost=[['nested']]\ncommand='true'",
     ] {
         fs::write(
-            directory.path().join(".remote-build/remote-build.toml"),
+            directory.path().join(".kk-rbuild/kk-rbuild.toml"),
             bad,
         )
         .unwrap();
         assert!(
             config::resolve(
-                &config::Cli::try_parse_from(["remote-build"]).unwrap(),
+                &config::Cli::try_parse_from(["rbuild"]).unwrap(),
                 directory.path()
             )
             .is_err()
@@ -920,7 +920,7 @@ fn remote_paths_are_interpreted_by_the_receiver() {
     let cfg = resolve(
         directory.path(),
         "[defaults]\nhost='windows'\nremote-dir='C:\\builds'\ncommand='echo ready'\n",
-        &["remote-build"],
+        &["rbuild"],
     );
     assert_eq!(cfg.remote_dir.unwrap().to_str().unwrap(), r"C:\builds");
 }
@@ -930,21 +930,21 @@ fn tui_profiles_are_read_only_sorted_and_inherit_hosts() {
     let directory = temp();
     let root = directory.path();
     assert!(config::build_profiles(root).is_err());
-    assert!(!root.join(".remote-build").exists());
-    fs::write(root.join("remote-build.toml"), "[defaults]\nhost=['apg','bpg']\n[profiles.release]\nhost='release-host'\n[profiles.debug]\n").unwrap();
+    assert!(!root.join(".kk-rbuild").exists());
+    fs::write(root.join("kk-rbuild.toml"), "[defaults]\nhost=['apg','bpg']\n[profiles.release]\nhost='release-host'\n[profiles.debug]\n").unwrap();
     let profiles = config::build_profiles(root).unwrap();
     assert_eq!(profiles.len(), 2);
     assert_eq!(profiles[0].name.as_deref(), Some("debug"));
     assert_eq!(profiles[0].hosts, ["apg", "bpg"]);
     assert_eq!(profiles[1].hosts, ["release-host"]);
-    assert!(!root.join(".remote-build").exists());
-    fs::create_dir(root.join(".remote-build")).unwrap();
-    fs::write(root.join(".remote-build/remote-build.toml"), "invalid").unwrap();
+    assert!(!root.join(".kk-rbuild").exists());
+    fs::create_dir(root.join(".kk-rbuild")).unwrap();
+    fs::write(root.join(".kk-rbuild/kk-rbuild.toml"), "invalid").unwrap();
     assert!(config::build_profiles(root).is_ok());
-    fs::remove_file(root.join("remote-build.toml")).unwrap();
+    fs::remove_file(root.join("kk-rbuild.toml")).unwrap();
     assert!(config::build_profiles(root).is_err());
     fs::write(
-        root.join(".remote-build/remote-build.toml"),
+        root.join(".kk-rbuild/kk-rbuild.toml"),
         "[defaults]\nhost='only'\n",
     )
     .unwrap();
@@ -953,7 +953,7 @@ fn tui_profiles_are_read_only_sorted_and_inherit_hosts() {
     assert_eq!(profiles[0].name, None);
     assert_eq!(profiles[0].hosts, ["only"]);
     fs::write(
-        root.join(".remote-build/remote-build.toml"),
+        root.join(".kk-rbuild/kk-rbuild.toml"),
         "[defaults]\nhost=[]\n",
     )
     .unwrap();
@@ -965,25 +965,25 @@ fn artifact_paths_are_readable_and_default_configuration_changes_reuse_output() 
     let directory = temp();
     let document =
         "[defaults]\nhost='builder'\ncommand='true'\n[profiles.release]\n[profiles.default]\n";
-    let first = resolve(directory.path(), document, &["remote-build"]);
+    let first = resolve(directory.path(), document, &["rbuild"]);
     let second = resolve(
         directory.path(),
         document,
-        &["remote-build", "--command", "different"],
+        &["rbuild", "--command", "different"],
     );
     assert_eq!(
         first.output_dir,
-        directory.path().join(".remote-build/artifacts/default")
+        directory.path().join(".kk-rbuild/artifacts/default")
     );
     assert_eq!(first.output_dir, second.output_dir);
     assert_eq!(first.namespace, second.namespace);
-    let explicit_default = resolve(directory.path(), document, &["remote-build", "default"]);
+    let explicit_default = resolve(directory.path(), document, &["rbuild", "default"]);
     assert_eq!(first.namespace, explicit_default.namespace);
     assert_eq!(first.output_dir, explicit_default.output_dir);
-    let release = resolve(directory.path(), document, &["remote-build", "release"]);
+    let release = resolve(directory.path(), document, &["rbuild", "release"]);
     assert_eq!(
         release.output_dir,
-        directory.path().join(".remote-build/artifacts/release")
+        directory.path().join(".kk-rbuild/artifacts/release")
     );
     assert_eq!(
         release.artifact_slot,
@@ -991,11 +991,11 @@ fn artifact_paths_are_readable_and_default_configuration_changes_reuse_output() 
     );
     let bad = "[defaults]\nhost='builder'\ncommand='true'\n[profiles.'../escape']\n";
     fs::write(
-        directory.path().join(".remote-build/remote-build.toml"),
+        directory.path().join(".kk-rbuild/kk-rbuild.toml"),
         bad,
     )
     .unwrap();
-    let cli = config::Cli::try_parse_from(["remote-build", "../escape"]).unwrap();
+    let cli = config::Cli::try_parse_from(["rbuild", "../escape"]).unwrap();
     assert!(config::resolve(&cli, directory.path()).is_err());
 }
 

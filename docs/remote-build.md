@@ -1,9 +1,7 @@
 # Remote builds
 
-`kk remote-build` captures local kk revisions, transfers missing commits and LFS
+`kk rbuild` captures local kk revisions, transfers missing commits and LFS
 contents over SSH, runs a remote command, and retrieves verified artifacts.
-`kk rbuild` is an alias for `kk remote-build`, with the same arguments and job
-commands.
 The implementation is part of kk; no separate `rbuild` executable is needed.
 This command currently supports Linux and macOS on both ends and requires
 compatible kk versions and OpenSSH. Source objects and artifacts are transferred
@@ -17,7 +15,7 @@ Start in the directory from which you will submit builds:
 
 ```sh
 kk rbuild init
-# Edit remote-build.toml: host, command and artifacts must match your project.
+# Edit kk-rbuild.toml: host, command and artifacts must match your project.
 kk rbuild debug
 ```
 
@@ -27,15 +25,15 @@ to overwrite an existing configuration at either supported location, even if the
 existing file is invalid. Run `kk rbuild --help` for setup and usage, or
 `kk rbuild init --help` for template generation details.
 
-Configuration is read from `remote-build.toml`, otherwise
-`.remote-build/remote-build.toml`, under the invocation directory. Discovery does
+Configuration is read from `kk-rbuild.toml`, otherwise
+`.kk-rbuild/kk-rbuild.toml`, under the invocation directory. Discovery does
 not search parent directories. Local paths use the invocation directory, except
 `build-files`, which uses the TOML file's directory. Whether to track or ignore the
 configuration is your choice. The directory can be a kk repository or an ordinary
 project directory containing several kk repositories. The old
 `remote-build/config.toml` location is no longer read or migrated automatically.
 
-For example, put this in `remote-build.toml`:
+For example, put this in `kk-rbuild.toml`:
 
 ```toml
 [defaults]
@@ -56,17 +54,17 @@ artifacts = ['app/build/outputs/apk/release/*.apk']
 ```
 
 ```sh
-kk remote-build debug
-kk remote-build release --command './gradlew assembleRelease --offline'
-kk remote-build status <job-id>
-kk remote-build logs <job-id>
-kk remote-build fetch <job-id>
+kk rbuild debug
+kk rbuild release --command './gradlew assembleRelease --offline'
+kk rbuild status <job-id>
+kk rbuild logs <job-id>
+kk rbuild fetch <job-id>
 ```
 
 Without configuration, supply the build settings directly:
 
 ```sh
-kk remote-build --host builder --command 'cargo build --release' \
+kk rbuild --host builder --command 'cargo build --release' \
   --artifacts 'target/release/my-app'
 ```
 
@@ -76,7 +74,7 @@ Artifact and `build-files` lists replace the previous list; environment entries 
 `build-files` uploads extra files or recursively selected directories separately
 from repository snapshots. Paths are relative to the TOML file's directory, with
 the same relative layout under the remote work root. For example, put an ignored
-script beside `.remote-build/remote-build.toml` and configure:
+script beside `.kk-rbuild/kk-rbuild.toml` and configure:
 
 ```toml
 [defaults]
@@ -89,7 +87,7 @@ to nonignored source files; use ignore rules for scripts that should stay untrac
 `command` still runs in `build-dir` (the work root by default), so a nondefault
 `build-dir` needs a corresponding relative script path. Persistent dirty records
 compare device/inode, size, nanosecond modification/change times and permissions.
-Unchanged local files reuse `.remote-build/build-file-cache/` without reading or
+Unchanged local files reuse `.kk-rbuild/build-file-cache/` without reading or
 copying their contents. Changed files are captured once, computing a checksum
 while copying; edits during capture abort the submission. No file watcher or
 background process is required: each invocation scans metadata.
@@ -109,7 +107,7 @@ This is file-level incremental synchronization implemented by kk, without an rsy
 executable on either end. Changed files are transferred in full; block-level delta
 transfer is not implemented. This cache is independent of repository tracking and commits. There are no
 glob patterns or absolute paths; missing files, symlinks and VCS metadata paths
-are rejected. Do not select the whole `.remote-build` state directory, including
+are rejected. Do not select the whole `.kk-rbuild` state directory, including
 its jobs; select individual scripts or a dedicated scripts directory.
 
 Uploads never overwrite existing remote files, including tracked source files.
@@ -158,7 +156,7 @@ The general kk `--config` and `--config-file` options do not set build settings.
 | `command` | Build command interpreted by the remote account's shell |
 | `build-files` | Extra files/directories relative to the TOML directory; copied under the remote work root |
 | `artifacts` | File globs relative to `build-dir`; every configured glob must match |
-| `output-dir` | Local artifact destination; defaults to `.remote-build/artifacts/<profile>/` (`default` without a profile) |
+| `output-dir` | Local artifact destination; defaults to `.kk-rbuild/artifacts/<profile>/` (`default` without a profile) |
 | `post-command` | Optional command run locally after verified retrieval |
 | `post-dir` | Local postprocessing directory; defaults to the invocation directory |
 | `env` | Remote environment table; CLI accepts repeated `--env KEY=VALUE` |
@@ -170,7 +168,7 @@ as does leaving it unset. `build-dir` is always relative to the remote source
 layout. Shell commands are passed as strings to the account shell with `-c`;
 interactive startup configuration is not assumed.
 
-Local state, task records, logs, and downloads live in `.remote-build/` under the
+Local state, task records, logs, and downloads live in `.kk-rbuild/` under the
 invocation directory. kk creates a default ignore file only if one does not
 exist; existing ignore rules remain unchanged. Configuration and `.gitignore`
 may be tracked there, but tracked runtime state is rejected before transfer.

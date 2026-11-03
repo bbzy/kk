@@ -1167,7 +1167,7 @@ fn template_parse_error_hint(err: &TemplateParseError) -> Option<String> {
 /// A command whose diagnostics have already been emitted by its child process.
 #[cfg(all(feature = "git", any(target_os = "linux", target_os = "macos")))]
 #[derive(Debug, Error)]
-#[error("remote-build exited with {0}")]
+#[error("rbuild exited with {0}")]
 pub(crate) struct RemoteBuildExit(pub u8);
 
 const BROKEN_PIPE_EXIT_CODE: u8 = 3;
