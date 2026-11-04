@@ -62,6 +62,7 @@ fn temporary_directory() -> io::Result<tempfile::TempDir> {
 fn receive_metadata(
     repo: &gix::Repository,
     remote_name: &RemoteName,
+    ctx: &GitSubprocessContext,
     wants: &[gix::ObjectId],
     destination: &std::path::Path,
     depth: usize,
@@ -74,7 +75,7 @@ fn receive_metadata(
     let mut connection = remote
         .connect(gix::remote::Direction::Fetch)
         .map_err(error)?;
-    let credentials = connection.configured_credentials_for_current_url();
+    let credentials = |action| ctx.credentials(action);
     let url = connection.transport_mut().to_url().into_owned();
     if let Some(mut options) = repo
         .transport_options(
@@ -159,6 +160,7 @@ fn receive_metadata(
 fn receive_metadata(
     _repo: &gix::Repository,
     _remote_name: &RemoteName,
+    _ctx: &GitSubprocessContext,
     _wants: &[gix::ObjectId],
     _destination: &std::path::Path,
     _depth: usize,
@@ -270,6 +272,7 @@ pub(crate) fn inspect(
             let received = match receive_metadata(
                 repo,
                 remote,
+                ctx,
                 &wants,
                 &temp.path().join("metadata.pack"),
                 depth,

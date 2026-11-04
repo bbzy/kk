@@ -188,6 +188,56 @@ impl GitSubprocessContext {
             .map_err(|err| GitSubprocessError::External(err.to_string()))
     }
 
+    /// Delegate credential configuration, helpers and prompts to the same Git as fetch.
+    #[cfg(feature = "git-network")]
+    pub(crate) fn credentials(
+        &self,
+        action: gix::credentials::helper::Action,
+    ) -> gix::credentials::protocol::Result {
+        use std::io::Write as _;
+
+        use gix::error::ErrorExt as _;
+        use gix::error::ResultExt as _;
+
+        let failure = || gix::error::message("System Git credential operation failed");
+        let mut command = self.create_command();
+        command
+            .args(["credential", action.as_arg(false)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut child = self.spawn_cmd(command).or_raise_erased(failure)?;
+        let mut input = child.stdin.take().expect("credential stdin is piped");
+        let written = action
+            .send(&mut input)
+            .and_then(|()| input.write_all(b"\n"));
+        drop(input);
+        if written.is_err() {
+            drop(child.kill());
+            drop(child.wait());
+            return Err(failure().raise_erased());
+        }
+        let result = child.wait_with_output().or_raise_erased(failure)?;
+        if !result.status.success() {
+            return Err(failure().raise_erased());
+        }
+        let outcome = if action.expects_output() {
+            let options = action.context().expect("Get has context").options;
+            let context = gix::credentials::protocol::Context::from_bytes(&result.stdout, options)
+                .map_err(|_| failure().raise_erased())?;
+            Some(gix::credentials::helper::Outcome {
+                username: context.username.clone(),
+                password: context.password.clone(),
+                oauth_refresh_token: context.oauth_refresh_token.clone(),
+                quit: context.quit.unwrap_or(false),
+                next: context.into(),
+            })
+        } else {
+            None
+        };
+        gix::credentials::protocol::helper_outcome_to_result(outcome, action)
+    }
+
     /// Spawn the git command
     pub(crate) fn spawn_cmd(&self, mut git_cmd: Command) -> Result<Child, GitSubprocessError> {
         tracing::debug!(cmd = ?git_cmd, "spawning a git subprocess");
@@ -1516,5 +1566,86 @@ Done";
     #[test]
     fn test_initial_overall_progress_is_zero() {
         assert_eq!(GitProgress::default().overall(), 0.0);
+    }
+}
+
+#[cfg(all(test, feature = "git-network"))]
+mod credential_tests {
+    use super::*;
+
+    #[test]
+    fn system_git_credentials_roundtrip() {
+        let directory = tempfile::tempdir().unwrap();
+        let git_dir = directory.path().join("repo");
+        gix::ThreadSafeRepository::init(&git_dir, gix::create::Kind::Bare, Default::default())
+            .unwrap();
+        let storage = directory.path().join("credentials");
+        let mut config = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(git_dir.join("credential-config"))
+            .unwrap();
+        use std::io::Write as _;
+        writeln!(
+            config,
+            "\n[credential]\nhelper =\nhelper = store --file={}\nuseHttpPath = true",
+            storage.display()
+        )
+        .unwrap();
+        let mut main_config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(git_dir.join("config"))
+            .unwrap();
+        writeln!(main_config, "\n[include]\npath = credential-config").unwrap();
+        let context = GitSubprocessContext::new(
+            git_dir,
+            GitSubprocessOptions {
+                executable_path: "git".into(),
+                environment: [
+                    ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+                    ("GIT_ASKPASS".into(), "".into()),
+                    ("SSH_ASKPASS".into(), "".into()),
+                    ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+                    (
+                        "GIT_CONFIG_GLOBAL".into(),
+                        directory.path().join("absent").into_os_string(),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            },
+        );
+        use gix::credentials::helper::Action;
+        use gix::credentials::helper::NextAction;
+        use gix::credentials::protocol::Context;
+        let credential = Context {
+            protocol: Some("https".into()),
+            host: Some("credential.invalid".into()),
+            path: Some("project".into()),
+            username: Some("fixture".into()),
+            password: Some("test-only-password".into()),
+            ..Default::default()
+        };
+        context
+            .credentials(NextAction::from(credential).store())
+            .unwrap();
+        assert!(
+            context
+                .credentials(Action::get_for_url("https://credential.invalid/other"))
+                .is_err()
+        );
+        let obtained = context
+            .credentials(Action::get_for_url("https://credential.invalid/project"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(obtained.identity.username, "fixture");
+        assert_eq!(obtained.identity.password, "test-only-password");
+        context.credentials(obtained.next.erase()).unwrap();
+        assert!(
+            context
+                .credentials(Action::get_for_url("https://credential.invalid/project"))
+                .is_err()
+        );
     }
 }
