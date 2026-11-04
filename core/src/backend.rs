@@ -828,6 +828,11 @@ pub trait Backend: Any + Send + Sync + Debug {
         Ok(false)
     }
 
+    /// Checks uncached tree storage before reusing rebuildable merge output.
+    fn tree_is_available(&self, _id: &TreeId) -> bool {
+        true
+    }
+
     /// The length of commit IDs in bytes.
     fn commit_id_length(&self) -> usize;
 

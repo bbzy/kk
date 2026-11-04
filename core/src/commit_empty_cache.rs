@@ -24,6 +24,8 @@ use blake2::Digest as _;
 
 use crate::backend::BackendResult;
 use crate::backend::CommitId;
+use crate::commit::Commit;
+use crate::content_hash::ContentHash as _;
 use crate::derived_data::DerivedData;
 use crate::derived_data::DerivedDataStore;
 use crate::hex_util;
@@ -51,7 +53,7 @@ impl CommitEmptyCache {
         boundaries.sort_unstable();
         let mut hash = Blake2b512::new();
         // Bump this when either the serialization or empty/merge semantics change.
-        hash.update(b"kk-merge-empty-v1\0");
+        hash.update(b"kk-merge-empty-v2\0");
         hash.update(format!("{:?}", store.merge_options()));
         for id in &boundaries {
             hash.update(id.as_bytes());
@@ -108,14 +110,26 @@ impl CommitEmptyCache {
 
     }
 
-    /// Looks up an answer without reading or merging the commit's trees.
-    pub fn get(&self, id: &CommitId) -> Option<bool> {
-        self.data.get(id.as_bytes())
+    fn key(commit: &Commit) -> Vec<u8> {
+        let mut fingerprint = Blake2b512::new();
+        commit.tree_ids().hash(&mut fingerprint);
+        commit.parent_ids().hash(&mut fingerprint);
+        let mut key = commit.change_id().to_bytes();
+        key.extend_from_slice(&fingerprint.finalize());
+        key
+    }
+
+    /// Looks up this change's exact content and parent version.
+    ///
+    /// Metadata-only rewrites share a result; edits, rebases and divergent
+    /// versions do not.
+    pub fn get(&self, commit: &Commit) -> Option<bool> {
+        self.data.get(&Self::key(commit))
     }
 
     /// Records a successful exact answer. Persistence failures are harmless.
-    pub fn put(&self, id: &CommitId, empty: bool) {
-        if let Err(err) = self.data.put(id.as_bytes(), empty) {
+    pub fn put(&self, commit: &Commit, empty: bool) {
+        if let Err(err) = self.data.put(&Self::key(commit), empty) {
             tracing::debug!(%err, "could not persist merge-empty cache");
         }
     }

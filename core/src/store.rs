@@ -46,6 +46,7 @@ use crate::repo_path::RepoPath;
 use crate::repo_path::RepoPathBuf;
 use crate::signing::Signer;
 use crate::tree::Tree;
+use crate::tree_merge::TreeMergeCache;
 
 // There are more tree objects than commits, and trees are often shared across
 // commits.
@@ -61,6 +62,7 @@ pub struct Store {
     commit_cache: CachedLoader<CommitId, Arc<backend::Commit>>,
     tree_cache: CachedLoader<(RepoPathBuf, TreeId), Arc<backend::Tree>>,
     merge_options: MergeOptions,
+    tree_merge_cache: OnceLock<TreeMergeCache>,
     extension_caches: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     empty_cache: OnceLock<Option<crate::commit_empty_cache::CommitEmptyCache>>,
 }
@@ -86,6 +88,7 @@ impl Store {
             commit_cache: CachedLoader::new(COMMIT_CACHE_CAPACITY),
             tree_cache: CachedLoader::new(TREE_CACHE_CAPACITY),
             merge_options,
+            tree_merge_cache: OnceLock::new(),
             extension_caches: Mutex::new(HashMap::new()),
                     empty_cache: OnceLock::new(),
         })
@@ -113,6 +116,10 @@ impl Store {
 
     /// Returns the copy records between `root` and `head`. See
     /// [`Backend::get_copy_records()`].
+    pub(crate) fn tree_merge_cache(&self) -> &TreeMergeCache {
+        self.tree_merge_cache.get_or_init(|| TreeMergeCache::new(self))
+    }
+
     /// Returns a typed cache shared by higher-layer operations using this Store.
     pub fn extension_cache<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
         let value = self.extension_caches.lock().unwrap()
@@ -306,5 +313,8 @@ impl Store {
     pub fn clear_caches(&self) {
         self.commit_cache.clear();
         self.tree_cache.clear();
+        if let Some(cache) = self.tree_merge_cache.get() {
+            cache.clear();
+        }
     }
 }

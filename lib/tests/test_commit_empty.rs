@@ -14,6 +14,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::sync::Arc;
 
 use gix::objs::Write as _;
 use itertools::Itertools as _;
@@ -260,7 +261,7 @@ fn test_exact_empty_propagates_missing_file_errors(backend: TestRepoBackend) -> 
     // Exact checks preserve the original full-merge behavior, including errors.
     assert!(commit.is_empty(repo_mut).block_on().is_err());
     if let Some(cache) = store.empty_cache() {
-        assert_eq!(cache.get(commit.id()), None);
+        assert_eq!(cache.get(&commit), None);
     }
     let commit = repo_mut
         .new_commit(vec![left.id().clone(), right.id().clone()], left_tree)
@@ -474,12 +475,78 @@ fn test_empty_cache_preserves_raw_git_tree_identity(mode: &str, expected: bool) 
 }
 
 #[test]
+fn test_empty_cache_reuses_metadata_rewrites_and_separates_change_versions() -> TestResult {
+    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let repo = &test_repo.repo;
+    let mut tx = repo.start_transaction();
+    let repo_mut = tx.repo_mut();
+    let left_tree = create_tree(repo, &[(repo_path("left"), "left")]);
+    let left = repo_mut
+        .new_commit(
+            vec![repo.store().root_commit_id().clone()],
+            left_tree.clone(),
+        )
+        .write_unwrap();
+    let right = repo_mut
+        .new_commit(
+            vec![repo.store().root_commit_id().clone()],
+            create_tree(repo, &[(repo_path("right"), "right")]),
+        )
+        .write_unwrap();
+    let tree = merge_commit_trees(repo_mut, &[left.clone(), right.clone()]).block_on()?;
+    let original = repo_mut
+        .new_commit(vec![left.id().clone(), right.id().clone()], tree)
+        .write_unwrap();
+    assert!(original.is_empty(repo_mut).block_on()?);
+    let renamed = repo_mut
+        .rewrite_commit(&original).block_on()
+        .set_description("updated description")
+        .write_unwrap();
+    assert_eq!(renamed.change_id(), original.change_id());
+    assert_ne!(renamed.id(), original.id());
+    assert_eq!(renamed.cached_is_empty(repo_mut).block_on()?, Some(true));
+
+    let edited = repo_mut
+        .rewrite_commit(&original).block_on()
+        .set_tree(left_tree)
+        .write_unwrap();
+    assert_eq!(edited.change_id(), original.change_id());
+    assert_eq!(edited.cached_is_empty(repo_mut).block_on()?, None);
+    assert!(!edited.is_empty(repo_mut).block_on()?);
+    let reparented = repo_mut
+        .rewrite_commit(&original).block_on()
+        .set_parents(vec![right.id().clone(), left.id().clone()])
+        .write_unwrap();
+    assert_eq!(reparented.cached_is_empty(repo_mut).block_on()?, None);
+    assert!(reparented.is_empty(repo_mut).block_on()?);
+    repo_mut.rebase_descendants().block_on()?;
+    let repo = tx.commit("test").block_on()?;
+    let reloaded = test_repo
+        .env
+        .load_repo_at_head(repo.settings(), test_repo.repo_path());
+    for (commit, expected) in [
+        (original, true),
+        (renamed, true),
+        (edited, false),
+        (reparented, true),
+    ] {
+        let commit = reloaded.store().get_commit(commit.id())?;
+        assert_eq!(
+            commit.cached_is_empty(reloaded.as_ref()).block_on()?,
+            Some(expected)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_empty_cache_merge_options_and_history_context() -> TestResult {
     let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
     let repo = &test_repo.repo;
     let store = repo.store();
-    let id = store.root_commit_id();
-    store.empty_cache().unwrap().put(id, true);
+    let commit = store.root_commit().block_on();
+    let id = commit.id();
+    store.empty_cache().unwrap().put(&commit, true);
     let original_context = store.empty_cache().unwrap().context().to_owned();
     assert!(store.empty_cache().unwrap().history_is_current());
     let mut config = testutils::base_user_config();
@@ -492,9 +559,9 @@ fn test_empty_cache_merge_options_and_history_context() -> TestResult {
         .load_repo_at_head(&settings, test_repo.repo_path());
     let cache = changed.store().empty_cache().unwrap();
     assert_ne!(cache.context(), original_context);
-    assert_eq!(cache.get(id), None);
-    cache.put(id, false);
-    assert_eq!(store.empty_cache().unwrap().get(id), Some(true));
+    assert_eq!(cache.get(&commit), None);
+    cache.put(&commit, false);
+    assert_eq!(store.empty_cache().unwrap().get(&commit), Some(true));
 
     let backend = store.backend().downcast_ref::<GitBackend>().unwrap();
     fs::write(backend.git_repo().shallow_file(), format!("{}\n", id.hex()))?;
@@ -506,7 +573,7 @@ fn test_empty_cache_merge_options_and_history_context() -> TestResult {
         changed.store().empty_cache().unwrap().context(),
         original_context
     );
-    assert_eq!(changed.store().empty_cache().unwrap().get(id), None);
+    assert_eq!(changed.store().empty_cache().unwrap().get(&commit), None);
     Ok(())
 }
 
@@ -514,14 +581,14 @@ fn test_empty_cache_merge_options_and_history_context() -> TestResult {
 fn test_empty_cache_corruption_and_failed_persistence() -> TestResult {
     let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
     let repo = &test_repo.repo;
-    let id = repo.store().root_commit_id();
+    let commit = repo.store().root_commit().block_on();
     let cache = repo.store().empty_cache().unwrap();
-    cache.put(id, true);
+    cache.put(&commit, true);
     let path = test_repo
         .repo_path()
         .join("empty-cache")
         .join(cache.context())
-        .join(&id.hex()[..2]);
+        .join(&commit.change_id().hex()[..2]);
     let contents = fs::read_to_string(&path)?;
     // Valid JSON with a flipped answer must still be rejected by the checksum.
     fs::write(&path, contents.replace("true", "false"))?;
@@ -529,12 +596,15 @@ fn test_empty_cache_corruption_and_failed_persistence() -> TestResult {
         .env
         .load_repo_at_head(repo.settings(), test_repo.repo_path());
     let cache = reloaded.store().empty_cache().unwrap();
-    assert_eq!(cache.get(id), None);
-    cache.put(id, true);
+    assert_eq!(cache.get(&commit), None);
+    cache.put(&commit, true);
     let reloaded = test_repo
         .env
         .load_repo_at_head(repo.settings(), test_repo.repo_path());
-    assert_eq!(reloaded.store().empty_cache().unwrap().get(id), Some(true));
+    assert_eq!(
+        reloaded.store().empty_cache().unwrap().get(&commit),
+        Some(true)
+    );
 
     fs::remove_file(&path)?;
     fs::create_dir(&path)?;
@@ -542,8 +612,8 @@ fn test_empty_cache_corruption_and_failed_persistence() -> TestResult {
         .env
         .load_repo_at_head(repo.settings(), test_repo.repo_path());
     let cache = reloaded.store().empty_cache().unwrap();
-    cache.put(id, false);
-    assert_eq!(cache.get(id), Some(false));
+    cache.put(&commit, false);
+    assert_eq!(cache.get(&commit), Some(false));
     Ok(())
 }
 
@@ -556,12 +626,16 @@ fn test_empty_cache_concurrent_writers_preserve_the_same_shard() -> TestResult {
             .env
             .load_repo_at_head(test_repo.repo.settings(), test_repo.repo_path());
         threads.push(std::thread::spawn(move || {
-            let mut bytes = vec![0; repo.store().commit_id_length()];
+            let root = repo.store().root_commit().block_on();
+            let mut data = root.store_commit().as_ref().clone();
+            let mut bytes = data.change_id.to_bytes();
             *bytes.last_mut().unwrap() = suffix;
+            data.change_id = backend::ChangeId::new(bytes);
+            let commit = Commit::new(repo.store().clone(), root.id().clone(), Arc::new(data));
             repo.store()
                 .empty_cache()
                 .unwrap()
-                .put(&backend::CommitId::new(bytes), suffix % 2 == 0);
+                .put(&commit, suffix % 2 == 0);
         }));
     }
     for thread in threads {
@@ -571,13 +645,14 @@ fn test_empty_cache_concurrent_writers_preserve_the_same_shard() -> TestResult {
         .env
         .load_repo_at_head(test_repo.repo.settings(), test_repo.repo_path());
     for suffix in 0..16 {
-        let mut bytes = vec![0; repo.store().commit_id_length()];
+        let root = repo.store().root_commit().block_on();
+        let mut data = root.store_commit().as_ref().clone();
+        let mut bytes = data.change_id.to_bytes();
         *bytes.last_mut().unwrap() = suffix;
+        data.change_id = backend::ChangeId::new(bytes);
+        let commit = Commit::new(repo.store().clone(), root.id().clone(), Arc::new(data));
         assert_eq!(
-            repo.store()
-                .empty_cache()
-                .unwrap()
-                .get(&backend::CommitId::new(bytes)),
+            repo.store().empty_cache().unwrap().get(&commit),
             Some(suffix % 2 == 0)
         );
     }
@@ -591,7 +666,7 @@ fn test_empty_cache_does_not_recreate_a_moved_repository() -> TestResult {
     let cache = store.empty_cache().unwrap();
     let original = test_repo.repo_path();
     fs::rename(original, test_repo.env.root().join("moved"))?;
-    cache.put(store.root_commit_id(), true);
+    cache.put(&store.root_commit().block_on(), true);
     assert!(!original.exists());
     Ok(())
 }

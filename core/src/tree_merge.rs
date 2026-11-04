@@ -48,6 +48,9 @@ use crate::tree::ToTreeMergeExt as _;
 use crate::tree::Tree;
 use crate::tree_walk::PrioritizedFutures;
 
+mod cache;
+pub(crate) use cache::TreeMergeCache;
+
 /// The returned conflict will either be resolved or have the same number of
 /// sides as the input.
 pub async fn merge_trees(store: &Arc<Store>, merge: Merge<TreeId>) -> BackendResult<Merge<TreeId>> {
@@ -55,6 +58,11 @@ pub async fn merge_trees(store: &Arc<Store>, merge: Merge<TreeId>) -> BackendRes
         Ok(tree) => return Ok(Merge::resolved(tree)),
         Err(merge) => merge,
     };
+    let cache = store.tree_merge_cache();
+    if let Some(result) = cache.get(store, &merge) {
+        return Ok(result);
+    }
+    let input = merge.clone();
 
     let mut merger = TreeMerger {
         store: store.clone(),
@@ -66,7 +74,9 @@ pub async fn merge_trees(store: &Arc<Store>, merge: Merge<TreeId>) -> BackendRes
         merge.map(|tree_id| Some(TreeValue::Tree(tree_id.clone()))),
     );
     let trees = merger.merge().await?;
-    Ok(trees.map(|tree| tree.id().clone()))
+    let result = trees.map(|tree| tree.id().clone());
+    cache.put(&input, &result);
+    Ok(result)
 }
 
 struct MergedTreeInput {

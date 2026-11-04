@@ -200,12 +200,12 @@ impl Commit {
         }
         if self.parent_ids().len() > 1 {
             if let Some(cache) = self.store.empty_cache() {
-                if let Some(empty) = cache.get(self.id()) {
+                if let Some(empty) = cache.get(self) {
                     return Ok(empty);
                 }
 
                 let empty = is_backend_commit_empty(index, &self.store, &self.data).await?;
-                cache.put(self.id(), empty);
+                cache.put(self, empty);
                 return Ok(empty);
             }
 
@@ -229,7 +229,7 @@ impl Commit {
         if self.parent_ids().len() > 1
             && let Some(cache) = self.store.empty_cache()
         {
-            return Ok(cache.get(self.id()));
+            return Ok(cache.get(self));
         }
 
         is_backend_commit_empty(index, &self.store, &self.data).await.map(Some)

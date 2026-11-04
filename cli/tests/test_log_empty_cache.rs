@@ -20,6 +20,8 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use jj_lib::backend::ChangeId;
+use jj_lib::object_id::ObjectId as _;
 use test_case::test_case;
 
 use crate::common::TestEnvironment;
@@ -205,13 +207,18 @@ fn test_log_empty_cache_preserves_exact_queries(extra: bool) {
 }
 
 #[test]
-fn test_log_empty_cache_rewrites_get_a_new_key() {
+fn test_log_empty_cache_reuses_metadata_and_invalidates_content() {
     let test_env = TestEnvironment::default();
     prepare_merge(&test_env, false);
     let work = test_env.work_dir("repo");
     work.run_jj(["log", "-r", "@", "-G", "-T", "empty"])
         .success();
     let _lock = block_worker(work.root());
+    work.run_jj(["describe", "-m", "renamed merge"]).success();
+    let output = work.run_jj(["log", "-r", "@", "-G"]).success();
+    assert!(output.stdout.raw().contains("(empty)"), "{output}");
+    assert!(!output.stdout.raw().contains("(calculating)"), "{output}");
+
     work.write_file("c", "extra");
     let output = work.run_jj(["log", "-r", "@", "-G"]);
     let output = output.success();
@@ -248,11 +255,12 @@ fn test_log_empty_cache_progresses_while_output_is_blocked() {
     prepare_merge(&test_env, false);
     let work = test_env.work_dir("repo");
     let id = work
-        .run_jj(["log", "-r", "@", "-G", "-T", "commit_id"])
+        .run_jj(["log", "-r", "@", "-G", "-T", "change_id"])
         .success()
         .stdout
         .raw()
         .to_owned();
+    let id = ChangeId::try_from_reverse_hex(id).unwrap().hex();
     let environment = test_env.new_jj_cmd();
     let mut command = Command::new(environment.get_program());
     command.env_clear().current_dir(work.root());
@@ -286,7 +294,13 @@ fn test_log_empty_cache_progresses_while_output_is_blocked() {
                 fs::read(path)
                     .ok()
                     .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                    .is_some_and(|value| value["entries"][&id].as_bool() == Some(true))
+                    .is_some_and(|value| {
+                        value["entries"].as_object().is_some_and(|entries| {
+                            entries.iter().any(|(key, value)| {
+                                key.starts_with(&id) && value.as_bool() == Some(true)
+                            })
+                        })
+                    })
             });
         if ready {
             break;

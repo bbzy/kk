@@ -1260,6 +1260,12 @@ impl Backend for GitBackend {
         Ok(self.history_state()?.graph.as_ref().is_some_and(|graph| !graph.missing.is_empty()))
     }
 
+    fn tree_is_available(&self, id: &TreeId) -> bool {
+        let git = self.git_repo();
+        git.find_header(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
+            .is_ok_and(|header| header.kind() == gix::objs::Kind::Tree)
+    }
+
     fn commit_id_length(&self) -> usize {
         self.base_repo.objects.object_hash().len_in_bytes()
     }
