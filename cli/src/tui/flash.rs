@@ -119,6 +119,16 @@ impl Flash {
         changed
     }
 
+    pub fn dismiss_error(&mut self, error: &str) {
+        if let Some(index) = self
+            .live
+            .iter()
+            .rposition(|entry| entry.error.as_deref() == Some(error))
+        {
+            self.live.remove(index);
+        }
+    }
+
     pub fn dismiss_oldest(&mut self) {
         if !self.live.is_empty() {
             self.live.remove(0);
@@ -249,5 +259,23 @@ mod tests {
                 .as_deref(),
             Some("error")
         );
+    }
+}
+
+#[cfg(test)]
+mod failure_feedback_tests {
+    use super::*;
+
+    #[test]
+    fn dialog_suppresses_only_matching_live_feedback_and_keeps_history() {
+        let mut flash = Flash::new(Duration::from_secs(3));
+        flash.error("independent error");
+        flash.running(42, "kk push".into());
+        flash.finished(42, Err("push failed".into()));
+        flash.dismiss_error("push failed");
+        assert_eq!(flash.live.len(), 1);
+        assert_eq!(flash.live[0].error.as_deref(), Some("independent error"));
+        assert_eq!(flash.completed.len(), 1);
+        assert_eq!(flash.completed[0].error.as_deref(), Some("push failed"));
     }
 }

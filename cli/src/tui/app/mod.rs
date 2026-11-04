@@ -1063,6 +1063,7 @@ impl App {
         ) else {
             return false;
         };
+        self.flash.dismiss_error(error);
         self.finish_overlay(None);
         self.next_dialog = self.next_dialog.wrapping_add(1);
         self.overlay = Some(dialog);
@@ -1111,7 +1112,7 @@ impl App {
                         .request
                         .as_ref()
                         .is_some_and(|request| self.command_failed(request, &error));
-                    if report_error {
+                    if report_error && !handled {
                         self.flash.error(error);
                     }
                     if handled {
@@ -1136,8 +1137,8 @@ impl App {
                     self.last_closed_applied = true;
                 }
                 if let Err(error) = result {
-                    self.command_failed(&request, &error);
-                    if report_error {
+                    let handled = self.command_failed(&request, &error);
+                    if report_error && !handled {
                         self.flash.error(error);
                     }
                 }
@@ -1211,8 +1212,8 @@ impl App {
                         self.request_preview();
                     }
                     Err(error) => {
-                        self.command_failed(&applied.request, &error);
-                        if report_error {
+                        let handled = self.command_failed(&applied.request, &error);
+                        if report_error && !handled {
                             self.flash.error(error);
                         }
                     }
@@ -2105,6 +2106,12 @@ impl App {
                     .get(&["ui", "mouse_support"])
                     .and_then(toml::Value::as_bool)
                     == Some(false)
+                {
+                    return;
+                }
+                if let Some(Overlay::Choose(dialog)) = &mut self.overlay
+                    && let Some(failure) = &mut dialog.command_failure
+                    && failure.mouse_event(event)
                 {
                     return;
                 }

@@ -718,7 +718,15 @@ impl Session {
                 Ok(None)
             }
             Effect::Copy(value) => {
-                if let Err(error) = write_clipboard(&value) {
+                let result = write_clipboard(&value);
+                if let Some(super::overlay::Overlay::Choose(dialog)) = &mut app.overlay
+                    && let Some(failure) = &mut dialog.command_failure
+                {
+                    failure.feedback = match result {
+                        Ok(()) => "Copied".into(),
+                        Err(error) => format!("Copy failed: {error}"),
+                    };
+                } else if let Err(error) = result {
                     app.flash.error(error.to_string());
                 }
                 Ok(None)
