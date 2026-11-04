@@ -423,6 +423,19 @@ impl Session {
                 } else {
                     runner.prepare(request)
                 };
+                if matches!(kind, Read::Details { .. }) {
+                    let result = self
+                        .runtime
+                        .block_on(prepared.execute())
+                        .map_err(|error| error.to_string())
+                        .and_then(|output| output.success());
+                    app.reply(Reply::Read {
+                        kind,
+                        workspace,
+                        result,
+                    });
+                    return Ok(None);
+                }
                 if let Read::History(ticket) = &kind {
                     if let Some(batch_size) = app.log_batch_size() {
                         let ticket = ticket.clone();
