@@ -185,7 +185,7 @@ pub struct GitBackend {
     history_state: OnceLock<crate::history::ShallowState>,
     extra_metadata_store: TableStore,
     cached_extra_metadata: Mutex<Option<Arc<ReadonlyTable>>>,
-    pub(crate) lfs_pending: Mutex<std::collections::HashMap<gix::ObjectId, bool>>,
+    pub(crate) lfs_state: once_cell::sync::OnceCell<Mutex<crate::lfs_state::State>>,
     git_executable: PathBuf,
     write_change_id_header: bool,
 }
@@ -279,7 +279,7 @@ impl GitBackend {
             history_state: OnceLock::new(),
             extra_metadata_store,
             cached_extra_metadata: Mutex::new(None),
-            lfs_pending: Mutex::new(std::collections::HashMap::new()),
+            lfs_state: once_cell::sync::OnceCell::new(),
             git_executable: settings.git_executable.clone(),
             write_change_id_header: settings.write_change_id_header,
         }
@@ -1458,7 +1458,7 @@ impl Backend for GitBackend {
             })?;
         let oid = oid.detach();
         drop(locked_repo);
-        crate::lfs_state::record_object(self, oid);
+        crate::lfs_state::record_tree(self, oid, contents);
         Ok(TreeId::from_bytes(oid.as_bytes()))
     }
 
@@ -1616,7 +1616,7 @@ impl Backend for GitBackend {
         mut_table.add_entry(id.to_bytes(), extras);
         self.save_extra_metadata_table(mut_table, &table_lock)?;
         drop(locked_repo);
-        crate::lfs_state::record_object(self, gix::ObjectId::from_bytes_or_panic(id.as_bytes()));
+        crate::lfs_state::record_commit(self, id.as_bytes(), &contents);
         Ok((id, contents))
     }
 

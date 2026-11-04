@@ -188,6 +188,10 @@ impl Transaction {
         };
 
         let index = base_repo.index_store().write_index(mut_index, &operation)?;
+        #[cfg(feature = "git")]
+        if let Ok(backend) = crate::git::get_git_backend(base_repo.store()) {
+            crate::lfs::state::flush(backend);
+        }
         let unpublished = UnpublishedOperation::new(base_repo.loader(), operation, view, index);
         Ok(unpublished)
     }

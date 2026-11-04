@@ -135,12 +135,15 @@ pub enum Transfer<'a> {
 /// Uses the same blob-based scope as git-lfs push, stopping at shallow boundaries
 /// and never following gitlinks. Large blobs are skipped without reading contents.
 pub fn has_push_objects(repo: &dyn Repo, commit: &Commit) -> io::Result<bool> {
+    if commit.id() == repo.store().root_commit_id() {
+        return Ok(false);
+    }
     let backend = get_git_backend(repo.store()).map_err(io::Error::other)?;
     if let Some(value) = state::get(backend, commit.id().as_bytes()) {
         return Ok(value);
     }
-    let value = PushScanner::load(repo)?.scan(commit)?.is_needed();
-    state::put(backend, commit.id().as_bytes(), value);
+    let value = state::discover(backend, commit.id().as_bytes())?;
+    state::flush(backend);
     Ok(value)
 }
 

@@ -18,18 +18,22 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 
 use bstr::BStr;
-use futures::StreamExt as _;
+use clru::CLruCache;
 use futures::AsyncReadExt as _;
 use gix_attributes::StateRef;
 use gix_filter::eol;
+use pollster::FutureExt as _;
 
+use jj_core::backend::FileId;
 use jj_core::backend::TreeValue;
 use jj_core::matchers::Matcher;
 use jj_core::matchers::Visit;
@@ -132,6 +136,26 @@ pub enum AttributeSource {
 pub(crate) struct DirectoryRules {
     search: gix_attributes::Search,
     collection: gix_attributes::search::MetadataCollection,
+    inputs: Vec<(RepoPathBuf, Vec<u8>)>,
+}
+
+type RuleKey = (PathBuf, Vec<(RepoPathBuf, Vec<u8>)>);
+
+/// Parsed immutable rule inputs shared by operations within a Store.
+pub(crate) struct AttributeCache {
+    empty: once_cell::sync::OnceCell<Arc<DirectoryRules>>,
+    rules: Mutex<CLruCache<RuleKey, Arc<DirectoryRules>>>,
+    blobs: Mutex<CLruCache<FileId, Arc<Vec<u8>>>>,
+}
+
+impl Default for AttributeCache {
+    fn default() -> Self {
+        Self {
+            empty: once_cell::sync::OnceCell::new(),
+            rules: Mutex::new(CLruCache::new(NonZeroUsize::new(128).unwrap())),
+            blobs: Mutex::new(CLruCache::new(NonZeroUsize::new(128).unwrap())),
+        }
+    }
 }
 
 /// The resolved attribute values and their winning locations.
@@ -146,7 +170,7 @@ type DirectoryCell = OnceLock<Result<Arc<DirectoryRules>, Arc<io::Error>>>;
 pub(crate) struct RepositoryAttributes {
     root: PathBuf,
     source: AttributeSource,
-    recorded: BTreeMap<RepoPathBuf, Vec<u8>>,
+    tree: Option<MergedTree>,
     directories: RwLock<BTreeMap<RepoPathBuf, Arc<DirectoryCell>>>,
 }
 
@@ -155,30 +179,12 @@ impl RepositoryAttributes {
         root: &Path,
         tree: &MergedTree,
         source: AttributeSource,
-        scope: &dyn Matcher,
+        _scope: &dyn Matcher,
     ) -> io::Result<Self> {
-        let mut recorded = BTreeMap::new();
-        let matcher = AttributesMatcher(scope);
-        let mut entries = tree.entries_matching(&matcher);
-        while let Some((path, value)) = entries.next().await {
-            let value = value.map_err(io::Error::other)?;
-            // Preserve the existing first-added-side fallback for conflicted attributes.
-            let value = value.as_normal().or_else(|| value.adds().flatten().next());
-            if let Some(TreeValue::File { id, .. }) = value {
-                let mut contents = Vec::new();
-                tree.store()
-                    .read_file(&path, id)
-                    .await
-                    .map_err(io::Error::other)?
-                    .read_to_end(&mut contents)
-                    .await?;
-                recorded.insert(path, contents);
-            }
-        }
         Ok(Self {
             root: root.to_owned(),
             source,
-            recorded,
+            tree: Some(tree.clone()),
             directories: RwLock::new(BTreeMap::new()),
         })
     }
@@ -204,13 +210,28 @@ impl RepositoryAttributes {
         let inherited = if let Some(parent) = directory.parent() {
             self.directory_rules(parent)?
         } else {
-            let mut collection = gix_attributes::search::MetadataCollection::default();
-            let search = gix_attributes::Search::new_globals(
-                std::iter::empty::<PathBuf>(),
-                &mut Vec::new(),
-                &mut collection,
-            )?;
-            Arc::new(DirectoryRules { search, collection })
+            let create = || -> io::Result<_> {
+                let mut collection = gix_attributes::search::MetadataCollection::default();
+                let search = gix_attributes::Search::new_globals(
+                    std::iter::empty::<PathBuf>(),
+                    &mut Vec::new(),
+                    &mut collection,
+                )?;
+                Ok(Arc::new(DirectoryRules {
+                    search,
+                    collection,
+                    inputs: Vec::new(),
+                }))
+            };
+            if let Some(tree) = &self.tree {
+                tree.store()
+                    .extension_cache::<AttributeCache>()
+                    .empty
+                    .get_or_try_init(create)?
+                    .clone()
+            } else {
+                create()?
+            }
         };
         let path = directory.join(RepoPathComponent::new(".gitattributes").unwrap());
         let disk_path = path.to_fs_path(&self.root).map_err(io::Error::other)?;
@@ -223,8 +244,55 @@ impl RepositoryAttributes {
                 Err(err) => return Err(err),
             }
         }
-        if let Some(bytes) = bytes.as_ref().or_else(|| self.recorded.get(&path)) {
+        if bytes.is_none()
+            && let Some(tree) = &self.tree
+        {
+            bytes = async {
+                let value = tree.path_value(&path).await.map_err(io::Error::other)?;
+                // Keep the existing first-added-side fallback for conflicted rules.
+                let value = value.as_normal().or_else(|| value.adds().flatten().next());
+                if let Some(TreeValue::File { id, .. }) = value {
+                    let cache = tree.store().extension_cache::<AttributeCache>();
+                    if let Some(bytes) = cache.blobs.lock().unwrap().get(id).cloned() {
+                        return Ok::<_, io::Error>(Some(bytes.as_ref().clone()));
+                    }
+                    let mut bytes = Vec::new();
+                    tree.store()
+                        .read_file(&path, id)
+                        .await
+                        .map_err(io::Error::other)?
+                        .read_to_end(&mut bytes)
+                        .await?;
+                    cache
+                        .blobs
+                        .lock()
+                        .unwrap()
+                        .put(id.clone(), Arc::new(bytes.clone()));
+                    Ok(Some(bytes))
+                } else {
+                    Ok(None)
+                }
+            }
+            .block_on()?;
+        }
+        if let Some(bytes) = &bytes {
+            let mut inputs = inherited.inputs.clone();
+            inputs.push((directory.to_owned(), bytes.clone()));
+            let key = (self.root.clone(), inputs.clone());
+            if let Some(tree) = &self.tree
+                && let Some(rules) = tree
+                    .store()
+                    .extension_cache::<AttributeCache>()
+                    .rules
+                    .lock()
+                    .unwrap()
+                    .get(&key)
+                    .cloned()
+            {
+                return Ok(rules);
+            }
             let mut rules = inherited.as_ref().clone();
+            rules.inputs = inputs;
             rules.search.add_patterns_buffer(
                 bytes,
                 disk_path,
@@ -232,7 +300,16 @@ impl RepositoryAttributes {
                 &mut rules.collection,
                 directory.is_root(),
             );
-            Ok(Arc::new(rules))
+            let rules = Arc::new(rules);
+            if let Some(tree) = &self.tree {
+                tree.store()
+                    .extension_cache::<AttributeCache>()
+                    .rules
+                    .lock()
+                    .unwrap()
+                    .put(key, rules.clone());
+            }
+            Ok(rules)
         } else {
             Ok(inherited)
         }
@@ -296,6 +373,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn separate_operations_share_rules_and_invalidate_changed_inputs() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let settings = jj_config::settings::UserSettings::from_config_and_home_dir(
+            jj_config::config::StackedConfig::with_defaults(),
+            None,
+        )?;
+        let backend_path = root.path().join("store");
+        fs::create_dir(&backend_path)?;
+        let store = jj_core::store::Store::new(
+            Box::new(jj_simple_stores::simple_backend::SimpleBackend::init(&backend_path)),
+            jj_core::signing::Signer::new(None, vec![]),
+            jj_core::tree_merge::MergeOptions::from_settings(&settings)?,
+        );
+        let tree = store.empty_merged_tree();
+        let load = || {
+            RepositoryAttributes::load(
+                root.path(),
+                &tree,
+                AttributeSource::Worktree,
+                &jj_core::matchers::EverythingMatcher,
+            )
+            .block_on()
+        };
+        fs::write(root.path().join(".gitattributes"), "*.bin filter=lfs\n")?;
+        let first = load()?;
+        let second = load()?;
+        let first_rules = first.directory_rules(RepoPath::root())?;
+        assert!(Arc::ptr_eq(
+            &first_rules,
+            &second.directory_rules(RepoPath::root())?
+        ));
+        fs::write(root.path().join(".gitattributes"), "*.bin -filter\n")?;
+        let third = load()?;
+        let path = RepoPath::from_internal_string("asset.bin")?;
+        assert_eq!(first.at_path(path)?.lfs, Some(true));
+        assert_eq!(third.at_path(path)?.lfs, Some(false));
+        assert!(!Arc::ptr_eq(
+            &first_rules,
+            &third.directory_rules(RepoPath::root())?
+        ));
+        fs::remove_file(root.path().join(".gitattributes"))?;
+        assert_eq!(load()?.at_path(path)?.lfs, None);
+        Ok(())
+    }
+
+    #[test]
     fn concurrent_directory_rules_are_isolated_and_reused() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         fs::write(
@@ -310,7 +433,7 @@ mod tests {
         let attributes = RepositoryAttributes {
             root: root.path().to_owned(),
             source: AttributeSource::Worktree,
-            recorded: BTreeMap::new(),
+            tree: None,
             directories: RwLock::new(BTreeMap::new()),
         };
         (0..512)

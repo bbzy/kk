@@ -14,6 +14,8 @@
 
 //! A wrapper around the [`Backend`] that provides convenient types and caching.
 
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::num::NonZeroUsize;
@@ -59,6 +61,7 @@ pub struct Store {
     commit_cache: CachedLoader<CommitId, Arc<backend::Commit>>,
     tree_cache: CachedLoader<(RepoPathBuf, TreeId), Arc<backend::Tree>>,
     merge_options: MergeOptions,
+    extension_caches: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     empty_cache: OnceLock<Option<crate::commit_empty_cache::CommitEmptyCache>>,
 }
 
@@ -83,6 +86,7 @@ impl Store {
             commit_cache: CachedLoader::new(COMMIT_CACHE_CAPACITY),
             tree_cache: CachedLoader::new(TREE_CACHE_CAPACITY),
             merge_options,
+            extension_caches: Mutex::new(HashMap::new()),
                     empty_cache: OnceLock::new(),
         })
     }
@@ -109,6 +113,15 @@ impl Store {
 
     /// Returns the copy records between `root` and `head`. See
     /// [`Backend::get_copy_records()`].
+    /// Returns a typed cache shared by higher-layer operations using this Store.
+    pub fn extension_cache<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        let value = self.extension_caches.lock().unwrap()
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Arc::new(T::default()))
+            .clone();
+        value.downcast::<T>().unwrap_or_else(|_| unreachable!("cache keys identify their value type"))
+    }
+
     /// Rebuildable merge-empty results for this Store's immutable context.
     pub fn empty_cache(&self) -> Option<&crate::commit_empty_cache::CommitEmptyCache> {
         self.empty_cache

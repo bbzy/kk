@@ -3225,6 +3225,7 @@ version = "0.48.0"
 dependencies = [
  "async-trait",
  "bstr",
+ "clru",
  "either",
  "futures 0.3.34",
  "gix",
@@ -3236,6 +3237,7 @@ dependencies = [
  "jj-core",
  "jj-git-backend",
  "jj-local-util",
+ "jj-simple-stores",
  "jj-working-copy",
  "maplit",
  "once_cell",

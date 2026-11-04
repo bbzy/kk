@@ -27,7 +27,6 @@ use tempfile::NamedTempFile;
 
 use jj_core::backend::CopyId;
 use jj_core::backend::TreeValue;
-use crate::lfs::Pointer;
 use jj_core::matchers::EverythingMatcher;
 use jj_core::merge::Merge;
 use jj_core::merged_tree::MergedTree;
@@ -172,6 +171,13 @@ impl Manifest {
 
     /// Keeps pointers and empty LFS files, removing paths covered by shared rules.
     pub async fn reconcile(&mut self, root: &Path, tree: &MergedTree) -> io::Result<()> {
+        if self.files.is_empty() {
+            return Ok(());
+        }
+        if let Some(files) = crate::lfs::state::policy_paths(tree, b"manifest", &self.files)? {
+            self.files = files;
+            return Ok(());
+        }
         let attributes =
             RepositoryAttributes::load(root, tree, AttributeSource::Revision, &EverythingMatcher)
                 .await?;
@@ -182,22 +188,15 @@ impl Manifest {
             }
             let values = tree.path_value(file).await.map_err(io::Error::other)?;
             for value in values.adds().flatten() {
-                if let TreeValue::File { id, .. } = value {
-                    let mut bytes = Vec::new();
-                    tree.store()
-                        .read_file(file, id)
-                        .await
-                        .map_err(io::Error::other)?
-                        .take(1024)
-                        .read_to_end(&mut bytes)
-                        .await?;
-                    if bytes.is_empty() || Pointer::parse(&bytes).is_some() {
-                        retained.insert(file.clone());
-                        break;
-                    }
+                if let TreeValue::File { id, .. } = value
+                    && crate::lfs::state::small_contents(tree.store(), id)?.is_some()
+                {
+                    retained.insert(file.clone());
+                    break;
                 }
             }
         }
+        crate::lfs::state::remember_policy(tree, b"manifest", &self.files, &retained)?;
         self.files = retained;
         Ok(())
     }
