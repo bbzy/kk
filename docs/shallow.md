@@ -72,6 +72,10 @@ blobs. A tag target not available locally or in an advertised branch's inspected
 history is conservatively skipped: an opaque tag may name a blob, and explicitly
 requesting that object could defeat the metadata-only filter.
 
+A branch advertised by the remote still exists when dependency inspection skips
+its update. It is not reported as a missing branch, even if it has never been
+imported locally.
+
 These fetch restrictions apply only to repositories with recorded history
 discarded by `kk shallow`. Ordinary shallow clones retain their existing fetch
 behavior.

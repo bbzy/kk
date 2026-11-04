@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -32,6 +33,7 @@ use jj_lib::git::get_git_backend;
 use jj_lib::git::load_default_fetch_bookmarks;
 use jj_lib::ref_name::RefName;
 use jj_lib::ref_name::RemoteName;
+use jj_lib::ref_name::RemoteNameBuf;
 use jj_lib::repo::Repo as _;
 use jj_lib::shallow;
 use jj_lib::shallow::RestoreBaseline;
@@ -337,6 +339,7 @@ pub async fn cmd_fetch(
         }
     }
 
+    let advertised_bookmarks = git_fetch.advertised_bookmarks().clone();
     let import_stats = if let Some(before) = old_boundaries {
         let mut pending_import = git_fetch.into_import();
         drop(tx);
@@ -373,7 +376,13 @@ pub async fn cmd_fetch(
     print_git_import_stats(ui, &tx, &import_stats)?;
 
     if let Some(bookmark_expr) = &common_bookmark_expr {
-        warn_if_branches_not_found(ui, &tx, bookmark_expr, &matching_remotes)?;
+        warn_if_branches_not_found(
+            ui,
+            &tx,
+            bookmark_expr,
+            &matching_remotes,
+            &advertised_bookmarks,
+        )?;
     }
     // TODO: warn_if_tags_not_found()
     tx.finish(ui, format!("fetch from git remote(s) {remote_names}"))
@@ -497,6 +506,7 @@ fn warn_if_branches_not_found(
     tx: &WorkspaceCommandTransaction,
     bookmark_expr: &StringExpression,
     remotes: &[&RemoteName],
+    advertised_bookmarks: &HashSet<(RemoteNameBuf, String)>,
 ) -> io::Result<()> {
     let bookmark_matcher = bookmark_expr.to_matcher();
     let mut missing_branches = bookmark_expr
@@ -508,7 +518,8 @@ fn warn_if_branches_not_found(
                 let symbol = name.to_remote_symbol(remote);
                 let view = tx.repo().view();
                 let base_view = tx.base_repo().view();
-                view.get_remote_bookmark(symbol).is_absent()
+                !advertised_bookmarks.contains(&(remote.to_owned(), name.as_str().to_owned()))
+                    && view.get_remote_bookmark(symbol).is_absent()
                     && base_view.get_remote_bookmark(symbol).is_absent()
             })
         })

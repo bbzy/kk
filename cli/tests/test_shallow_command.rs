@@ -600,6 +600,19 @@ fn test_fetch_skips_unverifiable_targets_without_filter_support() {
     let backing = git::open(work.git_dir());
     assert!(backing.find_object(update.commit_id).is_err());
     assert!(backing.find_object(blob).is_err());
+
+    set_ref(&fixture.remote, "refs/heads/new-branch", update.commit_id);
+    let result = work.run_jj(["fetch", "-b", "new-branch"]).success();
+    assert!(result.stderr.raw().contains("cannot verify dependencies"));
+    assert!(!result.stderr.raw().contains("No matching branches"));
+    assert!(
+        git::open(work.git_dir())
+            .find_object(update.commit_id)
+            .is_err()
+    );
+
+    let result = work.run_jj(["fetch", "-b", "absent-branch"]).success();
+    assert!(result.stderr.raw().contains("No matching branches"));
 }
 
 #[cfg(feature = "git-network")]
