@@ -174,7 +174,7 @@ impl WorkingCopyConversion {
         eol: Option<&crate::eol::EolRules>,
         fallback: &crate::eol::TargetEolStrategy,
     ) -> io::Result<MergedTree> {
-        let mut builder = MergedTreeBuilder::new(tree.clone());
+        let mut builder = None;
         for path in &self.manifest().files {
             if self.filter(path)? != Some(false) {
                 continue;
@@ -221,10 +221,93 @@ impl WorkingCopyConversion {
             }
             let restored = Merge::from_vec(restored);
             if restored != values {
-                builder.set_or_remove_merge(path.clone(), restored);
+                builder.get_or_insert_with(|| MergedTreeBuilder::new(tree.clone())).set_or_remove_merge(path.clone(), restored);
             }
         }
-        builder.write_tree().await.map_err(io::Error::other)
+        match builder {
+            Some(builder) => builder.write_tree().await.map_err(io::Error::other),
+            None => Ok(tree.clone()),
+        }
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use pollster::FutureExt as _;
+    use jj_core::backend::CopyId;
+    use crate::eol::{CheckoutEol, EolConversionMode, TargetEolStrategy};
+    #[test]
+    fn unchanged_lfs_updates_preserve_unrelated_merge() -> Result<(), Box<dyn std::error::Error>> {
+        for has_manifest in [false, true] {
+            let root = tempfile::tempdir()?;
+            let settings = jj_git_backend::git_backend::GitBackendSettings { git_executable: "git".into(), write_change_id_header: false, user_name: "test".into(), user_email: "test@example.org".into() };
+            let backend_path = root.path().join("store");
+            fs::create_dir(&backend_path)?;
+            let store = Store::new(
+                Box::new(GitBackend::init_internal(
+                    &settings,
+                    &backend_path,
+                    gix::hash::Kind::Sha1,
+                )?),
+                jj_core::signing::Signer::new(None, vec![]),
+                jj_core::files::MergeOptions { hunk_level: jj_core::files::FileMergeHunkLevel::Line, same_change: jj_core::merge::SameChange::Accept },
+            );
+            let mut manifest = Manifest::default();
+            if has_manifest {
+                manifest
+                    .files
+                    .insert(RepoPathBuf::from_internal_string("asset.bin")?);
+            }
+            let encoded = manifest.encode()?;
+            let file_path = RepoPath::from_internal_string("file")?;
+            let make_tree = |contents: &str| -> jj_core::backend::BackendResult<MergedTree> {
+                let mut builder = MergedTreeBuilder::new(store.empty_merged_tree());
+                let mut entries = vec![(file_path, contents.as_bytes())];
+                if let Some(bytes) = &encoded {
+                    entries.push((crate::lfs_manifest::path(), bytes));
+                }
+                for (path, mut bytes) in entries {
+                    let id = store.write_file(path, &mut bytes).block_on()?;
+                    builder.set_or_remove(
+                        path.to_owned(),
+                        Some(TreeValue::File {
+                            id,
+                            executable: false,
+                            copy_id: CopyId::placeholder(),
+                        }),
+                    );
+                }
+                builder.write_tree().block_on()
+            };
+            let tree = MergedTree::merge_no_resolve(Merge::from_removes_adds(
+                vec![(make_tree("a\nb\nc\n")?, "base".to_owned())],
+                vec![
+                    (make_tree("A\nb\nc\n")?, "left".to_owned()),
+                    (make_tree("a\nb\nC\n")?, "right".to_owned()),
+                ],
+            ));
+            // This merge can resolve, but an unchanged LFS operation must leave
+            // unrelated tree values and their conflict labels alone.
+            assert!(tree.clone().resolve().block_on()?.tree_ids().is_resolved());
+            let conversion =
+                WorkingCopyConversion::new(&store, root.path(), &tree, AttributeSource::Revision)
+                    .block_on()?
+                    .unwrap();
+            let restored = conversion
+                .restore_ordinary_files(
+                    &tree,
+                    None,
+                    &TargetEolStrategy::new(EolConversionMode::None, CheckoutEol::Lf),
+                )
+                .block_on()?;
+            assert_eq!(restored.tree_ids_and_labels(), tree.tree_ids_and_labels());
+            let written = manifest.write_tree(&tree).block_on()?;
+            assert_eq!(written.tree_ids_and_labels(), tree.tree_ids_and_labels());
+        }
+        Ok(())
+    }
+
+}

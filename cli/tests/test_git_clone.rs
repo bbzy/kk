@@ -1248,7 +1248,9 @@ fn test_git_clone_auto_track_bookmarks() {
     [EOF]
     ");
 
-    root_dir.run_jj(["clone", "origin/.git", "repo"]).success();
+    root_dir
+        .run_jj(["clone", origin_dir.git_dir().to_str().unwrap(), "repo"])
+        .success();
     let repo_dir = test_env.work_dir("repo");
 
     let output = get_bookmark_output(&repo_dir);

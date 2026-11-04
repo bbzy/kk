@@ -47,10 +47,13 @@ use jj_core::ref_name::WorkspaceName;
 use jj_core::repo_path::RepoPath;
 use jj_core::repo_path::RepoPathBuf;
 use jj_git_backend::secret_backend::SecretBackend;
+use jj_config::config::ConfigLayer;
+use jj_config::config::ConfigSource;
 use jj_lib::git::get_git_backend;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::rewrite::merge_commit_trees;
+use jj_config::settings::UserSettings;
 use jj_local_util::file_util;
 use jj_local_util::file_util::check_symlink_support;
 use jj_local_util::file_util::symlink_dir;
@@ -433,6 +436,162 @@ fn test_checkout_no_op() -> TestResult {
     let wc: &LocalWorkingCopy = ws.working_copy().downcast_ref().unwrap();
     assert!(wc.file_states()?.contains_path(file_path));
     assert_eq!(*wc.operation_id(), new_op_id);
+    Ok(())
+}
+
+#[test_case("0", u64::MAX; "unlimited")]
+#[test_case("128", 128; "bytes")]
+#[test_case("\"1KiB\"", 1024; "human size")]
+fn test_checkout_initializes_conversion_fingerprint(configured: &str, limit: u64) -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &work.repo;
+    let root = work.workspace.workspace_root().to_owned();
+    let state_path = work.env.root().join("checkout-state");
+    std::fs::create_dir(&state_path)?;
+    let mut config = testutils::base_user_config();
+    config.add_layer(ConfigLayer::parse(
+        ConfigSource::Repo,
+        &format!("[snapshot]\nmax-new-file-size = {configured}\n"),
+    )?);
+    let user_settings = UserSettings::from_config_and_home_dir(config, None)?;
+    let settings = TreeStateSettings {
+        eol_conversion_mode: jj_lib::eol::EolConversionMode::None,
+        fsmonitor_settings: FsmonitorSettings::Test {
+            changed_files: Vec::new(),
+        },
+        ..TreeStateSettings::try_from_user_settings(&user_settings)?
+    };
+    assert_eq!(settings.max_new_file_size, Some(limit));
+    let tree = create_tree(repo, &[(repo_path("file"), "a\r\n")]);
+    let mut state = TreeState::init(
+        repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    assert_eq!(state.check_out(&tree)?.skipped_files, 0);
+    state.save()?;
+    let saved = working_copy_proto::TreeState::decode(
+        std::fs::read(state_path.join("tree_state"))?.as_slice(),
+    )?;
+    assert!(saved.conversion_fingerprint.is_some());
+
+    let mut state = TreeState::load(
+        repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    let options = SnapshotOptions {
+        max_new_file_size: limit,
+        ..empty_snapshot_options()
+    };
+    // A quiet monitor must not cause a state save just to initialize settings.
+    assert!(!state.snapshot(&options).block_on()?.0);
+    assert_tree_eq!(state.current_tree(), tree);
+
+    let changed_limit = SnapshotOptions {
+        max_new_file_size: limit - 1,
+        ..empty_snapshot_options()
+    };
+    assert!(state.snapshot(&changed_limit).block_on()?.0);
+
+    // Changing settings must still recheck tracked files without monitor events.
+    let settings = TreeStateSettings {
+        eol_conversion_mode: jj_lib::eol::EolConversionMode::Input,
+        ..settings
+    };
+    let mut state = TreeState::load(repo.store().clone(), root, state_path, &settings)?;
+    assert!(state.snapshot(&options).block_on()?.0);
+    let value = state
+        .current_tree()
+        .path_value(repo_path("file"))
+        .block_on()?;
+    let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+        panic!("expected a regular file");
+    };
+    assert_eq!(
+        testutils::read_file(repo.store(), repo_path("file"), id),
+        b"a\n"
+    );
+    Ok(())
+}
+
+#[test_case("sparse")]
+#[test_case("skipped")]
+#[test_case("existing")]
+#[test_case("monitored")]
+#[test_case("unconfigured")]
+fn test_checkout_preserves_unknown_conversion_fingerprint(case: &str) -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &work.repo;
+    let root = work.workspace.workspace_root().to_owned();
+    let state_path = work.env.root().join("checkout-state");
+    std::fs::create_dir(&state_path)?;
+    let settings = TreeStateSettings {
+        max_new_file_size: (case != "unconfigured").then_some(1024),
+        fsmonitor_settings: FsmonitorSettings::Test {
+            changed_files: Vec::new(),
+        },
+        ..TreeStateSettings::try_from_user_settings(repo.settings())?
+    };
+    let tree = create_tree(repo, &[(repo_path("dir/file"), "contents")]);
+    let mut state = TreeState::init(
+        repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    match case {
+        "sparse" => {
+            state.set_sparse_patterns(vec![repo_path("dir").to_owned()])?;
+        }
+        "skipped" => {
+            std::fs::create_dir(root.join("dir"))?;
+            std::fs::write(root.join("dir/file"), "user contents")?;
+        }
+        "existing" | "monitored" => {
+            if case == "existing" {
+                state.check_out(&tree)?;
+                state.save()?;
+            }
+            let path = state_path.join("tree_state");
+            let mut saved =
+                working_copy_proto::TreeState::decode(std::fs::read(&path)?.as_slice())?;
+            saved.conversion_fingerprint = None;
+            if case == "monitored" {
+                saved.watchman_clock = Some(working_copy_proto::WatchmanClock {
+                    watchman_clock: Some(
+                        working_copy_proto::watchman_clock::WatchmanClock::StringClock(
+                            "c:1:1".to_owned(),
+                        ),
+                    ),
+                });
+            }
+            std::fs::write(path, saved.encode_to_vec())?;
+            state = TreeState::load(
+                repo.store().clone(),
+                root.clone(),
+                state_path.clone(),
+                &settings,
+            )?;
+        }
+        _ => {}
+    }
+    assert_eq!(
+        state.check_out(&tree)?.skipped_files,
+        u32::from(case == "skipped")
+    );
+    state.save()?;
+    let saved = working_copy_proto::TreeState::decode(
+        std::fs::read(state_path.join("tree_state"))?.as_slice(),
+    )?;
+    assert_eq!(saved.conversion_fingerprint, None);
+    let options = SnapshotOptions {
+        max_new_file_size: 1024,
+        ..empty_snapshot_options()
+    };
+    assert!(state.snapshot(&options).block_on()?.0);
     Ok(())
 }
 

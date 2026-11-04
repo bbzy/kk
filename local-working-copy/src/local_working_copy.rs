@@ -135,6 +135,7 @@ use crate::repo_attributes::AttributeSource;
 use crate::repo_attributes::DirectoryRules;
 use crate::repo_attributes::PathAttributes;
 use crate::repo_attributes::RepositoryAttributes;
+use jj_config::settings::HumanByteSize;
 
 mod clean;
 #[cfg(feature = "git")]
@@ -1084,6 +1085,9 @@ pub struct TreeStateSettings {
     pub eol_conversion_mode: EolConversionMode,
     /// Default checkout endings for attribute-based conversion.
     pub checkout_eol: CheckoutEol,
+    /// Configured new-file limit, if available, for initializing conversion state
+    /// during the first checkout. Zero in the configuration means no limit.
+    pub max_new_file_size: Option<u64>,
     /// Whether to ignore changes to the executable bit for files on Unix.
     pub exec_change_setting: ExecChangeSetting,
     /// The fsmonitor (e.g. Watchman) to use, if any.
@@ -1093,10 +1097,17 @@ pub struct TreeStateSettings {
 impl TreeStateSettings {
     /// Create [`TreeStateSettings`] from [`UserSettings`].
     pub fn try_from_user_settings(user_settings: &UserSettings) -> Result<Self, ConfigGetError> {
+        // This optional input only seeds checkout's cache. Snapshot options
+        // validate the setting when a snapshot is actually requested.
+        let max_new_file_size: Option<HumanByteSize> = user_settings
+            .get_value_with("snapshot.max-new-file-size", TryInto::try_into)
+            .ok();
         Ok(Self {
             conflict_marker_style: user_settings.get("ui.conflict-marker-style")?,
             eol_conversion_mode: EolConversionMode::try_from_settings(user_settings)?,
             checkout_eol: user_settings.get("working-copy.checkout-eol")?,
+            max_new_file_size: max_new_file_size
+                .map(|HumanByteSize(size)| if size == 0 { u64::MAX } else { size }),
             exec_change_setting: user_settings.get("working-copy.exec-bit-change")?,
             fsmonitor_settings: FsmonitorSettings::from_settings(user_settings)?,
         })
@@ -1124,6 +1135,7 @@ pub struct TreeState {
     exec_policy: ExecChangePolicy,
     fsmonitor_settings: FsmonitorSettings,
     target_eol_strategy: TargetEolStrategy,
+    configured_max_new_file_size: Option<u64>,
     conversion_fingerprint: Option<u64>,
     #[cfg(feature = "git")]
     pending_lfs_checkout: Option<PendingLfsCheckout>,
@@ -1228,6 +1240,7 @@ impl TreeState {
             conflict_marker_style,
             eol_conversion_mode,
             checkout_eol,
+            max_new_file_size,
             exec_change_setting,
             fsmonitor_settings,
         }: &TreeStateSettings,
@@ -1248,6 +1261,7 @@ impl TreeState {
             exec_policy,
             fsmonitor_settings: fsmonitor_settings.clone(),
             target_eol_strategy,
+            configured_max_new_file_size: *max_new_file_size,
             conversion_fingerprint: None,
             #[cfg(feature = "git")]
             pending_lfs_checkout: Some(PendingLfsCheckout::default()),
@@ -1495,6 +1509,10 @@ impl TreeState {
 
 /// Functions to snapshot local-disk files to the store.
 impl TreeState {
+    fn conversion_settings_fingerprint(&self, max_new_file_size: u64) -> u64 {
+        self.target_eol_strategy.fingerprint() ^ max_new_file_size.rotate_left(17)
+    }
+
     /// Look for changes to the working copy. If there are any changes, create
     /// a new tree from it.
     #[instrument(skip_all)]
@@ -1553,8 +1571,7 @@ impl TreeState {
         let sparse_matcher = self.sparse_matcher();
 
         let mut is_dirty = false;
-        let fingerprint =
-            self.target_eol_strategy.fingerprint() ^ max_new_file_size.rotate_left(17);
+        let fingerprint = self.conversion_settings_fingerprint(*max_new_file_size);
         let policies_changed = self.conversion_fingerprint != Some(fingerprint);
         if policies_changed {
             // Initializing the policy cache alone does not dirty an empty tree.
@@ -2844,11 +2861,26 @@ impl TreeState {
         &mut self,
         new_tree: &MergedTree,
     ) -> Result<CheckoutStats, CheckoutError> {
+        let initialize_fingerprint = self.file_states.all().is_empty()
+            && self.tree.tree_ids().as_resolved() == Some(self.store.empty_tree_id())
+            && self.watchman_clock.is_none()
+            && self.sparse_patterns.len() == 1
+            && self.sparse_patterns[0].is_root();
         let old_tree = self.tree.clone();
         let stats = self
             .update(&old_tree, new_tree, self.sparse_matcher().as_ref())
             .await?;
         self.set_tree(new_tree).await?;
+        if initialize_fingerprint
+            && stats.skipped_files == 0
+            && let Some(max_new_file_size) = self.configured_max_new_file_size
+        {
+            // The initial full checkout already recorded every file's policy.
+            // Save the matching settings with it instead of dirtying the next snapshot.
+            self.conversion_fingerprint =
+                Some(self.conversion_settings_fingerprint(max_new_file_size));
+        }
+
         Ok(stats)
     }
 
@@ -3841,6 +3873,21 @@ mod tests {
             materialized_conflict_data: None,
             conversion_policy: 0,
         }
+    }
+
+    #[test]
+    fn checkout_does_not_validate_snapshot_only_settings() -> testutils::TestResult {
+        let mut config = jj_config::config::StackedConfig::with_defaults();
+        config.add_layer(jj_config::config::ConfigLayer::parse(
+            jj_config::config::ConfigSource::Repo,
+            "snapshot.max-new-file-size = 'invalid'",
+        )?);
+        let settings = UserSettings::from_config_and_home_dir(config, None)?;
+        assert_eq!(
+            TreeStateSettings::try_from_user_settings(&settings)?.max_new_file_size,
+            None,
+        );
+        Ok(())
     }
 
     #[test]

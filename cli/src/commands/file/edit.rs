@@ -120,6 +120,7 @@ pub(crate) async fn cmd_file_edit(
         conflict_marker_style,
         eol_conversion_mode: EolConversionMode::None,
         checkout_eol: jj_lib::eol::CheckoutEol::Native,
+        max_new_file_size: None,
         exec_change_setting: ExecChangeSetting::Auto,
         fsmonitor_settings: FsmonitorSettings::None,
     };

@@ -217,6 +217,10 @@ impl Manifest {
             }
             None => Merge::absent(),
         };
+        if tree.path_value(path()).await.map_err(io::Error::other)? == value {
+            return Ok(tree.clone());
+        }
+
         let mut builder = MergedTreeBuilder::new(tree.clone());
         builder.set_or_remove_merge(path().to_owned(), value);
         builder.write_tree().await.map_err(io::Error::other)
