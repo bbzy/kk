@@ -461,6 +461,18 @@ fn test_parent_observes_change_ids_without_snapshotting_child_contents() {
     assert!(!failed.status.success(), "{failed}");
     std::fs::write(&checkout_path, checkout).unwrap();
     parent.run_jj(["status"]).success();
+    let state = jj_lib::submodule::SubmoduleStates::load(parent.root()).unwrap();
+    let bindings_path = jj_lib::submodule::storage_directory(parent.root())
+        .unwrap()
+        .join("workspaces")
+        .join(state.storage_id.unwrap())
+        .join("bindings.toml");
+    let bindings = std::fs::read(&bindings_path).unwrap();
+    std::fs::write(&bindings_path, b"invalid bindings [").unwrap();
+    let failed = parent.run_jj(["status"]);
+    assert!(!failed.status.success(), "{failed}");
+    std::fs::write(&bindings_path, bindings).unwrap();
+    parent.run_jj(["status"]).success();
     let diff = parent.run_jj(["diff", "--git"]).success();
     assert!(diff.stdout.raw().contains("160000"));
     parent.run_jj(["new"]).success();

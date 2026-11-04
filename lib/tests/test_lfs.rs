@@ -107,6 +107,55 @@ fn test_push_objects_follow_selected_history_and_shallow_boundaries() -> TestRes
 }
 
 #[test]
+fn test_lfs_directory_summary_recovers_missing_and_corrupt_blocks() -> TestResult {
+    for corrupt in [false, true] {
+        let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+        let root = workspace.workspace.workspace_root().to_owned();
+        fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n")?;
+        fs::write(root.join("file.bin"), b"payload".repeat(100))?;
+        let tree = workspace.snapshot()?;
+        let repo_path = workspace.repo_path();
+        assert!(repo_path.join("lfs-directory-state/v2").is_dir());
+        let blocks = repo_path.join("derived-data/blocks");
+        if corrupt {
+            for shard in fs::read_dir(&blocks)? {
+                for block in fs::read_dir(shard?.path())? {
+                    fs::write(block?.path(), b"corrupt derived block")?;
+                }
+            }
+        } else {
+            fs::remove_dir_all(&blocks)?;
+        }
+
+        let reloaded = workspace
+            .env
+            .load_repo_at_head(workspace.repo.settings(), repo_path);
+        let tree = MergedTree::new(
+            reloaded.store().clone(),
+            tree.tree_ids().clone(),
+            jj_lib::conflict_labels::ConflictLabels::unlabeled(),
+        );
+        let mut tx = reloaded.start_transaction();
+        let commit = tx
+            .repo_mut()
+            .new_commit(vec![reloaded.store().root_commit_id().clone()], tree)
+            .set_description("rebuild directory summary")
+            .write()
+            .block_on()?;
+        assert!(has_push_objects(tx.repo_mut(), &commit)?);
+        let repo = tx.commit("rebuild directory summary").block_on()?;
+        assert!(blocks.is_dir());
+        assert_eq!(
+            list_files(repo.store(), &root, &commit.tree())
+                .block_on()?
+                .len(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_push_cache_rebuilds_missing_blocks_and_preserves_source_errors() -> TestResult {
     let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
     let repo = &workspace.repo;

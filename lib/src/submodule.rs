@@ -383,6 +383,52 @@ pub struct SubmoduleBinding {
     pub checkout: Option<String>,
 }
 
+/// One command's snapshot of an owner's bindings and shared storage location.
+pub struct SubmoduleBindings {
+    directory: PathBuf,
+    entries: BTreeMap<String, SubmoduleBinding>,
+}
+
+impl SubmoduleBindings {
+    /// Reads binding metadata once, without retaining it across commands.
+    pub fn load(root: &Path) -> Result<Self, SubmoduleError> {
+        Ok(Self {
+            directory: storage_directory(root)?,
+            entries: bindings(root)?,
+        })
+    }
+
+    /// Checks the declared source against this command's binding snapshot.
+    pub fn matches_declaration(
+        &self,
+        module: &Submodule,
+        url: &str,
+    ) -> Result<bool, SubmoduleError> {
+        let Some(binding) = self.entries.get(module.path.as_internal_file_string()) else {
+            return Ok(false);
+        };
+        matches_binding(binding, module, url)
+    }
+
+    /// Validates a live child's ownership and returns its shared repository.
+    pub fn validated_repository(
+        &self,
+        path: &RepoPathBuf,
+        disk: &Path,
+    ) -> Result<PathBuf, SubmoduleError> {
+        let binding = self
+            .entries
+            .get(path.as_internal_file_string())
+            .ok_or_else(|| {
+                SubmoduleError(format!("Submodule has no workspace binding: {path:?}"))
+            })?;
+        validate_key(&binding.key)?;
+        let repository = repository_path_for_key(&self.directory, &binding.key)?;
+        validate_repository(&repository, disk)?;
+        Ok(repository)
+    }
+}
+
 fn deserialize_workspace_name<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<WorkspaceNameBuf, D::Error> {
@@ -468,14 +514,22 @@ pub fn matches_declaration(
     if !has_binding(root, &module.path)? {
         return Ok(false);
     }
+    matches_binding(&binding(root, &module.path)?, module, url)
+}
+
+fn matches_binding(
+    binding: &SubmoduleBinding,
+    module: &Submodule,
+    url: &str,
+) -> Result<bool, SubmoduleError> {
+    validate_key(&binding.key)?;
     let identity = RepositoryIdentity {
         name: module.name.clone(),
         url: url.to_owned(),
     };
     let text =
         toml_edit::ser::to_string(&identity).map_err(|err| SubmoduleError(err.to_string()))?;
-    Ok(binding(root, &module.path)?.key
-        == crate::hex_util::encode_hex(&crate::content_hash::blake2b_hash(&text)))
+    Ok(binding.key == crate::hex_util::encode_hex(&crate::content_hash::blake2b_hash(&text)))
 }
 
 /// Associates a declaration and resolved source with a shared repository.
@@ -628,9 +682,13 @@ pub fn lock_binding(
 /// Stable shared kk repository metadata; its Git backend stays internal and bare.
 pub fn repository_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleError> {
     let binding = binding(root, path)?;
-    let repositories = storage_directory(root)?.join("repositories");
+    repository_path_for_key(&storage_directory(root)?, &binding.key)
+}
+
+fn repository_path_for_key(storage: &Path, key: &str) -> Result<PathBuf, SubmoduleError> {
+    let repositories = storage.join("repositories");
     validate_directory(&repositories)?;
-    let directory = repositories.join(binding.key);
+    let directory = repositories.join(key);
     validate_directory(&directory)?;
     let repository = directory.join("repo");
     validate_directory(&repository)?;
@@ -832,6 +890,10 @@ pub fn validate_working_copy(
     disk: &Path,
 ) -> Result<(), SubmoduleError> {
     let expected = repository_path(root, path)?;
+    validate_repository(&expected, disk)
+}
+
+fn validate_repository(expected: &Path, disk: &Path) -> Result<(), SubmoduleError> {
     let loader = DefaultWorkspaceLoaderFactory.create(disk)?;
     if fs::canonicalize(loader.repo_path())? != expected {
         return Err(SubmoduleError(format!(

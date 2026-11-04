@@ -1551,6 +1551,11 @@ impl TreeState {
                 message: "Failed to restore cached LFS contents".to_owned(),
                 err: err.into(),
             })?;
+            // Read-only discovery can rebuild missing derived summaries even
+            // when no file state needs saving. Keep them for the next command.
+            if let Ok(backend) = crate::git::get_git_backend(&self.store) {
+                crate::lfs::state::flush(backend);
+            }
         }
         Ok((is_dirty, stats))
     }

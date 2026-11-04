@@ -21,6 +21,7 @@ use jj_core::backend::Commit;
 use jj_core::backend::Tree;
 use jj_core::backend::TreeValue;
 use jj_core::content_hash::ContentHash;
+use jj_core::derived_data::DataId;
 use jj_core::derived_data::DerivedData;
 use jj_core::derived_data::DerivedDataStore;
 use crate::git_backend::GitBackend;
@@ -34,9 +35,18 @@ struct Node {
     candidates: BTreeMap<String, Vec<u8>>,
 }
 
+/// Compact index entries keep unrelated directory contents out of shard reads.
+#[derive(Clone, Deserialize, Serialize, ContentHash)]
+struct StoredNode {
+    has_lfs: bool,
+    candidates: Option<DataId>,
+}
+
 /// Shared by all object writes and LFS queries using this backend.
 pub(crate) struct State {
-    nodes: DerivedData<Node>,
+    data: DerivedDataStore,
+    nodes: DerivedData<StoredNode>,
+    loaded_nodes: HashMap<gix::ObjectId, Node>,
     history: DerivedData<bool>,
     policies: DerivedData<Vec<String>>,
     dirty_nodes: HashMap<gix::ObjectId, Node>,
@@ -66,7 +76,8 @@ impl State {
         let history_inputs = context.clone();
         let context = jj_core::hex_util::encode_hex(&blake2::Blake2b512::digest(&context));
         Ok(Self {
-            nodes: store.namespace("lfs-directory-state", "v1")?,
+            nodes: store.namespace("lfs-directory-state", "v2")?,
+            loaded_nodes: HashMap::new(),
             history: store.namespace("lfs-presence-history-v2", &context)?,
             policies: store.namespace("lfs-path-policies", "v1")?,
             dirty_nodes: HashMap::new(),
@@ -74,7 +85,26 @@ impl State {
             dirty_history: HashMap::new(),
             history_inputs,
             dirty_policies: HashMap::new(),
+            data: store,
         })
+    }
+
+    fn cached_node(&mut self, id: gix::ObjectId) -> Option<Node> {
+        if let Some(node) = self.loaded_nodes.get(&id) {
+            return Some(node.clone());
+        }
+
+        let stored = self.nodes.get(id.as_bytes())?;
+        let candidates = match stored.candidates {
+            Some(block) => serde_json::from_slice(&self.data.read_block(&block)?).ok()?,
+            None => BTreeMap::new(),
+        };
+        let node = Node {
+            has_lfs: stored.has_lfs,
+            candidates,
+        };
+        self.loaded_nodes.insert(id, node.clone());
+        Some(node)
     }
 
     fn node(&mut self, backend: &GitBackend, id: gix::ObjectId) -> io::Result<Node> {
@@ -85,7 +115,7 @@ impl State {
             .dirty_nodes
             .get(&id)
             .cloned()
-            .or_else(|| self.nodes.get(id.as_bytes()))
+            .or_else(|| self.cached_node(id))
         {
             return Ok(node);
         }
@@ -96,7 +126,7 @@ impl State {
             if self.dirty_nodes.contains_key(&current) {
                 continue;
             }
-            if let Some(node) = self.nodes.get(current.as_bytes()) {
+            if let Some(node) = self.cached_node(current) {
                 self.dirty_nodes.insert(current, node);
                 continue;
             }
@@ -156,13 +186,32 @@ impl State {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        let mut entries = Vec::new();
+        for id in &self.dirty_node_ids {
+            let node = &self.dirty_nodes[id];
+            let candidates = if node.candidates.is_empty() {
+                None
+            } else {
+                Some(
+                    self.data
+                        .write_block(&serde_json::to_vec(&node.candidates)?)?,
+                )
+            };
+            entries.push((
+                *id,
+                StoredNode {
+                    has_lfs: node.has_lfs,
+                    candidates,
+                },
+            ));
+        }
         self.nodes.put_many(
-            self.dirty_node_ids
+            entries
                 .iter()
-                .map(|id| (id.as_bytes(), self.dirty_nodes[id].clone())),
+                .map(|(id, node)| (id.as_bytes(), node.clone())),
         )?;
         self.dirty_node_ids.clear();
-        self.dirty_nodes.clear();
+        self.loaded_nodes.extend(self.dirty_nodes.drain());
         self.history.put_many(
             self.dirty_history
                 .iter()
@@ -241,7 +290,7 @@ pub(crate) fn record_blob(backend: &GitBackend, id: &[u8], bytes: &[u8]) {
     if let Ok(state) = shared(backend) {
         let mut state = state.lock().unwrap();
         let id = gix::ObjectId::from_bytes_or_panic(id);
-        if !state.dirty_nodes.contains_key(&id) && state.nodes.get(id.as_bytes()).is_none() {
+        if !state.dirty_nodes.contains_key(&id) && state.cached_node(id).is_none() {
             state.dirty_nodes.insert(id, blob(bytes));
             state.dirty_node_ids.insert(id);
         }
@@ -252,7 +301,7 @@ pub(crate) fn record_blob(backend: &GitBackend, id: &[u8], bytes: &[u8]) {
 pub(crate) fn record_tree(backend: &GitBackend, id: gix::ObjectId, tree: &Tree) {
     let result = (|| -> io::Result<()> {
         let mut state = shared(backend)?.lock().unwrap();
-        if state.dirty_nodes.contains_key(&id) || state.nodes.get(id.as_bytes()).is_some() {
+        if state.dirty_nodes.contains_key(&id) || state.cached_node(id).is_some() {
             return Ok(());
         }
         let mut node = Node::default();

@@ -1714,6 +1714,7 @@ pub(crate) async fn observe_submodules(
     }
 
     let sparse = PrefixMatcher::new(parent.working_copy().sparse_patterns()?);
+    let bindings = submodule::SubmoduleBindings::load(parent.workspace_root())?;
     let observation_cache =
         jj_lib::derived_data::DerivedDataStore::new(parent.repo_path().to_owned())
             .namespace::<bool>("submodule-observations", "v1")
@@ -1725,7 +1726,7 @@ pub(crate) async fn observe_submodules(
         };
         let url =
             submodule::resolve_url(parent.workspace_root(), parent.repo().as_ref(), &module.url)?;
-        if !submodule::matches_declaration(parent.workspace_root(), &module, &url)? {
+        if !bindings.matches_declaration(&module, &url)? {
             continue;
         }
         if state.checkout.is_none() || !sparse.matches(&module.path) {
@@ -1749,10 +1750,8 @@ pub(crate) async fn observe_submodules(
 
         let observation_key = (|| -> Option<_> {
             state.observed_change.as_ref()?;
-            submodule::validate_working_copy(parent.workspace_root(), &module.path, &disk).ok()?;
             let metadata = workspace_metadata_dir(&disk);
-            let repository =
-                submodule::repository_path(parent.workspace_root(), &module.path).ok()?;
+            let repository = bindings.validated_repository(&module.path, &disk).ok()?;
             let mut inputs = vec![
                 disk.as_os_str().as_encoded_bytes().to_vec(),
                 fs::read(metadata.join("working_copy/checkout")).ok()?,
