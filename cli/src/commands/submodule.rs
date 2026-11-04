@@ -1714,6 +1714,10 @@ pub(crate) async fn observe_submodules(
     }
 
     let sparse = PrefixMatcher::new(parent.working_copy().sparse_patterns()?);
+    let observation_cache =
+        jj_lib::derived_data::DerivedDataStore::new(parent.repo_path().to_owned())
+            .namespace::<bool>("submodule-observations", "v1")
+            .expect("literal cache namespace");
     let mut observations = Vec::new();
     for module in ModulesFile::load(parent.workspace_root())?.modules()? {
         let Some(state) = states.modules.get(module.path.as_internal_file_string()) else {
@@ -1740,6 +1744,35 @@ pub(crate) async fn observe_submodules(
         };
         let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
         if !workspace_metadata_dir(&disk).is_dir() {
+            continue;
+        }
+
+        let observation_key = (|| -> Option<_> {
+            state.observed_change.as_ref()?;
+            submodule::validate_working_copy(parent.workspace_root(), &module.path, &disk).ok()?;
+            let metadata = workspace_metadata_dir(&disk);
+            let repository =
+                submodule::repository_path(parent.workspace_root(), &module.path).ok()?;
+            let mut inputs = vec![
+                disk.as_os_str().as_encoded_bytes().to_vec(),
+                fs::read(metadata.join("working_copy/checkout")).ok()?,
+                fs::read(metadata.join("repo")).ok()?,
+                expected.to_bytes(),
+                serde_json::to_vec(state).ok()?,
+            ];
+            for path in [repository.join("config.toml"), metadata.join("config.toml")] {
+                inputs.push(match fs::read(path) {
+                    Ok(bytes) => bytes,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(_) => return None,
+                });
+            }
+            Some(jj_lib::content_hash::blake2b_hash(&inputs))
+        })();
+        if observation_key
+            .as_ref()
+            .is_some_and(|key| observation_cache.get(key) == Some(true))
+        {
             continue;
         }
 
@@ -1776,6 +1809,14 @@ pub(crate) async fn observe_submodules(
             None
         };
         let switched_change = previous_change.as_ref().is_some_and(|id| *id != change_id);
+        if !switched_change
+            && state.observed_change.is_some()
+            && let Some(key) = observation_key
+            && let Err(err) = observation_cache.put(&key, true)
+        {
+            tracing::debug!(%err, "could not persist submodule observation");
+        }
+
         if switched_change && *actual != expected {
             submodule::retain_commit(child.repo().as_ref(), actual)?;
         }

@@ -26,7 +26,7 @@ use jj_git_backend::git_backend::GitBackend;
 use crate::repo_attributes::PathAttributes;
 pub use jj_git_backend::lfs::{Cache, Pointer};
 
-use std::sync::Mutex;
+use std::sync::RwLock;
 use futures::{AsyncReadExt as _, StreamExt as _};
 use futures::io::AllowStdIo;
 use jj_core::backend::TreeValue;
@@ -47,7 +47,7 @@ pub async fn reconcile_manifest(root: &Path, tree: &MergedTree) -> io::Result<Me
 pub struct WorkingCopyConversion {
     pub cache: Cache,
     pub(crate) attributes: Arc<RepositoryAttributes>,
-    manifest: Mutex<Manifest>,
+    manifest: RwLock<Manifest>,
 }
 
 impl WorkingCopyConversion {
@@ -60,7 +60,7 @@ impl WorkingCopyConversion {
         Ok(Self {
             cache,
             attributes,
-            manifest: Mutex::new(manifest),
+            manifest: RwLock::new(manifest),
         })
     }
 
@@ -141,7 +141,7 @@ impl WorkingCopyConversion {
     }
 
     pub(crate) fn is_recorded(&self, path: &RepoPath) -> bool {
-        self.manifest.lock().unwrap().files.contains(path)
+        self.manifest.read().unwrap().files.contains(path)
     }
 
     pub(crate) fn track_file(
@@ -156,15 +156,21 @@ impl WorkingCopyConversion {
             return false;
         }
         let filter = attributes.lfs;
-        let mut manifest = self.manifest.lock().unwrap();
-        if filter == Some(true) || (filter.is_none() && is_new_file && size > limit) {
-            manifest.files.insert(path.to_owned());
+        if filter == Some(false) {
+            return false;
         }
-        filter.unwrap_or_else(|| manifest.files.contains(path))
+
+        let recorded = self.is_recorded(path);
+        let track = filter == Some(true) || (is_new_file && size > limit);
+        if track && !recorded {
+            self.manifest.write().unwrap().files.insert(path.to_owned());
+        }
+
+        recorded || track
     }
 
     pub(crate) fn manifest(&self) -> Manifest {
-        self.manifest.lock().unwrap().clone()
+        self.manifest.read().unwrap().clone()
     }
 
     /// Applies explicit ordinary-storage rules even to sparse-excluded pointers.

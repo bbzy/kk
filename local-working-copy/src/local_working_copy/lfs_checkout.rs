@@ -181,6 +181,22 @@ impl TreeState {
                 stats.skipped_files += 1;
                 continue;
             }
+            // Missing payloads cannot change the working file. Keep the pending
+            // state and avoid reading it until there is something to restore.
+            match cache.object_path(&pointer).symlink_metadata() {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    stats.skipped_files += 1;
+                    continue;
+                }
+                Err(err) => {
+                    return Err(CheckoutError::Other {
+                        message: "Failed to inspect LFS cache".to_owned(),
+                        err: err.into(),
+                    });
+                }
+                Ok(_) => {}
+            }
+
             let disk_path = path.to_fs_path(&self.working_copy_path)?;
             reject_reserved_existing_path(&disk_path)?;
             let materialize = || -> io::Result<Materialization> {

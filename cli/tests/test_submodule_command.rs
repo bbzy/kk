@@ -448,6 +448,19 @@ fn test_parent_observes_change_ids_without_snapshotting_child_contents() {
         parent.run_jj(["status"]).success();
         assert_eq!(current(&env, "parent/deps/child"), id);
     }
+    assert!(
+        parent
+            .root()
+            .join(".kk/repo/submodule-observations/v1")
+            .is_dir()
+    );
+    let checkout_path = parent.root().join("deps/child/.kk/working_copy/checkout");
+    let checkout = std::fs::read(&checkout_path).unwrap();
+    std::fs::write(&checkout_path, b"invalid checkout state").unwrap();
+    let failed = parent.run_jj(["status"]);
+    assert!(!failed.status.success(), "{failed}");
+    std::fs::write(&checkout_path, checkout).unwrap();
+    parent.run_jj(["status"]).success();
     let diff = parent.run_jj(["diff", "--git"]).success();
     assert!(diff.stdout.raw().contains("160000"));
     parent.run_jj(["new"]).success();
