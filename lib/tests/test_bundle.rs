@@ -171,7 +171,8 @@ fn test_snapshot_seed_append_and_deepen_preserve_original_ids() -> TestResult {
 }
 
 #[test]
-fn test_snapshot_merge_requires_both_parents_and_shallow_sources_can_send() -> TestResult {
+fn test_snapshot_merge_restores_parent_edges_independently_and_shallow_sources_can_send()
+-> TestResult {
     let source = TestRepo::init_with_backend(TestRepoBackend::Git);
     let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
     let relay = TestRepo::init_with_backend(TestRepoBackend::Git);
@@ -202,10 +203,20 @@ fn test_snapshot_merge_requires_both_parents_and_shallow_sources_can_send() -> T
     plan.pack(target.as_ref(), &need, &file, options())?;
     let (relayed, _) = apply_snapshot(&relay, &relay.repo, &file)?;
     assert_eq!(relayed.store().get_commit(m.id())?.tree_ids(), m.tree_ids());
-    let (target, _) = transfer_snapshots(&source, &receiver, &target, &[b], "one-parent")?;
+    let (target, _) = transfer_snapshots(
+        &source,
+        &receiver,
+        &target,
+        std::slice::from_ref(&b),
+        "one-parent",
+    )?;
     assert_eq!(
         target.store().get_commit(m.id())?.parent_ids(),
-        [target.store().root_commit_id().clone()]
+        [b.id().clone()]
+    );
+    assert_eq!(
+        target.store().get_commit(m.id())?.missing_parent_ids()?,
+        [c.id().clone()]
     );
     let (target, _) = transfer_snapshots(&source, &receiver, &target, &[c], "both-parents")?;
     assert_eq!(
@@ -614,6 +625,7 @@ fn test_bundle_rejects_invalid_selection_corruption_and_discarded_history() -> T
     assert!(!target_tx.repo().has_changes());
     ShallowState {
         discarded: [a.id().clone()].into(),
+        ..Default::default()
     }
     .save(receiver.repo_path())?;
     let error = bundle::apply(target_tx.repo_mut(), &file, None, options())

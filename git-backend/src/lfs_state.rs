@@ -32,6 +32,8 @@ fn data(backend: &GitBackend, history: bool) -> io::Result<DerivedData<bool>> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(err) => return Err(err),
         };
+        let mut bytes = bytes;
+        bytes.extend(serde_json::to_vec(&backend.history_state().map_err(io::Error::other)?.graph)?);
         jj_core::hex_util::encode_hex(&blake2::Blake2b512::digest(&bytes))
     } else {
         "v1".to_owned()
@@ -110,7 +112,17 @@ fn record(backend: &GitBackend, id: gix::ObjectId) -> io::Result<()> {
                 .map_err(io::Error::other)?;
             let mut values = vec![lookup(commit.tree().as_ref())];
             let shallow = git.shallow_commits().map_err(io::Error::other)?;
-            if !shallow.is_some_and(|ids| ids.contains(&id)) {
+            if let Some(graph) = &backend.history_state().map_err(io::Error::other)?.graph {
+                let missing = graph.missing.get(&id.to_string());
+                values.extend(
+                    commit
+                        .parents()
+                        .filter(|parent| {
+                            !missing.is_some_and(|ids| ids.contains(&parent.to_string()))
+                        })
+                        .map(|parent| history.get(parent.as_bytes())),
+                );
+            } else if !shallow.is_some_and(|ids| ids.contains(&id)) {
                 values.extend(
                     commit
                         .parents()

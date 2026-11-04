@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
+#[cfg(feature = "git-network")]
+use std::io::Read as _;
 use std::process::Command;
 use std::process::Stdio;
 
@@ -31,8 +33,8 @@ pub(crate) struct Inspection {
     pub advertised: BTreeSet<String>,
 }
 
-fn error(err: impl std::fmt::Display) -> GitSubprocessError {
-    GitSubprocessError::External(err.to_string())
+fn error(err: impl std::fmt::Display + std::fmt::Debug) -> GitSubprocessError {
+    GitSubprocessError::External(format!("{err:#?}"))
 }
 
 pub(crate) fn output(mut command: Command) -> Result<Vec<u8>, GitSubprocessError> {
@@ -62,6 +64,8 @@ fn receive_metadata(
     remote_name: &RemoteName,
     wants: &[gix::ObjectId],
     destination: &std::path::Path,
+    depth: usize,
+    budget: &mut u64,
 ) -> Result<bool, GitSubprocessError> {
     use gix::protocol;
     use protocol::transport::client::TransportWithoutIO as _;
@@ -72,13 +76,34 @@ fn receive_metadata(
         .map_err(error)?;
     let credentials = connection.configured_credentials_for_current_url();
     let url = connection.transport_mut().to_url().into_owned();
-    if let Some(options) = repo
+    if let Some(mut options) = repo
         .transport_options(
             url.as_bstr(),
             Some(remote_name.as_str().as_bytes().as_bstr()),
         )
         .map_err(error)?
     {
+        // Bundled curl with rustls needs an explicit root store. Unlike the
+        // system Git/curl it has no compiled-in CA bundle location.
+        if let Some(http) =
+            options.downcast_mut::<protocol::transport::client::blocking_io::http::Options>()
+            && http.ssl_ca_info.is_none()
+            && http.ssl_verify
+        {
+            http.ssl_ca_info = std::env::var_os("CURL_CA_BUNDLE")
+                .or_else(|| std::env::var_os("SSL_CERT_FILE"))
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    [
+                        "/etc/ssl/certs/ca-certificates.crt",
+                        "/etc/pki/tls/certs/ca-bundle.crt",
+                        "/etc/ssl/cert.pem",
+                    ]
+                    .into_iter()
+                    .map(std::path::PathBuf::from)
+                    .find(|path| path.is_file())
+                });
+        }
         connection
             .transport_mut()
             .configure(&*options)
@@ -101,10 +126,13 @@ fn receive_metadata(
         )
     });
     let mut args = protocol::fetch::Arguments::new(version, features, false);
-    if !args.can_use_filter() {
-        return Ok(false);
+    if !args.can_use_filter() || !args.can_use_shallow() {
+        return Err(error(
+            "remote does not support filtered shallow metadata inspection",
+        ));
     }
     args.filter("tree:0");
+    args.deepen(depth);
     for oid in wants {
         args.want(oid);
     }
@@ -116,7 +144,12 @@ fn receive_metadata(
     }
     reader.set_progress_handler(Some(Box::new(|_, _| std::ops::ControlFlow::Continue(()))));
     let mut file = fs::File::create(destination).map_err(error)?;
-    io::copy(&mut reader, &mut file).map_err(error)?;
+    let copied = io::copy(&mut reader.by_ref().take(*budget + 1), &mut file).map_err(error)?;
+    if copied > *budget {
+        *budget = 0;
+        return Err(error("commit metadata inspection exceeded 32 MiB budget"));
+    }
+    *budget -= copied;
     Ok(true)
 }
 
@@ -128,6 +161,8 @@ fn receive_metadata(
     _remote_name: &RemoteName,
     _wants: &[gix::ObjectId],
     _destination: &std::path::Path,
+    _depth: usize,
+    _budget: &mut u64,
 ) -> Result<bool, GitSubprocessError> {
     Ok(false)
 }
@@ -173,17 +208,6 @@ pub(crate) fn inspect(
     // An opaque tag target may itself be a blob, which Git's filter would send
     // as an explicitly wanted object. Inspect branch metadata first, then use
     // that graph (and local commits) to verify tag targets without that risk.
-    let wants: Vec<_> = refs
-        .iter()
-        .filter(|(name, oid)| {
-            name.starts_with("refs/heads/")
-                && repo.find_commit(**oid).is_err()
-                && !state
-                    .discarded
-                    .contains(&CommitId::from_bytes(oid.as_bytes()))
-        })
-        .map(|(_, oid)| *oid)
-        .collect();
     let temp = temporary_directory().map_err(error)?;
     let metadata_path = temp.path().join("repo");
     gix::ThreadSafeRepository::init_opts(
@@ -197,51 +221,132 @@ pub(crate) fn inspect(
     )
     .map_err(error)?;
     let mut metadata = None;
-    let received = if wants.is_empty() {
-        false
-    } else {
-        match receive_metadata(repo, remote, &wants, &temp.path().join("metadata.pack")) {
-            Ok(received) => received,
-            Err(err) => {
-                callback
-                    .local_sideband(
-                        format!(
-                            "Cannot inspect commit metadata from {}: {err}",
-                            remote.as_str()
-                        )
-                        .as_bytes(),
-                        Some(GitSidebandLineTerminator::Lf),
+    let mut budget = 32 * 1024 * 1024;
+    'phases: for inspect_tags in [false, true] {
+        let unresolved_tags = selected.iter().any(|(name, oid)| {
+            name.starts_with("refs/tags/")
+                && matches!(
+                    check_dependencies(
+                        repo,
+                        metadata.as_ref(),
+                        *peeled.get(*name).unwrap_or(oid),
+                        &state.discarded
+                    ),
+                    Err("cannot verify dependencies using commit metadata")
+                )
+        });
+        if inspect_tags && !unresolved_tags {
+            break;
+        }
+        let mut wants: Vec<_> = refs
+            .iter()
+            .filter(|(name, oid)| {
+                name.starts_with("refs/heads/")
+                    && (inspect_tags
+                        || name
+                            .strip_prefix("refs/heads/")
+                            .is_some_and(|name| bookmarks.is_match(name)))
+                    && repo.find_commit(**oid).is_err()
+                    && !state
+                        .discarded
+                        .contains(&CommitId::from_bytes(oid.as_bytes()))
+            })
+            .map(|(_, oid)| *oid)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        for depth in [32, 128, 512, 2048, 8192] {
+            if !inspect_tags {
+                wants.retain(|oid| {
+                    matches!(
+                        check_dependencies(repo, metadata.as_ref(), *oid, &state.discarded),
+                        Err("cannot verify dependencies using commit metadata")
                     )
-                    .map_err(error)?;
-                false
+                });
+            }
+            if wants.is_empty() {
+                break;
+            }
+            let received = match receive_metadata(
+                repo,
+                remote,
+                &wants,
+                &temp.path().join("metadata.pack"),
+                depth,
+                &mut budget,
+            ) {
+                Ok(received) => received,
+                Err(err) => {
+                    callback
+                        .local_sideband(
+                            format!(
+                                "Cannot inspect commit metadata from {}: {err}",
+                                remote.as_str()
+                            )
+                            .as_bytes(),
+                            Some(GitSidebandLineTerminator::Lf),
+                        )
+                        .map_err(error)?;
+                    break 'phases;
+                }
+            };
+            if !received {
+                break 'phases;
+            }
+            let mut command = ctx.at_git_dir(metadata_path.clone()).create_command();
+            command.args(["index-pack", "--stdin"]).stdin(Stdio::from(
+                fs::File::open(temp.path().join("metadata.pack")).map_err(error)?,
+            ));
+            output(command)?;
+            metadata = Some(gix::open(&metadata_path).map_err(error)?);
+            if selected
+                .iter()
+                .filter(|(name, _)| inspect_tags || name.starts_with("refs/heads/"))
+                .all(|(name, oid)| {
+                    let target = peeled.get(*name).unwrap_or(oid);
+                    !matches!(
+                        check_dependencies(repo, metadata.as_ref(), *target, &state.discarded),
+                        Err("cannot verify dependencies using commit metadata")
+                    )
+                })
+            {
+                break;
             }
         }
-    };
-    if received {
-        let mut command = ctx.at_git_dir(metadata_path.clone()).create_command();
-        command.args(["index-pack", "--stdin"]).stdin(Stdio::from(
-            fs::File::open(temp.path().join("metadata.pack")).map_err(error)?,
-        ));
-        output(command)?;
-        metadata = Some(gix::open(&metadata_path).map_err(error)?);
     }
     let mut accepted = Vec::new();
-    for (name, oid) in selected {
-        let target = peeled.get(name).unwrap_or(oid);
+    let mut skipped = BTreeMap::<&str, Vec<&str>>::new();
+    for (name, oid) in &selected {
+        let target = peeled.get(*name).unwrap_or(oid);
         if let Err(reason) = check_dependencies(repo, metadata.as_ref(), *target, &state.discarded)
         {
-            callback
-                .local_sideband(
-                    format!("Skipped {name}@{}: {reason}.", remote.as_str()).as_bytes(),
-                    Some(GitSidebandLineTerminator::Lf),
-                )
-                .map_err(error)?;
+            skipped.entry(reason).or_default().push(name.as_str());
             continue;
         }
         accepted.push(InspectedRef {
-            source: name.clone(),
+            source: (*name).clone(),
             oid: oid.to_string(),
         });
+    }
+    for (reason, names) in skipped {
+        let detail = if selected.len() == 1 {
+            format!(": {}", names[0])
+        } else {
+            String::new()
+        };
+        callback
+            .local_sideband(
+                format!(
+                    "Skipped {} refs@{}{}: {}; retained existing local targets.",
+                    names.len(),
+                    remote.as_str(),
+                    detail,
+                    reason
+                )
+                .as_bytes(),
+                Some(GitSidebandLineTerminator::Lf),
+            )
+            .map_err(error)?;
     }
     Ok(Inspection {
         accepted,

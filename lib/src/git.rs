@@ -172,7 +172,7 @@ pub enum GitRemoteNameError {
     InvalidName(#[from] gix::Error),
 }
 
-fn validate_remote_name(name: &RemoteName) -> Result<(), GitRemoteNameError> {
+pub(crate) fn validate_remote_name(name: &RemoteName) -> Result<(), GitRemoteNameError> {
     gix::remote::name::validated(name.as_str())?;
     if name == LEGACY_LOCAL_GIT_REMOTE_NAME {
         Err(GitRemoteNameError::ReservedName)

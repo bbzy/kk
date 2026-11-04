@@ -796,6 +796,8 @@ pub struct MergeCacheContext {
     pub repo_path: std::path::PathBuf,
     /// Parent-history boundaries that affect merge semantics.
     pub shallow_boundary_ids: Vec<CommitId>,
+    /// Canonical serialized graph state that affects merge semantics.
+    pub history_graph: Vec<u8>,
 }
 
 /// Defines the interface for commit backends.
@@ -810,6 +812,21 @@ pub trait Backend: Any + Send + Sync + Debug {
         Ok(None)
     }
 
+
+    /// Returns original parent identities when the backend projects its local graph.
+    fn raw_parent_ids(&self, _id: &CommitId) -> BackendResult<Option<Vec<CommitId>>> {
+        Ok(None)
+    }
+
+    /// Returns independently missing parent edges in completeness-aware repositories.
+    fn missing_parent_ids(&self, _id: &CommitId) -> BackendResult<Vec<CommitId>> {
+        Ok(Vec::new())
+    }
+
+    /// Returns whether graph-dependent merge computations must reject missing history.
+    fn has_incomplete_history(&self) -> BackendResult<bool> {
+        Ok(false)
+    }
 
     /// The length of commit IDs in bytes.
     fn commit_id_length(&self) -> usize;

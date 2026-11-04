@@ -399,54 +399,11 @@ impl<W: io::Write> io::Write for ChecksumWriter<W> {
 }
 
 /// Collects complete tree/blob closures without following gitlinks or commit parents.
-fn tree_objects(
+pub(crate) fn tree_objects(
     git_repo: &gix::Repository,
     roots: impl IntoIterator<Item = gix::ObjectId>,
 ) -> Result<BTreeSet<gix::ObjectId>> {
-    let mut objects = BTreeMap::new();
-    let mut pending: Vec<_> = roots
-        .into_iter()
-        .map(|id| (id, gix::objs::Kind::Tree))
-        .collect();
-    while let Some((id, kind)) = pending.pop() {
-        if let Some(previous_kind) = objects.get(&id) {
-            if *previous_kind != kind {
-                return Err(invalid(format!("Unexpected object type for {id}")));
-            }
-            continue;
-        }
-        let object = git_repo
-            .find_object(id)
-            .map_err(|err| invalid(err.to_string()))?;
-        if object.kind != kind {
-            return Err(invalid(format!("Unexpected object type for {id}")));
-        }
-        objects.insert(id, kind);
-        if kind != gix::objs::Kind::Tree {
-            continue;
-        }
-        let tree = gix::objs::TreeRef::from_bytes(&object.data, git_repo.object_hash())
-            .map_err(|err| invalid(err.to_string()))?;
-        let mut names = BTreeSet::new();
-        for entry in tree.entries {
-            let name =
-                std::str::from_utf8(entry.filename).map_err(|err| invalid(err.to_string()))?;
-            RepoPathComponent::new(name).map_err(|err| invalid(err.to_string()))?;
-            if !names.insert(name) {
-                return Err(invalid("Bundle tree contains duplicate names"));
-            }
-            if entry.mode.is_commit() {
-                continue;
-            }
-            let child_kind = if entry.mode.is_tree() {
-                gix::objs::Kind::Tree
-            } else {
-                gix::objs::Kind::Blob
-            };
-            pending.push((entry.oid.to_owned(), child_kind));
-        }
-    }
-    Ok(objects.into_keys().collect())
+    jj_git_backend::git_backend::tree_objects(git_repo, roots).map_err(|err| invalid(err.to_string()))
 }
 
 async fn payload_pointers(

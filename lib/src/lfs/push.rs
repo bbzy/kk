@@ -63,6 +63,7 @@ pub struct PushScanner {
     git: gix::Repository,
     root: CommitId,
     shallow: HashSet<gix::ObjectId>,
+    graph: Option<crate::shallow::HistoryGraph>,
     store: DerivedDataStore,
     objects: DerivedData<Summary>,
     history: DerivedData<Summary>,
@@ -97,6 +98,12 @@ impl PushScanner {
         for id in &boundaries {
             hash.update(id.as_bytes());
         }
+        let graph = backend
+            .history_state()
+            .map_err(io::Error::other)?
+            .graph
+            .clone();
+        hash.update(serde_json::to_vec(&graph)?);
         let context = hex_util::encode_hex(&hash.finalize());
         let store = DerivedDataStore::new(
             backend
@@ -110,6 +117,7 @@ impl PushScanner {
         Ok(Self {
             root: repo.store().root_commit_id().clone(),
             shallow: boundaries.into_iter().collect(),
+            graph,
             objects: store.namespace("lfs-objects", "v1")?,
             history: store.namespace("lfs-history", &context)?,
             targets: store.namespace("lfs-targets", &context)?,
@@ -307,7 +315,18 @@ impl PushScanner {
                             gix::objs::CommitRef::from_bytes(&object.data, self.git.object_hash())
                                 .map_err(io::Error::other)?;
                         let mut children = vec![(commit.tree(), gix::objs::Kind::Tree)];
-                        if !self.shallow.contains(&id) {
+                        if let Some(graph) = &self.graph {
+                            let missing = graph.missing.get(&id.to_string());
+                            children.extend(
+                                commit
+                                    .parents()
+                                    .filter(|parent| {
+                                        !missing
+                                            .is_some_and(|ids| ids.contains(&parent.to_string()))
+                                    })
+                                    .map(|id| (id, gix::objs::Kind::Commit)),
+                            );
+                        } else if !self.shallow.contains(&id) {
                             children
                                 .extend(commit.parents().map(|id| (id, gix::objs::Kind::Commit)));
                         }

@@ -58,6 +58,15 @@ pub fn default_backend_factories() -> StoreFactories {
             )?))
         }),
     );
+    #[cfg(feature = "git")]
+    factories.add_backend(
+        crate::shallow::HistoryGraph::STORE_TYPE,
+        Box::new(|settings, store_path| {
+            Ok(Box::new(crate::git_backend::GitBackend::load(
+                settings, store_path,
+            )?))
+        }),
+    );
     #[cfg(feature = "testing")]
     factories.add_backend(
         SecretBackend::NAME,

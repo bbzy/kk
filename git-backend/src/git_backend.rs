@@ -182,6 +182,7 @@ pub struct GitBackend {
     root_change_id: ChangeId,
     empty_tree_id: TreeId,
     shallow_root_ids: OnceLock<Vec<CommitId>>,
+    history_state: OnceLock<crate::history::ShallowState>,
     extra_metadata_store: TableStore,
     cached_extra_metadata: Mutex<Option<Arc<ReadonlyTable>>>,
     pub(crate) lfs_pending: Mutex<std::collections::HashMap<gix::ObjectId, bool>>,
@@ -195,33 +196,33 @@ impl GitBackend {
         &self,
         retained: &std::collections::BTreeSet<CommitId>,
     ) -> BackendResult<()> {
-        use std::io::Write as _;
-        use std::process::Stdio;
-
-        let mut input = tempfile::tempfile().map_err(|err| BackendError::Other(err.into()))?;
+        let git = self.git_repo();
+        let mut roots = Vec::new();
+        let extras = self.cached_extra_metadata_table()?;
         for id in retained {
-            writeln!(input, "{}", id.hex()).map_err(|err| BackendError::Other(err.into()))?;
+            let commit = git
+                .find_commit(validate_git_object_id(&git, id)?)
+                .map_err(|err| to_read_object_err(err, id))?;
+            roots.push(
+                commit
+                    .tree_id()
+                    .map_err(|err| to_read_object_err(err, id))?
+                    .detach(),
+            );
+            // Legacy conflict trees can live only in the extras table.
+            let mut metadata = read_bundle_commit(&git, id)?;
+            if let Some(bytes) = extras.get_value(id.as_bytes()) {
+                deserialize_extras(&mut metadata, bytes);
+            }
+            roots.extend(
+                metadata
+                    .root_tree
+                    .iter()
+                    .map(|tree| validate_git_object_id(&git, tree))
+                    .collect::<BackendResult<Vec<_>>>()?,
+            );
         }
-        std::io::Seek::rewind(&mut input).map_err(|err| BackendError::Other(err.into()))?;
-        let output = Command::new(&self.git_executable)
-            .current_dir(self.git_repo_path())
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .args([
-                "--git-dir=.",
-                "rev-list",
-                "--objects",
-                "--missing=error",
-                "--stdin",
-            ])
-            .stdin(input)
-            .stdout(Stdio::null())
-            .output()
-            .map_err(|err| BackendError::Other(err.into()))?;
-        if !output.status.success() {
-            return Err(BackendError::Other(
-                String::from_utf8_lossy(&output.stderr).into_owned().into(),
-            ));
-        }
+        tree_objects(&git, roots).map_err(|err| BackendError::Other(err.into()))?;
         Ok(())
     }
 
@@ -275,6 +276,7 @@ impl GitBackend {
             root_change_id,
             empty_tree_id,
             shallow_root_ids: OnceLock::new(),
+            history_state: OnceLock::new(),
             extra_metadata_store,
             cached_extra_metadata: Mutex::new(None),
             lfs_pending: Mutex::new(std::collections::HashMap::new()),
@@ -418,6 +420,81 @@ impl GitBackend {
         Ok(self.shallow_root_ids(&repo)?.to_vec())
     }
 
+    /// Returns this store's consistent view of independently missing edges.
+    pub fn history_state(&self) -> BackendResult<&crate::history::ShallowState> {
+        self.history_state.get_or_try_init(|| {
+            let path = self.git_repo_path().parent().unwrap().parent().unwrap();
+            let state = crate::history::ShallowState::load(path)
+                .map_err(|err| BackendError::Other(err.into()))?;
+            if state.graph.is_none()
+                && fs::read(path.join("store/type")).ok().as_deref()
+                    == Some(crate::history::HistoryGraph::STORE_TYPE.as_bytes())
+                && !path.join("shallow-journal").exists()
+                && !path.join("bundle-import-journal").exists()
+            {
+                return Err(BackendError::Other(
+                    "Partial history state is missing".into(),
+                ));
+            }
+            Ok(state)
+        })
+    }
+
+    /// Original Git parents, unaffected by the local graph projection.
+    pub fn raw_parent_ids(&self, id: &CommitId) -> BackendResult<Vec<CommitId>> {
+        if id == &self.root_commit_id {
+            return Ok(Vec::new());
+        }
+        let git = self.lock_git_repo();
+        let raw = git
+            .find_commit(validate_git_object_id(&git, id)?)
+            .map_err(|err| to_read_object_err(err, id))?;
+        Ok(raw
+            .parent_ids()
+            .map(|id| CommitId::from_bytes(id.as_bytes()))
+            .collect())
+    }
+
+    /// Missing original parents in their original order.
+    pub fn missing_parent_ids(&self, id: &CommitId) -> BackendResult<Vec<CommitId>> {
+        if let Some(graph) = &self.history_state()?.graph {
+            let Some(missing) = graph.missing.get(&id.hex()) else {
+                return Ok(Vec::new());
+            };
+            let parents = self.raw_parent_ids(id)?;
+            return Ok(parents
+                .into_iter()
+                .filter(|id| missing.contains(&id.hex()))
+                .collect());
+        }
+        let git = self.lock_git_repo();
+        Ok(if self.shallow_root_ids(&git)?.contains(id) {
+            drop(git);
+            self.raw_parent_ids(id)?
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn project_parents(&self, id: &CommitId, commit: &mut Commit) -> BackendResult<()> {
+        if let Some(graph) = &self.history_state()?.graph
+            && let Some(missing) = graph.missing.get(&id.hex())
+        {
+            if missing
+                .iter()
+                .any(|hex| !commit.parents.iter().any(|id| id.hex() == *hex))
+            {
+                return Err(BackendError::Other(
+                    "Partial history parents differ from original commit".into(),
+                ));
+            }
+            commit
+                .parents
+                .retain(|parent| !missing.contains(&parent.hex()));
+        }
+        Ok(())
+    }
+
     fn shallow_root_ids(&self, git_repo: &gix::Repository) -> BackendResult<&[CommitId]> {
         // The list of shallow roots is cached by gix, but it's still expensive
         // to stat file on every read_object() call. Refreshing shallow roots is
@@ -513,6 +590,7 @@ impl GitBackend {
             &table_lock,
             &head_ids,
             self.shallow_root_ids(&locked_repo)?,
+            self.history_state()?.graph.as_ref(),
         )?;
         self.save_extra_metadata_table(mut_table, &table_lock)
     }
@@ -624,9 +702,11 @@ impl GitBackend {
                 .try_find_object(git_commit_id)
                 .map_err(|err| to_read_object_err(err, id))?
                 .ok_or_else(|| not_found_err(id))?;
-            let is_shallow = self.shallow_root_ids(&locked_repo)?.contains(id);
+            let is_shallow = self.history_state()?.graph.is_none()
+                && self.shallow_root_ids(&locked_repo)?.contains(id);
             commit_from_git_without_root_parent(id, &git_object, is_shallow)?
         };
+        self.project_parents(id, &mut commit)?;
         if commit.parents.is_empty() {
             commit.parents.push(self.root_commit_id.clone());
         }
@@ -1106,6 +1186,7 @@ fn import_extra_metadata_entries_from_heads(
     _table_lock: &FileLock,
     head_ids: &HashSet<&CommitId>,
     shallow_roots: &[CommitId],
+    graph: Option<&crate::history::HistoryGraph>,
 ) -> BackendResult<()> {
     let mut work_ids = head_ids
         .iter()
@@ -1117,11 +1198,16 @@ fn import_extra_metadata_entries_from_heads(
             .try_find_object(validate_git_object_id(git_repo, &id)?)
             .map_err(|err| to_read_object_err(err, &id))?
             .ok_or_else(|| not_found_err(&id))?;
-        let is_shallow = shallow_roots.contains(&id);
+        let is_shallow = graph.is_none() && shallow_roots.contains(&id);
         // TODO(#1624): Should we read the root tree here and check if it has a
         // `.jjconflict-...` entries? That could happen if the user used `git` to e.g.
         // change the description of a commit with tree-level conflicts.
-        let commit = commit_from_git_without_root_parent(&id, &git_object, is_shallow)?;
+        let mut commit = commit_from_git_without_root_parent(&id, &git_object, is_shallow)?;
+        if let Some(missing) = graph.and_then(|graph| graph.missing.get(&id.hex())) {
+            commit
+                .parents
+                .retain(|parent| !missing.contains(&parent.hex()));
+        }
         mut_table.add_entry(id.to_bytes(), serialize_extras(&commit));
         work_ids.extend(
             commit
@@ -1152,7 +1238,26 @@ impl Backend for GitBackend {
         Ok(Some(jj_core::backend::MergeCacheContext {
             repo_path,
             shallow_boundary_ids: self.shallow_boundary_ids()?,
+            history_graph: serde_json::to_vec(&serde_json::to_value(&self.history_state()?.graph)
+                .map_err(|err| BackendError::Other(err.into()))?)
+                .map_err(|err| BackendError::Other(err.into()))?,
         }))
+    }
+
+    fn raw_parent_ids(&self, id: &CommitId) -> BackendResult<Option<Vec<CommitId>>> {
+        GitBackend::raw_parent_ids(self, id).map(Some)
+    }
+
+    fn missing_parent_ids(&self, id: &CommitId) -> BackendResult<Vec<CommitId>> {
+        if self.history_state()?.graph.is_some() {
+            GitBackend::missing_parent_ids(self, id)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn has_incomplete_history(&self) -> BackendResult<bool> {
+        Ok(self.history_state()?.graph.as_ref().is_some_and(|graph| !graph.missing.is_empty()))
     }
 
     fn commit_id_length(&self) -> usize {
@@ -1604,11 +1709,21 @@ impl Backend for GitBackend {
     #[tracing::instrument(skip(self, new_heads))]
     async fn gc(&self, new_heads: &[CommitId], keep_newer: SystemTime) -> BackendResult<()> {
         let git_repo = self.lock_git_repo();
-        let new_heads = new_heads
-            .iter()
-            .filter(|id| *id != &self.root_commit_id)
-            .collect();
-        recreate_no_gc_refs(&git_repo, &new_heads, keep_newer)?;
+        let mut retained_roots = new_heads.iter()
+            .filter(|id| *id != &self.root_commit_id).cloned().collect_vec();
+        if let Some(graph) = &self.history_state()?.graph {
+            for (child, missing) in &graph.missing {
+                let id = CommitId::try_from_hex(child).expect("validated graph ID");
+                let raw = git_repo.find_commit(validate_git_object_id(&git_repo, &id)?)
+                    .map_err(|err| to_read_object_err(err, &id))?;
+                retained_roots.extend(raw.parent_ids()
+                    .filter(|parent| !missing.contains(&parent.to_string()))
+                    .map(|id| CommitId::from_bytes(id.as_bytes())));
+            }
+        }
+
+        let retained_heads = retained_roots.iter().collect();
+        recreate_no_gc_refs(&git_repo, &retained_heads, keep_newer)?;
         fs::create_dir_all(git_repo.path().join("refs"))
             .map_err(|err| BackendError::Other(err.into()))?;
 
@@ -2704,4 +2819,59 @@ mod tests {
             user_email: GIT_EMAIL.to_owned(),
         }
     }
+}
+
+/// Collects complete tree/blob closures without following gitlinks or commit parents.
+pub fn tree_objects(
+    git_repo: &gix::Repository,
+    roots: impl IntoIterator<Item = gix::ObjectId>,
+) -> BackendResult<std::collections::BTreeSet<gix::ObjectId>> {
+    fn invalid(message: impl Into<String>) -> BackendError {
+        BackendError::Other(message.into().into())
+    }
+
+    let mut objects = std::collections::BTreeMap::new();
+    let mut pending: Vec<_> = roots
+        .into_iter()
+        .map(|id| (id, gix::objs::Kind::Tree))
+        .collect();
+    while let Some((id, kind)) = pending.pop() {
+        if let Some(previous_kind) = objects.get(&id) {
+            if *previous_kind != kind {
+                return Err(invalid(format!("Unexpected object type for {id}")));
+            }
+            continue;
+        }
+        let object = git_repo
+            .find_object(id)
+            .map_err(|err| invalid(err.to_string()))?;
+        if object.kind != kind {
+            return Err(invalid(format!("Unexpected object type for {id}")));
+        }
+        objects.insert(id, kind);
+        if kind != gix::objs::Kind::Tree {
+            continue;
+        }
+        let tree = gix::objs::TreeRef::from_bytes(&object.data, git_repo.object_hash())
+            .map_err(|err| invalid(err.to_string()))?;
+        let mut names = std::collections::BTreeSet::new();
+        for entry in tree.entries {
+            let name =
+                std::str::from_utf8(entry.filename).map_err(|err| invalid(err.to_string()))?;
+            jj_core::repo_path::RepoPathComponent::new(name).map_err(|err| invalid(err.to_string()))?;
+            if !names.insert(name) {
+                return Err(invalid("Bundle tree contains duplicate names"));
+            }
+            if entry.mode.is_commit() {
+                continue;
+            }
+            let child_kind = if entry.mode.is_tree() {
+                gix::objs::Kind::Tree
+            } else {
+                gix::objs::Kind::Blob
+            };
+            pending.push((entry.oid.to_owned(), child_kind));
+        }
+    }
+    Ok(objects.into_keys().collect())
 }

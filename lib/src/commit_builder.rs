@@ -202,6 +202,7 @@ pub struct DetachedCommitBuilder {
     commit: backend::Commit,
     predecessors: Vec<CommitId>,
     rewrite_source: Option<Commit>,
+    parent_source: Option<Commit>,
     sign_key_override: Option<String>,
     sign_settings: SignSettings,
     record_predecessors_in_commit: bool,
@@ -240,6 +241,7 @@ impl DetachedCommitBuilder {
             rng,
             commit,
             rewrite_source: None,
+            parent_source: None,
             predecessors: vec![],
             sign_key_override: None,
             sign_settings: settings.sign_settings(),
@@ -288,6 +290,7 @@ impl DetachedCommitBuilder {
             commit,
             rng: settings.get_rng(),
             rewrite_source: Some(predecessor.clone()),
+            parent_source: Some(predecessor.clone()),
             predecessors: vec![predecessor.id().clone()],
             sign_key_override: None,
             sign_settings: settings.sign_settings(),
@@ -442,6 +445,9 @@ impl DetachedCommitBuilder {
 
     /// Writes the new commit and makes it visible in the `mut_repo`.
     pub async fn write(mut self, mut_repo: &mut MutableRepo) -> BackendResult<Commit> {
+        if let Some(source) = &self.parent_source {
+            source.require_complete_parents()?;
+        }
         if self.record_predecessors_in_commit {
             self.commit.predecessors = self.predecessors.clone();
         }
@@ -481,6 +487,9 @@ impl DetachedCommitBuilder {
     /// This does not consume the builder, so you can reuse the current
     /// configuration to create another commit later.
     pub async fn write_hidden(&self) -> BackendResult<Commit> {
+        if let Some(source) = &self.parent_source {
+            source.require_complete_parents()?;
+        }
         let mut commit = self.commit.clone();
         if self.record_predecessors_in_commit {
             commit.predecessors = self.predecessors.clone();

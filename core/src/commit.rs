@@ -38,6 +38,7 @@ use crate::conflict_labels::ConflictLabels;
 use crate::index::Index;
 use crate::merge::Merge;
 use crate::merged_tree::MergedTree;
+use crate::object_id::ObjectId as _;
 use crate::signing::SignResult;
 use crate::signing::Verification;
 use crate::store::Store;
@@ -114,7 +115,30 @@ impl Commit {
         &self.data.parents
     }
 
-    /// Loads the commit's parents from the store.
+    /// Original parent identities, including edges absent from the local graph.
+    pub fn raw_parent_ids(&self) -> BackendResult<Vec<CommitId>> {
+        Ok(self.store.backend().raw_parent_ids(&self.id)?.unwrap_or_else(|| self.parent_ids().to_vec()))
+    }
+
+    /// Original parents omitted from the locally traversable graph.
+    pub fn missing_parent_ids(&self) -> BackendResult<Vec<CommitId>> {
+        self.store.backend().missing_parent_ids(&self.id)
+    }
+
+    /// Rejects computations that would mistake an incomplete parent set for a root.
+    pub fn require_complete_parents(&self) -> BackendResult<()> {
+        if !self.missing_parent_ids()?.is_empty() {
+            return Err(BackendError::Other(
+                format!(
+                    "Commit {} has missing parent history; fetch the missing commits first",
+                    self.id.hex()
+                )
+                .into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn parents(&self) -> BackendResult<Vec<Self>> {
         try_join_all(
             self.data
@@ -142,6 +166,7 @@ impl Commit {
     /// Return the parent tree, merging the parent trees if there are multiple
     /// parents.
     pub async fn parent_tree(&self, index: &dyn Index) -> BackendResult<MergedTree> {
+        self.require_complete_parents()?;
         // Avoid merging parent trees if known to be empty. The index could be
         // queried only when parents.len() > 1, but index query would be cheaper
         // than extracting parent commit from the store.
@@ -155,6 +180,7 @@ impl Commit {
     /// Returns the parent tree, merging the parent trees if there are multiple
     /// parents, without resolving conflicts.
     pub async fn parent_tree_no_resolve(&self, index: &dyn Index) -> BackendResult<MergedTree> {
+        self.require_complete_parents()?;
         // Avoid merging parent trees if known to be empty. The index could be
         // queried only when parents.len() > 1, but index query would be cheaper
         // than extracting parent commit from the store.
@@ -168,6 +194,7 @@ impl Commit {
     /// Returns whether commit's content is empty. Commit description is not
     /// taken into consideration.
     pub async fn is_empty(&self, index: &dyn Index) -> BackendResult<bool> {
+        self.require_complete_parents()?;
         if let Some(empty) = is_commit_empty_by_index(index, &self.id).await? {
             return Ok(empty);
         }
@@ -191,6 +218,10 @@ impl Commit {
 
     /// Returns an exact cached result, or `None` when a merge needs calculation.
     pub async fn cached_is_empty(&self, index: &dyn Index) -> BackendResult<Option<bool>> {
+        if !self.missing_parent_ids()?.is_empty() {
+            return Ok(None);
+        }
+
         if let Some(empty) = is_commit_empty_by_index(index, &self.id).await? {
             return Ok(Some(empty));
         }
@@ -345,6 +376,20 @@ pub async fn find_recursive_merge_commits(
     index: &dyn Index,
     commit_ids: Vec<CommitId>,
 ) -> BackendResult<Merge<CommitId>> {
+    if store.backend().has_incomplete_history()? && commit_ids.len() > 1 {
+        let mut pending = commit_ids.clone();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+
+            let commit = store.get_commit_async(&id).await?;
+            commit.require_complete_parents()?;
+            pending.extend(commit.parent_ids().iter().cloned());
+        }
+    }
+
     #[derive(Debug)]
     struct WorkItem {
         commit_ids: Vec<CommitId>,

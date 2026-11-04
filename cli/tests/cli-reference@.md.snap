@@ -1422,6 +1422,9 @@ If a working-copy commit gets abandoned, it will be given a new, empty commit. T
 * `--since <DATE>` — Restore history since this date (for example, "7 days ago")
 
    Requires --unshallow. Uses committer timestamps and the local time zone. Preserves existing older history. Without this option, --unshallow restores all history available on the selected remotes.
+* `--snapshot` — Fetch only the selected target's complete snapshot
+* `--commit <FULL_ID>` — Fetch an exact Git commit ID (can be repeated)
+* `--depth <N>` — Fetch this many ancestor layers, including the target itself
 
 
 

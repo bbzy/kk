@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fmt::Write as _;
 use std::io;
 use std::io::BufReader;
 use std::io::Read;
@@ -141,6 +142,50 @@ impl GitSubprocessContext {
 
     pub(crate) fn at_git_dir(&self, git_dir: PathBuf) -> Self {
         Self::new(git_dir, self.options.clone())
+    }
+
+    /// Materializes the effective configuration in a quarantined Git directory.
+    /// Includes are resolved at the source so relative paths keep their meaning.
+    pub(crate) fn quarantine_config(
+        &self,
+        git_dir: &std::path::Path,
+    ) -> Result<(), GitSubprocessError> {
+        let mut command = self.create_command();
+        command.args(["config", "--null", "--list", "--includes"]);
+        let bytes = crate::git_shallow_fetch::output(command)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+        let quote = |value: &str| {
+            value
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+                .replace('\t', "\\t")
+        };
+        let mut config = String::new();
+        for record in text.split('\0').filter(|entry| !entry.is_empty()) {
+            let (key, value) = record.split_once('\n').unwrap_or((record, "true"));
+            let Some((section, rest)) = key.split_once('.') else {
+                continue;
+            };
+            if section.eq_ignore_ascii_case("include") || section.eq_ignore_ascii_case("includeif")
+            {
+                continue;
+            }
+            let (subsection, key) = rest
+                .rsplit_once('.')
+                .map_or((None, rest), |(sub, key)| (Some(sub), key));
+            if let Some(subsection) = subsection {
+                writeln!(config, "[{section} \"{}\"]", quote(subsection))
+                    .expect("writing to a String cannot fail");
+            } else {
+                writeln!(config, "[{section}]").expect("writing to a String cannot fail");
+            }
+            writeln!(config, "{key} = \"{}\"", quote(value))
+                .expect("writing to a String cannot fail");
+        }
+        std::fs::write(git_dir.join("config"), config)
+            .map_err(|err| GitSubprocessError::External(err.to_string()))
     }
 
     /// Spawn the git command

@@ -82,22 +82,6 @@ impl ShallowPlan {
                 retained.extend(history[id].parents.iter().cloned());
             }
         }
-        // A Git shallow boundary cuts every parent edge. Preserve the whole
-        // parent group whenever one of its edges still connects retained commits.
-        loop {
-            let mut parents = BTreeSet::new();
-            for id in &retained {
-                let entry = &history[id];
-                if entry.parents.iter().any(|parent| retained.contains(parent)) {
-                    parents.extend(entry.parents.iter().cloned());
-                }
-            }
-            let old_len = retained.len();
-            retained.extend(parents);
-            if retained.len() == old_len {
-                break;
-            }
-        }
         let boundaries = retained
             .iter()
             .filter(|id| {
@@ -303,52 +287,7 @@ fn read_boundary_ids(git_path: &Path) -> io::Result<BTreeSet<CommitId>> {
         .collect()
 }
 
-/// Repository-wide record of history deliberately removed by this command.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ShallowState {
-    /// The union of commits removed by completed or recovering shallow operations.
-    #[serde(with = "commit_ids")]
-    pub discarded: BTreeSet<CommitId>,
-}
-
-impl ShallowState {
-    /// Reads the record. An absent record leaves ordinary shallow clones unaffected.
-    pub fn load(repo_path: &Path) -> io::Result<Self> {
-        match fs::read(repo_path.join("shallow-state")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(err) => Err(err),
-        }
-    }
-
-    /// Atomically persists the record before any corresponding objects are deleted.
-    pub fn save(&self, repo_path: &Path) -> io::Result<()> {
-        atomic_write(&repo_path.join("shallow-state"), &serde_json::to_vec(self)?)
-    }
-
-    /// Stops protecting commits whose complete snapshots have been restored.
-    pub fn reconcile_restored(&mut self, backend: &GitBackend) -> BackendResult<bool> {
-        let git_repo = backend.git_repo();
-        let mut restored = BTreeSet::new();
-        for id in &self.discarded {
-            let oid = gix::ObjectId::from_bytes_or_panic(id.as_bytes());
-            if git_repo
-                .try_find_object(oid)
-                .map_err(|err| crate::backend::BackendError::Other(err.into()))?
-                .is_some()
-            {
-                restored.insert(id.clone());
-            }
-        }
-        if restored.is_empty() {
-            return Ok(false);
-        }
-        backend.validate_snapshots(&restored)?;
-        self.discarded.retain(|id| !restored.contains(id));
-        Ok(true)
-    }
-}
+pub use jj_git_backend::history::{HistoryGraph, ShallowState};
 
 /// A workspace whose operation baseline participates in maintenance.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -607,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn retains_whole_merge_parent_groups_until_stable() {
+    fn retains_merge_parent_edges_independently() {
         let history: BTreeMap<_, _> = [
             (1, vec![]),
             (2, vec![id(1)]),
@@ -629,9 +568,80 @@ mod tests {
         let all = history.keys().cloned().collect();
         let pinned = BTreeSet::from([id(2), id(4)]);
         let plan = ShallowPlan::calculate(&history, &all, &all, &pinned, None);
-        assert!(plan.retained.contains(&id(3)));
-        assert_eq!(plan.discarded, BTreeSet::from([id(1)]));
-        assert_eq!(plan.boundaries, BTreeSet::from([id(2), id(3)]));
+        assert!(!plan.retained.contains(&id(3)));
+        assert_eq!(plan.discarded, BTreeSet::from([id(1), id(3)]));
+        assert_eq!(plan.boundaries, BTreeSet::from([id(2), id(4)]));
+    }
+
+    #[test]
+    fn graph_restores_one_merge_edge_without_rewriting_objects() {
+        use testutils::git;
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("store")).unwrap();
+        let git = git::init_bare(dir.path().join("store/git"));
+        let p = git::add_commit(&git, "refs/heads/p", "p", b"p", "p", &[]);
+        let q = git::add_commit(&git, "refs/heads/q", "q", b"q", "q", &[]);
+        let m = git::add_commit(
+            &git,
+            "refs/heads/m",
+            "m",
+            b"m",
+            "m",
+            &[p.commit_id, q.commit_id],
+        );
+        let p_id = CommitId::from_bytes(p.commit_id.as_bytes());
+        let q_id = CommitId::from_bytes(q.commit_id.as_bytes());
+        let m_id = CommitId::from_bytes(m.commit_id.as_bytes());
+        let mut state = ShallowState::default();
+        let mut retained = BTreeSet::from([p_id, m_id.clone()]);
+        state.set_retained(&git, &retained).unwrap();
+        assert_eq!(
+            state.graph.as_ref().unwrap().missing[&m_id.hex()],
+            BTreeSet::from([q_id.hex()])
+        );
+        state.save(dir.path()).unwrap();
+        state.write_git_boundaries(git.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("store/type")).unwrap(),
+            HistoryGraph::STORE_TYPE
+        );
+        let mut state = ShallowState::load(dir.path()).unwrap();
+        let generation = state.graph.as_ref().unwrap().generation;
+        state.set_retained(&git, &retained).unwrap();
+        assert_eq!(state.graph.as_ref().unwrap().generation, generation);
+        retained.insert(q_id);
+        state.set_retained(&git, &retained).unwrap();
+        assert!(state.graph.as_ref().unwrap().missing.is_empty());
+        assert_eq!(state.graph.as_ref().unwrap().generation, generation + 1);
+        state.write_git_boundaries(git.path()).unwrap();
+        assert!(!git.path().join("shallow").exists());
+        assert_eq!(
+            git.find_commit(m.commit_id)
+                .unwrap()
+                .parent_ids()
+                .map(|id| id.detach())
+                .collect::<Vec<_>>(),
+            vec![p.commit_id, q.commit_id]
+        );
+    }
+
+    #[test]
+    fn graph_rejects_unknown_versions_and_invalid_edges() {
+        let mut graph = HistoryGraph {
+            version: 3,
+            generation: 0,
+            missing: BTreeMap::new(),
+        };
+        assert!(graph.validate().is_err());
+        graph.version = 2;
+        graph
+            .missing
+            .insert(id(1).hex(), BTreeSet::from([id(1).hex()]));
+        assert!(graph.validate().is_err());
+        graph
+            .missing
+            .insert(id(1).hex(), BTreeSet::from(["invalid".to_owned()]));
+        assert!(graph.validate().is_err());
     }
 
     #[test]
@@ -657,36 +667,7 @@ mod tests {
     }
 }
 
-mod commit_ids {
-    use std::collections::BTreeSet;
-
-    use serde::Deserialize as _;
-    use serde::Serialize as _;
-
-    use crate::backend::CommitId;
-    use crate::object_id::ObjectId as _;
-    pub fn serialize<S: serde::Serializer>(
-        ids: &BTreeSet<CommitId>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        ids.iter()
-            .map(|id| id.hex())
-            .collect::<Vec<_>>()
-            .serialize(serializer)
-    }
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<BTreeSet<CommitId>, D::Error> {
-        Vec::<String>::deserialize(deserializer)?
-            .into_iter()
-            .map(|s| {
-                CommitId::try_from_hex(&s)
-                    .filter(|id| matches!(id.as_bytes().len(), 20 | 32))
-                    .ok_or_else(|| serde::de::Error::custom("invalid shallow commit ID"))
-            })
-            .collect()
-    }
-}
+use jj_git_backend::history::commit_ids;
 
 mod operation_id {
     use serde::Deserialize as _;

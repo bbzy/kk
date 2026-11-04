@@ -317,6 +317,7 @@ pub(crate) async fn shallow_at(
     }
     let mut state = ShallowState::load(&repo_path)?;
     state.discarded.extend(journal.discarded.iter().cloned());
+    state.set_retained(&backend.git_repo(), &journal.retained)?;
     state.save(&repo_path)?;
     let mut boundaries = journal
         .boundaries
@@ -328,6 +329,7 @@ pub(crate) async fn shallow_at(
         boundaries.push('\n');
     }
     shallow::atomic_write(&git_path.join("shallow"), boundaries.as_bytes())?;
+    state.write_git_boundaries(&git_path)?;
     backend.validate_snapshots(&journal.retained)?;
     index_store.reinit().map_err(user_error)?;
     // Reopen the backend: shallow roots are cached for its entire lifetime.

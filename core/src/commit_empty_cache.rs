@@ -37,6 +37,7 @@ pub struct CommitEmptyCache {
     repo_path: PathBuf,
     context: String,
     boundaries: Vec<CommitId>,
+    graph: Vec<u8>,
     data: DerivedData<bool>,
 }
 
@@ -55,6 +56,8 @@ impl CommitEmptyCache {
         for id in &boundaries {
             hash.update(id.as_bytes());
         }
+        let graph = context.history_graph;
+        hash.update(&graph);
         let context = hex_util::encode_hex(&hash.finalize());
         Ok(Some(Self {
             repo_path: repo_path.to_owned(),
@@ -63,6 +66,7 @@ impl CommitEmptyCache {
                 .expect("literal namespace and hex context are valid"),
             context,
             boundaries,
+            graph,
         }))
     }
 
@@ -93,7 +97,15 @@ impl CommitEmptyCache {
             return false;
         };
         boundaries.sort_unstable();
-        boundaries == self.boundaries
+        let graph = match fs::read(self.repo_path.join("shallow-state")) {
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes).ok(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Some(serde_json::Value::Null),
+            Err(_) => None,
+        };
+        boundaries == self.boundaries && graph
+            .and_then(|state| serde_json::to_vec(state.get("graph").unwrap_or(&serde_json::Value::Null)).ok())
+            .is_some_and(|graph| graph == self.graph)
+
     }
 
     /// Looks up an answer without reading or merging the commit's trees.

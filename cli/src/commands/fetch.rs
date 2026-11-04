@@ -15,6 +15,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io;
+use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -154,6 +155,21 @@ pub struct FetchArgs {
     #[arg(long, requires = "unshallow", value_name = "DATE")]
     #[serde(default)]
     since: Option<String>,
+
+    /// Fetch only the selected target's complete snapshot
+    #[arg(long, conflicts_with_all = ["depth", "unshallow", "since", "tracked", "tags", "all_remotes"])]
+    #[serde(default)]
+    snapshot: bool,
+
+    /// Fetch an exact Git commit ID (can be repeated)
+    #[arg(long = "commit", value_name = "FULL_ID", conflicts_with_all = ["branches", "tags", "tracked", "unshallow", "since", "all_remotes"])]
+    #[serde(default)]
+    commits: Vec<String>,
+
+    /// Fetch this many ancestor layers, including the target itself
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), conflicts_with_all = ["unshallow", "since", "tracked", "tags", "all_remotes"])]
+    #[serde(default)]
+    depth: Option<u32>,
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -181,6 +197,9 @@ pub async fn cmd_fetch(
         // TODO: Remove this restriction by fetching remote refs in memory or
         // into a temporary namespace.
         return Err(cli_error("--no-integrate-operation is not respected"));
+    }
+    if args.snapshot || args.depth.is_some() || !args.commits.is_empty() {
+        return fetch_partial(ui, command, args).await;
     }
     let mut restoration = if args.unshallow {
         Some(prepare_unshallow(command, args)?)
@@ -354,6 +373,8 @@ pub async fn cmd_fetch(
         let mut state = ShallowState::load(workspace_command.repo_path())?;
         if state.reconcile_restored(backend)? {
             state.save(workspace_command.repo_path())?;
+            reindex_unshallow(command)?;
+            workspace_command = command.workspace_helper_no_snapshot(ui).await?;
         }
         if !after.is_empty() && args.since.is_some() {
             writeln!(
@@ -390,6 +411,89 @@ pub async fn cmd_fetch(
     if let Some((path, _)) = restoration {
         fs::remove_file(path)?;
     }
+    Ok(())
+}
+
+async fn fetch_partial(
+    ui: &mut Ui,
+    command: &CommandHelper,
+    args: &FetchArgs,
+) -> Result<(), CommandError> {
+    if command.global_args().at_operation.is_some() || command.global_args().ignore_working_copy {
+        return Err(user_error(
+            "Partial fetch requires the current repository operation",
+        ));
+    }
+    let mut workspace = command.load_workspace()?;
+    let request = serde_json::to_value(args).map_err(user_error)?;
+    jj_lib::bundle::snapshot::verify_fetch_request(workspace.repo_path(), &request)
+        .map_err(user_error)?;
+    if jj_lib::bundle::snapshot::recover_boundaries(workspace.repo_path(), workspace.repo_loader())
+        .map_err(user_error)?
+    {
+        workspace = command.load_workspace()?;
+        let repo = workspace.repo_loader().load_at_head().await?;
+        jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo)
+            .await
+            .map_err(user_error)?;
+        writeln!(ui.status(), "Resumed partial history publication.")?;
+        return Ok(());
+    }
+    let helper = command.workspace_helper_no_snapshot(ui).await?;
+    let expr = if let Some(remotes) = &args.remotes {
+        parse_union_name_patterns(ui, remotes)?
+    } else {
+        get_default_fetch_remotes(ui, &helper)?
+    };
+    let matcher = expr.to_matcher();
+    let remotes: Vec<_> = git::get_all_remote_names(helper.repo().store())?
+        .into_iter()
+        .filter(|remote| matcher.is_match(remote.as_str()))
+        .collect();
+    let [remote] = remotes.as_slice() else {
+        return Err(user_error("Partial fetch requires exactly one remote"));
+    };
+    let branch = match args.branches.as_deref() {
+        Some([branch]) => {
+            let expr = parse_union_name_patterns(ui, [branch])?;
+            let exact: Vec<_> = expr.exact_strings().collect();
+            if exact.len() != 1 || !expr.to_matcher().is_match(exact[0]) {
+                return Err(user_error("Partial fetch requires one exact branch name"));
+            }
+            Some(exact[0].to_owned())
+        }
+        None if !args.commits.is_empty() => None,
+        _ => {
+            return Err(user_error(
+                "Partial fetch requires one exact branch or --commit",
+            ));
+        }
+    };
+    let options = GitSettings::from_settings(helper.settings())?.to_subprocess_options();
+    jj_lib::bundle::snapshot::stage_fetch(
+        helper.repo(),
+        remote,
+        branch.as_deref(),
+        &args.commits,
+        args.depth.unwrap_or(1),
+        options,
+        request,
+    )
+    .await
+    .map_err(user_error)?;
+    jj_lib::bundle::snapshot::recover_boundaries(workspace.repo_path(), workspace.repo_loader())
+        .map_err(user_error)?;
+    drop(helper);
+    workspace = command.load_workspace()?;
+    let repo = workspace.repo_loader().load_at_head().await?;
+    let result = jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo)
+        .await
+        .map_err(user_error)?;
+    writeln!(
+        ui.status(),
+        "Fetched {} snapshots; missing parent history remains shallow.",
+        result.commits
+    )?;
     Ok(())
 }
 

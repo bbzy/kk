@@ -306,6 +306,9 @@ pub(crate) async fn cmd_log(
                 }
                 let mut buffer = vec![];
                 let key = (commit.id().clone(), false);
+                for parent in commit.missing_parent_ids()? {
+                    graphlog_edges.push(GraphEdge::missing((parent, false)));
+                }
                 update_unmatched_explicit_paths(&commit).await?;
                 let within_graph =
                     with_content_format.sub_width(graph.width(&key, &graphlog_edges));

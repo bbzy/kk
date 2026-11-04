@@ -115,6 +115,12 @@ struct Journal {
     boundaries: Vec<String>,
     payloads: usize,
     reindex: bool,
+    #[serde(default)]
+    state: Option<ShallowState>,
+    #[serde(default)]
+    remote_ref: Option<(String, String)>,
+    #[serde(default)]
+    fetch_request: Option<serde_json::Value>,
 }
 
 /// Identifies V3 without importing, snapshotting, or changing repository state.
@@ -378,41 +384,19 @@ pub async fn stage(
         }
     }
     backend.import_bundle_metadata(&metadata)?;
-    let old_boundaries: BTreeSet<_> = git
-        .shallow_commits()
-        .map_err(|err| invalid(err.to_string()))?
-        .map(|ids| ids.iter().map(ToString::to_string).collect())
-        .unwrap_or_default();
-    let mut boundaries = old_boundaries.clone();
-    let selected: BTreeSet<_> = ids.iter().cloned().collect();
-    let mut candidates = boundaries.clone();
-    candidates.extend(manifest.commits.iter().map(|record| record.id.clone()));
-    for hex in candidates {
-        let id = CommitId::try_from_hex(&hex).ok_or_else(|| invalid("Invalid shallow boundary"))?;
-        let raw = read_bundle_commit(&staged, &id)?;
-        let mut complete = true;
-        for parent in &raw.parents {
-            if parent == repo.store().root_commit_id() || selected.contains(parent) {
-                continue;
-            }
-            if discarded.contains(parent)
-                || !repo
-                    .index()
-                    .has_id(parent)
-                    .await
-                    .map_err(|err| invalid(err.to_string()))?
-            {
-                complete = false;
-                break;
-            }
-            repo.store().get_commit_async(parent).await?;
-        }
-        if complete {
-            boundaries.remove(&hex);
-        } else if selected.contains(&id) {
-            boundaries.insert(hex);
-        }
-    }
+    let mut state = ShallowState::load(repo_path)?;
+    let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
+    retained.extend(ids.iter().cloned());
+    backend.validate_snapshots(&ids.iter().cloned().collect())?;
+    state.set_retained(&backend.git_repo(), &retained)?;
+    let boundaries = state
+        .graph
+        .as_ref()
+        .expect("calculated graph")
+        .missing
+        .keys()
+        .cloned()
+        .collect();
     shallow::atomic_write(
         &repo_path.join(JOURNAL),
         &serde_json::to_vec(&Journal {
@@ -421,11 +405,183 @@ pub async fn stage(
                 .iter()
                 .map(|record| record.id.clone())
                 .collect(),
-            reindex: boundaries != old_boundaries,
-            boundaries: boundaries.into_iter().collect(),
+            reindex: true,
+            boundaries,
             payloads: manifest.payloads.len(),
+            state: Some(state),
+            remote_ref: None,
+            fetch_request: None,
         })?,
     )?;
+    Ok(())
+}
+
+/// Stages an explicitly selected finite Git history without modifying live refs.
+/// The receiver must hold the exclusive maintenance lock and publish via the
+/// same recovery path as snapshot bundles.
+pub async fn stage_fetch(
+    repo: &ReadonlyRepo,
+    remote: &crate::ref_name::RemoteName,
+    branch: Option<&str>,
+    commits: &[String],
+    depth: u32,
+    options: GitSubprocessOptions,
+    request: serde_json::Value,
+) -> Result<()> {
+    use crate::git_shallow_fetch::output;
+    use crate::git_subprocess::GitSubprocessContext;
+
+    crate::git::validate_remote_name(remote).map_err(|err| invalid(err.to_string()))?;
+    let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
+    let repo_path = backend.git_repo_path().parent().unwrap().parent().unwrap();
+    let ctx = GitSubprocessContext::from_git_backend(backend, options);
+    let mut targets = BTreeSet::new();
+    let mut remote_ref = None;
+    if let Some(branch) = branch {
+        let mut command = ctx.create_command();
+        command.args([
+            "ls-remote",
+            "--refs",
+            "--",
+            remote.as_str(),
+            &format!("refs/heads/{branch}"),
+        ]);
+        let listing = output(command).map_err(|err| invalid(err.to_string()))?;
+        let name = format!("refs/heads/{branch}");
+        let text = std::str::from_utf8(&listing).map_err(|err| invalid(err.to_string()))?;
+        let oid = text
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find_map(|(id, reference)| (reference == name).then_some(id))
+            .ok_or_else(|| invalid(format!("Remote branch {branch} does not exist")))?;
+        targets.insert(parse_oid(oid, repo.store().commit_id_length())?);
+        remote_ref = Some((
+            format!("refs/remotes/{remote}/{branch}", remote = remote.as_str()),
+            oid.to_owned(),
+        ));
+    } else {
+        for hex in commits {
+            targets.insert(parse_oid(hex, repo.store().commit_id_length())?);
+        }
+    }
+    if targets.is_empty() || depth == 0 {
+        return Err(invalid(
+            "Finite fetch requires a target and a positive depth",
+        ));
+    }
+    let temporary = temporary_directory()?;
+    let staging = temporary.path().join("git");
+    initialize_pack_repository(&staging, backend.git_repo().object_hash())?;
+    // Keep Git's real configuration and SSH invocation while quarantining its
+    // object writes and shallow negotiation. No refs or FETCH_HEAD are written.
+    // A separate git-dir is required: changing only GIT_SHALLOW_FILE still
+    // lets Git's existing repository state participate in shallow negotiation.
+    ctx.quarantine_config(&staging)
+        .map_err(|err| invalid(err.to_string()))?;
+    let mut command = ctx.at_git_dir(staging.clone()).create_command();
+    command
+        .args([
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+        ])
+        .arg(format!("--depth={depth}"))
+        .args(["--", remote.as_str()])
+        .args(targets.iter().map(ToString::to_string));
+    output(command).map_err(|err| invalid(err.to_string()))?;
+    let staged = gix::open(&staging).map_err(|err| invalid(err.to_string()))?;
+    let mut selected = BTreeSet::new();
+    let mut pending: std::collections::VecDeque<_> = targets.iter().map(|id| (*id, 0)).collect();
+    let boundaries = staged
+        .shallow_commits()
+        .map_err(|err| invalid(err.to_string()))?;
+    let mut metadata = Vec::new();
+    let mut objects = BTreeSet::new();
+    while let Some((oid, distance)) = pending.pop_front() {
+        if !selected.insert(CommitId::from_bytes(oid.as_bytes())) {
+            continue;
+        }
+        let raw = staged
+            .find_commit(oid)
+            .map_err(|err| invalid(err.to_string()))?;
+        if distance + 1 < depth {
+            for parent in raw.parent_ids() {
+                if staged.find_commit(parent.detach()).is_ok() {
+                    pending.push_back((parent.detach(), distance + 1));
+                } else if !boundaries.as_ref().is_some_and(|ids| ids.contains(&oid)) {
+                    return Err(invalid(format!(
+                        "Missing commit {parent} inside selected depth"
+                    )));
+                }
+            }
+        }
+        let id = CommitId::from_bytes(oid.as_bytes());
+        let commit = read_bundle_commit(&staged, &id)?;
+        let roots = commit
+            .root_tree
+            .iter()
+            .map(|id| parse_oid(&id.hex(), repo.store().commit_id_length()))
+            .collect::<Result<Vec<_>>>()?;
+        objects.extend(tree_objects(&staged, roots)?);
+        objects.insert(oid);
+        metadata.push((id, commit));
+    }
+    // Install only the verified selection and its snapshot closure. Incidental
+    // downloaded commits never become local history or gain restoration rights.
+    let live = backend.git_repo();
+    for oid in objects {
+        let object = staged
+            .find_object(oid)
+            .map_err(|err| invalid(err.to_string()))?;
+        use gix::objs::Write as _;
+        live.objects
+            .write_buf(object.kind, &object.data)
+            .map_err(|err| invalid(err.to_string()))?;
+    }
+    backend.import_bundle_metadata(&metadata)?;
+    let mut state = ShallowState::load(repo_path)?;
+    state.discarded.retain(|id| !selected.contains(id));
+    let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
+    retained.extend(selected.iter().cloned());
+    backend.validate_snapshots(&selected)?;
+    state.set_retained(&live, &retained)?;
+    let boundaries = state
+        .graph
+        .as_ref()
+        .expect("calculated graph")
+        .missing
+        .keys()
+        .cloned()
+        .collect();
+    shallow::atomic_write(
+        &repo_path.join(JOURNAL),
+        &serde_json::to_vec(&Journal {
+            commits: selected.iter().map(|id| id.hex()).collect(),
+            boundaries,
+            payloads: 0,
+            reindex: true,
+            state: Some(state),
+            remote_ref,
+            fetch_request: Some(request),
+        })?,
+    )?;
+    Ok(())
+}
+
+/// Refuses to resume a different publication through a partial fetch request.
+pub fn verify_fetch_request(repo_path: &Path, request: &serde_json::Value) -> Result<()> {
+    let bytes = match fs::read(repo_path.join(JOURNAL)) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    let journal: Journal = serde_json::from_slice(&bytes)?;
+    if journal.fetch_request.as_ref() != Some(request) {
+        return Err(invalid(
+            "Interrupted history import; repeat the original command and selection",
+        ));
+    }
     Ok(())
 }
 
@@ -452,7 +608,12 @@ pub fn recover_boundaries(repo_path: &Path, loader: &RepoLoader) -> Result<bool>
         bytes.push(b'\n');
     }
     if journal.reindex {
-        shallow::atomic_write(&backend.git_repo_path().join("shallow"), &bytes)?;
+        if let Some(state) = &journal.state {
+            state.save(repo_path)?;
+            state.write_git_boundaries(backend.git_repo_path())?;
+        } else {
+            shallow::atomic_write(&backend.git_repo_path().join("shallow"), &bytes)?;
+        }
         index.reinit().map_err(|err| invalid(err.to_string()))?;
     }
     Ok(true)
@@ -485,6 +646,27 @@ pub async fn publish(repo_path: &Path, repo: &Arc<ReadonlyRepo>) -> Result<Apply
         }
     }
     tx.repo_mut().add_heads(&new_heads).await?;
+    if let Some((name, hex)) = &journal.remote_ref {
+        let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
+        let git = backend.git_repo();
+        git.reference(
+            name.as_str(),
+            parse_oid(hex, repo.store().commit_id_length())?,
+            gix::refs::transaction::PreviousValue::Any,
+            "partial fetch",
+        )
+        .map_err(|err| invalid(err.to_string()))?;
+        crate::git::import_refs(
+            tx.repo_mut(),
+            &crate::git::GitImportOptions {
+                abandon_unreachable_commits: false,
+                record_synthetic_predecessors: false,
+                remote_auto_track_bookmarks: Default::default(),
+            },
+        )
+        .await
+        .map_err(|err| invalid(err.to_string()))?;
+    }
     let heads = selection
         .heads()
         .evaluate(tx.repo())

@@ -77,8 +77,11 @@ a comparison with Git, including how workflows are different, see the
   unavailable. Existing complete repositories are fetched normally.
   Interrupted restoration can be resumed by repeating the same fetch selection
   with `--unshallow` and the same `--since` expression, if used. Relative dates
-  retain the cutoff recorded at the first attempt. Shallow boundary commits
-  have the virtual root as parent until their ancestors are restored.
+  retain the cutoff recorded at the first attempt. Missing parents are recorded independently: available merge-parent edges remain
+  visible. Use `kk fetch -b BRANCH --snapshot` or `--depth N`, or
+  `kk fetch --commit FULL_ID`, to add finite history fragments explicitly.
+  The first independent-edge update upgrades the local store format; older kk
+  versions reject it. See the shallow-history documentation for details.
 * **git-worktree: No.** However, there's native support for multiple working
   copies backed by a single repo. See the `jj workspace` family of commands.
 * **Sparse checkouts: No.** However, there's native support for sparse

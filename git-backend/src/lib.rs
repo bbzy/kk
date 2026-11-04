@@ -43,3 +43,6 @@ mod tests {
 
 /// Write-time LFS object-presence summaries.
 pub mod lfs_state;
+
+/// Persisted Git history completeness.
+pub mod history;

@@ -867,6 +867,9 @@ fn register_commit_methods(table: &mut CommitTemplateSymbolTable<'_>) {
             function.expect_no_arguments()?;
             let repo = language.repo;
             let out_property = self_property.and_then(move |commit| {
+                if !commit.missing_parent_ids()?.is_empty() {
+                    return Ok("unknown".to_owned());
+                }
                 match commit.cached_is_empty(repo).block_on()? {
                     Some(true) => Ok("empty".to_owned()),
                     Some(false) => Ok("nonempty".to_owned()),

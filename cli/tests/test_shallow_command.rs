@@ -1482,3 +1482,223 @@ fn test_fetch_unshallow_since_recovers_interrupted_shortening() {
     );
     assert!(!journal_path.exists());
 }
+
+#[test]
+fn test_partial_fetch_reconnects_merge_parents_independently() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    let p = git::add_commit(
+        &fixture.remote,
+        "refs/heads/p",
+        "p",
+        b"p",
+        "p",
+        &[fixture.discarded],
+    );
+    let q = git::add_commit(
+        &fixture.remote,
+        "refs/heads/q",
+        "q",
+        b"q",
+        "q",
+        &[fixture.discarded],
+    );
+    let m = git::add_commit(
+        &fixture.remote,
+        "refs/heads/m",
+        "m",
+        b"m",
+        "m",
+        &[p.commit_id, q.commit_id],
+    );
+    work.write_file("unsaved", "preserved");
+    let before = target(&work, "@");
+    work.run_jj(["fetch", "-b", "m", "--snapshot"]).success();
+    assert_eq!(target(&work, "m@origin"), m.commit_id.to_string());
+    assert_eq!(target(&work, "@"), before);
+    assert_eq!(work.read_file("unsaved"), "preserved");
+    assert_eq!(
+        target(&work, &format!("parents({})", m.commit_id)),
+        "0".repeat(40)
+    );
+    work.run_jj(["fetch", "--commit", &p.commit_id.to_string()])
+        .success();
+    assert_eq!(
+        target(&work, &format!("parents({})", m.commit_id)),
+        p.commit_id.to_string()
+    );
+    let raw = git::open(work.git_dir())
+        .find_commit(m.commit_id)
+        .unwrap()
+        .parent_ids()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(raw, vec![p.commit_id.to_string(), q.commit_id.to_string()]);
+    let incomplete = work.run_jj(["show", "-r", &m.commit_id.to_string()]);
+    assert!(!incomplete.status.success());
+    assert!(incomplete.stderr.raw().contains("missing parent history"));
+    let graph = work.run_jj(["log", "-r", &m.commit_id.to_string(), "-T", "commit_id"]);
+    graph.success();
+    work.run_jj(["util", "gc"]).success();
+    assert!(git::open(work.git_dir()).find_commit(p.commit_id).is_ok());
+    assert!(git::open(work.git_dir()).find_commit(q.commit_id).is_err());
+    work.run_jj(["fetch", "--commit", &q.commit_id.to_string()])
+        .success();
+    let parents = work
+        .run_jj([
+            "log",
+            "--no-graph",
+            "-r",
+            &format!("parents({})", m.commit_id),
+            "-T",
+            "commit_id ++ '\n'",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    assert!(parents.contains(&p.commit_id.to_string()));
+    assert!(parents.contains(&q.commit_id.to_string()));
+    assert!(
+        git::open(work.git_dir())
+            .find_commit(fixture.discarded)
+            .is_err()
+    );
+    work.run_jj(["shallow"]).success();
+    assert!(git::open(work.git_dir()).find_commit(p.commit_id).is_err());
+    assert!(git::open(work.git_dir()).find_commit(q.commit_id).is_err());
+    assert_eq!(target(&work, "m@origin"), m.commit_id.to_string());
+}
+
+#[test]
+fn test_partial_fetch_depth_unions_history_and_restores_discarded_target() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    work.run_jj(["fetch", "--commit", &fixture.discarded.to_string()])
+        .success();
+    assert!(
+        git::open(work.git_dir())
+            .find_commit(fixture.discarded)
+            .is_ok()
+    );
+    work.run_jj(["fetch", "-b", "master", "--depth", "3"])
+        .success();
+    assert!(
+        git::open(work.git_dir())
+            .find_commit(fixture.boundary)
+            .is_ok()
+    );
+    work.run_jj(["fetch", "-b", "master", "--snapshot"])
+        .success();
+    assert!(
+        git::open(work.git_dir())
+            .find_commit(fixture.boundary)
+            .is_ok()
+    );
+    assert_eq!(
+        fs::read_to_string(work.root().join(".kk/repo/store/type")).unwrap(),
+        jj_lib::shallow::HistoryGraph::STORE_TYPE
+    );
+}
+
+#[test]
+fn test_partial_fetch_rejects_invalid_selection_without_publication() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    let before = metadata_files(&work.root().join(".kk/repo/store"));
+    for args in [
+        vec!["fetch", "--snapshot"],
+        vec!["fetch", "-b", "*", "--snapshot"],
+        vec!["fetch", "--commit", "bad"],
+        vec![
+            "fetch",
+            "--commit",
+            "0000000000000000000000000000000000000000",
+        ],
+        vec!["fetch", "-b", "master", "--depth", "0"],
+        vec!["fetch", "-b", "master", "--snapshot", "--unshallow"],
+    ] {
+        assert!(!work.run_jj(args).status.success());
+    }
+    assert_eq!(metadata_files(&work.root().join(".kk/repo/store")), before);
+    assert_eq!(target(&work, "master@origin"), fixture.tip.to_string());
+}
+
+#[test]
+fn test_partial_fetch_recovery_requires_the_same_selection() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    work.run_jj(["fetch", "-b", "master", "--snapshot"])
+        .success();
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(work.root().join(".kk/repo/shallow-state")).unwrap())
+            .unwrap();
+    let journal = serde_json::json!({
+        "commits": [fixture.tip.to_string()],
+        "boundaries": state["graph"]["missing"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        "payloads": 0, "reindex": true, "state": state,
+        "fetch_request": {"branches": ["master"], "tags": null, "tracked": false,
+            "remotes": null, "all_remotes": false, "unshallow": false, "since": null,
+            "snapshot": true, "commits": [], "depth": null}
+    });
+    let path = work.root().join(".kk/repo/bundle-import-journal");
+    fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    assert!(
+        !work
+            .run_jj(["fetch", "--commit", &fixture.tip.to_string()])
+            .status
+            .success()
+    );
+    assert!(path.exists());
+    work.run_jj(["fetch", "-b", "master", "--snapshot"])
+        .success();
+    assert!(!path.exists());
+}
+
+#[test]
+fn test_partial_history_missing_state_fails_closed() {
+    let env = TestEnvironment::default();
+    setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["fetch", "-b", "master", "--snapshot"])
+        .success();
+    fs::remove_file(work.root().join(".kk/repo/shallow-state")).unwrap();
+    let result = work.run_jj(["status"]);
+    assert!(!result.status.success());
+    assert!(
+        result
+            .stderr
+            .raw()
+            .contains("Partial history state is missing")
+    );
+}
+
+#[test]
+fn test_partial_fetch_resolves_relative_config_includes_at_source() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    let config = work.git_dir().join("config");
+    let mut contents = fs::read_to_string(&config).unwrap();
+    contents.push_str("\n[include]\npath = extra.conf\n");
+    fs::write(&config, contents).unwrap();
+    fs::write(
+        work.git_dir().join("extra.conf"),
+        format!(
+            "[remote \"origin\"]\nurl = {}\n",
+            fixture.remote.path().display()
+        ),
+    )
+    .unwrap();
+    work.run_jj(["fetch", "-b", "master", "--snapshot"])
+        .success();
+    assert_eq!(target(&work, "master@origin"), fixture.tip.to_string());
+}

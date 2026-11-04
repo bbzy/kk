@@ -81,6 +81,12 @@ pub(crate) fn begin_command() {
 }
 
 pub(crate) fn request(repo: &dyn Repo, commit: &Commit) {
+    if commit
+        .missing_parent_ids()
+        .map_or(true, |ids| !ids.is_empty())
+    {
+        return;
+    }
     let Some(cache) = repo.store().empty_cache() else {
         return;
     };
