@@ -137,6 +137,9 @@ pub struct Session {
     mutation: Option<u64>,
     pending_mutations: std::collections::VecDeque<(u64, Mutation)>,
     pending_snapshot: Option<super::history::Ticket>,
+    read_jobs: std::collections::BTreeSet<u64>,
+    stale_reads: std::collections::BTreeSet<u64>,
+    interaction_locked: bool,
     quitting: bool,
 }
 
@@ -230,6 +233,9 @@ impl Session {
                 mutation: None,
                 pending_mutations: std::collections::VecDeque::new(),
                 pending_snapshot: None,
+                read_jobs: Default::default(),
+                stale_reads: Default::default(),
+                interaction_locked: false,
                 quitting: false,
             },
             app,
@@ -274,12 +280,28 @@ impl Session {
                 self.complete(app, completed);
                 dirty = true;
             }
-            if interval > 0 && Instant::now() >= next_refresh {
+            if !self.interaction_locked && interval > 0 && Instant::now() >= next_refresh {
                 app.refresh(true);
                 next_refresh = Instant::now() + Duration::from_secs(interval);
             }
             self.process_effects(app, screen)?;
             dirty |= self.drive_scripts(app, screen)?;
+            self.process_effects(app, screen)?;
+            if self.interaction_locked
+                && self.mutation.is_none()
+                && self.pending_mutations.is_empty()
+                && self.snapshots.is_empty()
+                && !app.has_pending_effects()
+                && self
+                    .read_jobs
+                    .iter()
+                    .all(|id| self.ready_streams.contains(id))
+            {
+                self.interaction_locked = false;
+                next_refresh = Instant::now() + Duration::from_secs(interval);
+                dirty = true;
+            }
+            app.write_busy = self.interaction_locked;
             if self.quitting {
                 break;
             }
@@ -296,7 +318,15 @@ impl Session {
                 use super::terminal::input::Appearance;
                 use super::terminal::input::Input;
                 match event {
-                    Input::Event(crossterm::event::Event::FocusGained) => app.refresh(true),
+                    Input::Event(crossterm::event::Event::FocusGained) => {
+                        if !self.interaction_locked {
+                            app.refresh(true);
+                        }
+                    }
+                    Input::Event(event)
+                        if self.interaction_locked
+                            && !app.password_active()
+                            && !matches!(event, crossterm::event::Event::Resize(..)) => {}
                     Input::Event(event) => app.event(event),
                     Input::Appearance(Appearance::Mode(supported)) => {
                         self.input.mode_supported = supported
@@ -317,6 +347,7 @@ impl Session {
                     }
                 }
                 dirty = true;
+                self.process_effects(app, screen)?;
             }
         }
         self.close();
@@ -380,6 +411,19 @@ impl Session {
         self.process_reserved_effect(app, screen, effect, None)
     }
 
+    fn begin_write(&mut self, app: &mut App) {
+        if !self.interaction_locked {
+            app.refresh_failed = false;
+        }
+        self.stale_reads.append(&mut self.read_jobs);
+        self.history_cancel.cancel_current();
+        self.history_control.take();
+        self.preview_cancel.cancel_current();
+        self.completion_cancel.cancel_current();
+        self.interaction_locked = true;
+        app.write_busy = true;
+    }
+
     fn process_reserved_effect(
         &mut self,
         app: &mut App,
@@ -387,6 +431,21 @@ impl Session {
         effect: Effect,
         reserved: Option<u64>,
     ) -> Result<Option<u64>, String> {
+        if matches!(
+            &effect,
+            Effect::Snapshot(_)
+                | Effect::Execute { .. }
+                | Effect::Menu { .. }
+                | Effect::Shell { .. }
+                | Effect::PromptCommand(_)
+        ) {
+            self.begin_write(app);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if matches!(&effect, Effect::RemoteBuild { .. }) {
+            self.begin_write(app);
+        }
+
         match effect {
             Effect::HistoryMore(ticket) => {
                 if let Some((current, control)) = &self.history_control {
@@ -473,9 +532,11 @@ impl Session {
                             .await;
                             Message::HistoryDone { ticket, result }
                         });
+                        self.read_jobs.insert(result);
                         return Ok(Some(result));
                     }
                 }
+                let repository_read = !matches!(kind, Read::Config);
                 let delay = matches!(kind, Read::Preview(_) | Read::CommandCompletion { .. });
                 let id = self.spawn(async move {
                     if delay {
@@ -492,6 +553,9 @@ impl Session {
                         result,
                     })
                 });
+                if repository_read {
+                    self.read_jobs.insert(id);
+                }
                 Ok(Some(id))
             }
             Effect::Snapshot(ticket) => {
@@ -774,6 +838,18 @@ impl Session {
     }
 
     fn complete(&mut self, app: &mut App, completed: Completed) {
+        if self.stale_reads.contains(&completed.id) {
+            if !matches!(
+                &completed.message,
+                Message::HistoryBatch { .. } | Message::HistoryWarning { .. }
+            ) {
+                self.stale_reads.remove(&completed.id);
+                self.jobs.remove(&completed.id);
+                self.ready_streams.remove(&completed.id);
+            }
+            return;
+        }
+
         let completed = match completed {
             Completed {
                 id,
@@ -795,7 +871,12 @@ impl Session {
             }
             completed => completed,
         };
+        let wrote = self.mutation == Some(completed.id) || self.snapshots.contains(&completed.id);
+        if wrote {
+            self.begin_write(app);
+        }
         self.jobs.remove(&completed.id);
+        self.read_jobs.remove(&completed.id);
         self.ready_streams.remove(&completed.id);
         self.snapshots.remove(&completed.id);
         if self.mutation == Some(completed.id) {
@@ -838,6 +919,7 @@ impl Session {
             Message::Command { .. } => unreachable!("command results are not nested"),
             Message::App(reply) => app.complete_reply(reply, !reported),
             Message::Script(result) => {
+                app.refresh(false);
                 for script in &mut self.scripts {
                     if let Waiting::Command { id, output } = script.waiting {
                         if id == completed.id {
@@ -864,6 +946,9 @@ impl Session {
                     }
                 }
             }
+        }
+        if wrote {
+            app.refresh(false);
         }
     }
 
@@ -1072,6 +1157,7 @@ impl Session {
                 // native mutations, capturing the workspace before yielding.
                 self.next_job = self.next_job.wrapping_add(1);
                 let id = self.next_job;
+                self.begin_write(app);
                 self.pending_mutations.push_back((
                     id,
                     Mutation::Script {

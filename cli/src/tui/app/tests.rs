@@ -514,6 +514,7 @@ fn password_owns_input_masks_wide_characters_and_retains_underlying_drafts() {
     }));
     assert_eq!(app.scopes().len(), 1);
     assert_eq!(app.scopes()[0].name, "password");
+    app.write_busy = true;
     key(&mut app, KeyCode::Char('q'), KeyModifiers::empty());
     app.event(Event::Paste("密码".into()));
     let mut buffer = Buffer::empty(app.size);
@@ -3128,4 +3129,43 @@ fn remote_build_dialog_dispatches_current_workspace_and_ignores_stale_probes() {
     assert_eq!(request.arguments, ["build", "release", "--host", "bpg"]);
     assert!(app.overlay.is_none());
     assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[test]
+fn write_busy_discards_input_but_accepts_resize() {
+    let mut app = loaded();
+    app.drain_effects();
+    app.write_busy = true;
+    let cursor = app.revisions.cursor;
+    app.event(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+    app.event(Event::Key(KeyEvent::new(
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+    )));
+    app.event(Event::Paste("queued input".into()));
+    assert_eq!(app.revisions.cursor, cursor);
+    assert!(app.drain_effects().is_empty());
+    app.event(Event::Resize(101, 37));
+    assert_eq!(app.size.width, 101);
+    assert_eq!(app.size.height, 37);
+}
+
+#[test]
+fn write_refresh_failure_marks_retained_data_and_allows_recovery() {
+    let mut app = loaded();
+    app.drain_effects();
+    app.write_busy = true;
+    let original = app.revisions.rows.clone();
+    let ticket = app.revisions.request_recorded_with_minimum(0);
+    app.reply(Reply::Read {
+        kind: Read::History(ticket),
+        workspace: app.revisions.workspace.clone(),
+        result: Err("refresh unavailable".into()),
+    });
+    assert!(app.refresh_failed);
+    assert_eq!(app.revisions.rows, original);
+    assert!(app.revisions.error.is_some());
+    app.write_busy = false;
+    app.event(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+    assert_eq!(app.revisions.cursor, 1);
 }

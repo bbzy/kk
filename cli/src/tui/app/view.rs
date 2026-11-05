@@ -422,6 +422,23 @@ impl App {
                 MouseAction::CommandHistory,
             );
         }
+        if (self.write_busy || self.refresh_failed)
+            && self.password.is_none()
+            && footer.status.height > 0
+        {
+            let style = self.theme.style("status", "", "text", false);
+            self.display.fill(footer.status, " ", style, 0);
+            self.display.text(
+                footer.status,
+                Text::from(if self.write_busy {
+                    "Executing / refreshing…"
+                } else {
+                    "Refresh failed: displayed data may be stale"
+                }),
+                0,
+                true,
+            );
+        }
         self.display.render(buffer)
     }
 

@@ -480,6 +480,8 @@ pub struct App {
     pub search: String,
     pending_search: Option<PendingSearch>,
     pub flash: super::flash::Flash,
+    pub write_busy: bool,
+    pub refresh_failed: bool,
     password: Option<super::password::Password>,
     pub size: Rect,
     pub history_list: List,
@@ -563,6 +565,8 @@ impl App {
                     .unwrap_or(4)
                     .max(0) as u64,
             )),
+            write_busy: false,
+            refresh_failed: false,
             password: None,
             working_directory: workspace.clone(),
             files: None,
@@ -622,6 +626,10 @@ impl App {
         app.read(Read::Config, backend::config());
         app.snapshot();
         Ok(app)
+    }
+
+    pub fn has_pending_effects(&self) -> bool {
+        !self.effects.is_empty()
     }
 
     pub fn drain_effects(&mut self) -> Vec<Effect> {
@@ -964,6 +972,9 @@ impl App {
     }
 
     pub fn history_failed(&mut self, ticket: &Ticket, error: String) {
+        if self.write_busy && self.revisions.accepts(ticket) {
+            self.refresh_failed = true;
+        }
         if self.revisions.fail_stream(ticket, error) {
             self.pending_search = None;
             self.refresh_count = self.refresh_count.wrapping_add(1);
@@ -1212,6 +1223,7 @@ impl App {
                         self.request_preview();
                     }
                     Err(error) => {
+                        self.refresh(false);
                         let handled = self.command_failed(&applied.request, &error);
                         if report_error && !handled {
                             self.flash.error(error);
@@ -1233,6 +1245,9 @@ impl App {
     }
 
     fn complete_read(&mut self, kind: Read, result: Result<Vec<u8>, String>) {
+        if self.write_busy && result.is_err() {
+            self.refresh_failed = true;
+        }
         if let Read::CommandCompletion {
             generation,
             value,
@@ -1269,6 +1284,9 @@ impl App {
         }
         if let Read::History(ticket) = kind {
             let result = result.and_then(|bytes| history::parse_log(&bytes));
+            if self.write_busy && self.revisions.accepts(&ticket) && result.is_err() {
+                self.refresh_failed = true;
+            }
             if self.revisions.complete_recorded(&ticket, result) {
                 self.history_updated();
             }
@@ -1849,7 +1867,15 @@ impl App {
         }
     }
 
+    pub fn password_active(&self) -> bool {
+        self.password.is_some()
+    }
+
     pub fn event(&mut self, event: Event) {
+        if self.write_busy && self.password.is_none() && !matches!(event, Event::Resize(..)) {
+            return;
+        }
+
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.password.is_none()
             && let (Some(Overlay::Rbuild(dialog)), Event::Key(key)) = (&mut self.overlay, &event)
