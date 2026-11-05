@@ -1112,7 +1112,7 @@ checksum = "d687862f3206e7c660daeb6ab0200c65e58fccd7e508819e4bd9949304c640a8"
 dependencies = [
  "crossbeam",
  "libc",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2039,8 +2039,8 @@ dependencies = [
  "gix-path",
  "gix-tempfile",
  "gix-trace",
- "gix-utils",
  "gix-traverse",
+ "gix-utils",
  "gix-zlib",
  "memmap2",
  "parking_lot",
@@ -2264,7 +2264,6 @@ dependencies = [
  "gix-worktree",
  "hashbrown 0.16.1",
  "portable-atomic",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2563,7 +2562,7 @@ dependencies = [
  "rustc-hash",
  "rustix",
  "toml",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3132,6 +3131,8 @@ dependencies = [
  "once_cell",
  "pollster",
  "prost",
+ "serde",
+ "serde_json",
  "smallvec",
  "tempfile",
  "test-case",
@@ -3146,6 +3147,7 @@ dependencies = [
  "async-trait",
  "blake2",
  "bstr",
+ "clru",
  "curl",
  "digest 0.11.3",
  "dunce",
@@ -3182,6 +3184,7 @@ dependencies = [
  "rayon",
  "ref-cast",
  "regex",
+ "rustix",
  "rustversion",
  "serde",
  "serde_json",
@@ -3214,7 +3217,7 @@ dependencies = [
  "test-case",
  "thiserror 2.0.21",
  "tracing",
- "windows-sys",
+ "windows-sys 0.61.2",
  "winreg",
 ]
 
@@ -3231,6 +3234,7 @@ dependencies = [
  "gix-attributes",
  "gix-filter",
  "gix-glob",
+ "gix-parallel",
  "itertools 0.15.0",
  "jj-config",
  "jj-core",
@@ -3284,6 +3288,65 @@ dependencies = [
  "jj-config",
  "jj-core",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "jni"
+version = "0.22.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5efd9a482cf3a427f00d6b35f14332adc7902ce91efb778580e180ff90fa3498"
+dependencies = [
+ "cfg-if",
+ "combine",
+ "jni-macros",
+ "jni-sys",
+ "log",
+ "simd_cesu8",
+ "thiserror 2.0.21",
+ "walkdir",
+ "windows-link",
+]
+
+[[package]]
+name = "jni-macros"
+version = "0.22.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a00109accc170f0bdb141fed3e393c565b6f5e072365c3bd58f5b062591560a3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "simd_cesu8",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "jni-sys"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6377a88cb3910bee9b0fa88d4f42e1d2da8e79915598f65fb0c7ee14c878af2"
+dependencies = [
+ "jni-sys-macros",
+]
+
+[[package]]
+name = "jni-sys-macros"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "jobserver"
+version = "0.1.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
 ]
 
 [[package]]
@@ -5201,7 +5264,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

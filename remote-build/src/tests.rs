@@ -87,7 +87,8 @@ fn resolve(root: &Path, text: &str, args: &[&str]) -> config::Config {
 #[test]
 fn build_files_replace_profile_lists_and_reject_escaping_paths() {
     let directory = temp();
-    let text = "[defaults]\nhost='builder'\ncommand='true'\nbuild-files=['scripts']\n[profiles.release]\nbuild-files=['release.sh']\n";
+    let text = "[defaults]\nhost='builder'\ncommand='true'\nbuild-files=['scripts']\n[profiles.\
+                release]\nbuild-files=['release.sh']\n";
     let cfg = resolve(directory.path(), text, &["rbuild", "release"]);
     assert_eq!(cfg.build_files, [PathBuf::from("release.sh")]);
     let defaults = resolve(directory.path(), text, &["rbuild"]);
@@ -114,8 +115,9 @@ fn build_files_replace_profile_lists_and_reject_escaping_paths() {
 
 #[test]
 fn build_files_stream_snapshots_permissions_and_cleanup_owned_files() {
-    use super::build_files;
     use std::os::unix::fs::PermissionsExt as _;
+
+    use super::build_files;
 
     let directory = temp();
     let root = directory.path().join("source");
@@ -181,8 +183,9 @@ fn build_files_stream_snapshots_permissions_and_cleanup_owned_files() {
 
 #[test]
 fn build_files_refuse_symlinks_collisions_and_recursive_staging() {
-    use super::build_files;
     use std::os::unix::fs::symlink;
+
+    use super::build_files;
 
     let directory = temp();
     let root = directory.path().join("source");
@@ -284,8 +287,9 @@ fn build_file_cache_reuses_contents_and_repairs_corruption() {
 
 #[test]
 fn build_file_dirty_records_persist_and_detect_same_size_edits() {
-    use super::build_files;
     use std::os::unix::fs::MetadataExt as _;
+
+    use super::build_files;
 
     let directory = temp();
     let source = directory.path().join("source");
@@ -921,7 +925,12 @@ fn tui_profiles_are_read_only_sorted_and_inherit_hosts() {
     let root = directory.path();
     assert!(config::build_profiles(root).is_err());
     assert!(!root.join(".kk-rbuild").exists());
-    fs::write(root.join("kk-rbuild.toml"), "[defaults]\nhost=['apg','bpg']\n[profiles.release]\nhost='release-host'\n[profiles.debug]\n").unwrap();
+    fs::write(
+        root.join("kk-rbuild.toml"),
+        "[defaults]\nhost=['apg','bpg']\n[profiles.release]\nhost='release-host'\n[profiles.\
+         debug]\n",
+    )
+    .unwrap();
     let profiles = config::build_profiles(root).unwrap();
     assert_eq!(profiles.len(), 2);
     assert_eq!(profiles[0].name.as_deref(), Some("debug"));
@@ -1029,8 +1038,11 @@ fn list_parses_and_shared_queries_deduplicate_hosts() {
 #[test]
 fn explicit_build_accepts_subcommand_names_as_profiles() {
     for name in ["list", "build", "init", "status", "logs", "fetch"] {
-        let cli = config::Cli::try_parse_from(["rbuild", "build", name, "--host", "builder"]).unwrap();
-        let Some(config::Action::Build(args)) = cli.action else { panic!("expected build") };
+        let cli =
+            config::Cli::try_parse_from(["rbuild", "build", name, "--host", "builder"]).unwrap();
+        let Some(config::Action::Build(args)) = cli.action else {
+            panic!("expected build")
+        };
         assert_eq!(args.as_cli().profile.as_deref(), Some(name));
         assert_eq!(args.as_cli().host.as_deref(), Some("builder"));
     }

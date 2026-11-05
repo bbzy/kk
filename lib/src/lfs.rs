@@ -49,8 +49,8 @@ const POINTER_LIMIT: u64 = 1024;
 mod gc;
 mod push;
 mod push_context;
-pub(crate) use jj_git_backend::lfs_state as state;
 pub use gc::RetainedObjects;
+pub(crate) use jj_git_backend::lfs_state as state;
 pub use push::PushObjects;
 pub use push::PushScanner;
 

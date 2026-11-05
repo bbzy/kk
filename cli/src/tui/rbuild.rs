@@ -210,8 +210,9 @@ fn advance(index: usize, length: usize, forward: bool) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crossterm::event::KeyModifiers;
+
+    use super::*;
 
     fn key(dialog: &mut Dialog, code: KeyCode) -> Outcome {
         dialog.key(KeyEvent::new(code, KeyModifiers::NONE))

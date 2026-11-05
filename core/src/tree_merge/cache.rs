@@ -27,15 +27,20 @@ pub(crate) struct TreeMergeCache {
 
 impl TreeMergeCache {
     pub(crate) fn new(store: &Store) -> Self {
-                let data = store.backend().merge_cache_context().ok().flatten().map(|backend_context| {
-            let mut context = Blake2b512::new();
-            context.update(b"kk-tree-merge-v1\0");
-            context.update(format!("{:?}", store.merge_options()));
-            let context = crate::hex_util::encode_hex(&context.finalize());
-            DerivedDataStore::new(backend_context.repo_path)
-                .namespace("tree-merge-cache", &context)
-                .expect("literal namespace and hex context are valid")
-        });
+        let data = store
+            .backend()
+            .merge_cache_context()
+            .ok()
+            .flatten()
+            .map(|backend_context| {
+                let mut context = Blake2b512::new();
+                context.update(b"kk-tree-merge-v1\0");
+                context.update(format!("{:?}", store.merge_options()));
+                let context = crate::hex_util::encode_hex(&context.finalize());
+                DerivedDataStore::new(backend_context.repo_path)
+                    .namespace("tree-merge-cache", &context)
+                    .expect("literal namespace and hex context are valid")
+            });
 
         Self {
             memory: Mutex::new(CLruCache::new(NonZeroUsize::new(256).unwrap())),

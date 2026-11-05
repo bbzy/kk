@@ -322,11 +322,19 @@ fn shared_storage_builds_coordinate_work_locks(same_work: bool) -> TestResult {
         );
     }
     let mut first = env.new_jj_cmd();
-    first.current_dir(env.env_root().join("first"))
+    first
+        .current_dir(env.env_root().join("first"))
         .timeout(std::time::Duration::from_secs(40))
-        .args(["rbuild", "--command", "/bin/sh -c 'printf started > \"$MARKER\"; i=0; while ! test -f \"$RELEASE\"; do i=$((i+1)); if test $i -ge 300; then exit 1; fi; /bin/sleep 0.1; done'"])
-        .arg("--env").arg(format!("MARKER={}", first_marker.display()))
-        .arg("--env").arg(format!("RELEASE={}", release.display()));
+        .args([
+            "rbuild",
+            "--command",
+            "/bin/sh -c 'printf started > \"$MARKER\"; i=0; while ! test -f \"$RELEASE\"; do \
+             i=$((i+1)); if test $i -ge 300; then exit 1; fi; /bin/sleep 0.1; done'",
+        ])
+        .arg("--env")
+        .arg(format!("MARKER={}", first_marker.display()))
+        .arg("--env")
+        .arg(format!("RELEASE={}", release.display()));
     let first_thread = std::thread::spawn(move || first.output().unwrap());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !first_marker.exists() && std::time::Instant::now() < deadline {
@@ -752,7 +760,10 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
         String::new()
     };
     let config = format!(
-        "[defaults]\nhost=['test-host', 'unused-host']\n{remote_setting}command=\"/bin/sh -c 'printf artifact-contents > artifact.txt'\"\nartifacts=['artifact.txt']\noutput-dir='output'\npost-command=\"/bin/sh -c 'printf post-done > post.txt'\"\n",
+        "[defaults]\nhost=['test-host', 'unused-host']\n{remote_setting}command=\"/bin/sh -c \
+         'printf artifact-contents > \
+         artifact.txt'\"\nartifacts=['artifact.txt']\noutput-dir='output'\npost-command=\"/bin/sh \
+         -c 'printf post-done > post.txt'\"\n",
     );
     source.write_file("kk-rbuild.toml", &config);
     let output = source.run_jj(["rbuild"]).success();

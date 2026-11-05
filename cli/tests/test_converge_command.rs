@@ -477,7 +477,7 @@ fn test_converge_two_divergent_changes() {
         kmkuslsw/1 b54f15d8 e2 | (divergent) e2
         kmkuslsw/2 15962bae e1 | (divergent) e2
 
-    Choose which change to converge (jj converge only converges one change at a time):
+    Choose which change to converge (kk converge only converges one change at a time):
     1: zsuskulnrvyr
     2: kmkuslswpqwq
     Enter the index or change ID of the change to converge: 
@@ -1673,7 +1673,7 @@ fn test_converge_two_divergent_commits_with_unrelated_commit_in_between() -> Tes
 #[test]
 fn test_converge_same_author_different_timestamps() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "a", &[], &[("file1", "1")]);

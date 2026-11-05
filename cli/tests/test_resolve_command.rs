@@ -750,7 +750,7 @@ fn test_too_many_parents() -> TestResult {
     Hint: Using default editor ':builtin'; run `kk config set --user ui.merge-editor :builtin` to disable this message.
     Error: Failed to resolve conflicts
     Caused by: The conflict at "file" has 3 sides. At most 2 sides are supported.
-    Hint: Edit the conflict markers to resolve this, e.g. with `jj resolve --tool :editor`.
+    Hint: Edit the conflict markers to resolve this, e.g. with `kk resolve --tool :editor`.
     [EOF]
     [exit status: 1]
     "#);
@@ -2325,7 +2325,7 @@ fn test_resolve_with_text_editor() -> TestResult {
         "ui.editor = {}\n",
         toml_edit::Value::from_iter([&fake_editor_path(), "$path", "$line"])
     ));
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // The first line looks like a conflict marker, so longer markers are used
@@ -2416,20 +2416,20 @@ fn test_resolve_with_text_editor() -> TestResult {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Resolving conflicts in: file
-    Working copy  (@) now at: vruxwmqv d90cdf4a conflict | (conflict) conflict
+    Working copy  (@) now at: vruxwmqv c8a1b921 conflict | (conflict) conflict
     Parent commit (@-)      : zsuskuln a1a1229d a | a
     Parent commit (@-)      : royxmykx b7f33c96 b | b
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    2-sided conflict
     New conflicts appeared in 1 commits:
-      vruxwmqv d90cdf4a conflict | (conflict) conflict
+      vruxwmqv c8a1b921 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new vruxwmqv
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new vruxwmqv
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     [EOF]
     ");
     insta::assert_snapshot!(work_dir.read_file("file"), @r#"
@@ -2450,7 +2450,7 @@ fn test_resolve_with_text_editor() -> TestResult {
 fn test_resolve_many_sided_with_text_editor() -> TestResult {
     let mut test_env = TestEnvironment::default();
     let editor_script = test_env.set_up_fake_editor();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit_with_files(&work_dir, "base", &[], &[("file", "base\n")]);
@@ -2492,19 +2492,19 @@ fn test_resolve_many_sided_with_text_editor() -> TestResult {
     ------- stderr -------
     Resolving conflicts in: file
     Rebased 1 descendant commits.
-    Working copy  (@) now at: kmkuslsw 611c2561 tip | (conflict) (empty) tip
-    Parent commit (@-)      : znkkpsqq d135e4a5 conflict | (conflict) conflict
+    Working copy  (@) now at: kmkuslsw 0d1164a4 tip | (conflict) (empty) tip
+    Parent commit (@-)      : znkkpsqq 67a2d2b9 conflict | (conflict) conflict
     Added 0 files, modified 1 files, removed 0 files
     Warning: There are unresolved conflicts at these paths:
     file    3-sided conflict
     New conflicts appeared in 1 commits:
-      znkkpsqq d135e4a5 conflict | (conflict) conflict
+      znkkpsqq 67a2d2b9 conflict | (conflict) conflict
     Hint: To resolve the conflicts, start by creating a commit on top of
     the conflicted commit:
-      jj new znkkpsqq
-    Then use `jj resolve`, or edit the conflict markers in the file directly.
-    Once the conflicts are resolved, you can inspect the result with `jj diff`.
-    Then run `jj squash` to move the resolution into the conflicted commit.
+      kk new znkkpsqq
+    Then use `kk resolve`, or edit the conflict markers in the file directly.
+    Once the conflicts are resolved, you can inspect the result with `kk diff`.
+    Then run `kk squash` to move the resolution into the conflicted commit.
     Warning: After this operation, some files at this revision still have conflicts:
     file    3-sided conflict
     [EOF]

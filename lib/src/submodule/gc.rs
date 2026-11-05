@@ -192,7 +192,7 @@ impl Candidate {
                 if named.contains(&id)
                     || !commit.description().is_empty()
                     || !commit
-                        .is_empty(repo)
+                        .is_empty(repo.index())
                         .await
                         .map_err(|err| SubmoduleError(err.to_string()))?
                 {

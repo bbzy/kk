@@ -292,7 +292,7 @@ impl From<RunnerError> for CommandError {
                     short_operation_hash(&wc_op_id)
                 ))
                 .hinted(
-                    "Run `jj workspace update-stale` to update it.
+                    "Run `kk workspace update-stale` to update it.
 See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
                      for more information.",
                 ),
@@ -306,13 +306,13 @@ See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
                     short_operation_hash(&wc_op_id)
                 ))
                 .hinted(format!(
-                    "Run `jj op integrate {}` to add the working copy's operation to the \
+                    "Run `kk op integrate {}` to add the working copy's operation to the \
                      operation log.",
                     short_operation_hash(&wc_op_id)
                 )),
                 StaleWorkingCopyError::OperationNotFound(_) => {
                     user_error("Could not read working copy's operation.").hinted(
-                        "Run `jj workspace update-stale` to recover.
+                        "Run `kk workspace update-stale` to recover.
 See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
                          for more information.",
                     )
@@ -624,7 +624,7 @@ impl From<ConflictResolveError> for CommandError {
             _ => {
                 let hint = match &err {
                     ConflictResolveError::ConflictTooComplicated { .. } => Some(
-                        "Edit the conflict markers to resolve this, e.g. with `jj resolve --tool \
+                        "Edit the conflict markers to resolve this, e.g. with `kk resolve --tool \
                          :editor`."
                             .to_owned(),
                     ),

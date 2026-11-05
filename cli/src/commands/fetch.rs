@@ -11,7 +11,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -45,10 +44,11 @@ use crate::cli_util::CommandHelper;
 use crate::cli_util::WorkspaceCommandHelper;
 use crate::cli_util::WorkspaceCommandTransaction;
 use crate::command_error::CommandError;
+use crate::command_error::cli_error;
 use crate::command_error::user_error;
-use crate::git_util::get_single_remote;
 use crate::complete;
 use crate::git_util::GitSubprocessUi;
+use crate::git_util::get_single_remote;
 use crate::git_util::load_git_import_options;
 use crate::git_util::print_git_import_stats;
 use crate::revset_util::parse_remote_fetch_bookmarks;
@@ -432,7 +432,7 @@ async fn fetch_partial(
         .map_err(user_error)?
     {
         workspace = command.load_workspace()?;
-        let repo = workspace.repo_loader().load_at_head().await?;
+        let repo = workspace.repo_loader().load_at_head(None).await?;
         jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo)
             .await
             .map_err(user_error)?;
@@ -485,7 +485,7 @@ async fn fetch_partial(
         .map_err(user_error)?;
     drop(helper);
     workspace = command.load_workspace()?;
-    let repo = workspace.repo_loader().load_at_head().await?;
+    let repo = workspace.repo_loader().load_at_head(None).await?;
     let result = jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo)
         .await
         .map_err(user_error)?;

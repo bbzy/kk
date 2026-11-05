@@ -618,7 +618,7 @@ fn theme_changes_preserve_backend_colors_and_terminal_state_and_fail_atomically(
     app.reply(Reply::Read {
         kind: Read::Config,
         workspace: app.revisions.workspace.clone(),
-        result: Ok(b"[colors]\n'flash error' = '#123456'\n".to_vec()),
+        result: Ok(b"[colors]\nbookmark = '#123456'\n".to_vec()),
     });
     app.action(
         "ui.change_theme",
@@ -627,7 +627,7 @@ fn theme_changes_preserve_backend_colors_and_terminal_state_and_fail_atomically(
     );
     assert!(app.flash.is_empty());
     assert_eq!(
-        app.theme.style("flash", "", "error", false).fg,
+        app.theme.style("", "", "bookmark", false).fg,
         Some(Color::Rgb(0x12, 0x34, 0x56))
     );
     assert!(!app.theme.terminal.dark);
@@ -648,7 +648,7 @@ fn theme_changes_preserve_backend_colors_and_terminal_state_and_fail_atomically(
         Some("")
     );
     assert_eq!(
-        app.theme.style("flash", "", "error", false).fg,
+        app.theme.style("", "", "bookmark", false).fg,
         Some(Color::Rgb(0x12, 0x34, 0x56))
     );
 }
@@ -2822,7 +2822,8 @@ fn cancelling_abandon_preserves_checks() {
 
 #[test]
 fn bookmark_failure_confirmation_preserves_request_and_input() {
-    let error = "\x1b[31mError: \x1b[0mRefusing to move bookmark backwards or sideways: topic\nHint: Use --allow-backwards to allow it.";
+    let error = "\x1b[31mError: \x1b[0mRefusing to move bookmark backwards or sideways: \
+                 topic\nHint: Use --allow-backwards to allow it.";
     for subcommand in ["set", "move"] {
         for cancel in [KeyCode::Enter, KeyCode::Esc] {
             let mut app = loaded();
@@ -3056,7 +3057,10 @@ fn command_failure_routes_all_entries_and_renders_mouse_retry() {
                 .unwrap()
                 .mouse(overlay::Hit::Choice(1), 0);
             app.overlay_outcome(outcome);
-            assert!(app.drain_effects().iter().any(|effect| matches!(effect, Effect::Execute { applied, .. } if applied.request.arguments.iter().any(|arg| arg == flag))));
+            assert!(app.drain_effects().iter().any(|effect| {
+                matches!(effect, Effect::Execute { applied, .. }
+                    if applied.request.arguments.iter().any(|arg| arg == flag))
+            }));
         }
     }
 }
@@ -3121,7 +3125,7 @@ fn remote_build_dialog_dispatches_current_workspace_and_ignores_stale_probes() {
         panic!("expected build")
     };
     assert_eq!(workspace, directory.path());
-    assert_eq!(request.arguments, ["release", "--host", "bpg"]);
+    assert_eq!(request.arguments, ["build", "release", "--host", "bpg"]);
     assert!(app.overlay.is_none());
     assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
 }

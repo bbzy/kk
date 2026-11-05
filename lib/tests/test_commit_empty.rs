@@ -30,12 +30,12 @@ use jj_lib::default_index::DefaultIndexStore;
 use jj_lib::git_backend::GitBackend;
 use jj_lib::merge::Merge;
 use jj_lib::merged_tree::MergedTree;
+use jj_lib::merged_tree_builder::MergedTreeBuilder;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::Repo;
 use jj_lib::repo_path::RepoPathBuf;
 use jj_lib::repo_path::RepoPathComponentBuf;
 use jj_lib::rewrite::merge_commit_trees;
-use jj_lib::tree_builder::TreeBuilder;
 use pollster::FutureExt as _;
 use test_case::test_case;
 use testutils::CommitBuilderExt as _;
@@ -48,7 +48,7 @@ use testutils::create_tree_with_copy_id;
 use testutils::repo_path;
 
 fn assert_matches_full_merge(repo: &dyn Repo, commit: &Commit) -> TestResult {
-    let actual = commit.is_empty(repo).block_on()?;
+    let actual = commit.is_empty(repo.index()).block_on()?;
     let parents = commit.parents().block_on()?;
     let parent_tree = merge_commit_trees(repo, &parents).block_on()?;
     assert_eq!(actual, commit.tree_ids() == parent_tree.tree_ids());
@@ -220,7 +220,7 @@ fn test_empty_special_tree_representations(backend: TestRepoBackend) -> TestResu
             ),
         )
         .write_unwrap();
-    assert!(!commit.is_empty(repo_mut).block_on()?);
+    assert!(!commit.is_empty(repo_mut.index()).block_on()?);
     assert_matches_full_merge(repo_mut, &commit)?;
     Ok(())
 }
@@ -233,16 +233,16 @@ fn test_exact_empty_propagates_missing_file_errors(backend: TestRepoBackend) -> 
     let store = repo.store();
     let base_tree = create_tree(repo, &[(repo_path("z"), "base")]);
     let left_tree = create_tree(repo, &[(repo_path("z"), "left")]);
-    let mut builder = TreeBuilder::new(store.clone(), store.empty_tree_id().clone());
-    builder.set(
+    let mut builder = MergedTreeBuilder::new(store.empty_merged_tree());
+    builder.set_or_remove(
         RepoPathBuf::from_internal_string("z")?,
-        TreeValue::File {
+        Some(TreeValue::File {
             id: FileId::new(vec![123; store.commit_id_length()]),
             executable: false,
             copy_id: CopyId::placeholder(),
-        },
+        }),
     );
-    let missing_tree = MergedTree::resolved(store.clone(), builder.write_tree().block_on()?);
+    let missing_tree = builder.write_tree().block_on()?;
     let mut tx = repo.start_transaction();
     let repo_mut = tx.repo_mut();
     let base = repo_mut
@@ -259,14 +259,14 @@ fn test_exact_empty_propagates_missing_file_errors(backend: TestRepoBackend) -> 
         .new_commit(vec![left.id().clone(), right.id().clone()], different)
         .write_unwrap();
     // Exact checks preserve the original full-merge behavior, including errors.
-    assert!(commit.is_empty(repo_mut).block_on().is_err());
+    assert!(commit.is_empty(repo_mut.index()).block_on().is_err());
     if let Some(cache) = store.empty_cache() {
         assert_eq!(cache.get(&commit), None);
     }
     let commit = repo_mut
         .new_commit(vec![left.id().clone(), right.id().clone()], left_tree)
         .write_unwrap();
-    assert!(commit.is_empty(repo_mut).block_on().is_err());
+    assert!(commit.is_empty(repo_mut.index()).block_on().is_err());
     Ok(())
 }
 
@@ -306,7 +306,7 @@ fn test_cached_empty_lookup_does_not_create_parent_tree_objects() -> TestResult 
             .collect::<BTreeSet<_>>()
     };
     let before = tree_ids();
-    assert_eq!(commit.cached_is_empty(repo_mut).block_on()?, None);
+    assert_eq!(commit.cached_is_empty(repo_mut.index()).block_on()?, None);
     assert_eq!(tree_ids(), before);
 
     // Verify this fixture would detect materializing the full parent merge.
@@ -315,8 +315,11 @@ fn test_cached_empty_lookup_does_not_create_parent_tree_objects() -> TestResult 
         parent_tree.tree_ids().as_resolved().unwrap().as_bytes()
     )));
     assert!(tree_ids().len() > before.len());
-    assert!(!commit.is_empty(repo_mut).block_on()?);
-    assert_eq!(commit.cached_is_empty(repo_mut).block_on()?, Some(false));
+    assert!(!commit.is_empty(repo_mut.index()).block_on()?);
+    assert_eq!(
+        commit.cached_is_empty(repo_mut.index()).block_on()?,
+        Some(false)
+    );
     Ok(())
 }
 
@@ -348,7 +351,7 @@ fn test_empty_rechecks_merge_base_after_unshallow() -> TestResult {
         .write_unwrap();
     let repo = tx.commit("test").block_on()?;
     let backend = repo.store().backend().downcast_ref::<GitBackend>().unwrap();
-    let shallow_file = backend.git_repo().shallow_file();
+    let shallow_file = backend.git_repo().shallow_file()?;
 
     for (shallow, expected) in [
         (
@@ -366,7 +369,10 @@ fn test_empty_rechecks_merge_base_after_unshallow() -> TestResult {
             .env
             .load_repo_at_head(&settings, test_repo.repo_path());
         let commit = reloaded.store().get_commit(merged.id())?;
-        assert_eq!(commit.is_empty(reloaded.as_ref()).block_on()?, expected);
+        assert_eq!(
+            commit.is_empty(reloaded.as_ref().index()).block_on()?,
+            expected
+        );
         assert_matches_full_merge(reloaded.as_ref(), &commit)?;
     }
     Ok(())
@@ -408,9 +414,13 @@ fn test_empty_uses_reloaded_repository_store_and_merge_options() -> TestResult {
         let reloaded = test_repo
             .env
             .load_repo_at_head(&settings, test_repo.repo_path());
-        // Keep the original Commit, whose Store differs from the reloaded repo.
+        // The core API uses each Commit's Store for merge options.
+        let commit = reloaded.store().get_commit(commit.id())?;
         assert_matches_full_merge(reloaded.as_ref(), &commit)?;
-        assert_eq!(commit.is_empty(reloaded.as_ref()).block_on()?, expected);
+        assert_eq!(
+            commit.is_empty(reloaded.as_ref().index()).block_on()?,
+            expected
+        );
     }
     Ok(())
 }
@@ -458,9 +468,12 @@ fn test_empty_cache_preserves_raw_git_tree_identity(mode: &str, expected: bool) 
     let commit = r
         .new_commit(vec![left.id().clone(), right.id().clone()], tree)
         .write_unwrap();
-    assert_eq!(commit.cached_is_empty(r).block_on()?, None);
-    assert_eq!(commit.is_empty(r).block_on()?, expected);
-    assert_eq!(commit.cached_is_empty(r).block_on()?, Some(expected));
+    assert_eq!(commit.cached_is_empty(r.index()).block_on()?, None);
+    assert_eq!(commit.is_empty(r.index()).block_on()?, expected);
+    assert_eq!(
+        commit.cached_is_empty(r.index()).block_on()?,
+        Some(expected)
+    );
     assert_matches_full_merge(r, &commit)?;
     let repo = tx.commit("test").block_on()?;
     let reloaded = test_repo
@@ -468,7 +481,9 @@ fn test_empty_cache_preserves_raw_git_tree_identity(mode: &str, expected: bool) 
         .load_repo_at_head(repo.settings(), test_repo.repo_path());
     let commit = reloaded.store().get_commit(commit.id())?;
     assert_eq!(
-        commit.cached_is_empty(reloaded.as_ref()).block_on()?,
+        commit
+            .cached_is_empty(reloaded.as_ref().index())
+            .block_on()?,
         Some(expected)
     );
     Ok(())
@@ -497,28 +512,34 @@ fn test_empty_cache_reuses_metadata_rewrites_and_separates_change_versions() -> 
     let original = repo_mut
         .new_commit(vec![left.id().clone(), right.id().clone()], tree)
         .write_unwrap();
-    assert!(original.is_empty(repo_mut).block_on()?);
+    assert!(original.is_empty(repo_mut.index()).block_on()?);
     let renamed = repo_mut
         .rewrite_commit(&original).block_on()
         .set_description("updated description")
         .write_unwrap();
     assert_eq!(renamed.change_id(), original.change_id());
     assert_ne!(renamed.id(), original.id());
-    assert_eq!(renamed.cached_is_empty(repo_mut).block_on()?, Some(true));
+    assert_eq!(
+        renamed.cached_is_empty(repo_mut.index()).block_on()?,
+        Some(true)
+    );
 
     let edited = repo_mut
         .rewrite_commit(&original).block_on()
         .set_tree(left_tree)
         .write_unwrap();
     assert_eq!(edited.change_id(), original.change_id());
-    assert_eq!(edited.cached_is_empty(repo_mut).block_on()?, None);
-    assert!(!edited.is_empty(repo_mut).block_on()?);
+    assert_eq!(edited.cached_is_empty(repo_mut.index()).block_on()?, None);
+    assert!(!edited.is_empty(repo_mut.index()).block_on()?);
     let reparented = repo_mut
         .rewrite_commit(&original).block_on()
         .set_parents(vec![right.id().clone(), left.id().clone()])
         .write_unwrap();
-    assert_eq!(reparented.cached_is_empty(repo_mut).block_on()?, None);
-    assert!(reparented.is_empty(repo_mut).block_on()?);
+    assert_eq!(
+        reparented.cached_is_empty(repo_mut.index()).block_on()?,
+        None
+    );
+    assert!(reparented.is_empty(repo_mut.index()).block_on()?);
     repo_mut.rebase_descendants().block_on()?;
     let repo = tx.commit("test").block_on()?;
     let reloaded = test_repo
@@ -532,7 +553,9 @@ fn test_empty_cache_reuses_metadata_rewrites_and_separates_change_versions() -> 
     ] {
         let commit = reloaded.store().get_commit(commit.id())?;
         assert_eq!(
-            commit.cached_is_empty(reloaded.as_ref()).block_on()?,
+            commit
+                .cached_is_empty(reloaded.as_ref().index())
+                .block_on()?,
             Some(expected)
         );
     }
@@ -564,7 +587,10 @@ fn test_empty_cache_merge_options_and_history_context() -> TestResult {
     assert_eq!(store.empty_cache().unwrap().get(&commit), Some(true));
 
     let backend = store.backend().downcast_ref::<GitBackend>().unwrap();
-    fs::write(backend.git_repo().shallow_file(), format!("{}\n", id.hex()))?;
+    fs::write(
+        backend.git_repo().shallow_file()?,
+        format!("{}\n", id.hex()),
+    )?;
     assert!(!store.empty_cache().unwrap().history_is_current());
     let changed = test_repo
         .env

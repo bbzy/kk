@@ -286,17 +286,18 @@ fn test_gerrit_upload_failure() {
 fn test_gerrit_upload_object_format_mismatch() {
     let test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
+        .run_jj_in(".", ["init", "remote"])
         .success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
+    remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "init", "--object-hash=sha256", "local"])
+        .run_jj_in(".", ["init", "--object-hash=sha256", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     local_dir
-        .run_jj(["git", "remote", "add", "origin", "../remote"])
+        .run_jj(["remote", "add", "origin", "../remote/.kk/repo/store/git"])
         .success();
     create_commit(&local_dir, "b", &[]);
 
@@ -306,7 +307,7 @@ fn test_gerrit_upload_object_format_mismatch() {
     Found 1 heads to push to Gerrit (remote 'origin'), target branch 'main'.
     Pushing royxmykx 00398bf1 b | b
     Error: The remote repository uses a different object format
-    Hint: jj cannot convert between object formats. To use this remote, clone it into a new repository with `jj git clone`.
+    Hint: kk cannot convert between object formats. To use this remote, clone it into a new repository with `kk clone`.
     [EOF]
     [exit status: 1]
     ");
@@ -375,7 +376,15 @@ fn test_gerrit_upload_local_implicit_change_ids() {
 
     // There's no particular reason to run this with jj util exec, it's just that
     // the infra makes it easier to run this way.
-    let output = remote_dir.run_jj(["util", "exec", "--", "git", "log", "refs/for/main"]);
+    let output = remote_dir.run_jj([
+        "util",
+        "exec",
+        "--",
+        "git",
+        "--git-dir=.kk/repo/store/git",
+        "log",
+        "refs/for/main",
+    ]);
     insta::assert_snapshot!(output, @"
     commit 68b986d2eb820643b767ae219fb48128dcc2fc03
     Author: Test User <test.user@example.com>
@@ -407,13 +416,14 @@ fn test_gerrit_upload_local_implicit_change_ids() {
 fn test_gerrit_upload_immutable_ancestor_not_on_remote() {
     let test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
+        .run_jj_in(".", ["init", "remote"])
         .success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
+    remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["clone", "remote/.kk/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -429,7 +439,7 @@ fn test_gerrit_upload_immutable_ancestor_not_on_remote() {
     Hint: Immutable commits are used to protect shared history.
     Hint: For more information, see:
           - https://docs.jj-vcs.dev/latest/config/#set-of-immutable-commits
-          - `jj help -k config`, "Set of immutable commits"
+          - `kk help -k config`, "Set of immutable commits"
     Hint: This operation would rewrite 1 immutable commits.
     [EOF]
     [exit status: 1]
@@ -505,7 +515,15 @@ review-url = "https://gerrit.example.com/"
 
     // There's no particular reason to run this with jj util exec, it's just that
     // the infra makes it easier to run this way.
-    let output = remote_dir.run_jj(["util", "exec", "--", "git", "log", "refs/for/main"]);
+    let output = remote_dir.run_jj([
+        "util",
+        "exec",
+        "--",
+        "git",
+        "--git-dir=.kk/repo/store/git",
+        "log",
+        "refs/for/main",
+    ]);
     insta::assert_snapshot!(output, @"
     commit b2731737e530be944c12679a86dacca2a3d3c6ad
     Author: Test User <test.user@example.com>
@@ -615,7 +633,15 @@ fn test_gerrit_upload_local_explicit_change_ids() {
 
     // There's no particular reason to run this with jj util exec, it's just that
     // the infra makes it easier to run this way.
-    let output = remote_dir.run_jj(["util", "exec", "--", "git", "log", "refs/for/main"]);
+    let output = remote_dir.run_jj([
+        "util",
+        "exec",
+        "--",
+        "git",
+        "--git-dir=.kk/repo/store/git",
+        "log",
+        "refs/for/main",
+    ]);
     insta::assert_snapshot!(output, @"
     commit b4124fc9d4694eecb4d9938cf4874cd13f1252b6
     Author: Test User <test.user@example.com>
@@ -709,7 +735,15 @@ fn test_gerrit_upload_local_mixed_change_ids() {
 
     // There's no particular reason to run this with jj util exec, it's just that
     // the infra makes it easier to run this way.
-    let output = remote_dir.run_jj(["util", "exec", "--", "git", "log", "refs/for/main"]);
+    let output = remote_dir.run_jj([
+        "util",
+        "exec",
+        "--",
+        "git",
+        "--git-dir=.kk/repo/store/git",
+        "log",
+        "refs/for/main",
+    ]);
     insta::assert_snapshot!(output, @"
     commit 015df2b1d38bdc71ae7ef24c2889100e39d34ef8
     Author: Test User <test.user@example.com>
@@ -912,14 +946,13 @@ fn test_gerrit_upload_rejected_by_remote() -> TestResult {
 #[test]
 fn test_gerrit_upload_empty_merge_commit() {
     let test_env = TestEnvironment::default();
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
-        .success();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "base", &[]);
+    remote_dir.export_git_refs();
 
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["clone", "remote/.kk/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
 
@@ -969,12 +1002,13 @@ fn test_gerrit_upload_sign_on_push(
         test_env.add_config("experimental.record-predecessors-in-commit = false");
     }
     test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "remote"])
+        .run_jj_in(".", ["init", "remote"])
         .success();
     let remote_dir = test_env.work_dir("remote");
     create_commit(&remote_dir, "a", &[]);
+    remote_dir.export_git_refs();
     test_env
-        .run_jj_in(".", ["git", "clone", "remote", "local"])
+        .run_jj_in(".", ["clone", "remote/.kk/repo/store/git", "local"])
         .success();
     let local_dir = test_env.work_dir("local");
     create_commit(&local_dir, "b", &["a@origin"]);
@@ -1067,8 +1101,8 @@ fn test_gerrit_upload_sign_on_push(
                 [EOF]
                 "),
                 Some("upload-key") => insta::assert_snapshot!(output, @"
-                eb6b94c9cc5ec9fd63bccc9d23fdf957c564dd3e
-                658623c1ab6a721ede0718f33516e93194c67c49
+                39e21189189caa79743b31683ce913d4e299ecc1
+                56fccb48d5240b1d5dd433c797ac53c6a3cadb79
                 7d980be7a1d499e4d316ab4c01242885032f7eaf
                 0000000000000000000000000000000000000000
                 [EOF]
@@ -1084,7 +1118,16 @@ fn test_gerrit_upload_sign_on_push(
         ("refs/for/main^^", false),
     ] {
         let output = remote_dir
-            .run_jj(["util", "exec", "--", "git", "cat-file", "commit", revision])
+            .run_jj([
+                "util",
+                "exec",
+                "--",
+                "git",
+                "--git-dir=.kk/repo/store/git",
+                "cat-file",
+                "commit",
+                revision,
+            ])
             .success();
         assert_eq!(output.stdout.raw().contains("\ngpgsig "), expected_signed);
         if revision != "refs/for/main^^" {
@@ -1097,17 +1140,19 @@ fn test_gerrit_upload_sign_on_push(
             "exec",
             "--",
             "git",
+            "--git-dir=.kk/repo/store/git",
             "update-ref",
             "refs/heads/upload",
             "refs/for/main",
         ])
         .success();
-    let signatures = remote_dir
+    local_dir.run_jj(["fetch", "--branch=upload"]).success();
+    let signatures = local_dir
         .run_jj([
             "log",
             "--no-graph",
             "-r",
-            "::upload ~ root()",
+            "::upload@origin ~ root()",
             "-T",
             r#"description.first_line() ++ ":" ++ if(signature, signature.status() ++ ":" ++ signature.key(), "unsigned") ++ "\n""#,
         ])

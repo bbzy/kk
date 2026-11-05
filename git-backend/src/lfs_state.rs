@@ -15,7 +15,6 @@ use serde::Deserialize;
 use serde::Serialize;
 
 const POINTER_LIMIT: u64 = 1024;
-use jj_core::lfs_pointer::Pointer;
 use jj_core::backend::Backend as _;
 use jj_core::backend::Commit;
 use jj_core::backend::Tree;
@@ -24,8 +23,10 @@ use jj_core::content_hash::ContentHash;
 use jj_core::derived_data::DataId;
 use jj_core::derived_data::DerivedData;
 use jj_core::derived_data::DerivedDataStore;
-use crate::git_backend::GitBackend;
+use jj_core::lfs_pointer::Pointer;
 use jj_core::object_id::ObjectId as _;
+
+use crate::git_backend::GitBackend;
 
 /// Intrinsic object facts, independent of paths, attributes and working files.
 #[derive(Clone, Default, Deserialize, Serialize, ContentHash)]
@@ -57,7 +58,8 @@ pub(crate) struct State {
 }
 
 fn get_git_backend(store: &jj_core::store::Store) -> io::Result<&GitBackend> {
-    store.backend_impl::<GitBackend>()
+    store
+        .backend_impl::<GitBackend>()
         .ok_or_else(|| io::Error::other("LFS summaries require a Git backend"))
 }
 
@@ -280,6 +282,7 @@ fn extend(node: &mut Node, name: &str, child: &Node, regular: bool) {
     }
 }
 
+/// Returns the cached LFS classification for a commit.
 pub fn get(backend: &GitBackend, id: &[u8]) -> Option<bool> {
     history_state(backend)
         .ok()?
@@ -464,6 +467,7 @@ fn policy_key(
     hash.finalize().to_vec()
 }
 
+/// Returns cached attribute policy paths for the given tree and inputs.
 pub fn policy_paths(
     tree: &jj_core::merged_tree::MergedTree,
     kind: &[u8],
@@ -486,6 +490,7 @@ pub fn policy_paths(
     }))
 }
 
+/// Records attribute policy paths for the given tree and inputs.
 pub fn remember_policy(
     tree: &jj_core::merged_tree::MergedTree,
     kind: &[u8],
@@ -514,12 +519,12 @@ pub fn flush(backend: &GitBackend) {
 
 #[cfg(test)]
 mod tests {
-    use pollster::FutureExt as _;
-
-    use super::*;
     use jj_core::backend::FileId;
     use jj_core::repo_path::RepoPath;
     use jj_core::repo_path::RepoPathComponent;
+    use pollster::FutureExt as _;
+
+    use super::*;
 
     fn settings() -> crate::git_backend::GitBackendSettings {
         crate::git_backend::GitBackendSettings {

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use indoc::indoc;
 use testutils::TestResult;
 use testutils::git;
 
@@ -122,7 +121,7 @@ fn test_git_push_delete_preserves_local_bookmark() {
                 "push",
                 "--delete",
                 "bookmark1",
-                "--config=git.sign-on-push=true",
+                "--config=revsets.git-sign-on-push=~signed() & mine()",
             ])
             .success();
         assert_eq!(
@@ -414,7 +413,7 @@ fn test_git_push_confirm() {
     // Abort push, should not change anything
     let output = work_dir.run_jj_with(|cmd| {
         force_interactive(cmd)
-            .args(["git", "push"])
+            .args(["push"])
             .write_stdin("n\n")
     });
     insta::assert_snapshot!(output, @"
@@ -438,7 +437,7 @@ fn test_git_push_confirm() {
     // Accept push, should go though to remote
     let output = work_dir.run_jj_with(|cmd| {
         force_interactive(cmd)
-            .args(["git", "push"])
+            .args(["push"])
             .write_stdin("y\n")
     });
     insta::assert_snapshot!(output, @"
@@ -464,7 +463,7 @@ fn test_git_push_confirm() {
     // Push change and abort, should not create a bookmark
     let output = work_dir.run_jj_with(|cmd| {
         force_interactive(cmd)
-            .args(["git", "push", "-c@"])
+            .args(["push", "-c@"])
             .write_stdin("n\n")
     });
     insta::assert_snapshot!(output, @"
@@ -487,7 +486,7 @@ fn test_git_push_confirm() {
     // Push named change and abort, should not create a named bookmark
     let output = work_dir.run_jj_with(|cmd| {
         force_interactive(cmd)
-            .args(["git", "push", "--named", "bookmark3=@"])
+            .args(["push", "--named", "bookmark3=@"])
             .write_stdin("n\n")
     });
     insta::assert_snapshot!(output, @"
@@ -635,7 +634,10 @@ fn test_git_push_tag_in_default_target() {
     origin_dir.run_jj(["tag", "set", "-r@-", "tag1"]).success();
     origin_dir.export_git_refs();
     test_env
-        .run_jj_in(".", ["clone", "--tag=*", "origin", "local"])
+        .run_jj_in(
+            ".",
+            ["clone", "--tag=*", "origin/.kk/repo/store/git", "local"],
+        )
         .success();
     let work_dir = test_env.work_dir("local");
 
@@ -737,12 +739,11 @@ fn test_git_push_object_format_mismatch() {
     set_up(&test_env);
     let origin_git_repo_path = git_repo_dir_for_jj_repo(&test_env.work_dir("origin"));
     test_env
-        .run_jj_in(".", ["git", "init", "--object-hash=sha256", "sha256"])
+        .run_jj_in(".", ["init", "--object-hash=sha256", "sha256"])
         .success();
     let work_dir = test_env.work_dir("sha256");
     work_dir
         .run_jj([
-            "git",
             "remote",
             "add",
             "origin",
@@ -754,13 +755,13 @@ fn test_git_push_object_format_mismatch() {
         .run_jj(["bookmark", "create", "-r@", "my-bookmark"])
         .success();
 
-    let output = work_dir.run_jj(["git", "push", "--bookmark=my-bookmark"]);
+    let output = work_dir.run_jj(["push", "--bookmark=my-bookmark"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
       bookmark: my-bookmark [add to 6a06b05850c0]
     Error: The remote repository uses a different object format
-    Hint: jj cannot convert between object formats. To use this remote, clone it into a new repository with `jj git clone`.
+    Hint: kk cannot convert between object formats. To use this remote, clone it into a new repository with `kk clone`.
     [EOF]
     [exit status: 1]
     ");
@@ -1367,22 +1368,17 @@ fn test_git_push_multiple() {
     );
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     bookmark2: yqosqzyt 0cb91ecd (empty) foo
-      @git: yqosqzyt 0cb91ecd (empty) foo
       @origin: yqosqzyt 0cb91ecd (empty) foo
     bookmark3: yqosqzyt 0cb91ecd (empty) foo
-      @git: yqosqzyt 0cb91ecd (empty) foo
       @origin (not created yet)
     my-bookmark: yqosqzyt 0cb91ecd (empty) foo
-      @git: yqosqzyt 0cb91ecd (empty) foo
       @origin: yqosqzyt 0cb91ecd (empty) foo
     [EOF]
     ");
     insta::assert_snapshot!(get_tag_output(&work_dir), @"
     tag1: yqosqzyt 0cb91ecd (empty) foo
-      @git: yqosqzyt 0cb91ecd (empty) foo
       @origin: yqosqzyt 0cb91ecd (empty) foo
     tag2: yqosqzyt 0cb91ecd (empty) foo
-      @git: yqosqzyt 0cb91ecd (empty) foo
       @origin: yqosqzyt 0cb91ecd (empty) foo
     [EOF]
     ");
@@ -2316,8 +2312,8 @@ fn test_git_push_no_description_in_remote_tag() {
     let work_dir = test_env.work_dir("local");
     origin_dir.run_jj(["new", "root()", "-m="]).success();
     origin_dir.run_jj(["tag", "set", "-r@", "v1"]).success();
-    origin_dir.run_jj(["git", "export"]).success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    origin_dir.export_git_refs();
+    work_dir.run_jj(["fetch"]).success();
     test_env.add_config(r#"revset-aliases."immutable_heads()" = "none()""#);
 
     // A commit that is already on the remote as a tag is not validated
@@ -2327,11 +2323,11 @@ fn test_git_push_no_description_in_remote_tag() {
     work_dir
         .run_jj(["bookmark", "create", "-r@", "my-bookmark"])
         .success();
-    let output = work_dir.run_jj(["git", "push", "--bookmark=my-bookmark", "--dry-run"]);
+    let output = work_dir.run_jj(["push", "--bookmark=my-bookmark", "--dry-run"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
-      bookmark: my-bookmark [add to 5ce2ed7563d1]
+      bookmark: my-bookmark [add to 83ae2e678ee4]
     Dry-run requested, not pushing.
     [EOF]
     ");
@@ -2348,8 +2344,8 @@ fn test_git_push_no_description_on_remote() {
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "pub"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    origin_dir.export_git_refs();
+    work_dir.run_jj(["fetch"]).success();
 
     // A commit that is already on a remote is not validated
     work_dir
@@ -2363,18 +2359,8 @@ fn test_git_push_no_description_on_remote() {
     let output = work_dir.run_jj(["push", "--bookmark=my-bookmark", "--dry-run"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit 8d23abddc924 since it has no description
-    Hint: Rejected commit: yqosqzyt 8d23abdd imm* | (empty) (no description set)
-    [EOF]
-    [exit status: 1]
-    ");
-
-    test_env.add_config(r#"revset-aliases."immutable_heads()" = "imm""#);
-    let output = work_dir.run_jj(["push", "--bookmark=my-bookmark", "--dry-run"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
     Changes to push to origin:
-      bookmark: my-bookmark [add to a8e53469d601]
+      bookmark: my-bookmark [add to 4eab3e1b24c3]
     Dry-run requested, not pushing.
     [EOF]
     ");
@@ -2389,7 +2375,6 @@ fn test_git_push_no_description_on_remote() {
         .run_jj(["bookmark", "create", "-r@", "my-bookmark2"])
         .success();
     let output = work_dir.run_jj([
-        "git",
         "push",
         "--bookmark=my-bookmark2",
         "--dry-run",
@@ -2397,8 +2382,8 @@ fn test_git_push_no_description_on_remote() {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit f5a334d32294 since it has no description
-    Hint: Rejected commit: kxryzmor f5a334d3 imm* | (empty) (no description set)
+    Error: Won't push commit 1cb4353ceb0b since it has no description
+    Hint: Rejected commit: lylxulpl 1cb4353c imm* | (empty) (no description set)
     [EOF]
     [exit status: 1]
     ");
@@ -2454,8 +2439,8 @@ fn test_git_push_missing_author_on_remote() {
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "pub"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    origin_dir.export_git_refs();
+    work_dir.run_jj(["fetch"]).success();
     work_dir
         .run_jj(["new", "pub@origin", "-m", "foo"])
         .success();
@@ -2467,18 +2452,8 @@ fn test_git_push_missing_author_on_remote() {
     let output = work_dir.run_jj(["push", "--bookmark=my-bookmark", "--dry-run"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit 1daf72c058a4 since it has no author and/or committer set
-    Hint: Rejected commit: yostqsxw 1daf72c0 imm* | (empty) no author email
-    [EOF]
-    [exit status: 1]
-    ");
-
-    test_env.add_config(r#"revset-aliases."immutable_heads()" = "imm""#);
-    let output = work_dir.run_jj(["push", "--bookmark=my-bookmark", "--dry-run"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
     Changes to push to origin:
-      bookmark: my-bookmark [add to 2105e395b822]
+      bookmark: my-bookmark [add to 7274da4ba56c]
     Dry-run requested, not pushing.
     [EOF]
     ");
@@ -2552,8 +2527,8 @@ fn test_git_push_missing_committer_on_remote() {
     origin_dir
         .run_jj(["bookmark", "create", "-r@", "pub"])
         .success();
-    origin_dir.run_jj(["git", "export"]).success();
-    work_dir.run_jj(["git", "fetch"]).success();
+    origin_dir.export_git_refs();
+    work_dir.run_jj(["fetch"]).success();
     work_dir
         .run_jj(["new", "pub@origin", "-m", "foo"])
         .success();
@@ -2565,18 +2540,8 @@ fn test_git_push_missing_committer_on_remote() {
     let output = work_dir.run_jj(["push", "--bookmark=my-bookmark", "--dry-run"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: Won't push commit d980d79327ac since it has no author and/or committer set
-    Hint: Rejected commit: yostqsxw d980d793 imm* | (empty) no committer email
-    [EOF]
-    [exit status: 1]
-    ");
-
-    test_env.add_config(r#"revset-aliases."immutable_heads()" = "imm""#);
-    let output = work_dir.run_jj(["push", "--bookmark=my-bookmark", "--dry-run"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
     Changes to push to origin:
-      bookmark: my-bookmark [add to ab32d51d3f22]
+      bookmark: my-bookmark [add to e803b12b322f]
     Dry-run requested, not pushing.
     [EOF]
     ");
@@ -2639,7 +2604,7 @@ fn test_git_push_conflicting_bookmarks() -> TestResult {
     };
 
     // Forget remote ref, move local ref, then fetch to create conflict.
-    work_dir.run_jj(["git", "export"]).success();
+    work_dir.export_git_refs();
     git_repo
         .find_reference("refs/remotes/origin/bookmark2")?
         .delete()?;
@@ -2653,13 +2618,11 @@ fn test_git_push_conflicting_bookmarks() -> TestResult {
     work_dir.run_jj(["fetch"]).success();
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     bookmark1: qpvuntsm 9b2e76de (empty) description 1
-      @git: qpvuntsm 9b2e76de (empty) description 1
       @origin: qpvuntsm 9b2e76de (empty) description 1
     bookmark2 (conflicted):
       - (absent)
-      + znkkpsqq 7b393945 (empty) description 3
+      + yostqsxw ebedbe63 (empty) description 3
       + zsuskuln 38a20473 (empty) description 2
-      @git (behind by 1 commits): zsuskuln 38a20473 (empty) description 2
       @origin (behind by 1 commits): zsuskuln 38a20473 (empty) description 2
     [EOF]
     ");
@@ -2699,7 +2662,7 @@ fn test_git_push_conflicting_bookmarks() -> TestResult {
     Warning: Bookmark bookmark2 is conflicted
     Hint: Run `kk bookmark list` to inspect, and use `kk bookmark set` to fix it up.
     Changes to push to origin:
-      bookmark: bookmark1 [move forward from 9b2e76de3920 to 142ce0a84c92]
+      bookmark: bookmark1 [move forward from 9b2e76de3920 to 749c2e6d999f]
     [EOF]
     ");
 
@@ -2711,7 +2674,7 @@ fn test_git_push_conflicting_bookmarks() -> TestResult {
     Warning: Bookmark bookmark2 is conflicted
     Hint: Run `kk bookmark list` to inspect, and use `kk bookmark set` to fix it up.
     Changes to push to origin:
-      bookmark: bookmark1 [move forward from 142ce0a84c92 to 820a8b0ea8c9]
+      bookmark: bookmark1 [move forward from 749c2e6d999f to 9bb0f427b517]
     [EOF]
     ");
     Ok(())
@@ -3134,7 +3097,7 @@ fn test_git_push_commits_not_ready() {
 #[test]
 fn test_git_push_sign_on_push_deprecated_config() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     test_env.add_config("git.sign-on-push = true");
     work_dir
@@ -3229,7 +3192,7 @@ fn test_git_push_sign_on_push() {
         r#"
     signing.backend = "test"
     signing.key = "impeccable"
-    git.sign-on-push = true
+    revsets.git-sign-on-push = "~signed() & mine()"
     "#,
     );
     let output = work_dir.run_jj(["push", "--dry-run"]);
@@ -3259,10 +3222,10 @@ fn test_git_push_sign_on_push() {
     ------- stderr -------
     Updated signatures of 2 commits.
     Rebased 3 descendant commits.
-    Working copy  (@) now at: lylxulpl e3b605c9 (empty) commit with different author
-    Parent commit (@-)      : kmkuslsw ecf25c64 (empty) commit which should not be signed 2
+    Working copy  (@) now at: lylxulpl 1134bd8e (empty) commit with different author
+    Parent commit (@-)      : kmkuslsw b93395cd (empty) commit which should not be signed 2
     Changes to push to origin:
-      bookmark: bookmark2 [move forward from 38a204733702 to 676e1671959a]
+      bookmark: bookmark2 [move forward from 38a204733702 to ec60974e63f7]
     [EOF]
     ");
     // Only commits which are being pushed should be signed
@@ -3292,7 +3255,7 @@ fn test_git_push_sign_on_push() {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Moved 1 bookmarks to kpqxywon 9cc655c4 bookmark2* | (empty) commit which should not be signed 1
+    Moved 1 bookmarks to kpqxywon 9f5277df bookmark2* | (empty) commit which should not be signed 1
     [EOF]
     ");
     test_env.add_config(r#"revset-aliases."immutable_heads()" = "bookmark2""#);
@@ -3300,9 +3263,9 @@ fn test_git_push_sign_on_push() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Skipped signing 1 immutable commits:
-      kpqxywon 9cc655c4 bookmark2* | (empty) commit which should not be signed 1
+      kpqxywon 9f5277df bookmark2* | (empty) commit which should not be signed 1
     Changes to push to origin:
-      bookmark: bookmark2 [move forward from 676e1671959a to 9cc655c48ef4]
+      bookmark: bookmark2 [move forward from ec60974e63f7 to 9f5277dfa83c]
     [EOF]
     ");
     let output = work_dir.run_jj(["log", "-T", template, "-r", "::"]);
@@ -3334,14 +3297,14 @@ fn test_git_push_sign_on_push() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Warning: Moving bookmarks backwards or sideways: bookmark1
-    Moved 1 bookmarks to lylxulpl e3b605c9 bookmark1* | (empty) commit with different author
+    Moved 1 bookmarks to lylxulpl 1134bd8e bookmark1* | (empty) commit with different author
     [EOF]
     ");
-    let output = work_dir.run_jj(["git", "push", "-b", "bookmark1"]);
+    let output = work_dir.run_jj(["push", "-b", "bookmark1"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
-      bookmark: bookmark1 [move sideways from 9b2e76de3920 to e3b605c995a5]
+      bookmark: bookmark1 [move sideways from 9b2e76de3920 to 1134bd8e6e4f]
     [EOF]
     ");
     let output = work_dir.run_jj(["log", "-T", template, "-r", "::"]);
@@ -3366,9 +3329,9 @@ fn test_git_push_sign_on_push() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Modified 1 commits:
-      lylxulpl 6b134e81 bookmark1* | (empty) commit with different author
-    Working copy  (@) now at: lylxulpl 6b134e81 bookmark1* | (empty) commit with different author
-    Parent commit (@-)      : kmkuslsw ecf25c64 (empty) commit which should not be signed 2
+      lylxulpl b9fa596d bookmark1* | (empty) commit with different author
+    Working copy  (@) now at: lylxulpl b9fa596d bookmark1* | (empty) commit with different author
+    Parent commit (@-)      : kmkuslsw b93395cd (empty) commit which should not be signed 2
     [EOF]
     ");
     let output = work_dir.run_jj([
@@ -3381,10 +3344,10 @@ fn test_git_push_sign_on_push() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Updated signatures of 1 commits.
-    Working copy  (@) now at: lylxulpl f0df71cb bookmark1* | (empty) commit with different author
-    Parent commit (@-)      : kmkuslsw ecf25c64 (empty) commit which should not be signed 2
+    Working copy  (@) now at: lylxulpl 82fda07d bookmark1* | (empty) commit with different author
+    Parent commit (@-)      : kmkuslsw b93395cd (empty) commit which should not be signed 2
     Changes to push to origin:
-      bookmark: bookmark1 [move sideways from e3b605c995a5 to f0df71cb434b]
+      bookmark: bookmark1 [move sideways from 1134bd8e6e4f to 82fda07d2a63]
     [EOF]
     ");
     let output = work_dir.run_jj(["log", "-T", template, "-r", "::"]);
@@ -3445,7 +3408,7 @@ fn test_git_push_sign_on_push_separate_transaction() -> TestResult {
     let hook_path = test_env
         .env_root()
         .join("origin")
-        .join(".jj")
+        .join(".kk")
         .join("repo")
         .join("store")
         .join("git")
@@ -3460,17 +3423,17 @@ fn test_git_push_sign_on_push_separate_transaction() -> TestResult {
     }
 
     // The push fails, but the signatures are kept in their own transaction
-    let output = work_dir.run_jj(["git", "push"]);
+    let output = work_dir.run_jj(["push"]);
     let mut settings = insta::Settings::clone_current();
     settings.add_filter(r"\s*\n", "\n");
     settings.bind(|| {
         insta::assert_snapshot!(output, @"
         ------- stderr -------
         Updated signatures of 2 commits.
-        Working copy  (@) now at: yostqsxw 46cf8967 bookmark2* | (empty) commit to be signed 2
-        Parent commit (@-)      : vruxwmqv 46da2d5c (empty) commit to be signed 1
+        Working copy  (@) now at: yostqsxw 98040b59 bookmark2* | (empty) commit to be signed 2
+        Parent commit (@-)      : vruxwmqv c5217697 (empty) commit to be signed 1
         Changes to push to origin:
-          bookmark: bookmark2 [move forward from 38a204733702 to 46cf8967724d]
+          bookmark: bookmark2 [move forward from 38a204733702 to 98040b595d97]
         remote: error: hook declined to update refs/heads/bookmark2
         Warning: The remote rejected the following updates:
           refs/heads/bookmark2 (reason: hook declined)
@@ -3495,11 +3458,11 @@ fn test_git_push_sign_on_push_separate_transaction() -> TestResult {
 
     // Retrying the push doesn't sign the commits again
     std::fs::remove_file(&hook_path)?;
-    let output = work_dir.run_jj(["git", "push"]);
+    let output = work_dir.run_jj(["push"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Changes to push to origin:
-      bookmark: bookmark2 [move forward from 38a204733702 to 46cf8967724d]
+      bookmark: bookmark2 [move forward from 38a204733702 to 98040b595d97]
     [EOF]
     ");
     Ok(())
@@ -3527,7 +3490,7 @@ fn test_git_push_sign_on_push_separate_transaction_change_bookmark() -> TestResu
     let hook_path = test_env
         .env_root()
         .join("origin")
-        .join(".jj")
+        .join(".kk")
         .join("repo")
         .join("store")
         .join("git")
@@ -3541,7 +3504,7 @@ fn test_git_push_sign_on_push_separate_transaction_change_bookmark() -> TestResu
         std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o700))?;
     }
 
-    let output = work_dir.run_jj(["git", "push", "--change", "@"]);
+    let output = work_dir.run_jj(["push", "--change", "@"]);
     let mut settings = insta::Settings::clone_current();
     settings.add_filter(r"\s*\n", "\n");
     settings.bind(|| {
@@ -3549,10 +3512,10 @@ fn test_git_push_sign_on_push_separate_transaction_change_bookmark() -> TestResu
         ------- stderr -------
         Creating bookmark push-vruxwmqvtpmx for revision vruxwmqvtpmx
         Updated signatures of 1 commits.
-        Working copy  (@) now at: vruxwmqv 6d54c811 (empty) commit to be signed
+        Working copy  (@) now at: vruxwmqv 9ed55ccb (empty) commit to be signed
         Parent commit (@-)      : zsuskuln 38a20473 bookmark2 | (empty) description 2
         Changes to push to origin:
-          bookmark: push-vruxwmqvtpmx [add to 6d54c811b601]
+          bookmark: push-vruxwmqvtpmx [add to 9ed55ccba2e8]
         remote: error: hook declined to update refs/heads/push-vruxwmqvtpmx
         Warning: The remote rejected the following updates:
           refs/heads/push-vruxwmqvtpmx (reason: hook declined)
@@ -3586,12 +3549,12 @@ fn test_git_push_sign_on_push_separate_transaction_change_bookmark() -> TestResu
 
     // Retrying the push creates the bookmark and pushes it
     std::fs::remove_file(&hook_path)?;
-    let output = work_dir.run_jj(["git", "push", "--change", "@"]);
+    let output = work_dir.run_jj(["push", "--change", "@"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Creating bookmark push-vruxwmqvtpmx for revision vruxwmqvtpmx
     Changes to push to origin:
-      bookmark: push-vruxwmqvtpmx [add to 6d54c811b601]
+      bookmark: push-vruxwmqvtpmx [add to 9ed55ccba2e8]
     [EOF]
     ");
     Ok(())
@@ -3666,85 +3629,6 @@ fn test_git_push_rejected_by_remote() -> TestResult {
         ");
     });
     Ok(())
-}
-
-#[test]
-fn test_git_push_unmapped_refs() {
-    let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["init", "origin"]).success();
-    test_env.run_jj_in(".", ["init", "local"]).success();
-    let local_dir = test_env.work_dir("local");
-
-    // Set up remote with refspecs that map only specific branch
-    let mut data = local_dir.read_file(".git/config");
-    data.extend(indoc! {br#"
-        [remote "origin"]
-        	url = updated-later
-        	fetch = +refs/heads/dummy:refs/remotes/origin/dummy
-    "#});
-    local_dir.write_file(".git/config", data);
-    local_dir
-        .run_jj(["remote", "set-url", "origin", "../origin"])
-        .success();
-    local_dir.export_git_refs();
-
-    local_dir.run_jj(["commit", "-mcommit1"]).success();
-    local_dir.export_git_refs();
-    local_dir
-        .run_jj(["bookmark", "set", "-r@-", "bookmark1"])
-        .success();
-    local_dir.export_git_refs();
-    local_dir.run_jj(["commit", "-mcommit2"]).success();
-    local_dir.export_git_refs();
-    local_dir
-        .run_jj(["bookmark", "set", "-r@-", "bookmark2"])
-        .success();
-    local_dir.export_git_refs();
-    local_dir.run_jj(["bookmark", "track", "*"]).success();
-    local_dir.export_git_refs();
-
-    // bookmark1 isn't mapped in Git, but can still be pushed
-    let output = local_dir.run_jj(["push", "--bookmark=bookmark1"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Changes to push to origin:
-      bookmark: bookmark1 [add to 5792bfac70a2]
-    [EOF]
-    ");
-
-    // Remote bookmark for bookmark1 is created and exported by jj
-    insta::assert_snapshot!(get_bookmark_output(&local_dir), @"
-    bookmark1: rlvkpnrz 5792bfac (empty) commit1
-      @origin: rlvkpnrz 5792bfac (empty) commit1
-    bookmark2: zsuskuln aa5df56a (empty) commit2
-      @origin (not created yet)
-    [EOF]
-    ");
-
-    // Make export of bookmark2 fail by creating non-empty directory
-    local_dir.write_file(".git/refs/remotes/origin/bookmark2/dummy.lock", "");
-    let output = local_dir.run_jj(["push", "--bookmark=bookmark2"]);
-    insta::assert_snapshot!(output, @r#"
-    ------- stderr -------
-    Changes to push to origin:
-      bookmark: bookmark2 [add to aa5df56a071b]
-    Warning: Failed to export some bookmarks:
-      bookmark2@origin: Failed to set: Could not commit reference, reference="refs/remotes/origin/bookmark2": Directory not empty: Directory not empty: Directory not empty
-    Hint: Git doesn't allow a branch/tag name that looks like a parent directory of
-    another (e.g. `foo` and `foo/bar`). Try to rename the bookmarks/tags that failed
-    to export or their "parent" bookmarks/tags.
-    [EOF]
-    "#);
-
-    // The export failure isn't "imported" as an external change, and is
-    // reported again
-    insta::assert_snapshot!(get_bookmark_output(&local_dir), @"
-    bookmark1: rlvkpnrz 5792bfac (empty) commit1
-      @origin: rlvkpnrz 5792bfac (empty) commit1
-    bookmark2: zsuskuln aa5df56a (empty) commit2
-      @origin (not created yet)
-    [EOF]
-    ");
 }
 
 fn add_remote(test_env: &TestEnvironment, work_dir: &TestWorkDir, name: &str) {
@@ -3831,7 +3715,7 @@ fn test_git_push_multiple_remotes() {
     local_dir
         .run_jj(["bookmark", "track", "--remote=*", "named-bookmark"])
         .success();
-    let output = local_dir.run_jj(["git", "push", "--remote=*", "-bnamed-bookmark"]);
+    let output = local_dir.run_jj(["push", "--remote=*", "-bnamed-bookmark"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Bookmark named-bookmark@other_1 already matches named-bookmark

@@ -383,7 +383,7 @@ async fn process_request(path: &Path) -> Result<(), Box<dyn std::error::Error>> 
         let result = async {
             let id = CommitId::try_from_hex(&id).ok_or("invalid commit ID")?;
             let commit = repo.store().get_commit_async(&id).await?;
-            commit.is_empty(repo.as_ref()).await?;
+            commit.is_empty(repo.index()).await?;
             Ok::<_, Box<dyn std::error::Error>>(())
         }
         .await;

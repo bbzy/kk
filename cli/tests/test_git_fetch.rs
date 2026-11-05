@@ -133,7 +133,7 @@ fn test_git_fetch_with_default_config() {
     ------- stderr -------
     Fetching from Git remotes: origin
     bookmark: origin@origin [new] untracked
-    Operation left uncommitted because --no-integrate-operation was requested: 5500d10ac059
+    Operation left uncommitted because --no-integrate-operation was requested: d8f59e7c0204
     [EOF]
     ");
     // No remote refs to import.
@@ -622,7 +622,7 @@ fn test_git_fetch_nonexistent_remote_from_config() {
 #[test]
 fn test_git_fetch_object_format_mismatch() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let git_repo = gix::ThreadSafeRepository::init_opts(
         test_env.env_root().join("sha256"),
@@ -637,15 +637,15 @@ fn test_git_fetch_object_format_mismatch() {
     .to_thread_local();
     add_commit_to_branch(&git_repo, "main", "message");
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../sha256"])
+        .run_jj(["remote", "add", "origin", "../sha256"])
         .success();
 
-    let output = work_dir.run_jj(["git", "fetch"]);
+    let output = work_dir.run_jj(["fetch"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: origin
     Error: The remote repository uses a different object format
-    Hint: jj cannot convert between object formats. To use this remote, clone it into a new repository with `jj git clone`.
+    Hint: kk cannot convert between object formats. To use this remote, clone it into a new repository with `kk clone`.
     [EOF]
     [exit status: 1]
     ");
@@ -672,6 +672,7 @@ fn test_git_fetch_from_remote_named_git() {
     let output = work_dir.run_jj(["fetch", "--remote=git"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
+    Fetching from Git remotes: git
     Error: Git remote name 'git' is reserved
     Hint: Run `kk remote rename` to give a different name.
     [EOF]
@@ -679,30 +680,21 @@ fn test_git_fetch_from_remote_named_git() {
     ");
 
     // Fetch remote refs by using the git CLI.
-    git::fetch(work_dir.root(), "git");
+    git::fetch(work_dir.git_dir(), "git");
 
-    // Implicit import shouldn't fail because of the remote ref.
+    // Ordinary commands ignore the reserved remote instead of importing it.
     let output = work_dir.run_jj(["bookmark", "list", "--all-remotes"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Warning: Failed to import some Git refs:
-      refs/remotes/git/git
-    Hint: Git remote name 'git' is reserved.
-    Use `kk remote rename` to give a different name.
-    [EOF]
-    ");
+    insta::assert_snapshot!(output, @"");
 
     // The remote can be renamed, and the ref can be imported.
     work_dir
         .run_jj(["remote", "rename", "git", "bar"])
         .success();
+    work_dir.import_git_refs();
     let output = work_dir.run_jj(["bookmark", "list", "--all-remotes"]);
     insta::assert_snapshot!(output, @"
     git: vkponlun 400c483d message
       @bar: vkponlun 400c483d message
-    [EOF]
-    ------- stderr -------
-    Done importing changes from the underlying Git repo.
     [EOF]
     ");
 }
@@ -729,7 +721,7 @@ fn test_git_fetch_from_remote_with_slashes() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Fetching from Git remotes: slash/origin
-    Error: Git remotes with slashes are incompatible with jj: slash/origin
+    Error: Git remotes with slashes are incompatible with kk: slash/origin
     Hint: Run `kk remote rename` to give a different name.
     [EOF]
     [exit status: 1]
@@ -1491,6 +1483,7 @@ fn test_git_fetch_undo() {
     source_dir
         .run_jj(["tag", "set", "-rtrunk1", "tag1"])
         .success();
+    source_dir.export_git_refs();
     insta::assert_snapshot!(get_log_output(&source_dir), @r#"
     @  bc83465a3090 "b" b
     │ ○  d4d535f1d579 "a2" a2
@@ -1525,8 +1518,8 @@ fn test_git_fetch_undo() {
     let output = target_dir.run_jj(["undo"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Undid operation: 450e0713ac6d (2001-02-03 08:05:20) fetch from git remote(s) origin
-    Restored to operation: acf89723cd9e (2001-02-03 08:05:07) add git remote origin
+    Undid operation: 2364c2de8600 (2001-02-03 08:05:20) fetch from git remote(s) origin
+    Restored to operation: 25a527175471 (2001-02-03 08:05:07) add git remote origin
     [EOF]
     ");
     // The undo works as expected
@@ -1824,6 +1817,7 @@ fn test_git_fetch_removed_bookmark() {
     source_dir
         .run_jj(["bookmark", "forget", "--include-remotes", "a2"])
         .success();
+    source_dir.export_git_refs();
 
     // Fetch bookmark a1 from origin and check that a2 is still there
     let output = target_dir.run_jj(["fetch", "--branch", "a1"]);
@@ -1926,6 +1920,7 @@ fn test_git_fetch_removed_parent_bookmark() {
     source_dir
         .run_jj(["bookmark", "forget", "--include-remotes", "*"])
         .success();
+    source_dir.export_git_refs();
 
     // Fetch bookmarks master, trunk1 and a1 from origin and check that only those
     // bookmarks have been removed and that others were not rebased because of
@@ -2167,12 +2162,12 @@ fn test_git_fetch_remotely_rewritten() {
     insta::assert_snapshot!(output, @"
     ◆  kkmpptxz test.user@example.com 2001-02-03 08:05:14 book@origin 3ee37bc8
     │  (empty) bookmarked
-    │  -- operation c25ac3fc51ad fetch from git remote(s) origin
+    │  -- operation 9363914e7ac0 fetch from git remote(s) origin
     ○  kkmpptxz/1 test.user@example.com 2001-02-03 08:05:09 eedc2709 (hidden)
        (empty) bookmarked
     ◆  qpvuntsm test.user@example.com 2001-02-03 08:05:14 f30445f7
     │  (empty) modified
-    │  -- operation c25ac3fc51ad fetch from git remote(s) origin
+    │  -- operation 9363914e7ac0 fetch from git remote(s) origin
     ○  qpvuntsm/1 test.user@example.com 2001-02-03 08:05:08 97604bbe (hidden)
        (empty) original
     [EOF]
@@ -2207,12 +2202,12 @@ fn test_git_fetch_remotely_rewritten() {
     insta::assert_snapshot!(output, @"
     ◆  kkmpptxz test.user@example.com 2001-02-03 08:05:14 book@origin 3ee37bc8
     │  (empty) bookmarked
-    │  -- operation c25ac3fc51ad fetch from git remote(s) origin
+    │  -- operation 9363914e7ac0 fetch from git remote(s) origin
     ○  kkmpptxz/1 test.user@example.com 2001-02-03 08:05:09 eedc2709 (hidden)
        (empty) bookmarked
     ◆  qpvuntsm test.user@example.com 2001-02-03 08:05:14 f30445f7
     │  (empty) modified
-    │  -- operation c25ac3fc51ad fetch from git remote(s) origin
+    │  -- operation 9363914e7ac0 fetch from git remote(s) origin
     ○  qpvuntsm/1 test.user@example.com 2001-02-03 08:05:08 97604bbe (hidden)
        (empty) original
     [EOF]
@@ -2389,17 +2384,17 @@ fn test_git_fetch_remotely_rewritten_descendants() {
     insta::assert_snapshot!(output, @"
     ◆  mzvwutvl test.user@example.com 2001-02-03 08:05:16 book2@origin 3faff772
     │  (empty) bookmarked 2
-    │  -- operation 3a6ebafd42f1 fetch from git remote(s) origin
+    │  -- operation 0c5b88a3b01c fetch from git remote(s) origin
     ○  mzvwutvl/1 test.user@example.com 2001-02-03 08:05:11 cce448c2 (hidden)
        (empty) bookmarked 2
     ◆  kkmpptxz test.user@example.com 2001-02-03 08:05:16 book1@origin ad5c5f3c
     │  (empty) bookmarked 1
-    │  -- operation f7a9e010b837 fetch from git remote(s) origin
+    │  -- operation 2ff9967c574e fetch from git remote(s) origin
     ○  kkmpptxz/1 test.user@example.com 2001-02-03 08:05:09 2a6bbeb4 (hidden)
        (empty) bookmarked 1
     ◆  qpvuntsm test.user@example.com 2001-02-03 08:05:16 a843bfad
     │  (empty) modified
-    │  -- operation f7a9e010b837 fetch from git remote(s) origin
+    │  -- operation 2ff9967c574e fetch from git remote(s) origin
     ○  qpvuntsm/1 test.user@example.com 2001-02-03 08:05:08 97604bbe (hidden)
        (empty) original
     [EOF]

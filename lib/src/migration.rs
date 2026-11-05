@@ -1331,9 +1331,14 @@ mod tests {
             let settings =
                 UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)
                     .unwrap();
-            let (workspace, repo) = Workspace::init_internal_git(&settings, &owner, object_hash)
-                .block_on()
-                .unwrap();
+            let (workspace, repo) = Workspace::init_internal_git(
+                &settings,
+                &owner,
+                crate::ref_name::WorkspaceName::DEFAULT,
+                object_hash,
+            )
+            .block_on()
+            .unwrap();
             let repo_path = workspace.repo_path().to_owned();
             fs::write(repo_path.join("maintenance.lock"), "").unwrap();
             drop(repo);
@@ -1482,9 +1487,13 @@ mod tests {
         }
 
         fn load(&self, root: &Path) {
-            Workspace::load(
-                &self.settings,
+            crate::workspace::WorkspaceLoaderFactory::create(
+                &crate::workspace::DefaultWorkspaceLoaderFactory,
                 root,
+            )
+            .unwrap()
+            .load(
+                &self.settings,
                 &default_backend_factories(),
                 &default_working_copy_factories(),
             )
@@ -2854,9 +2863,13 @@ mod tests {
         assert!(result.is_err());
         assert!(is_incomplete(&fixture.repo));
         assert!(
-            Workspace::load(
+            crate::workspace::WorkspaceLoaderFactory::create(
+                &crate::workspace::DefaultWorkspaceLoaderFactory,
+                &fixture.owner
+            )
+            .unwrap()
+            .load(
                 &fixture.settings,
-                &fixture.owner,
                 &default_backend_factories(),
                 &default_working_copy_factories()
             )

@@ -62,8 +62,8 @@ impl CommitEmptyCache {
         hash.update(&graph);
         let context = hex_util::encode_hex(&hash.finalize());
         Ok(Some(Self {
-            repo_path: repo_path.to_owned(),
-            data: DerivedDataStore::new(repo_path.to_owned())
+            repo_path: repo_path.clone(),
+            data: DerivedDataStore::new(repo_path)
                 .namespace("empty-cache", &context)
                 .expect("literal namespace and hex context are valid"),
             context,
@@ -104,10 +104,12 @@ impl CommitEmptyCache {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Some(serde_json::Value::Null),
             Err(_) => None,
         };
-        boundaries == self.boundaries && graph
-            .and_then(|state| serde_json::to_vec(state.get("graph").unwrap_or(&serde_json::Value::Null)).ok())
-            .is_some_and(|graph| graph == self.graph)
-
+        boundaries == self.boundaries
+            && graph
+                .and_then(|state| {
+                    serde_json::to_vec(state.get("graph").unwrap_or(&serde_json::Value::Null)).ok()
+                })
+                .is_some_and(|graph| graph == self.graph)
     }
 
     fn key(commit: &Commit) -> Vec<u8> {

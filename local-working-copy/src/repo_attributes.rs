@@ -293,13 +293,16 @@ impl RepositoryAttributes {
             }
             let mut rules = inherited.as_ref().clone();
             rules.inputs = inputs;
-            rules.search.add_patterns_buffer(
-                bytes,
-                disk_path,
-                Some(&self.root),
-                &mut rules.collection,
-                directory.is_root(),
-            );
+            rules
+                .search
+                .add_patterns_buffer(
+                    bytes,
+                    disk_path,
+                    Some(&self.root),
+                    &mut rules.collection,
+                    directory.is_root(),
+                )
+                .map_err(io::Error::other)?;
             let rules = Arc::new(rules);
             if let Some(tree) = &self.tree {
                 tree.store()
@@ -384,7 +387,7 @@ mod tests {
         let store = jj_core::store::Store::new(
             Box::new(jj_simple_stores::simple_backend::SimpleBackend::init(&backend_path)),
             jj_core::signing::Signer::new(None, vec![]),
-            jj_core::tree_merge::MergeOptions::from_settings(&settings)?,
+            jj_core::files::MergeOptions { hunk_level: jj_core::files::FileMergeHunkLevel::Line, same_change: jj_core::merge::SameChange::Accept },
         );
         let tree = store.empty_merged_tree();
         let load = || {

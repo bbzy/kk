@@ -80,7 +80,7 @@ fn test_git_init_ignores_stale_colocation_setting(value: &str) {
 fn test_git_init_refuses_git_entry(is_file: bool) {
     let test_env = TestEnvironment::default();
     let work_dir = test_env.work_dir("repo");
-    work_dir.create_dir_all(".");
+    fs::create_dir_all(work_dir.root()).unwrap();
     if is_file {
         work_dir.write_file(".git", "gitdir: /unused/worktree");
     } else {

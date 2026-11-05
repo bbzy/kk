@@ -1406,9 +1406,10 @@ fn test_fetch_unshallow_since_retry_freezes_relative_time() {
     let journal_path = work.root().join(".kk/repo/unshallow-journal");
     let journal: serde_json::Value =
         serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
-    let cutoff = chrono::DateTime::parse_from_rfc3339("2001-01-20T12:00:00Z")
+    let cutoff = "2001-01-20T12:00:00Z"
+        .parse::<jiff::Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
     assert_eq!(journal["since"], cutoff);
     let metadata = metadata_files(&work.root().join(".kk"));
     let mismatched = work.run_jj([
@@ -1445,9 +1446,10 @@ fn test_fetch_unshallow_since_recovers_interrupted_shortening() {
     let before = current(&work);
     work.write_file("file", "unsnapshotted edit");
     let journal_path = work.root().join(".kk/repo/unshallow-journal");
-    let since = chrono::DateTime::parse_from_rfc3339("2001-01-29T00:00:00Z")
+    let since = "2001-01-29T00:00:00Z"
+        .parse::<jiff::Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
     fs::write(
         &journal_path,
         serde_json::to_vec(&serde_json::json!({

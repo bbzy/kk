@@ -458,7 +458,7 @@ fn test_rebase_single_revision_merge_parent() {
 #[test]
 fn test_rebase_single_revision_merge_parent_on_root() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     create_commit(&work_dir, "a", &[]);

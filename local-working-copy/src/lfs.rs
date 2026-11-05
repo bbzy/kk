@@ -227,7 +227,7 @@ impl WorkingCopyConversion {
             }
             let restored = Merge::from_vec(restored);
             if restored != values {
-                builder.get_or_insert_with(|| MergedTreeBuilder::new(tree.clone())).set_or_remove_merge(path.clone(), restored);
+                builder.get_or_insert_with(|| MergedTreeBuilder::new(tree.clone())).set_or_remove_merge(path.clone(), restored).map_err(io::Error::other)?;
             }
         }
         match builder {

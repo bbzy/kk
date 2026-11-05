@@ -36,7 +36,6 @@ use crate::merged_tree::MergedTree;
 use crate::object_id::ObjectId as _;
 use crate::repo::MutableRepo;
 use crate::repo::Repo;
-use crate::repo_path::RepoPathComponent;
 use crate::rewrite::merge_commit_trees;
 use crate::shallow::ShallowState;
 use crate::store::Store;
@@ -403,7 +402,8 @@ pub(crate) fn tree_objects(
     git_repo: &gix::Repository,
     roots: impl IntoIterator<Item = gix::ObjectId>,
 ) -> Result<BTreeSet<gix::ObjectId>> {
-    jj_git_backend::git_backend::tree_objects(git_repo, roots).map_err(|err| invalid(err.to_string()))
+    jj_git_backend::git_backend::tree_objects(git_repo, roots)
+        .map_err(|err| invalid(err.to_string()))
 }
 
 async fn payload_pointers(

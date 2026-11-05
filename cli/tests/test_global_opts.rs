@@ -446,7 +446,7 @@ fn test_broken_repo_structure() {
     let output = work_dir.run_jj(["log"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Internal error: This version of the jj binary doesn't support this type of repo
+    Internal error: This version of the kk binary doesn't support this type of repo
     Caused by: Unsupported commit backend type 'unknown'
     [EOF]
     [exit status: 255]
@@ -474,12 +474,9 @@ fn test_broken_repo_structure() {
     let output = work_dir.run_jj(["log"]);
     insta::assert_snapshot!(output.strip_stderr_last_line(), @"
     ------- stderr -------
-    Internal error: The repository appears broken or inaccessible
-    Caused by:
-    1: Failed to read commit backend type
-    2: Cannot access $TEST_ENV/repo/.kk/repo/store/type
+    Error: Cannot access repository $TEST_ENV/repo/.kk/repo
     [EOF]
-    [exit status: 255]
+    [exit status: 1]
     ");
 }
 

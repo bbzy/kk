@@ -455,7 +455,7 @@ fn test_next_choose_bookmarking_child() {
 #[test]
 fn test_next_choose_child_by_id() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["commit", "-m", "first"]).success();
     work_dir.run_jj(["commit", "-m", "second"]).success();
@@ -519,7 +519,7 @@ fn test_next_choose_child_by_id() {
 #[test]
 fn test_prev_choose_parent_by_id() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     work_dir.run_jj(["desc", "-m", "first"]).success();
     work_dir.run_jj(["new", "root()", "-m", "second"]).success();

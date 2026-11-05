@@ -83,13 +83,17 @@ pub fn execute(cli: &RemoteBuildArgs, cwd: &Path, source: &impl SourceBackend) -
                     }
                 });
                 println!("Profiles:");
-                let width = profiles.iter()
+                let width = profiles
+                    .iter()
                     .map(|profile| profile.name.as_deref().unwrap_or("defaults").len())
-                    .max().unwrap_or(0);
+                    .max()
+                    .unwrap_or(0);
                 for profile in profiles {
-                    println!("  {:width$}  {}",
+                    println!(
+                        "  {:width$}  {}",
                         profile.name.as_deref().unwrap_or("defaults"),
-                        profile.hosts.join(", "));
+                        profile.hosts.join(", ")
+                    );
                 }
                 println!("\nTargets:");
                 let width = unique_hosts.iter().map(String::len).max().unwrap_or(0);

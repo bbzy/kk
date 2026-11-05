@@ -112,7 +112,7 @@ fn test_file_list_normal_value() {
 #[test]
 fn test_file_list_conflicts() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.write_file("conflict", "base");

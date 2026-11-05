@@ -89,7 +89,8 @@ async fn update_all(ui: &mut Ui, command: &CommandHelper) -> Result<(), CommandE
                 != dunce::canonicalize(current.repo_path())?
         {
             return Err(user_error(format!(
-                "Recorded path for workspace '{}' does not identify that workspace in this repository.",
+                "Recorded path for workspace '{}' does not identify that workspace in this \
+                 repository.",
                 name.as_symbol(),
             )));
         }
@@ -103,10 +104,13 @@ async fn update_all(ui: &mut Ui, command: &CommandHelper) -> Result<(), CommandE
         let (workspace_command, stats) = command
             .recover_stale_working_copy_from(ui, workspace)
             .await
-            .map_err(|err| err.hinted(format!(
-                "Stopped while updating workspace '{}'. Earlier workspace updates are preserved; retry --all after resolving the error.",
-                name.as_symbol(),
-            )))?;
+            .map_err(|err| {
+                err.hinted(format!(
+                    "Stopped while updating workspace '{}'. Earlier workspace updates are \
+                     preserved; retry --all after resolving the error.",
+                    name.as_symbol(),
+                ))
+            })?;
         print_snapshot_stats(ui, &stats, workspace_command.env().path_converter())?;
     }
 

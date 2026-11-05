@@ -1058,7 +1058,7 @@ mod exe_info {
 
     #[test]
     #[cfg(unix)]
-    fn one_scoped_query_finds_both_config_paths() -> gix_testtools::TestResult {
+    fn one_scoped_query_finds_both_config_paths() -> Result<(), Box<dyn std::error::Error>> {
         let (_tempdir, executable) = fake_git(
             r#"#!/bin/sh
 printf '%s\n' "$*" >> "${0}.log"
@@ -1089,7 +1089,7 @@ printf 'unknown\000file:/installation/gitconfig\000core.one\000system\000file:/s
 
     #[test]
     #[cfg(unix)]
-    fn retries_without_scope_for_old_git() -> gix_testtools::TestResult {
+    fn retries_without_scope_for_old_git() -> Result<(), Box<dyn std::error::Error>> {
         let (_tempdir, executable) = fake_git(
             r#"#!/bin/sh
 printf '%s\n' "$*" >> "${0}.log"

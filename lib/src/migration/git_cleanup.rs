@@ -425,7 +425,7 @@ fn collect_retained(
         if (relative.starts_with("refs/heads") || relative.starts_with("refs/tags"))
             && !references
                 .iter()
-                .any(|reference| reference.name.to_path() == relative)
+                .any(|reference| reference.name.to_path().is_ok_and(|path| path == relative))
         {
             return fail(format!(
                 "Unrecognized Git reference file: {}",

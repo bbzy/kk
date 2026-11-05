@@ -193,7 +193,7 @@ impl GitSubprocessContext {
     pub(crate) fn credentials(
         &self,
         action: gix::credentials::helper::Action,
-    ) -> gix::credentials::protocol::Result {
+    ) -> std::result::Result<Option<gix::credentials::protocol::Outcome>, gix::Error> {
         use std::io::Write as _;
 
         use gix::error::ErrorExt as _;
@@ -215,11 +215,11 @@ impl GitSubprocessContext {
         if written.is_err() {
             drop(child.kill());
             drop(child.wait());
-            return Err(failure().raise_erased());
+            return Err(failure().raise_erased().into());
         }
         let result = child.wait_with_output().or_raise_erased(failure)?;
         if !result.status.success() {
-            return Err(failure().raise_erased());
+            return Err(failure().raise_erased().into());
         }
         let outcome = if action.expects_output() {
             let options = action.context().expect("Get has context").options;
@@ -680,23 +680,6 @@ fn parse_ref_updates(stdout: &[u8]) -> Result<GitRefUpdates, GitSubprocessError>
         }
     }
     Ok(GitRefUpdates { updated, rejected })
-}
-
-fn parse_git_branch_prune_output(output: Output) -> Result<(), GitSubprocessError> {
-    if output.status.success() {
-        return Ok(());
-    }
-
-    // There are some git errors we want to parse out
-    if let Some(option) = parse_unknown_option(&output.stderr) {
-        return Err(GitSubprocessError::UnsupportedGitOption(option));
-    }
-
-    if parse_no_remote_tracking_branch(&output.stderr).is_some() {
-        return Ok(());
-    }
-
-    Err(external_git_error(&output.stderr))
 }
 
 fn parse_git_remote_show_output(output: Output) -> Result<Output, GitSubprocessError> {

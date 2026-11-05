@@ -117,7 +117,11 @@ impl Commit {
 
     /// Original parent identities, including edges absent from the local graph.
     pub fn raw_parent_ids(&self) -> BackendResult<Vec<CommitId>> {
-        Ok(self.store.backend().raw_parent_ids(&self.id)?.unwrap_or_else(|| self.parent_ids().to_vec()))
+        Ok(self
+            .store
+            .backend()
+            .raw_parent_ids(&self.id)?
+            .unwrap_or_else(|| self.parent_ids().to_vec()))
     }
 
     /// Original parents omitted from the locally traversable graph.
@@ -139,6 +143,7 @@ impl Commit {
         Ok(())
     }
 
+    /// Loads the parent commits recorded by the backend.
     pub async fn parents(&self) -> BackendResult<Vec<Self>> {
         try_join_all(
             self.data
@@ -212,7 +217,6 @@ impl Commit {
             return is_backend_commit_empty(index, &self.store, &self.data).await;
         }
 
-
         is_backend_commit_empty(index, &self.store, &self.data).await
     }
 
@@ -232,7 +236,9 @@ impl Commit {
             return Ok(cache.get(self));
         }
 
-        is_backend_commit_empty(index, &self.store, &self.data).await.map(Some)
+        is_backend_commit_empty(index, &self.store, &self.data)
+            .await
+            .map(Some)
     }
 
     /// Returns whether the commit's root tree has conflicts.

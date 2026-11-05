@@ -21,6 +21,7 @@ include = [
 [dependencies]
 clru = { workspace = true }
 toml_edit = { workspace = true, optional = true }
+gix-parallel = { workspace = true }
 gix-attributes = { workspace = true }
 gix-filter = { workspace = true }
 gix-glob = { workspace = true }

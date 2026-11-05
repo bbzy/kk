@@ -528,12 +528,14 @@ impl TestWorkDir<'_> {
             .output()
             .unwrap();
         assert!(result.status.success());
-        let _ = std::process::Command::new("git")
-            .arg("--git-dir")
-            .arg(&git_path)
-            .args(["config", "--unset", "core.worktree"])
-            .output()
-            .unwrap();
+        drop(
+            std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(&git_path)
+                .args(["config", "--unset", "core.worktree"])
+                .output()
+                .unwrap(),
+        );
         self.seed_git_fixture_refs();
         self.import_git_refs();
         if let Some(head) = head {

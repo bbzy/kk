@@ -17,6 +17,7 @@ use std::thread;
 
 use jj_core::ref_name::WorkspaceName;
 use jj_core::ref_name::WorkspaceNameBuf;
+use jj_lib::default_backend_factories::default_working_copy_factories;
 use jj_lib::default_backend_factories::default_working_copy_factory;
 use jj_lib::repo::Repo as _;
 use jj_lib::workspace::Workspace;
@@ -52,6 +53,7 @@ fn test_repair_loads_broken_pointer_without_writing() -> TestResult {
         &original.repo,
         &*default_working_copy_factory(),
         WorkspaceNameBuf::from("linked"),
+        None,
     )
     .block_on()?;
     let original_pointer = std::fs::read(linked.metadata_dir().join("repo"))?;
@@ -128,6 +130,7 @@ fn test_repair_preserves_repository_directories() -> TestResult {
         &original.repo,
         &*default_working_copy_factory(),
         WorkspaceNameBuf::from("linked"),
+        None,
     )
     .block_on()?;
     let pointer = linked.metadata_dir().join("repo");
@@ -158,6 +161,7 @@ fn test_repair_preserves_symlink_pointer() -> TestResult {
         &original.repo,
         &*default_working_copy_factory(),
         WorkspaceNameBuf::from("linked"),
+        None,
     )
     .block_on()?;
     let pointer = linked.metadata_dir().join("repo");
@@ -182,14 +186,17 @@ fn test_metadata_layout_workspace_and_new_link() -> TestResult {
     let root = test_workspace.workspace.workspace_root();
     assert_eq!(test_workspace.workspace.metadata_dir(), root.join(".kk"));
     assert!(!root.join(".jj").exists());
-    let workspace = Workspace::load(
-        &settings,
+    let workspace = jj_lib::workspace::WorkspaceLoaderFactory::create(
+        &jj_lib::workspace::DefaultWorkspaceLoaderFactory,
         root,
+    )?
+    .load(
+        &settings,
         &test_workspace.env.default_backend_factories(),
         &default_working_copy_factories(),
     )?;
     assert_eq!(workspace.metadata_dir(), root.join(".kk"));
-    let repo = workspace.repo_loader().load_at_head().block_on()?;
+    let repo = workspace.repo_loader().load_at_head(None).block_on()?;
     let linked_root = test_workspace.root_dir().join("linked");
     std::fs::create_dir(&linked_root)?;
     let (linked, _) = Workspace::init_workspace_with_existing_repo(
@@ -198,6 +205,7 @@ fn test_metadata_layout_workspace_and_new_link() -> TestResult {
         &repo,
         &*default_working_copy_factory(),
         WorkspaceNameBuf::from("linked"),
+        None,
     )
     .block_on()?;
     assert_eq!(
@@ -217,9 +225,12 @@ fn test_metadata_layout_ignores_foreign_jj_and_rejects_invalid_kk() -> TestResul
     let root = test_workspace.workspace.workspace_root();
     std::fs::create_dir(root.join(".jj"))?;
     let load = || {
-        Workspace::load(
-            &settings,
+        jj_lib::workspace::WorkspaceLoaderFactory::create(
+            &jj_lib::workspace::DefaultWorkspaceLoaderFactory,
             root,
+        )?
+        .load(
+            &settings,
             &test_workspace.env.default_backend_factories(),
             &default_working_copy_factories(),
         )
@@ -245,12 +256,17 @@ fn test_metadata_layout_rejects_jj_workspace() -> TestResult {
     let root = test_workspace.workspace.workspace_root();
     std::fs::rename(root.join(".kk"), root.join(".jj"))?;
 
-    let result = Workspace::load(
-        &settings,
+    let result = jj_lib::workspace::WorkspaceLoaderFactory::create(
+        &jj_lib::workspace::DefaultWorkspaceLoaderFactory,
         root,
-        &test_workspace.env.default_backend_factories(),
-        &default_working_copy_factories(),
-    );
+    )
+    .and_then(|loader| {
+        loader.load(
+            &settings,
+            &test_workspace.env.default_backend_factories(),
+            &default_working_copy_factories(),
+        )
+    });
     assert_matches!(result.err(), Some(WorkspaceLoadError::NoWorkspaceHere(_)));
     assert!(!jj_lib::workspace::has_workspace_metadata(root));
     assert!(root.join(".jj/repo").is_dir());
@@ -264,7 +280,12 @@ fn test_metadata_layout_init_preserves_foreign_jj() -> TestResult {
     let test_env = TestEnvironment::init();
     std::fs::create_dir(test_env.root().join(".jj"))?;
     std::fs::write(test_env.root().join(".jj/kept"), "local metadata")?;
-    let result = Workspace::init_simple(&settings, test_env.root()).block_on();
+    let result = Workspace::init_simple(
+        &settings,
+        test_env.root(),
+        jj_lib::ref_name::WorkspaceName::DEFAULT,
+    )
+    .block_on();
     assert_matches!(
         result.err(),
         Some(jj_lib::workspace::WorkspaceInitError::DestinationExists(_))

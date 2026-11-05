@@ -14,7 +14,6 @@
 
 use itertools::Itertools as _;
 use testutils::TestResult;
-use testutils::git;
 
 use crate::common::CommandOutput;
 use crate::common::TestEnvironment;

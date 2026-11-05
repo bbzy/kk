@@ -122,12 +122,7 @@ impl RetainedObjects {
                     let Ok(oid) = gix::ObjectId::from_hex(hex.as_bytes()) else {
                         continue;
                     };
-                    let pointer = Pointer {
-                        oid,
-                        size: metadata.len(),
-                        extensions: false,
-                        extra_keys: Default::default(),
-                    };
+                    let pointer = Pointer::new(oid, metadata.len());
                     if cache.object_path(&pointer) == entry.path() && !self.payloads.contains(&oid)
                     {
                         candidates.push(entry.path());

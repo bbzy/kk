@@ -70,7 +70,7 @@ pub async fn cmd_workspace_repair(
             "Workspace repair cannot be used with --at-operation.",
         ));
     }
-    if !command.should_commit_transaction() {
+    if !command.runner_options().integrate_operation {
         return Err(user_error(
             "Workspace repair cannot be used with --no-integrate-operation.",
         ));

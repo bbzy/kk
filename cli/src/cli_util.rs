@@ -11,10 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::fmt;
@@ -48,8 +48,6 @@ use indexmap::IndexSet;
 use indoc::indoc;
 use indoc::writedoc;
 use itertools::Itertools as _;
-use jj_frontend::revset_util::default_ignored_remote_name;
-use jj_frontend::runner::ReadonlyUserRepo;
 use jj_frontend::runner::RebaseReason;
 use jj_frontend::runner::RunnerError;
 use jj_frontend::runner::RunnerEvent;
@@ -153,6 +151,7 @@ use jj_lib::workspace::WorkspaceLoader;
 use jj_lib::workspace::WorkspaceLoaderFactory;
 use jj_lib::workspace::get_working_copy_factory;
 use pollster::FutureExt as _;
+use jj_frontend::runner::ReadonlyUserRepo;
 use tracing::instrument;
 use tracing_chrome::ChromeLayerBuilder;
 use tracing_subscriber::prelude::*;
@@ -169,7 +168,6 @@ use crate::command_error::CommandError;
 use crate::command_error::handle_command_result;
 use crate::command_error::internal_error;
 use crate::command_error::internal_error_with_message;
-use crate::command_error::print_error_sources;
 use crate::command_error::print_parse_diagnostics;
 use crate::command_error::user_error;
 use crate::command_error::user_error_with_message;
@@ -350,7 +348,9 @@ impl CommandHelper {
     }
 
     fn lock_repository_impl(&self, path: &Path, read_only: bool) -> Result<(), CommandError> {
-        let path = dunce::canonicalize(path)?;
+        let path = dunce::canonicalize(path).map_err(|err| {
+            user_error_with_message(format!("Cannot access repository {}", path.display()), err)
+        })?;
         let shallow = self.data.matches.subcommand_name() == Some("shallow");
         let unshallow = self
             .data
@@ -681,7 +681,7 @@ impl CommandHelper {
             loader.load_operation(head).await?
         };
         let repo = loader.load_at_readonly(&operation).await?;
-        WorkspaceCommandHelper::new(ui, workspace, repo, env, false)
+        WorkspaceCommandHelper::new(ui, workspace, repo, env, self.runner_options(), false)
     }
 
     async fn load_from_workspace(
@@ -1391,6 +1391,15 @@ impl WorkspaceCommandEnvironment {
         )?;
         print_parse_diagnostics(ui, "In template expression", &diagnostics)?;
         Ok(template)
+    }
+
+    pub fn resolve_immutable_expression(
+        &self,
+        repo: &dyn Repo,
+        ignore_immutable: bool,
+    ) -> Result<Arc<jj_lib::revset::ResolvedRevsetExpression>, RunnerError> {
+        self.base
+            .resolve_immutable_expression(repo, ignore_immutable).block_on()
     }
 
     /// Creates commit template language environment for this workspace and the
@@ -4927,9 +4936,9 @@ pub fn shell_quote(s: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use clap::CommandFactory as _;
+
+    use super::*;
 
     #[test]
     fn tui_options_are_not_forwarded_to_backend_commands() {
@@ -4947,7 +4956,10 @@ mod tests {
             let expected: Vec<OsString> = arguments[1..].iter().map(OsString::from).collect();
             arguments.extend(revset);
             let arguments: Vec<String> = arguments.into_iter().map(String::from).collect();
-            assert_eq!(tui_global_args(&crate::cli_args::Args::command(), &arguments), expected);
+            assert_eq!(
+                tui_global_args(&crate::cli_args::Args::command(), &arguments),
+                expected
+            );
         }
     }
 

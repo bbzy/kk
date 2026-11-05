@@ -233,7 +233,8 @@ impl GitBackend {
         index: &dyn Index,
         discarded: &std::collections::BTreeSet<CommitId>,
     ) -> BackendResult<()> {
-        let heads = index.all_heads_for_gc()
+        let heads = index
+            .all_heads_for_gc()
             .map_err(|err| BackendError::Other(err.into()))?
             .collect_vec();
         self.gc(&heads, SystemTime::now()).block_on()?;
@@ -304,7 +305,7 @@ impl GitBackend {
         Self::init_with_repo(store_path, git_repo, settings)
     }
 
-    pub(crate) fn init_with_repo(
+    pub fn init_with_repo(
         store_path: &Path,
         repo: gix::ThreadSafeRepository,
         settings: &GitBackendSettings,
@@ -379,10 +380,7 @@ impl GitBackend {
     }
 
     /// Records validated bundle metadata without walking ancestors or importing refs.
-    pub(crate) fn import_bundle_metadata(
-        &self,
-        commits: &[(CommitId, Commit)],
-    ) -> BackendResult<()> {
+    pub fn import_bundle_metadata(&self, commits: &[(CommitId, Commit)]) -> BackendResult<()> {
         let git_repo = self.lock_git_repo();
         let (table, table_lock) = self.read_extra_metadata_table_locked()?;
         let mut mut_table = table.start_mutation();
@@ -415,7 +413,7 @@ impl GitBackend {
         self.save_extra_metadata_table(mut_table, &table_lock)
     }
 
-    pub(crate) fn shallow_boundary_ids(&self) -> BackendResult<Vec<CommitId>> {
+    pub fn shallow_boundary_ids(&self) -> BackendResult<Vec<CommitId>> {
         let repo = self.lock_git_repo();
         Ok(self.shallow_root_ids(&repo)?.to_vec())
     }
@@ -790,7 +788,7 @@ fn extract_root_tree_from_commit(commit: &gix::objs::CommitRef) -> Result<Merge<
 }
 
 /// Decodes a bundle commit without consulting local extras or shallow boundaries.
-pub(crate) fn read_bundle_commit(repo: &gix::Repository, id: &CommitId) -> BackendResult<Commit> {
+pub fn read_bundle_commit(repo: &gix::Repository, id: &CommitId) -> BackendResult<Commit> {
     let object = repo
         .find_object(validate_git_object_id(repo, id)?)
         .map_err(|err| to_read_object_err(err, id))?;
@@ -1135,8 +1133,6 @@ fn run_git_gc(program: &OsStr, git_dir: &Path, keep_newer: SystemTime) -> Result
     Ok(())
 }
 
-
-
 fn validate_git_object_id(
     repo: &gix::Repository,
     id: &impl ObjectId,
@@ -1234,30 +1230,42 @@ impl Backend for GitBackend {
     }
 
     fn merge_cache_context(&self) -> BackendResult<Option<jj_core::backend::MergeCacheContext>> {
-        let repo_path = self.git_repo_path().parent().unwrap().parent().unwrap().to_owned();
+        let repo_path = self
+            .git_repo_path()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_owned();
         Ok(Some(jj_core::backend::MergeCacheContext {
             repo_path,
             shallow_boundary_ids: self.shallow_boundary_ids()?,
-            history_graph: serde_json::to_vec(&serde_json::to_value(&self.history_state()?.graph)
-                .map_err(|err| BackendError::Other(err.into()))?)
-                .map_err(|err| BackendError::Other(err.into()))?,
+            history_graph: serde_json::to_vec(
+                &serde_json::to_value(&self.history_state()?.graph)
+                    .map_err(|err| BackendError::Other(err.into()))?,
+            )
+            .map_err(|err| BackendError::Other(err.into()))?,
         }))
     }
 
     fn raw_parent_ids(&self, id: &CommitId) -> BackendResult<Option<Vec<CommitId>>> {
-        GitBackend::raw_parent_ids(self, id).map(Some)
+        Self::raw_parent_ids(self, id).map(Some)
     }
 
     fn missing_parent_ids(&self, id: &CommitId) -> BackendResult<Vec<CommitId>> {
         if self.history_state()?.graph.is_some() {
-            GitBackend::missing_parent_ids(self, id)
+            Self::missing_parent_ids(self, id)
         } else {
             Ok(Vec::new())
         }
     }
 
     fn has_incomplete_history(&self) -> BackendResult<bool> {
-        Ok(self.history_state()?.graph.as_ref().is_some_and(|graph| !graph.missing.is_empty()))
+        Ok(self
+            .history_state()?
+            .graph
+            .as_ref()
+            .is_some_and(|graph| !graph.missing.is_empty()))
     }
 
     fn tree_is_available(&self, id: &TreeId) -> bool {
@@ -1715,16 +1723,22 @@ impl Backend for GitBackend {
     #[tracing::instrument(skip(self, new_heads))]
     async fn gc(&self, new_heads: &[CommitId], keep_newer: SystemTime) -> BackendResult<()> {
         let git_repo = self.lock_git_repo();
-        let mut retained_roots = new_heads.iter()
-            .filter(|id| *id != &self.root_commit_id).cloned().collect_vec();
+        let mut retained_roots = new_heads
+            .iter()
+            .filter(|id| *id != &self.root_commit_id)
+            .cloned()
+            .collect_vec();
         if let Some(graph) = &self.history_state()?.graph {
             for (child, missing) in &graph.missing {
                 let id = CommitId::try_from_hex(child).expect("validated graph ID");
-                let raw = git_repo.find_commit(validate_git_object_id(&git_repo, &id)?)
+                let raw = git_repo
+                    .find_commit(validate_git_object_id(&git_repo, &id)?)
                     .map_err(|err| to_read_object_err(err, &id))?;
-                retained_roots.extend(raw.parent_ids()
-                    .filter(|parent| !missing.contains(&parent.to_string()))
-                    .map(|id| CommitId::from_bytes(id.as_bytes())));
+                retained_roots.extend(
+                    raw.parent_ids()
+                        .filter(|parent| !missing.contains(&parent.to_string()))
+                        .map(|id| CommitId::from_bytes(id.as_bytes())),
+                );
             }
         }
 
@@ -1825,6 +1839,62 @@ recover.
             source: Box::new(err),
         })?;
     Ok(id.detach())
+}
+
+/// Collects complete tree/blob closures without following gitlinks or commit parents.
+pub fn tree_objects(
+    git_repo: &gix::Repository,
+    roots: impl IntoIterator<Item = gix::ObjectId>,
+) -> BackendResult<std::collections::BTreeSet<gix::ObjectId>> {
+    fn invalid(message: impl Into<String>) -> BackendError {
+        BackendError::Other(message.into().into())
+    }
+
+    let mut objects = std::collections::BTreeMap::new();
+    let mut pending: Vec<_> = roots
+        .into_iter()
+        .map(|id| (id, gix::objs::Kind::Tree))
+        .collect();
+    while let Some((id, kind)) = pending.pop() {
+        if let Some(previous_kind) = objects.get(&id) {
+            if *previous_kind != kind {
+                return Err(invalid(format!("Unexpected object type for {id}")));
+            }
+            continue;
+        }
+        let object = git_repo
+            .find_object(id)
+            .map_err(|err| invalid(err.to_string()))?;
+        if object.kind != kind {
+            return Err(invalid(format!("Unexpected object type for {id}")));
+        }
+        objects.insert(id, kind);
+        if kind != gix::objs::Kind::Tree {
+            continue;
+        }
+        let tree = gix::objs::TreeRef::from_bytes(&object.data, git_repo.object_hash())
+            .map_err(|err| invalid(err.to_string()))?;
+        let mut names = std::collections::BTreeSet::new();
+        for entry in tree.entries {
+            let name =
+                std::str::from_utf8(entry.filename).map_err(|err| invalid(err.to_string()))?;
+            jj_core::repo_path::RepoPathComponent::new(name)
+                .map_err(|err| invalid(err.to_string()))?;
+            if !names.insert(name) {
+                return Err(invalid("Bundle tree contains duplicate names"));
+            }
+            if entry.mode.is_commit() {
+                continue;
+            }
+            let child_kind = if entry.mode.is_tree() {
+                gix::objs::Kind::Tree
+            } else {
+                gix::objs::Kind::Blob
+            };
+            pending.push((entry.oid.to_owned(), child_kind));
+        }
+    }
+    Ok(objects.into_keys().collect())
 }
 
 #[cfg(test)]
@@ -2825,59 +2895,4 @@ mod tests {
             user_email: GIT_EMAIL.to_owned(),
         }
     }
-}
-
-/// Collects complete tree/blob closures without following gitlinks or commit parents.
-pub fn tree_objects(
-    git_repo: &gix::Repository,
-    roots: impl IntoIterator<Item = gix::ObjectId>,
-) -> BackendResult<std::collections::BTreeSet<gix::ObjectId>> {
-    fn invalid(message: impl Into<String>) -> BackendError {
-        BackendError::Other(message.into().into())
-    }
-
-    let mut objects = std::collections::BTreeMap::new();
-    let mut pending: Vec<_> = roots
-        .into_iter()
-        .map(|id| (id, gix::objs::Kind::Tree))
-        .collect();
-    while let Some((id, kind)) = pending.pop() {
-        if let Some(previous_kind) = objects.get(&id) {
-            if *previous_kind != kind {
-                return Err(invalid(format!("Unexpected object type for {id}")));
-            }
-            continue;
-        }
-        let object = git_repo
-            .find_object(id)
-            .map_err(|err| invalid(err.to_string()))?;
-        if object.kind != kind {
-            return Err(invalid(format!("Unexpected object type for {id}")));
-        }
-        objects.insert(id, kind);
-        if kind != gix::objs::Kind::Tree {
-            continue;
-        }
-        let tree = gix::objs::TreeRef::from_bytes(&object.data, git_repo.object_hash())
-            .map_err(|err| invalid(err.to_string()))?;
-        let mut names = std::collections::BTreeSet::new();
-        for entry in tree.entries {
-            let name =
-                std::str::from_utf8(entry.filename).map_err(|err| invalid(err.to_string()))?;
-            jj_core::repo_path::RepoPathComponent::new(name).map_err(|err| invalid(err.to_string()))?;
-            if !names.insert(name) {
-                return Err(invalid("Bundle tree contains duplicate names"));
-            }
-            if entry.mode.is_commit() {
-                continue;
-            }
-            let child_kind = if entry.mode.is_tree() {
-                gix::objs::Kind::Tree
-            } else {
-                gix::objs::Kind::Blob
-            };
-            pending.push((entry.oid.to_owned(), child_kind));
-        }
-    }
-    Ok(objects.into_keys().collect())
 }

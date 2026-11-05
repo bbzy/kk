@@ -114,7 +114,9 @@ pub(crate) async fn cmd_file_list(
                 )?;
             }
         }
-        for (path, value) in tree.entries_matching(matcher.as_ref()) {
+        for (path, value) in
+            futures::executor::block_on_stream(tree.entries_matching(matcher.as_ref()))
+        {
             value?;
             let inspection = inspector.inspect(&path).await.map_err(|err| {
                 user_error_with_message(

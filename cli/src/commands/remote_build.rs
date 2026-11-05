@@ -75,7 +75,8 @@ pub(crate) fn cmd_remote_build(
     Ok(())
 }
 
-fn failure(error: CommandError) -> anyhow::Error {
+fn failure(error: impl Into<CommandError>) -> anyhow::Error {
+    let error = error.into();
     let mut message = error.error.to_string();
     let mut source = error.error.source();
     while let Some(cause) = source {
@@ -148,7 +149,9 @@ fn repository_walk(
 
 fn tree_entries(commit: &Commit) -> Result<Vec<(PathBuf, TreeValue)>> {
     let mut result = Vec::new();
-    for (path, value) in commit.tree().entries_matching(&EverythingMatcher) {
+    for (path, value) in
+        futures::executor::block_on_stream(commit.tree().entries_matching(&EverythingMatcher))
+    {
         let value = value?;
         let value = value
             .as_resolved()
@@ -212,7 +215,7 @@ impl KkSource<'_> {
                 .command
                 .load_workspace_at(root, &settings)
                 .map_err(failure)?;
-            let repo = workspace.repo_loader().load_at_head().await?;
+            let repo = workspace.repo_loader().load_at_head(None).await?;
             jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo).await?;
         }
         ensure!(
@@ -220,7 +223,7 @@ impl KkSource<'_> {
             "expected repository root: {}",
             root.display()
         );
-        let repo = workspace.repo_loader().load_at_head().await?;
+        let repo = workspace.repo_loader().load_at_head(None).await?;
         self.command
             .for_workable_repo(self.ui, workspace, repo)
             .map_err(failure)
@@ -240,10 +243,10 @@ impl KkSource<'_> {
                 .command
                 .load_submodule_repository(&settings, store)
                 .map_err(failure)?;
-            let repo = loader.load_at_head().await?;
+            let repo = loader.load_at_head(None).await?;
             jj_lib::bundle::snapshot::publish(store, &repo).await?;
         }
-        Ok(loader.load_at_head().await?)
+        Ok(loader.load_at_head(None).await?)
     }
 
     fn repository_name(&self, repo: &ReadonlyRepo, root: &Path) -> Result<String> {
@@ -456,7 +459,13 @@ impl KkSource<'_> {
                 "sha256" => gix::hash::Kind::Sha256,
                 _ => return Err(anyhow!("unsupported source object hash")),
             };
-            Workspace::init_internal_git(&settings, root, kind).await?;
+            Workspace::init_internal_git(
+                &settings,
+                root,
+                jj_lib::ref_name::WorkspaceName::DEFAULT,
+                kind,
+            )
+            .await?;
             let mut workspace = self.workspace(root).await?;
             self.sparse(&mut workspace, Vec::new()).await?;
         }
@@ -500,6 +509,7 @@ impl KkSource<'_> {
                 owner.repo(),
                 &*jj_lib::default_backend_factories::default_working_copy_factory(),
                 name,
+                None,
             )
             .await?;
         }

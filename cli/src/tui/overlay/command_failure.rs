@@ -145,7 +145,8 @@ impl CommandFailure {
     }
 
     pub(crate) fn mouse_event(&mut self, event: crossterm::event::MouseEvent) -> bool {
-        use crossterm::event::{MouseButton, MouseEventKind};
+        use crossterm::event::MouseButton;
+        use crossterm::event::MouseEventKind;
         match event.kind {
             MouseEventKind::Down(MouseButton::Left)
                 if self.body.contains((event.column, event.row).into()) =>
@@ -324,7 +325,9 @@ mod tests {
         assert_eq!(failure.position(11, 5), 0);
         assert_eq!(failure.position(12, 5), 3);
         assert_eq!(failure.position(11, 6), 6);
-        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use crossterm::event::MouseButton;
+        use crossterm::event::MouseEvent;
+        use crossterm::event::MouseEventKind;
         let mouse = |kind, column, row| MouseEvent {
             kind,
             column,

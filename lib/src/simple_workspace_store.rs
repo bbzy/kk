@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use jj_core::backend::BackendInitError;
 use jj_core::backend::BackendLoadError;
 use jj_core::ref_name::WorkspaceName;
+use jj_core::ref_name::WorkspaceNameBuf;
 use jj_core::workspace_store::WorkspaceStore;
 use jj_core::workspace_store::WorkspaceStoreError;
 use jj_local_util::file_util::BadPathEncoding;
@@ -41,7 +42,6 @@ use prost::Message as _;
 use thiserror::Error;
 
 use crate::protos::simple_workspace_store;
-use jj_core::ref_name::WorkspaceNameBuf;
 
 /// Errors specific to the `SimpleWorkspaceStore` implementation.
 #[derive(Error, Debug)]

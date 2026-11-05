@@ -185,11 +185,17 @@ fn test_workspace_repair_all_forgotten_and_default_scope() {
         .run_jj(["workspace", "repair"])
         .success();
     assert!(
-        main.run_jj(["--ignore-working-copy", "workspace", "list"])
-            .success()
-            .stdout
-            .raw()
-            .contains("default:")
+        main.run_jj([
+            "--ignore-working-copy",
+            "workspace",
+            "list",
+            "-T",
+            r#"name ++ "\n""#
+        ])
+        .success()
+        .stdout
+        .raw()
+        .contains("default\n")
     );
 }
 

@@ -205,7 +205,7 @@ mod system_prefix {
 
     #[test]
     #[serial]
-    fn exepath_nonempty_relative() -> gix_testtools::TestResult {
+    fn exepath_nonempty_relative() -> Result<(), Box<dyn std::error::Error>> {
         for name in ["clangarm64", "ucrt64", "mingw64", "mingw32"] {
             let grandparent = tempfile::tempdir()?;
             let parent = grandparent.path().canonicalize()?.join("dir");

@@ -83,7 +83,7 @@ pub(crate) async fn cmd_bundle(
             .map_err(user_error)?
         {
             raw = command.load_workspace()?;
-            let repo = raw.repo_loader().load_at_head().await?;
+            let repo = raw.repo_loader().load_at_head(None).await?;
             bundle::snapshot::publish(raw.repo_path(), &repo)
                 .await
                 .map_err(user_error)?;
@@ -101,7 +101,7 @@ pub(crate) async fn cmd_bundle(
                     "Snapshot imports require publication at the current operation",
                 ));
             }
-            let repo = raw.repo_loader().load_at_head().await?;
+            let repo = raw.repo_loader().load_at_head(None).await?;
             let options = GitSettings::from_settings(raw.settings())?.to_subprocess_options();
             bundle::snapshot::stage(&repo, &args.file, options, None)
                 .await
@@ -110,7 +110,7 @@ pub(crate) async fn cmd_bundle(
                 .map_err(user_error)?;
             drop(repo);
             raw = command.load_workspace()?;
-            let repo = raw.repo_loader().load_at_head().await?;
+            let repo = raw.repo_loader().load_at_head(None).await?;
             let result = bundle::snapshot::publish(raw.repo_path(), &repo)
                 .await
                 .map_err(user_error)?;

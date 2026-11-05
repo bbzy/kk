@@ -1,13 +1,19 @@
 //! Persisted Git history completeness and shallow-boundary projection.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::io::Write as _;
 use std::path::Path;
-use serde::{Deserialize, Serialize};
-use jj_core::backend::{BackendError, BackendResult, CommitId};
+
+use jj_core::backend::BackendError;
+use jj_core::backend::BackendResult;
+use jj_core::backend::CommitId;
 use jj_core::object_id::ObjectId as _;
+use serde::Deserialize;
+use serde::Serialize;
+
 use crate::git_backend::GitBackend;
 
 /// Repository-wide record of history deliberately removed by this command.
@@ -222,11 +228,11 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub mod commit_ids {
     use std::collections::BTreeSet;
 
-    use serde::Deserialize as _;
-    use serde::Serialize as _;
-
     use jj_core::backend::CommitId;
     use jj_core::object_id::ObjectId as _;
+    use serde::Deserialize as _;
+    use serde::Serialize as _;
+    /// Serializes commit IDs as hexadecimal strings.
     pub fn serialize<S: serde::Serializer>(
         ids: &BTreeSet<CommitId>,
         serializer: S,
@@ -236,6 +242,7 @@ pub mod commit_ids {
             .collect::<Vec<_>>()
             .serialize(serializer)
     }
+    /// Deserializes and validates commit IDs.
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<BTreeSet<CommitId>, D::Error> {

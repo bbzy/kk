@@ -112,14 +112,15 @@ fn test_help() {
 #[test]
 fn test_remote_build_setup_help() {
     let test_env = TestEnvironment::default();
-    let help = test_env
-        .run_jj_in(".", ["rbuild", "--help"])
-        .success();
+    let help = test_env.run_jj_in(".", ["rbuild", "--help"]).success();
     for args in [["rbuild", "--help"], ["help", "rbuild"]] {
         assert_eq!(help, test_env.run_jj_in(".", args).success());
     }
     assert_eq!(
-        test_env.run_jj_in(".", ["remote-build", "--help"]).status.code(),
+        test_env
+            .run_jj_in(".", ["remote-build", "--help"])
+            .status
+            .code(),
         Some(2)
     );
     let text = help.stdout.raw();

@@ -37,7 +37,8 @@ pub fn list(revision: Option<&str>, movable: bool) -> Request {
         if let Some(revision) = revision {
             let related = serde_json::to_string(&format!("::{revision} | {revision}::")).unwrap();
             template = format!(
-                "if(conflict || (normal_target && normal_target.contained_in({related})), {template})"
+                "if(conflict || (normal_target && normal_target.contained_in({related})), \
+                 {template})"
             );
         }
     }

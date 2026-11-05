@@ -17,7 +17,10 @@ path, preserving `argv[0]` and the same child PATH. This allows Rust to use
 executable name with a modified PATH. Attribute inputs are still checked on
 every snapshot; no persistent cache or loader-environment override is added.
 
-Only `src/env/git/mod.rs` is changed from the archive, with a new private
+Three upstream test return types use the standard boxed-error result because
+the published archive omits its path-only `gix-testtools` dependency.
+
+The runtime patch changes `src/env/git/mod.rs`, with a new private
 `src/env/git/executable.rs` implementation and unit tests. No process-wide
 environment mutation, new configuration, or change to other Git subprocesses
 is introduced. Windows keeps the upstream `git.exe` discovery behavior.

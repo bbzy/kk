@@ -34,7 +34,12 @@ pub struct Pointer {
 impl Pointer {
     /// Creates a canonical pointer without extension keys.
     pub fn new(oid: gix_hash::ObjectId, size: u64) -> Self {
-        Self { oid, size, extensions: false, extra_keys: BTreeMap::new() }
+        Self {
+            oid,
+            size,
+            extensions: false,
+            extra_keys: BTreeMap::new(),
+        }
     }
 
     /// Recognizes a small LFS pointer without interpreting its extensions.
@@ -128,4 +133,3 @@ impl Pointer {
         !self.extensions
     }
 }
-

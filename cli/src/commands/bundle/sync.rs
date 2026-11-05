@@ -680,7 +680,13 @@ async fn open_destination(
         fs::create_dir_all(path)?;
         let root = dunce::canonicalize(path)?;
         let (settings, _) = command.settings_for_new_workspace(ui, &root)?;
-        Workspace::init_internal_git(&settings, &root, kind).await?;
+        Workspace::init_internal_git(
+            &settings,
+            &root,
+            jj_lib::ref_name::WorkspaceName::DEFAULT,
+            kind,
+        )
+        .await?;
         writeln!(
             ui.status(),
             "Initialized kk workspace at {}.",
@@ -702,7 +708,7 @@ async fn open_sync_workspace(
         .map_err(user_error)?
     {
         workspace = command.load_workspace_at(&root, &settings)?;
-        let repo = workspace.repo_loader().load_at_head().await?;
+        let repo = workspace.repo_loader().load_at_head(None).await?;
         bundle::snapshot::publish(workspace.repo_path(), &repo)
             .await
             .map_err(user_error)?;
@@ -710,7 +716,7 @@ async fn open_sync_workspace(
     if workspace.workspace_root() != root {
         return Err(user_error("Sync requires a kk workspace root"));
     }
-    let repo = workspace.repo_loader().load_at_head().await?;
+    let repo = workspace.repo_loader().load_at_head(None).await?;
     command.for_workable_repo(ui, workspace, repo)
 }
 
@@ -875,11 +881,13 @@ async fn receive_transfer(
     if let Some(hex) = edit {
         let id =
             CommitId::try_from_hex(hex).ok_or_else(|| user_error("Invalid sync edit target"))?;
-        let immutable = env.resolve_immutable_expression(tx.repo())?;
+        let immutable =
+            env.resolve_immutable_expression(tx.repo(), command.runner_options().ignore_immutable)?;
         if !immutable
             .intersection(&RevsetExpression::commit(id.clone()))
             .evaluate(tx.repo())?
-            .is_empty()?
+            .is_empty()
+            .await?
         {
             return Err(user_error("Sync target is immutable; use --no-edit"));
         }

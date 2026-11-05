@@ -174,7 +174,9 @@ fn test_gc() -> TestResult {
 
     // Empty list of heads, but all kept by file modification time
     // (Beware that this invokes "git gc" and refs will be packed.)
-    get_git_backend(&repo).gc(&[], SystemTime::UNIX_EPOCH).block_on()?;
+    get_git_backend(&repo)
+        .gc(&[], SystemTime::UNIX_EPOCH)
+        .block_on()?;
     assert_eq!(
         collect_no_gc_refs(git_repo_path),
         hashset! {

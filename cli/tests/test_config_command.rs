@@ -672,9 +672,6 @@ fn test_config_set_for_user_directory() -> TestResult {
 
     [template-aliases]
     'format_time_range(time_range)' = 'time_range.start() ++ " - " ++ time_range.end()'
-
-    [git]
-    colocate = false
     "#);
 
     // Add one more config file to the directory
@@ -692,9 +689,6 @@ fn test_config_set_for_user_directory() -> TestResult {
 
     [template-aliases]
     'format_time_range(time_range)' = 'time_range.start() ++ " - " ++ time_range.end()'
-
-    [git]
-    colocate = false
     "#);
 
     insta::assert_snapshot!(
@@ -806,9 +800,6 @@ fn test_config_set_for_file() -> TestResult {
 
     [template-aliases]
     'format_time_range(time_range)' = 'time_range.start() ++ " - " ++ time_range.end()'
-
-    [git]
-    colocate = false
     "#);
 
     Ok(())

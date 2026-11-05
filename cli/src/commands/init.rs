@@ -19,12 +19,12 @@ use jj_lib::ref_name::WorkspaceName;
 use jj_lib::workspace::Workspace;
 use jj_lib::workspace::has_git_repository;
 
-use crate::git_util::ObjectHash;
 use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
 use crate::command_error::cli_error;
 use crate::command_error::user_error;
 use crate::command_error::user_error_with_message;
+use crate::git_util::ObjectHash;
 use crate::ui::Ui;
 
 /// Create a new repository with internal bare Git storage
@@ -83,7 +83,13 @@ pub async fn cmd_init(
         .and_then(|_| dunce::canonicalize(wc_path))
         .map_err(|e| user_error_with_message("Failed to create workspace", e))?;
     let (settings, _) = command.settings_for_new_workspace(ui, &wc_path)?;
-    Workspace::init_internal_git(&settings, &wc_path, WorkspaceName::DEFAULT, object_hash.into()).await?;
+    Workspace::init_internal_git(
+        &settings,
+        &wc_path,
+        WorkspaceName::DEFAULT,
+        object_hash.into(),
+    )
+    .await?;
 
     let relative_wc_path = file_util::relative_path(cwd, &wc_path);
     writeln!(

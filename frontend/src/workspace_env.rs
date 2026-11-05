@@ -50,7 +50,6 @@ use jj_lib::workspace::Workspace;
 use thiserror::Error;
 use tracing::instrument;
 
-use crate::revset_util::default_ignored_remote_name;
 use crate::runner::RunnerError;
 
 /// Error from loading a [`WorkspaceEnvironment`].

@@ -589,7 +589,7 @@ fn test_workspaces_add_workspace_at_revision() {
 #[test]
 fn test_workspaces_add_workspace_at_invalid_revision() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     let output = main_dir.run_jj(["workspace", "add", "../secondary", "-r", "nonexistent"]);
@@ -893,7 +893,7 @@ fn test_workspaces_conflicting_edits() {
     let output = secondary_dir.run_jj(["st"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation 834aa7056a28).
+    Error: The working copy is stale (not updated since operation 80aed6b468c3).
     Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
@@ -903,7 +903,7 @@ fn test_workspaces_conflicting_edits() {
     let output = secondary_dir.run_jj(["log"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation 834aa7056a28).
+    Error: The working copy is stale (not updated since operation 80aed6b468c3).
     Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
@@ -994,7 +994,7 @@ fn test_workspaces_updated_by_other() {
     let output = secondary_dir.run_jj(["st"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation 834aa7056a28).
+    Error: The working copy is stale (not updated since operation 80aed6b468c3).
     Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
@@ -1244,13 +1244,13 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
     ]);
     insta::allow_duplicates! {
         insta::assert_snapshot!(output, @"
-        @  e56093ccc0 abandon commit de90575a14d8b9198dc0930f9de4a69f846ded36
-        ○  dfa0762189 create initial working-copy commit in workspace secondary
-        ○  a39530f714 add workspace 'secondary'
-        ○  eb6701963b new empty commit
-        ○  1d937e1f1e snapshot working copy
-        ○  e22ce69861 new empty commit
-        ○  48aa617132 snapshot working copy
+        @  7cf13533c3 abandon commit de90575a14d8b9198dc0930f9de4a69f846ded36
+        ○  8a5068402c create initial working-copy commit in workspace secondary
+        ○  fe4ef913a8 add workspace 'secondary'
+        ○  a1ca7ee0f7 new empty commit
+        ○  b484b4031f snapshot working copy
+        ○  db1dd8df84 new empty commit
+        ○  5bfcc2f640 snapshot working copy
         ○  f63ee16f95 add workspace 'default'
         ○  0000000000
         [EOF]
@@ -1286,8 +1286,8 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         Parent commit (@-): rzvqmyuk 891f0006 (empty) (no description set)
         [EOF]
         ------- stderr -------
-        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object dfa076218911fb4f3adcb8dc66ea39d9dcf159c1b5df633087977a4c25448ac58ddcf809a8f8379f92b2a2f387467d5706d175aa4df9d205e2facbb381adea94 of type operation not found
-        Created and checked out recovery commit 866928d1e0fd
+        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object 8a5068402c8e37b40b4b64d1442014039f93f97f0833f6d284915a2996e85dd647d40971a5afdf998564395d71ac3f1c37eeaebb29a85dba6f3db06409976c3d of type operation not found
+        Created and checked out recovery commit f477f5120898
         [EOF]
         ");
     } else {
@@ -1304,8 +1304,8 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         let output = secondary_dir.run_jj(["workspace", "update-stale"]);
         insta::assert_snapshot!(output, @"
         ------- stderr -------
-        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object dfa076218911fb4f3adcb8dc66ea39d9dcf159c1b5df633087977a4c25448ac58ddcf809a8f8379f92b2a2f387467d5706d175aa4df9d205e2facbb381adea94 of type operation not found
-        Created and checked out recovery commit 866928d1e0fd
+        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object 8a5068402c8e37b40b4b64d1442014039f93f97f0833f6d284915a2996e85dd647d40971a5afdf998564395d71ac3f1c37eeaebb29a85dba6f3db06409976c3d of type operation not found
+        Created and checked out recovery commit f477f5120898
         [EOF]
         ");
     }
@@ -1353,22 +1353,22 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
     let output = secondary_dir.run_jj(["evolog"]);
     if automatic {
         insta::assert_snapshot!(output, @"
-        @  kmkuslsw test.user@example.com 2001-02-03 08:05:18 secondary@ 18851b39
+        @  kmkuslsw test.user@example.com 2001-02-03 08:05:18 secondary@ 121bc839
         │  RECOVERY COMMIT FROM `kk workspace update-stale`
-        │  -- operation 0c043bf08fbb snapshot working copy
-        ○  kmkuslsw/1 test.user@example.com 2001-02-03 08:05:18 866928d1 (hidden)
+        │  -- operation 66af671ae2a5 snapshot working copy
+        ○  kmkuslsw/1 test.user@example.com 2001-02-03 08:05:18 f477f512 (hidden)
            (empty) RECOVERY COMMIT FROM `kk workspace update-stale`
-           -- operation 2617bcd8cc4a recovery commit
+           -- operation 4df18397df87 recovery commit
         [EOF]
         ");
     } else {
         insta::assert_snapshot!(output, @"
-        @  kmkuslsw test.user@example.com 2001-02-03 08:05:18 secondary@ 18851b39
+        @  kmkuslsw test.user@example.com 2001-02-03 08:05:18 secondary@ 121bc839
         │  RECOVERY COMMIT FROM `kk workspace update-stale`
-        │  -- operation c320b2ce39e2 snapshot working copy
-        ○  kmkuslsw/1 test.user@example.com 2001-02-03 08:05:18 866928d1 (hidden)
+        │  -- operation 7bbc85e185d7 snapshot working copy
+        ○  kmkuslsw/1 test.user@example.com 2001-02-03 08:05:18 f477f512 (hidden)
            (empty) RECOVERY COMMIT FROM `kk workspace update-stale`
-           -- operation 2617bcd8cc4a recovery commit
+           -- operation 4df18397df87 recovery commit
         [EOF]
         ");
     }
@@ -1791,7 +1791,7 @@ fn test_workspaces_forget_multi_transaction() {
     // the op log should have the multiple valid workspaces forgotten in a single tx
     let output = main_dir.run_jj(["op", "log", "--limit", "1"]);
     insta::assert_snapshot!(output, @"
-    @  2c8cd84d933f test-username@host.example.com default@ 2001-02-03 04:05:12.000 +07:00 - 2001-02-03 04:05:12.000 +07:00
+    @  08806234e561 test-username@host.example.com default@ 2001-02-03 04:05:12.000 +07:00 - 2001-02-03 04:05:12.000 +07:00
     │  forget workspaces second, third
     │  args: kk workspace forget second third fourth
     [EOF]
@@ -1933,7 +1933,9 @@ fn test_workspaces_remove_removes_directory() {
 #[test]
 fn test_workspaces_remove_snapshots_before_removal() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["init", "main"]).success();
+    test_env
+        .run_jj_in(".", ["debug", "init-simple", "main"])
+        .success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -1958,9 +1960,9 @@ fn test_workspaces_remove_snapshots_before_removal() {
       ../secondary/unsnapshotted.txt: 14.0B (14 bytes); the maximum size allowed is 10.0B (10 bytes)
     Hint: This is to prevent large files from being added by accident. To fix this:
       * Add the file(s) to `.gitignore`
-      * Run `jj config set --repo snapshot.max-new-file-size 14`
+      * Run `kk config set --repo snapshot.max-new-file-size 14`
         This will increase the maximum file size allowed for new files, in this repository only.
-      * Run `jj --config snapshot.max-new-file-size=14 status`
+      * Run `kk --config snapshot.max-new-file-size=14 status`
         This will increase the maximum file size allowed for new files, for this command only.
     Error: Cannot remove workspace 'secondary' with unsnapshotted changes
     [EOF]
@@ -1972,7 +1974,7 @@ fn test_workspaces_remove_snapshots_before_removal() {
     let output = main_dir.run_jj(["workspace", "remove", "secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Snapshot commit created for workspace 'secondary': 8301ff5c10e7
+    Snapshot commit created for workspace 'secondary': 3b080d719f29
     Removed workspace directory "$TEST_ENV/secondary".
     [EOF]
     "#);
@@ -1981,16 +1983,16 @@ fn test_workspaces_remove_snapshots_before_removal() {
 
     let output = main_dir.run_jj(["log", "--summary"]);
     insta::assert_snapshot!(output, @"
-    @  rlvkpnrz test.user@example.com 2001-02-03 08:05:08 504e3d8c
+    @  rlvkpnrz test.user@example.com 2001-02-03 08:05:08 8969869a
     │  (empty) (no description set)
-    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:08 7b22a8cb
-    │  initial
-    │  A file
-    │ ○  mzvwutvl test.user@example.com 2001-02-03 08:05:11 8301ff5c
+    │ ○  mzvwutvl test.user@example.com 2001-02-03 08:05:11 3b080d71
     │ │  SNAPSHOT OF REMOVED WORKSPACE `secondary`
     │ │  A unsnapshotted.txt
-    │ ○  pmmvwywv test.user@example.com 2001-02-03 08:05:09 337ba39f
+    │ ○  pmmvwywv test.user@example.com 2001-02-03 08:05:09 e2a3a571
     ├─╯  (empty) (no description set)
+    ○  qpvuntsm test.user@example.com 2001-02-03 08:05:08 9b363cb1
+    │  initial
+    │  A file
     ◆  zzzzzzzz root() 00000000
     [EOF]
     ");
@@ -1999,7 +2001,7 @@ fn test_workspaces_remove_snapshots_before_removal() {
 #[test]
 fn test_workspaces_remove_snapshots_stale_before_removal() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
 
     main_dir.write_file("file", "contents");
@@ -2564,8 +2566,8 @@ fn test_workspaces_remove_undo_readd() {
     ------- stderr -------
     Warning: Undoing a workspace removal restores the workspace, but does not restore the workspace directory.
     Hint: Run `kk workspace forget` then `kk workspace add` to recreate the directory.
-    Undid operation: 658813fd1183 (2001-02-03 08:05:10) remove workspace secondary
-    Restored to operation: 7854baeee5c6 (2001-02-03 08:05:09) create initial working-copy commit in workspace secondary
+    Undid operation: 9eec21fc9783 (2001-02-03 08:05:10) remove workspace secondary
+    Restored to operation: 7851219f159d (2001-02-03 08:05:09) create initial working-copy commit in workspace secondary
     [EOF]
     ");
 

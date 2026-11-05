@@ -680,10 +680,7 @@ async fn rewrite_pin(
         .ok_or_else(|| user_error("No working-copy revision"))?;
     let commit = parent.repo().store().get_commit_async(id).await?;
     let mut tree = MergedTreeBuilder::new(commit.tree());
-    tree.set_or_remove(
-        path.clone(),
-        Merge::normal(TreeValue::GitSubmodule(target.clone())),
-    );
+    tree.set_or_remove(path.clone(), Some(TreeValue::GitSubmodule(target.clone())));
     let tree = tree.write_tree().await?;
     let mut tx = parent.start_transaction();
     tx.repo_mut()

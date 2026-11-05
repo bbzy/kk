@@ -19,7 +19,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
-use std::io::Write as _;
 use std::ops::Range;
 
 use clap::ArgAction;
@@ -98,7 +97,7 @@ pub struct GlobalArgs {
     /// pass the ID to `kk op integrate` to integrate the operation.
     ///
     /// Note that this does *not* prevent side effects outside the repo. For
-    /// example, `kk git push --no-integrate-operation` will still perform the
+    /// example, `kk push --no-integrate-operation` will still perform the
     /// push.
     #[arg(long, global = true)]
     pub no_integrate_operation: bool,
@@ -116,7 +115,7 @@ pub struct GlobalArgs {
 
     /// Operation to load the repo at
     ///
-    /// Operation to load the repo at. By default, Jujutsu loads the repo at the
+    /// Operation to load the repo at. By default, kk loads the repo at the
     /// most recent operation, or at the merge of the divergent operations if
     /// any.
     ///

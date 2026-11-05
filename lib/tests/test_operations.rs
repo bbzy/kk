@@ -99,7 +99,7 @@ fn test_publish_if_current() -> TestResult {
     let expected = prepared.operation().id().clone();
     let published = prepared.publish_if_current().block_on()?;
     assert_eq!(published.op_id(), &expected);
-    assert_eq!(repo.reload_at_head().block_on()?.op_id(), &expected);
+    assert_eq!(repo.reload_at_head(None).block_on()?.op_id(), &expected);
     Ok(())
 }
 
@@ -118,7 +118,7 @@ fn test_publish_if_current_rejects_concurrent_operation() -> TestResult {
         prepared.publish_if_current().block_on(),
         Err(TransactionCommitError::ConcurrentOperation)
     );
-    let current = repo.reload_at_head().block_on()?;
+    let current = repo.reload_at_head(None).block_on()?;
     assert_eq!(current.op_id(), concurrent.op_id());
     assert!(current.view().heads().contains(concurrent_commit.id()));
     assert!(!current.view().heads().contains(prepared_commit.id()));

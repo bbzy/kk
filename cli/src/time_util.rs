@@ -11,9 +11,9 @@ pub fn parse_date_argument(value: &str, settings: &UserSettings) -> Result<i64, 
     let now = settings
         .commit_timestamp()
         .unwrap_or_else(Timestamp::now)
-        .to_datetime()
+        .to_zoned()
         .map_err(user_error)?
-        .with_timezone(&chrono::Local);
+        .with_time_zone(jiff::tz::TimeZone::system());
     let pattern = DatePattern::from_str_kind(value, "before", now)
         .map_err(|err| user_error(format!("Invalid date {value:?}: {err}")))?;
     let (DatePattern::Before(cutoff) | DatePattern::AtOrAfter(cutoff)) = pattern;

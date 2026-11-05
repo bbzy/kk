@@ -332,7 +332,8 @@ async fn init_workspace(
     object_hash: gix::hash::Kind,
 ) -> Result<(WorkspaceCommandHelper, ConfigEnv), CommandError> {
     let (settings, config_env) = command.settings_for_new_workspace(ui, wc_path)?;
-    let (workspace, repo) = Workspace::init_internal_git(&settings, wc_path, workspace_name, object_hash).await?;
+    let (workspace, repo) =
+        Workspace::init_internal_git(&settings, wc_path, workspace_name, object_hash).await?;
     let workspace_command = command.for_workable_repo(ui, workspace, repo)?;
     Ok((workspace_command, config_env))
 }
@@ -388,7 +389,12 @@ async fn fetch_new_remote(
     let mut tx = workspace_command.start_transaction();
     let (default_branch, import_stats) = {
         let mut git_fetch = GitFetch::new(tx.repo_mut(), subprocess_options, &import_options)?;
-        git_fetch.fetch(remote_name, ref_expr, &mut GitSubprocessUi::new(ui), depth.map(git::GitFetchDepth::Depth))?;
+        git_fetch.fetch(
+            remote_name,
+            ref_expr,
+            &mut GitSubprocessUi::new(ui),
+            depth.map(git::GitFetchDepth::Depth),
+        )?;
         let import_stats = git_fetch.import_refs().await?;
 
         let default_branch = git_fetch.get_default_branch(remote_name)?;

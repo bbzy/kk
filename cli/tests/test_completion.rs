@@ -348,18 +348,19 @@ fn test_tag_names() {
         .run_jj(["tag", "set", "-r@-", "bbb-local"])
         .success();
 
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "origin"])
-        .success();
+    test_env.run_jj_in(".", ["init", "origin"]).success();
     let origin_dir = test_env.work_dir("origin");
-    test_env
-        .run_jj_in(".", ["git", "init", "--colocate", "upstream"])
+    test_env.run_jj_in(".", ["init", "upstream"]).success();
+    work_dir
+        .run_jj(["remote", "add", "origin", "../origin/.kk/repo/store/git"])
         .success();
     work_dir
-        .run_jj(["git", "remote", "add", "origin", "../origin"])
-        .success();
-    work_dir
-        .run_jj(["git", "remote", "add", "upstream", "../upstream"])
+        .run_jj([
+            "remote",
+            "add",
+            "upstream",
+            "../upstream/.kk/repo/store/git",
+        ])
         .success();
     work_dir
         .run_jj(["tag", "set", "-raaa-local", "aaa-tracked"])
@@ -368,20 +369,21 @@ fn test_tag_names() {
         .run_jj(["tag", "set", "-raaa-local", "aaa-partially-tracked"])
         .success();
     work_dir
-        .run_jj(["git", "push", "--remote=origin", "--tag=*-tracked"])
+        .run_jj(["push", "--remote=origin", "--tag=*-tracked"])
         .success();
     work_dir
         .run_jj(["tag", "track", "aaa-tracked@upstream"])
         .success();
     work_dir
-        .run_jj(["git", "push", "--remote=upstream", "--tag=aaa-tracked"])
+        .run_jj(["push", "--remote=upstream", "--tag=aaa-tracked"])
         .success();
     origin_dir.run_jj(["commit", "-mremote-commit"]).success();
     origin_dir
         .run_jj(["tag", "set", "-r@-", "aaa-untracked"])
         .success();
+    origin_dir.export_git_refs();
     work_dir
-        .run_jj(["git", "fetch", "--all-remotes", "--tag=*"])
+        .run_jj(["fetch", "--all-remotes", "--tag=*"])
         .success();
     work_dir
         .run_jj(["tag", "untrack", "aaa-untracked@origin"])
@@ -429,7 +431,7 @@ fn test_tag_names() {
     ");
 
     insta::allow_duplicates!(for flag in ["-t", "--tag"] {
-        let output = work_dir.complete_fish(["git", "push", flag, "a"]);
+        let output = work_dir.complete_fish(["push", flag, "a"]);
         insta::assert_snapshot!(output, @"
         aaa-local	commit1
         aaa-partially-tracked	commit1
@@ -437,7 +439,7 @@ fn test_tag_names() {
         [EOF]
         ");
 
-        let output = work_dir.complete_fish(["git", "fetch", flag, "a"]);
+        let output = work_dir.complete_fish(["fetch", flag, "a"]);
         insta::assert_snapshot!(output, @"
         aaa-local	commit1
         aaa-partially-tracked	commit1

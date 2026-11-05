@@ -469,7 +469,7 @@ fn test_checkout_initializes_conversion_fingerprint(configured: &str, limit: u64
         state_path.clone(),
         &settings,
     )?;
-    assert_eq!(state.check_out(&tree)?.skipped_files, 0);
+    assert_eq!(state.check_out(&tree).block_on()?.skipped_files, 0);
     state.save()?;
     let saved = working_copy_proto::TreeState::decode(
         std::fs::read(state_path.join("tree_state"))?.as_slice(),
@@ -544,7 +544,9 @@ fn test_checkout_preserves_unknown_conversion_fingerprint(case: &str) -> TestRes
     )?;
     match case {
         "sparse" => {
-            state.set_sparse_patterns(vec![repo_path("dir").to_owned()])?;
+            state
+                .set_sparse_patterns(vec![repo_path("dir").to_owned()])
+                .block_on()?;
         }
         "skipped" => {
             std::fs::create_dir(root.join("dir"))?;
@@ -552,7 +554,7 @@ fn test_checkout_preserves_unknown_conversion_fingerprint(case: &str) -> TestRes
         }
         "existing" | "monitored" => {
             if case == "existing" {
-                state.check_out(&tree)?;
+                state.check_out(&tree).block_on()?;
                 state.save()?;
             }
             let path = state_path.join("tree_state");
@@ -579,7 +581,7 @@ fn test_checkout_preserves_unknown_conversion_fingerprint(case: &str) -> TestRes
         _ => {}
     }
     assert_eq!(
-        state.check_out(&tree)?.skipped_files,
+        state.check_out(&tree).block_on()?.skipped_files,
         u32::from(case == "skipped")
     );
     state.save()?;

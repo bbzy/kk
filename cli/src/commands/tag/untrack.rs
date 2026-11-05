@@ -14,7 +14,6 @@
 
 use clap_complete::ArgValueCandidates;
 use itertools::Itertools as _;
-use jj_frontend::revset_util::default_ignored_remote_name;
 use jj_lib::str_util::StringExpression;
 
 use super::resolve_trackable_remote_tags;

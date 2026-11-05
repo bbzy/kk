@@ -812,7 +812,6 @@ pub trait Backend: Any + Send + Sync + Debug {
         Ok(None)
     }
 
-
     /// Returns original parent identities when the backend projects its local graph.
     fn raw_parent_ids(&self, _id: &CommitId) -> BackendResult<Option<Vec<CommitId>>> {
         Ok(None)

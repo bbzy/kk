@@ -161,10 +161,9 @@ fn test_git_push_revert() {
     ");
 }
 
-/// This test is identical to the previous one, except for additional
-/// import/export.
+/// Explicit reimport reconciles a restored operation with actual remote refs.
 #[test]
-fn test_git_push_revert_with_import_export() {
+fn test_git_push_revert_with_explicit_remote_import() {
     let test_env = TestEnvironment::default();
     test_env.add_config(r#"revset-aliases."immutable_heads()" = "none()""#);
     let git_repo_path = test_env.env_root().join("git-repo");
@@ -190,7 +189,6 @@ fn test_git_push_revert_with_import_export() {
     //    remote-tracking  | AA      |   AA   | AA
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     main: qpvuntsm d9a9f6a0 (empty) BB
-      @git (ahead by 1 commits, behind by 1 commits): qpvuntsm/1 3a44d6c5 (hidden) (empty) AA
       @origin (ahead by 1 commits, behind by 1 commits): qpvuntsm/1 3a44d6c5 (hidden) (empty) AA
     [EOF]
     ");
@@ -203,12 +201,11 @@ fn test_git_push_revert_with_import_export() {
     //    remote-tracking  | BB      |   BB   | BB
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     main: qpvuntsm d9a9f6a0 (empty) BB
-      @git: qpvuntsm d9a9f6a0 (empty) BB
       @origin: qpvuntsm d9a9f6a0 (empty) BB
     [EOF]
     ");
 
-    // Revert the push and export
+    // Restore the operation before the push.
     work_dir.run_jj(["op", "restore", &pre_push_opid]).success();
     //                     | jj refs | jj's   | git
     //                     |         |git_refs| repo
@@ -217,12 +214,11 @@ fn test_git_push_revert_with_import_export() {
     //    remote-tracking  | AA      |   BB   | BB
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     main: qpvuntsm d9a9f6a0 (empty) BB
-      @git (ahead by 1 commits, behind by 1 commits): qpvuntsm/1 3a44d6c5 (hidden) (empty) AA
       @origin (ahead by 1 commits, behind by 1 commits): qpvuntsm/1 3a44d6c5 (hidden) (empty) AA
     [EOF]
     ");
 
-    // No new refs have been published, so this import is a no-op.
+    // Explicit import restores the view of the remote that was already pushed.
     work_dir.import_git_refs();
     //                     | jj refs | jj's   | git
     //                     |         |git_refs| repo
@@ -231,22 +227,16 @@ fn test_git_push_revert_with_import_export() {
     //    remote-tracking  | BB      |   BB   | BB
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
     main: qpvuntsm d9a9f6a0 (empty) BB
-      @git (ahead by 1 commits, behind by 1 commits): qpvuntsm/1 3a44d6c5 (hidden) (empty) AA
-      @origin (ahead by 1 commits, behind by 1 commits): qpvuntsm/1 3a44d6c5 (hidden) (empty) AA
+      @origin: qpvuntsm d9a9f6a0 (empty) BB
     [EOF]
     ");
     test_env.advance_test_rng_seed_to_multiple_of(100_000);
     work_dir.run_jj(["describe", "-m", "CC"]).success();
     work_dir.run_jj(["fetch"]).success();
-    // There is not a conflict. This seems like a good outcome; reverting `git push`
-    // was essentially a no-op.
+    // Reimported remote state makes the subsequent fetch a no-op, preserving CC.
     insta::assert_snapshot!(get_bookmark_output(&work_dir), @"
-    main (conflicted):
-      - qpvuntsm/2 3a44d6c5 (hidden) (empty) AA
-      + qpvuntsm/0 1e742089 (divergent) (empty) CC
-      + qpvuntsm/1 d9a9f6a0 (divergent) (empty) BB
-      @git (ahead by 1 commits, behind by 2 commits): qpvuntsm/2 3a44d6c5 (hidden) (empty) AA
-      @origin (behind by 1 commits): qpvuntsm/1 d9a9f6a0 (divergent) (empty) BB
+    main: qpvuntsm 1e742089 (empty) CC
+      @origin (ahead by 1 commits, behind by 1 commits): qpvuntsm/1 d9a9f6a0 (hidden) (empty) BB
     [EOF]
     ");
 }

@@ -1318,7 +1318,7 @@ fn test_bookmark_forget_fetched_bookmark() {
       @origin: qomsplrm ebeb70d8 message
     [EOF]
     ");
-    work_dir.run_jj(["git", "export"]).success();
+    work_dir.export_git_refs();
 
     work_dir
         .run_jj(["bookmark", "forget", "--include-remotes", "feature1"])

@@ -50,7 +50,7 @@ fn apply_snapshot(
         .env
         .load_repo_at_head(repo.settings(), receiver.repo_path());
     let result = bundle::snapshot::publish(receiver.repo_path(), &fresh).block_on()?;
-    Ok((fresh.reload_at_head().block_on()?, result))
+    Ok((fresh.reload_at_head(None).block_on()?, result))
 }
 
 fn transfer_snapshots(
@@ -268,7 +268,7 @@ fn test_snapshot_recovery_after_boundary_update_and_publication() -> TestResult 
         b.parent_ids()
     );
     bundle::snapshot::publish(receiver.repo_path(), &fresh).block_on()?;
-    let published = fresh.reload_at_head().block_on()?;
+    let published = fresh.reload_at_head(None).block_on()?;
     // Simulate dying after publication but before journal removal.
     fs::write(&journal_path, journal)?;
     bundle::snapshot::recover_boundaries(receiver.repo_path(), published.loader())?;
@@ -277,7 +277,7 @@ fn test_snapshot_recovery_after_boundary_update_and_publication() -> TestResult 
         .load_repo_at_head(target.settings(), receiver.repo_path());
     bundle::snapshot::publish(receiver.repo_path(), &fresh).block_on()?;
     assert_eq!(
-        fresh.reload_at_head().block_on()?.op_id(),
+        fresh.reload_at_head(None).block_on()?.op_id(),
         published.op_id()
     );
     assert!(!journal_path.exists());

@@ -136,7 +136,7 @@ impl FileSnapshot {
         self.bytes.as_ref().is_none_or(|bytes| {
             !bytes.contains(&0)
                 && std::str::from_utf8(bytes).is_ok()
-                && crate::lfs::Pointer::parse(bytes).is_none()
+                && jj_core::lfs_pointer::Pointer::parse(bytes).is_none()
         })
     }
 
@@ -577,7 +577,7 @@ impl RangeSquashPlan {
                         let commit = &chain[index];
                         let tree = trees.remove(commit.id()).unwrap_or_else(|| commit.tree());
                         let mut builder = MergedTreeBuilder::new(tree);
-                        builder.set_or_remove(path.clone(), Merge::resolved(value));
+                        builder.set_or_remove(path.clone(), value);
                         trees.insert(commit.id().clone(), builder.write_tree().await?);
                     }
                 }

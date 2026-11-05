@@ -630,9 +630,8 @@ mod tests {
             let refresh = model.request_recorded();
             let mut rows = parse_log(
                 format!(
-                    "@ _PREFIX:c_PREFIX:3:other:new top\n\
-                o _PREFIX:b_PREFIX:2:middle:middlecommit middle\n\
-                o _PREFIX:d_PREFIX:4:{replacement} replacement\n"
+                    "@ _PREFIX:c_PREFIX:3:other:new top\no _PREFIX:b_PREFIX:2:middle:middlecommit \
+                     middle\no _PREFIX:d_PREFIX:4:{replacement} replacement\n"
                 )
                 .as_bytes(),
             )

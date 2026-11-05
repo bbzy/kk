@@ -122,11 +122,9 @@ impl LockedLocalWorkingCopy {
             .working_copy_path
             .canonicalize()
             .map_err(|err| CleanError::io(&self.wc.working_copy_path, err))?;
-        let tracked: Vec<_> = self
-            .old_tree
-            .entries()
+        let tracked: Vec<_> = futures::executor::block_on_stream(self.old_tree.entries())
             .map(|(path, value)| value.map(|_| path))
-            .try_collect().block_on()?;
+            .try_collect()?;
         let sparse = PrefixMatcher::new(self.sparse_patterns()?);
         let read_ignore = |disk_dir: &Path, repo_dir: &RepoPath| {
             read_gitignore(

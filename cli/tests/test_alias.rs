@@ -586,7 +586,7 @@ fn test_alias_recursion_check() {
 }
 
 #[test]
-fn test_empty_alias_starts_tui_and_flags_do_not_imply_log() {
+fn test_empty_alias_and_revision_flags_start_tui() {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
@@ -602,6 +602,6 @@ fn test_empty_alias_starts_tui_and_flags_do_not_imply_log() {
         output
             .stderr
             .normalized()
-            .contains("unexpected argument '-r'")
+            .contains("The TUI requires an interactive terminal")
     );
 }

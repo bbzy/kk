@@ -30,7 +30,7 @@ fn test_syntax_error() {
       | ^---
       |
       = expected <expression>
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for revsets syntax and how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for revsets syntax and how to quote symbols.
     [EOF]
     [exit status: 1]
     ");
@@ -449,7 +449,7 @@ fn test_function_name_hint() {
 #[test]
 fn test_symbol_name_hint() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     let evaluate = |expr| work_dir.run_jj(["log", "-r", expr]);
 
@@ -1012,7 +1012,7 @@ fn test_user_trunk_absent_with_revset_warnings() {
     let test_env = TestEnvironment::default();
     test_env.add_config("revset-aliases.'trunk()' = 'main'");
     test_env.add_config(r#"revset-aliases.'immutable_heads()' = 'trunk() | diff_contains("x")'"#);
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // The warning about immutable_heads() is printed only once, even though
@@ -1052,7 +1052,7 @@ fn test_user_trunk_absent_with_revset_warnings() {
       = diff_contains() is deprecated; use diff_lines() instead
     Warning: Failed to resolve `revset-aliases.trunk()`: Revision `main` doesn't exist
     The `trunk()` alias is temporarily set to `root()`.
-    Hint: Use `jj config edit --repo` to adjust the `trunk()` alias.
+    Hint: Use `kk config edit --repo` to adjust the `trunk()` alias.
     [EOF]
     "#);
 }

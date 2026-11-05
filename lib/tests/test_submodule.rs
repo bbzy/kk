@@ -58,7 +58,7 @@ fn pin_collector_preserves_conflict_terms() {
     let mut collector = PinCollector::default();
     let mut expected = BTreeSet::new();
     for snapshot in &snapshots {
-        for (_, value) in snapshot.entries() {
+        for (_, value) in futures::executor::block_on_stream(snapshot.entries()) {
             for value in value.unwrap().iter().flatten() {
                 if let TreeValue::GitSubmodule(id) = value {
                     expected.insert(id.clone());

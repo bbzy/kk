@@ -119,6 +119,8 @@ use prost::Message as _;
 use rayon::iter::IntoParallelIterator as _;
 use rayon::prelude::IndexedParallelIterator as _;
 use rayon::prelude::ParallelIterator as _;
+#[cfg(feature = "git")]
+use tempfile::NamedTempFile;
 use thiserror::Error;
 use tracing::instrument;
 use tracing::trace_span;
@@ -1553,7 +1555,7 @@ impl TreeState {
             })?;
             // Read-only discovery can rebuild missing derived summaries even
             // when no file state needs saving. Keep them for the next command.
-            if let Ok(backend) = crate::git::get_git_backend(&self.store) {
+            if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
                 crate::lfs::state::flush(backend);
             }
         }

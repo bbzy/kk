@@ -117,7 +117,7 @@ shlex = { workspace = true }
 slab = { workspace = true }
 tempfile = { workspace = true }
 textwrap = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
 thiserror = { workspace = true }
 timeago = { workspace = true }
 toml = { workspace = true }

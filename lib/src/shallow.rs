@@ -287,7 +287,8 @@ fn read_boundary_ids(git_path: &Path) -> io::Result<BTreeSet<CommitId>> {
         .collect()
 }
 
-pub use jj_git_backend::history::{HistoryGraph, ShallowState};
+pub use jj_git_backend::history::HistoryGraph;
+pub use jj_git_backend::history::ShallowState;
 
 /// A workspace whose operation baseline participates in maintenance.
 #[derive(Clone, Debug, Deserialize, Serialize)]

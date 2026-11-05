@@ -54,7 +54,10 @@ pub async fn cmd_util_gc(ui: &mut Ui, command: &CommandHelper) -> Result<(), Com
         .await?;
 
     let new_heads = repo.index().all_heads_for_gc()?.collect_vec();
-    repo.store().backend().gc(&new_heads, SystemTime::now()).await?;
+    repo.store()
+        .backend()
+        .gc(&new_heads, SystemTime::now())
+        .await?;
     Ok(())
 }
 
@@ -85,7 +88,7 @@ async fn collect_git(
         )?;
         let loader = command.load_submodule_repository(&settings, path)?;
         let candidate = submodule::gc::Candidate::load(path)?;
-        let repo = loader.load_at_head().await?;
+        let repo = loader.load_at_head(None).await?;
         jj_lib::git::get_git_backend(repo.store())?;
         targets.push((path.clone(), repo, Some(candidate)));
     }
@@ -110,7 +113,12 @@ async fn collect_git(
             .gc(std::slice::from_ref(repo.op_id()), now)
             .await?;
         if let Ok(backend) = jj_lib::git::get_git_backend(repo.store()) {
-            backend.gc(repo.index(), now)?;
+            jj_lib::backend::Backend::gc(
+                backend,
+                &repo.index().all_heads_for_gc()?.collect::<Vec<_>>(),
+                now,
+            )
+            .await?;
             let retained = RetainedObjects::scan(backend)?;
             payloads += retained.collect_payloads(backend)?;
             objects.insert(path.clone(), retained);

@@ -14,10 +14,8 @@
 
 //! Git utilities shared by various commands.
 
-use std::error;
 use std::io;
 use std::io::Write as _;
-use std::iter;
 use std::mem;
 use std::path::Path;
 use std::time::Duration;

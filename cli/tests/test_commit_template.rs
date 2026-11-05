@@ -374,7 +374,7 @@ fn test_log_builtin_templates() {
     work_dir.run_jj(["tag", "set", "-r@-", "my-tag"]).success();
 
     insta::assert_snapshot!(render(r#"builtin_log_oneline"#), @"
-    rlvkpnrz (no email set) 2001-02-03 08:05:08 my-bookmark aec3ec96 (empty) (no description set)
+    rlvkpnrz (no email set) 2001-02-03 08:05:08 my-bookmark 757c2400 (empty) (no description set)
     qpvuntsm test.user 2001-02-03 08:05:07 my-tag e8849ae1 (empty) (no description set)
     zzzzzzzz root() 00000000
     [EOF]
@@ -445,7 +445,7 @@ fn test_log_builtin_templates_colored() {
     work_dir.run_jj(["tag", "set", "-r@-", "my-tag"]).success();
 
     insta::assert_snapshot!(render(r#"builtin_log_oneline"#), @"
-    [1m[38;5;2m@[0m  [1m[38;5;13mr[38;5;8mlvkpnrz[39m [38;5;9m(no email set)[39m [38;5;14m2001-02-03 08:05:08[39m [38;5;13mmy-bookmark[39m [38;5;12ma[38;5;8mec3ec96[39m [38;5;10m(empty)[39m [38;5;10m(no description set)[39m[0m
+    [1m[38;5;2m@[0m  [1m[38;5;13mr[38;5;8mlvkpnrz[39m [38;5;9m(no email set)[39m [38;5;14m2001-02-03 08:05:08[39m [38;5;13mmy-bookmark[39m [38;5;12m7[38;5;8m57c2400[39m [38;5;10m(empty)[39m [38;5;10m(no description set)[39m[0m
     [1m[38;5;14m◆[0m  [1m[38;5;5mq[0m[38;5;8mpvuntsm[39m [38;5;3mtest.user[39m [38;5;6m2001-02-03 08:05:07[39m [38;5;5mmy-tag[39m [1m[38;5;4me[0m[38;5;8m8849ae1[39m [38;5;2m(empty)[39m [38;5;2m(no description set)[39m
     [1m[38;5;14m◆[0m  [1m[38;5;5mz[0m[38;5;8mzzzzzzz[39m [38;5;2mroot()[39m [1m[38;5;4m0[0m[38;5;8m0000000[39m
     [EOF]
@@ -516,14 +516,14 @@ fn test_log_builtin_templates_colored_debug() {
     work_dir.run_jj(["tag", "set", "-r@-", "my-tag"]).success();
 
     insta::assert_snapshot!(render(r#"builtin_log_oneline"#), @"
-    [1m[38;5;2m<<graph line0 log commit node working_copy mutable::@>>[0m  [1m[38;5;13m<<log commit working_copy mutable change_id shortest prefix::r>>[38;5;8m<<log commit working_copy mutable change_id shortest rest::lvkpnrz>>[39m<<log commit working_copy mutable:: >>[38;5;9m<<log commit working_copy mutable email placeholder::(no email set)>>[39m<<log commit working_copy mutable:: >>[38;5;14m<<log commit working_copy mutable committer timestamp local format::2001-02-03 08:05:08>>[39m<<log commit working_copy mutable:: >>[38;5;13m<<log commit working_copy mutable bookmarks name::my-bookmark>>[39m<<log commit working_copy mutable:: >>[38;5;12m<<log commit working_copy mutable commit_id shortest prefix::a>>[38;5;8m<<log commit working_copy mutable commit_id shortest rest::ec3ec96>>[39m<<log commit working_copy mutable:: >>[38;5;10m<<log commit working_copy mutable empty::(empty)>>[39m<<log commit working_copy mutable:: >>[38;5;10m<<log commit working_copy mutable empty description placeholder::(no description set)>>[39m<<log commit working_copy mutable::>>[0m
+    [1m[38;5;2m<<graph line0 log commit node working_copy mutable::@>>[0m  [1m[38;5;13m<<log commit working_copy mutable change_id shortest prefix::r>>[38;5;8m<<log commit working_copy mutable change_id shortest rest::lvkpnrz>>[39m<<log commit working_copy mutable:: >>[38;5;9m<<log commit working_copy mutable email placeholder::(no email set)>>[39m<<log commit working_copy mutable:: >>[38;5;14m<<log commit working_copy mutable committer timestamp local format::2001-02-03 08:05:08>>[39m<<log commit working_copy mutable:: >>[38;5;13m<<log commit working_copy mutable bookmarks name::my-bookmark>>[39m<<log commit working_copy mutable:: >>[38;5;12m<<log commit working_copy mutable commit_id shortest prefix::7>>[38;5;8m<<log commit working_copy mutable commit_id shortest rest::57c2400>>[39m<<log commit working_copy mutable:: >>[38;5;10m<<log commit working_copy mutable empty::(empty)>>[39m<<log commit working_copy mutable:: >>[38;5;10m<<log commit working_copy mutable empty description placeholder::(no description set)>>[39m<<log commit working_copy mutable::>>[0m
     [1m[38;5;14m<<graph line0 log commit node immutable::◆>>[0m  [1m[38;5;5m<<log commit immutable change_id shortest prefix::q>>[0m[38;5;8m<<log commit immutable change_id shortest rest::pvuntsm>>[39m<<log commit immutable:: >>[38;5;3m<<log commit immutable author email local::test.user>>[39m<<log commit immutable:: >>[38;5;6m<<log commit immutable committer timestamp local format::2001-02-03 08:05:07>>[39m<<log commit immutable:: >>[38;5;5m<<log commit immutable tags name::my-tag>>[39m<<log commit immutable:: >>[1m[38;5;4m<<log commit immutable commit_id shortest prefix::e>>[0m[38;5;8m<<log commit immutable commit_id shortest rest::8849ae1>>[39m<<log commit immutable:: >>[38;5;2m<<log commit immutable empty::(empty)>>[39m<<log commit immutable:: >>[38;5;2m<<log commit immutable empty description placeholder::(no description set)>>[39m<<log commit immutable::>>
     [1m[38;5;14m<<graph line0 log commit node immutable::◆>>[0m  [1m[38;5;5m<<log commit immutable change_id shortest prefix::z>>[0m[38;5;8m<<log commit immutable change_id shortest rest::zzzzzzz>>[39m<<log commit immutable:: >>[38;5;2m<<log commit immutable root::root()>>[39m<<log commit immutable:: >>[1m[38;5;4m<<log commit immutable commit_id shortest prefix::0>>[0m[38;5;8m<<log commit immutable commit_id shortest rest::0000000>>[39m<<log commit immutable::>>
     [EOF]
     ");
 
     insta::assert_snapshot!(render(r#"builtin_log_compact"#), @"
-    [1m[38;5;2m<<graph line0 log commit node working_copy mutable::@>>[0m  [1m[38;5;13m<<log commit working_copy mutable change_id shortest prefix::r>>[38;5;8m<<log commit working_copy mutable change_id shortest rest::lvkpnrz>>[39m<<log commit working_copy mutable:: >>[38;5;9m<<log commit working_copy mutable email placeholder::(no email set)>>[39m<<log commit working_copy mutable:: >>[38;5;14m<<log commit working_copy mutable committer timestamp local format::2001-02-03 08:05:08>>[39m<<log commit working_copy mutable:: >>[38;5;13m<<log commit working_copy mutable bookmarks name::my-bookmark>>[39m<<log commit working_copy mutable:: >>[38;5;12m<<log commit working_copy mutable commit_id shortest prefix::a>>[38;5;8m<<log commit working_copy mutable commit_id shortest rest::ec3ec96>>[39m<<log commit working_copy mutable::>>[0m
+    [1m[38;5;2m<<graph line0 log commit node working_copy mutable::@>>[0m  [1m[38;5;13m<<log commit working_copy mutable change_id shortest prefix::r>>[38;5;8m<<log commit working_copy mutable change_id shortest rest::lvkpnrz>>[39m<<log commit working_copy mutable:: >>[38;5;9m<<log commit working_copy mutable email placeholder::(no email set)>>[39m<<log commit working_copy mutable:: >>[38;5;14m<<log commit working_copy mutable committer timestamp local format::2001-02-03 08:05:08>>[39m<<log commit working_copy mutable:: >>[38;5;13m<<log commit working_copy mutable bookmarks name::my-bookmark>>[39m<<log commit working_copy mutable:: >>[38;5;12m<<log commit working_copy mutable commit_id shortest prefix::7>>[38;5;8m<<log commit working_copy mutable commit_id shortest rest::57c2400>>[39m<<log commit working_copy mutable::>>[0m
     <<graph line0::│>>  [1m[38;5;10m<<log commit working_copy mutable empty::(empty)>>[39m<<log commit working_copy mutable:: >>[38;5;10m<<log commit working_copy mutable empty description placeholder::(no description set)>>[39m<<log commit working_copy mutable::>>[0m
     [1m[38;5;14m<<graph line0 log commit node immutable::◆>>[0m  [1m[38;5;5m<<log commit immutable change_id shortest prefix::q>>[0m[38;5;8m<<log commit immutable change_id shortest rest::pvuntsm>>[39m<<log commit immutable:: >>[38;5;3m<<log commit immutable author email local::test.user>><<log commit immutable author email::@>><<log commit immutable author email domain::example.com>>[39m<<log commit immutable:: >>[38;5;6m<<log commit immutable committer timestamp local format::2001-02-03 08:05:07>>[39m<<log commit immutable:: >>[38;5;5m<<log commit immutable tags name::my-tag>>[39m<<log commit immutable:: >>[1m[38;5;4m<<log commit immutable commit_id shortest prefix::e>>[0m[38;5;8m<<log commit immutable commit_id shortest rest::8849ae1>>[39m<<log commit immutable::>>
     <<graph line0::│>>  [38;5;2m<<log commit immutable empty::(empty)>>[39m<<log commit immutable:: >>[38;5;2m<<log commit immutable empty description placeholder::(no description set)>>[39m<<log commit immutable::>>
@@ -532,7 +532,7 @@ fn test_log_builtin_templates_colored_debug() {
     ");
 
     insta::assert_snapshot!(render(r#"builtin_log_comfortable"#), @"
-    [1m[38;5;2m<<graph line0 log commit node working_copy mutable::@>>[0m  [1m[38;5;13m<<log commit working_copy mutable change_id shortest prefix::r>>[38;5;8m<<log commit working_copy mutable change_id shortest rest::lvkpnrz>>[39m<<log commit working_copy mutable:: >>[38;5;9m<<log commit working_copy mutable email placeholder::(no email set)>>[39m<<log commit working_copy mutable:: >>[38;5;14m<<log commit working_copy mutable committer timestamp local format::2001-02-03 08:05:08>>[39m<<log commit working_copy mutable:: >>[38;5;13m<<log commit working_copy mutable bookmarks name::my-bookmark>>[39m<<log commit working_copy mutable:: >>[38;5;12m<<log commit working_copy mutable commit_id shortest prefix::a>>[38;5;8m<<log commit working_copy mutable commit_id shortest rest::ec3ec96>>[39m<<log commit working_copy mutable::>>[0m
+    [1m[38;5;2m<<graph line0 log commit node working_copy mutable::@>>[0m  [1m[38;5;13m<<log commit working_copy mutable change_id shortest prefix::r>>[38;5;8m<<log commit working_copy mutable change_id shortest rest::lvkpnrz>>[39m<<log commit working_copy mutable:: >>[38;5;9m<<log commit working_copy mutable email placeholder::(no email set)>>[39m<<log commit working_copy mutable:: >>[38;5;14m<<log commit working_copy mutable committer timestamp local format::2001-02-03 08:05:08>>[39m<<log commit working_copy mutable:: >>[38;5;13m<<log commit working_copy mutable bookmarks name::my-bookmark>>[39m<<log commit working_copy mutable:: >>[38;5;12m<<log commit working_copy mutable commit_id shortest prefix::7>>[38;5;8m<<log commit working_copy mutable commit_id shortest rest::57c2400>>[39m<<log commit working_copy mutable::>>[0m
     <<graph line0::│>>  [1m[38;5;10m<<log commit working_copy mutable empty::(empty)>>[39m<<log commit working_copy mutable:: >>[38;5;10m<<log commit working_copy mutable empty description placeholder::(no description set)>>[39m<<log commit working_copy mutable::>>[0m
     <<graph line0::│>>  <<log commit::>>
     [1m[38;5;14m<<graph line0 log commit node immutable::◆>>[0m  [1m[38;5;5m<<log commit immutable change_id shortest prefix::q>>[0m[38;5;8m<<log commit immutable change_id shortest rest::pvuntsm>>[39m<<log commit immutable:: >>[38;5;3m<<log commit immutable author email local::test.user>><<log commit immutable author email::@>><<log commit immutable author email domain::example.com>>[39m<<log commit immutable:: >>[38;5;6m<<log commit immutable committer timestamp local format::2001-02-03 08:05:07>>[39m<<log commit immutable:: >>[38;5;5m<<log commit immutable tags name::my-tag>>[39m<<log commit immutable:: >>[1m[38;5;4m<<log commit immutable commit_id shortest prefix::e>>[0m[38;5;8m<<log commit immutable commit_id shortest rest::8849ae1>>[39m<<log commit immutable::>>
@@ -544,7 +544,7 @@ fn test_log_builtin_templates_colored_debug() {
     ");
 
     insta::assert_snapshot!(render(r#"builtin_log_detailed"#), @"
-    [1m[38;5;2m<<graph line0 log commit node working_copy mutable::@>>[0m  <<log commit::Commit ID: >>[38;5;4m<<log commit commit_id::aec3ec964d0771edea9da48a2a170bc6ffa1c725>>[39m<<log commit::>>
+    [1m[38;5;2m<<graph line0 log commit node working_copy mutable::@>>[0m  <<log commit::Commit ID: >>[38;5;4m<<log commit commit_id::757c2400a126639663afbd7ef3a98ae7a5e4fd41>>[39m<<log commit::>>
     <<graph line0::│>>  <<log commit::Change ID: >>[38;5;5m<<log commit change_id::rlvkpnrzqnoowoytxnquwvuryrwnrmlp>>[39m<<log commit::>>
     <<graph line0::│>>  <<log commit::Bookmarks: >>[38;5;5m<<log commit local_bookmarks name::my-bookmark>>[39m<<log commit::>>
     <<graph line0::│>>  <<log commit::Author   : >>[38;5;1m<<log commit name placeholder::(no name set)>>[39m<<log commit:: <>>[38;5;1m<<log commit email placeholder::(no email set)>>[39m<<log commit::> (>>[38;5;6m<<log commit author timestamp local format::2001-02-03 08:05:08>>[39m<<log commit::)>>
@@ -652,7 +652,7 @@ fn test_log_evolog_divergence() {
 #[test]
 fn test_evolog_json_word_wrap_warning() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -668,9 +668,9 @@ fn test_evolog_json_word_wrap_warning() {
         ])
     });
     insta::assert_snapshot!(output, @r#"
-    @  {"commit":{"commit_id":"815ae39f75f4b674932b60d0b8bc232550f86837","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"third\n","author":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"},"committer":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:10+07:00"}},"operation":{"id":"271cc6b3506df05a56b8d227918368386a16041ea384d69e3db3bef7c2de79bf7cf62b07fb7ce903b4e5f7003270a097306c232eab279e48eac8156e737dbf5e","parents":["754568aaa2fcc8c8b8caf02de1a825f52731325b0dd023ee73632fffba843af2402bee1d6f4a9ca731f06f184ecfdef2d41580776a2d5deba2da45bd9c6987d9"],"time":{"start":"2001-02-03T04:05:10+07:00","end":"2001-02-03T04:05:10+07:00"},"description":"describe commit 579039bca0f96bac750a56b5bd2af4ffeebb2e9d","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj describe -m third"}}}
-    ○  {"commit":{"commit_id":"579039bca0f96bac750a56b5bd2af4ffeebb2e9d","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"second\n","author":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"},"committer":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:09+07:00"}},"operation":{"id":"754568aaa2fcc8c8b8caf02de1a825f52731325b0dd023ee73632fffba843af2402bee1d6f4a9ca731f06f184ecfdef2d41580776a2d5deba2da45bd9c6987d9","parents":["1e1a8ca9529a609ffc1ae2b4e748ba96efb322b856f87a51efb2bc13aa95bc717c8cd2764c5c5270a9b447a5d2fd7c9cdeaa8314f1eef8410bd220bc45af2c84"],"time":{"start":"2001-02-03T04:05:09+07:00","end":"2001-02-03T04:05:09+07:00"},"description":"describe commit 68a505386f936fff6d718f55005e77ea72589bc1","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj describe -m second"}}}
-    ○  {"commit":{"commit_id":"68a505386f936fff6d718f55005e77ea72589bc1","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"first\n","author":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"},"committer":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"}},"operation":{"id":"1e1a8ca9529a609ffc1ae2b4e748ba96efb322b856f87a51efb2bc13aa95bc717c8cd2764c5c5270a9b447a5d2fd7c9cdeaa8314f1eef8410bd220bc45af2c84","parents":["f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030"],"time":{"start":"2001-02-03T04:05:08+07:00","end":"2001-02-03T04:05:08+07:00"},"description":"describe commit e8849ae12c709f2321908879bc724fdb2ab8a781","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj describe -m first"}}}
+    @  {"commit":{"commit_id":"815ae39f75f4b674932b60d0b8bc232550f86837","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"third\n","author":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"},"committer":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:10+07:00"}},"operation":{"id":"850cda0451d0bc8535618b1e8da1082377ebd2ce028720901e2c62b755c10c2ccec57584fc5b736a1c084aa61834e5023d4254e8090dd1953238ee0662a0d027","parents":["52f5986946eb720e0d469e7c07b16526d16ba1e2d02f0d82109f9946812a6e52b9b3f3d3664402eee0fff9b0fb26e7223629d59b18f9c4ce66d888583cc096bb"],"time":{"start":"2001-02-03T04:05:10+07:00","end":"2001-02-03T04:05:10+07:00"},"description":"describe commit 579039bca0f96bac750a56b5bd2af4ffeebb2e9d","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk describe -m third"}}}
+    ○  {"commit":{"commit_id":"579039bca0f96bac750a56b5bd2af4ffeebb2e9d","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"second\n","author":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"},"committer":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:09+07:00"}},"operation":{"id":"52f5986946eb720e0d469e7c07b16526d16ba1e2d02f0d82109f9946812a6e52b9b3f3d3664402eee0fff9b0fb26e7223629d59b18f9c4ce66d888583cc096bb","parents":["8c02e0e1ba843f3e9785b3a96096321ca29bc3aef2618c48fda5abf0e0af4918f786a111f42fcf4148cbf4b8a0e8c8cbb3546f945389b3ffd18142f659fe6101"],"time":{"start":"2001-02-03T04:05:09+07:00","end":"2001-02-03T04:05:09+07:00"},"description":"describe commit 68a505386f936fff6d718f55005e77ea72589bc1","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk describe -m second"}}}
+    ○  {"commit":{"commit_id":"68a505386f936fff6d718f55005e77ea72589bc1","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"first\n","author":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"},"committer":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"}},"operation":{"id":"8c02e0e1ba843f3e9785b3a96096321ca29bc3aef2618c48fda5abf0e0af4918f786a111f42fcf4148cbf4b8a0e8c8cbb3546f945389b3ffd18142f659fe6101","parents":["f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030"],"time":{"start":"2001-02-03T04:05:08+07:00","end":"2001-02-03T04:05:08+07:00"},"description":"describe commit e8849ae12c709f2321908879bc724fdb2ab8a781","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk describe -m first"}}}
     ○  {"commit":{"commit_id":"e8849ae12c709f2321908879bc724fdb2ab8a781","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"","author":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:07+07:00"},"committer":{"name":"Test User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:07+07:00"}},"operation":{"id":"f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030","parents":["00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"],"time":{"start":"2001-02-03T04:05:07+07:00","end":"2001-02-03T04:05:07+07:00"},"description":"add workspace 'default'","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":null,"attributes":{}}}
     [EOF]
     "#);
@@ -686,21 +686,21 @@ fn test_evolog_json_word_wrap_warning() {
     insta::assert_snapshot!(output, @r#"
     @  {"commit":{"commit_id":"815ae39f75f4b674932b60d0b8bc232550f86837","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"third\n","author":{"name":"Test
     │  User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"},"committer":{"name":"Test
-    │  User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:10+07:00"}},"operation":{"id":"271cc6b3506df05a56b8d227918368386a16041ea384d69e3db3bef7c2de79bf7cf62b07fb7ce903b4e5f7003270a097306c232eab279e48eac8156e737dbf5e","parents":["754568aaa2fcc8c8b8caf02de1a825f52731325b0dd023ee73632fffba843af2402bee1d6f4a9ca731f06f184ecfdef2d41580776a2d5deba2da45bd9c6987d9"],"time":{"start":"2001-02-03T04:05:10+07:00","end":"2001-02-03T04:05:10+07:00"},"description":"describe
+    │  User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:10+07:00"}},"operation":{"id":"850cda0451d0bc8535618b1e8da1082377ebd2ce028720901e2c62b755c10c2ccec57584fc5b736a1c084aa61834e5023d4254e8090dd1953238ee0662a0d027","parents":["52f5986946eb720e0d469e7c07b16526d16ba1e2d02f0d82109f9946812a6e52b9b3f3d3664402eee0fff9b0fb26e7223629d59b18f9c4ce66d888583cc096bb"],"time":{"start":"2001-02-03T04:05:10+07:00","end":"2001-02-03T04:05:10+07:00"},"description":"describe
     │  commit
-    │  579039bca0f96bac750a56b5bd2af4ffeebb2e9d","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj
+    │  579039bca0f96bac750a56b5bd2af4ffeebb2e9d","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk
     │  describe -m third"}}}
     ○  {"commit":{"commit_id":"579039bca0f96bac750a56b5bd2af4ffeebb2e9d","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"second\n","author":{"name":"Test
     │  User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"},"committer":{"name":"Test
-    │  User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:09+07:00"}},"operation":{"id":"754568aaa2fcc8c8b8caf02de1a825f52731325b0dd023ee73632fffba843af2402bee1d6f4a9ca731f06f184ecfdef2d41580776a2d5deba2da45bd9c6987d9","parents":["1e1a8ca9529a609ffc1ae2b4e748ba96efb322b856f87a51efb2bc13aa95bc717c8cd2764c5c5270a9b447a5d2fd7c9cdeaa8314f1eef8410bd220bc45af2c84"],"time":{"start":"2001-02-03T04:05:09+07:00","end":"2001-02-03T04:05:09+07:00"},"description":"describe
+    │  User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:09+07:00"}},"operation":{"id":"52f5986946eb720e0d469e7c07b16526d16ba1e2d02f0d82109f9946812a6e52b9b3f3d3664402eee0fff9b0fb26e7223629d59b18f9c4ce66d888583cc096bb","parents":["8c02e0e1ba843f3e9785b3a96096321ca29bc3aef2618c48fda5abf0e0af4918f786a111f42fcf4148cbf4b8a0e8c8cbb3546f945389b3ffd18142f659fe6101"],"time":{"start":"2001-02-03T04:05:09+07:00","end":"2001-02-03T04:05:09+07:00"},"description":"describe
     │  commit
-    │  68a505386f936fff6d718f55005e77ea72589bc1","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj
+    │  68a505386f936fff6d718f55005e77ea72589bc1","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk
     │  describe -m second"}}}
     ○  {"commit":{"commit_id":"68a505386f936fff6d718f55005e77ea72589bc1","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"first\n","author":{"name":"Test
     │  User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"},"committer":{"name":"Test
-    │  User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"}},"operation":{"id":"1e1a8ca9529a609ffc1ae2b4e748ba96efb322b856f87a51efb2bc13aa95bc717c8cd2764c5c5270a9b447a5d2fd7c9cdeaa8314f1eef8410bd220bc45af2c84","parents":["f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030"],"time":{"start":"2001-02-03T04:05:08+07:00","end":"2001-02-03T04:05:08+07:00"},"description":"describe
+    │  User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:08+07:00"}},"operation":{"id":"8c02e0e1ba843f3e9785b3a96096321ca29bc3aef2618c48fda5abf0e0af4918f786a111f42fcf4148cbf4b8a0e8c8cbb3546f945389b3ffd18142f659fe6101","parents":["f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030"],"time":{"start":"2001-02-03T04:05:08+07:00","end":"2001-02-03T04:05:08+07:00"},"description":"describe
     │  commit
-    │  e8849ae12c709f2321908879bc724fdb2ab8a781","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj
+    │  e8849ae12c709f2321908879bc724fdb2ab8a781","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk
     │  describe -m first"}}}
     ○  {"commit":{"commit_id":"e8849ae12c709f2321908879bc724fdb2ab8a781","parents":["0000000000000000000000000000000000000000"],"change_id":"qpvuntsmwlqtpsluzzsnyyzlmlwvmlnu","description":"","author":{"name":"Test
        User","email":"test.user@example.com","timestamp":"2001-02-03T04:05:07+07:00"},"committer":{"name":"Test
@@ -1975,7 +1975,7 @@ fn test_log_format_trailers() {
 #[test]
 fn test_log_revset() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["desc", "-m=first commit"]).success();
@@ -2076,7 +2076,7 @@ fn test_log_revset() {
       |             ^---
       |
       = expected <EOI>, `@`, `:`, `-`, `+`, `::`, `..`, `|`, `&`, or `~`
-    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `jj help -k revsets` for revsets syntax and how to quote symbols.
+    Hint: See https://docs.jj-vcs.dev/latest/revsets/ or use `kk help -k revsets` for revsets syntax and how to quote symbols.
     [EOF]
     [exit status: 1]
     ");
@@ -2142,7 +2142,7 @@ fn test_log_git_web_url() {
 #[test]
 fn test_log_json_word_wrap_warning() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -2211,7 +2211,7 @@ fn test_log_json_word_wrap_warning() {
 #[test]
 fn test_log_json_word_wrap_warning_dedup() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["describe", "-m", "first"]).success();
@@ -2237,7 +2237,7 @@ fn test_log_json_word_wrap_warning_dedup() {
 #[test]
 fn test_show_json_no_warning() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     // `jj show` does not respect `ui.log-word-wrap`, so the warning is not
@@ -2266,7 +2266,7 @@ fn test_show_json_no_warning() {
 #[test]
 fn test_op_log_json_word_wrap_warning() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
     work_dir.run_jj(["commit", "-m", "first"]).success();
@@ -2281,9 +2281,9 @@ fn test_op_log_json_word_wrap_warning() {
         "--config=ui.log-word-wrap=false",
     ]);
     insta::assert_snapshot!(output, @r#"
-    @  {"id":"43503c38c0b136292ee5b67e068cddf23da6805a389518665a83db22eeacd6e4203ff92479527518ba4f329ae59cd43da5ae55c672a187fe2dc0292a8f420989","parents":["e404b54ed415bff2cfcf191f3f314dc3f35981a69a5be029350ead9070873b65665031bf6abfed00caf3512937241ea77ff361fabe464f584f7fddde0f1b52d8"],"time":{"start":"2001-02-03T04:05:10+07:00","end":"2001-02-03T04:05:10+07:00"},"description":"commit 848a549309fd33771bbb9f9ce900e60daf23d9f2","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj commit -m third"}}
-    ○  {"id":"e404b54ed415bff2cfcf191f3f314dc3f35981a69a5be029350ead9070873b65665031bf6abfed00caf3512937241ea77ff361fabe464f584f7fddde0f1b52d8","parents":["d3314e5ecadc5653bdd56521f4d5a0020536913e450a807d9b47f62ea3ef4716288b6a277c16ad23f94cfc5453b3a64057e5d527accc379164927022f09e7305"],"time":{"start":"2001-02-03T04:05:09+07:00","end":"2001-02-03T04:05:09+07:00"},"description":"commit eb9fd2ab82e77ef1ec8359752554a2ce8d906194","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj commit -m second"}}
-    ○  {"id":"d3314e5ecadc5653bdd56521f4d5a0020536913e450a807d9b47f62ea3ef4716288b6a277c16ad23f94cfc5453b3a64057e5d527accc379164927022f09e7305","parents":["f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030"],"time":{"start":"2001-02-03T04:05:08+07:00","end":"2001-02-03T04:05:08+07:00"},"description":"commit e8849ae12c709f2321908879bc724fdb2ab8a781","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj commit -m first"}}
+    @  {"id":"a330944dca96cd916b4cd712203fb2db944c305eb03bcf137cbdebdd24f095479716f2e1056f522f7c281c858b509aa396148676e63a82c1ff95e27e388cf909","parents":["faa97f02b0fc5bd43ba619b78f61251fc4d90f168383b837cc8e0f40ad895ae6bf3fc8b22fdd9962dd828e60f90757ac20af909cf54bdf9aea6ba79e2d37d861"],"time":{"start":"2001-02-03T04:05:10+07:00","end":"2001-02-03T04:05:10+07:00"},"description":"commit 848a549309fd33771bbb9f9ce900e60daf23d9f2","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk commit -m third"}}
+    ○  {"id":"faa97f02b0fc5bd43ba619b78f61251fc4d90f168383b837cc8e0f40ad895ae6bf3fc8b22fdd9962dd828e60f90757ac20af909cf54bdf9aea6ba79e2d37d861","parents":["34af33ba361f4409f40900890046d1b8633db38d4bacaea79c5fa201e425a22ae0bbfbd8a9838b26885e1c273af33eda3ef693db9f2619b98676cd5f5b9a950f"],"time":{"start":"2001-02-03T04:05:09+07:00","end":"2001-02-03T04:05:09+07:00"},"description":"commit eb9fd2ab82e77ef1ec8359752554a2ce8d906194","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk commit -m second"}}
+    ○  {"id":"34af33ba361f4409f40900890046d1b8633db38d4bacaea79c5fa201e425a22ae0bbfbd8a9838b26885e1c273af33eda3ef693db9f2619b98676cd5f5b9a950f","parents":["f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030"],"time":{"start":"2001-02-03T04:05:08+07:00","end":"2001-02-03T04:05:08+07:00"},"description":"commit e8849ae12c709f2321908879bc724fdb2ab8a781","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk commit -m first"}}
     ○  {"id":"f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030","parents":["00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"],"time":{"start":"2001-02-03T04:05:07+07:00","end":"2001-02-03T04:05:07+07:00"},"description":"add workspace 'default'","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":null,"attributes":{}}
     ○  {"id":"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000","parents":[],"time":{"start":"1970-01-01T00:00:00+00:00","end":"1970-01-01T00:00:00+00:00"},"description":"","hostname":"","username":"","is_snapshot":false,"workspace_name":null,"attributes":{}}
     [EOF]
@@ -2297,14 +2297,14 @@ fn test_op_log_json_word_wrap_warning() {
         "--config=ui.log-word-wrap=true",
     ]);
     insta::assert_snapshot!(output, @r#"
-    @  {"id":"43503c38c0b136292ee5b67e068cddf23da6805a389518665a83db22eeacd6e4203ff92479527518ba4f329ae59cd43da5ae55c672a187fe2dc0292a8f420989","parents":["e404b54ed415bff2cfcf191f3f314dc3f35981a69a5be029350ead9070873b65665031bf6abfed00caf3512937241ea77ff361fabe464f584f7fddde0f1b52d8"],"time":{"start":"2001-02-03T04:05:10+07:00","end":"2001-02-03T04:05:10+07:00"},"description":"commit
-    │  848a549309fd33771bbb9f9ce900e60daf23d9f2","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj
+    @  {"id":"a330944dca96cd916b4cd712203fb2db944c305eb03bcf137cbdebdd24f095479716f2e1056f522f7c281c858b509aa396148676e63a82c1ff95e27e388cf909","parents":["faa97f02b0fc5bd43ba619b78f61251fc4d90f168383b837cc8e0f40ad895ae6bf3fc8b22fdd9962dd828e60f90757ac20af909cf54bdf9aea6ba79e2d37d861"],"time":{"start":"2001-02-03T04:05:10+07:00","end":"2001-02-03T04:05:10+07:00"},"description":"commit
+    │  848a549309fd33771bbb9f9ce900e60daf23d9f2","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk
     │  commit -m third"}}
-    ○  {"id":"e404b54ed415bff2cfcf191f3f314dc3f35981a69a5be029350ead9070873b65665031bf6abfed00caf3512937241ea77ff361fabe464f584f7fddde0f1b52d8","parents":["d3314e5ecadc5653bdd56521f4d5a0020536913e450a807d9b47f62ea3ef4716288b6a277c16ad23f94cfc5453b3a64057e5d527accc379164927022f09e7305"],"time":{"start":"2001-02-03T04:05:09+07:00","end":"2001-02-03T04:05:09+07:00"},"description":"commit
-    │  eb9fd2ab82e77ef1ec8359752554a2ce8d906194","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj
+    ○  {"id":"faa97f02b0fc5bd43ba619b78f61251fc4d90f168383b837cc8e0f40ad895ae6bf3fc8b22fdd9962dd828e60f90757ac20af909cf54bdf9aea6ba79e2d37d861","parents":["34af33ba361f4409f40900890046d1b8633db38d4bacaea79c5fa201e425a22ae0bbfbd8a9838b26885e1c273af33eda3ef693db9f2619b98676cd5f5b9a950f"],"time":{"start":"2001-02-03T04:05:09+07:00","end":"2001-02-03T04:05:09+07:00"},"description":"commit
+    │  eb9fd2ab82e77ef1ec8359752554a2ce8d906194","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk
     │  commit -m second"}}
-    ○  {"id":"d3314e5ecadc5653bdd56521f4d5a0020536913e450a807d9b47f62ea3ef4716288b6a277c16ad23f94cfc5453b3a64057e5d527accc379164927022f09e7305","parents":["f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030"],"time":{"start":"2001-02-03T04:05:08+07:00","end":"2001-02-03T04:05:08+07:00"},"description":"commit
-    │  e8849ae12c709f2321908879bc724fdb2ab8a781","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"jj
+    ○  {"id":"34af33ba361f4409f40900890046d1b8633db38d4bacaea79c5fa201e425a22ae0bbfbd8a9838b26885e1c273af33eda3ef693db9f2619b98676cd5f5b9a950f","parents":["f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030"],"time":{"start":"2001-02-03T04:05:08+07:00","end":"2001-02-03T04:05:08+07:00"},"description":"commit
+    │  e8849ae12c709f2321908879bc724fdb2ab8a781","hostname":"host.example.com","username":"test-username","is_snapshot":false,"workspace_name":"default","attributes":{"args":"kk
     │  commit -m first"}}
     ○  {"id":"f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030","parents":["00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"],"time":{"start":"2001-02-03T04:05:07+07:00","end":"2001-02-03T04:05:07+07:00"},"description":"add
     │  workspace

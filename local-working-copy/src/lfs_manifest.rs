@@ -222,7 +222,7 @@ impl Manifest {
         }
 
         let mut builder = MergedTreeBuilder::new(tree.clone());
-        builder.set_or_remove_merge(path().to_owned(), value);
+        builder.set_or_remove_merge(path().to_owned(), value).map_err(io::Error::other)?;
         builder.write_tree().await.map_err(io::Error::other)
     }
 

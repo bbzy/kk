@@ -18,8 +18,6 @@ mod test_bisect_command;
 mod test_bookmark_command;
 mod test_builtin_aliases;
 mod test_bundle_command;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod test_remote_build;
 mod test_clean_command;
 mod test_commit_command;
 mod test_commit_template;
@@ -75,6 +73,8 @@ mod test_op_revert_command;
 mod test_operations;
 mod test_parallelize_command;
 mod test_rebase_command;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod test_remote_build;
 mod test_repo_change_report;
 mod test_resolve_command;
 mod test_restore_command;

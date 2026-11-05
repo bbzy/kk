@@ -131,7 +131,8 @@ impl RunnerOptions {
         tx: Transaction,
         description: impl Into<String>,
     ) -> Result<Arc<ReadonlyRepo>, TransactionCommitError> {
-        self.maybe_commit_transaction_checked(tx, description, false).await
+        self.maybe_commit_transaction_checked(tx, description, false)
+            .await
     }
 
     /// Publishes only against the transaction's original head when required.
@@ -152,7 +153,6 @@ impl RunnerOptions {
             Ok(unpublished_op.leave_unpublished())
         }
     }
-
 }
 
 /// Something noteworthy that happened while snapshotting the working copy,

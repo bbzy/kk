@@ -14,13 +14,15 @@
 
 //! A wrapper around the [`Backend`] that provides convenient types and caching.
 
-use std::any::{Any, TypeId};
+use std::any::Any;
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 
 use futures::AsyncRead;
@@ -90,7 +92,7 @@ impl Store {
             merge_options,
             tree_merge_cache: OnceLock::new(),
             extension_caches: Mutex::new(HashMap::new()),
-                    empty_cache: OnceLock::new(),
+            empty_cache: OnceLock::new(),
         })
     }
 
@@ -114,19 +116,23 @@ impl Store {
         &self.merge_options
     }
 
-    /// Returns the copy records between `root` and `head`. See
-    /// [`Backend::get_copy_records()`].
     pub(crate) fn tree_merge_cache(&self) -> &TreeMergeCache {
-        self.tree_merge_cache.get_or_init(|| TreeMergeCache::new(self))
+        self.tree_merge_cache
+            .get_or_init(|| TreeMergeCache::new(self))
     }
 
     /// Returns a typed cache shared by higher-layer operations using this Store.
     pub fn extension_cache<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
-        let value = self.extension_caches.lock().unwrap()
+        let value = self
+            .extension_caches
+            .lock()
+            .unwrap()
             .entry(TypeId::of::<T>())
             .or_insert_with(|| Arc::new(T::default()))
             .clone();
-        value.downcast::<T>().unwrap_or_else(|_| unreachable!("cache keys identify their value type"))
+        value
+            .downcast::<T>()
+            .unwrap_or_else(|_| unreachable!("cache keys identify their value type"))
     }
 
     /// Rebuildable merge-empty results for this Store's immutable context.
@@ -140,6 +146,7 @@ impl Store {
             .as_ref()
     }
 
+    /// Returns copy records between `root` and `head`. See [`Backend::get_copy_records()`].
     pub fn get_copy_records(
         &self,
         paths: Option<&[RepoPathBuf]>,

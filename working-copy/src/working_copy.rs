@@ -25,6 +25,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use jj_config::settings::UserSettings;
 use jj_core::backend::BackendError;
+use jj_core::backend::CommitId;
 use jj_core::commit::Commit;
 use jj_core::matchers::Matcher;
 use jj_core::merged_tree::MergedTree;
@@ -37,7 +38,6 @@ use jj_core::repo_path::RepoPathBuf;
 use jj_core::store::Store;
 use thiserror::Error;
 
-use jj_core::backend::CommitId;
 use crate::gitignore::GitIgnoreError;
 use crate::gitignore::GitIgnoreFile;
 
