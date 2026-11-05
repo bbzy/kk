@@ -16,6 +16,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::error::Error;
@@ -35,9 +36,10 @@ use std::ops::Range;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
-use std::slice;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::time::SystemTime;
@@ -116,7 +118,7 @@ use jj_working_copy::working_copy::WorkingCopyStateError;
 use once_cell::unsync::OnceCell;
 use pollster::FutureExt as _;
 use prost::Message as _;
-use rayon::iter::IntoParallelIterator as _;
+use rayon::iter::IntoParallelRefMutIterator as _;
 use rayon::prelude::IndexedParallelIterator as _;
 use rayon::prelude::ParallelIterator as _;
 #[cfg(feature = "git")]
@@ -140,6 +142,7 @@ use crate::repo_attributes::RepositoryAttributes;
 use jj_config::settings::HumanByteSize;
 
 mod clean;
+mod file_state_cache;
 #[cfg(feature = "git")]
 mod lfs_checkout;
 pub use clean::CleanError;
@@ -468,15 +471,21 @@ impl FileState {
     }
 }
 
-/// Owned map of path to file states, backed by proto data.
+/// Owned map of paths to file states, backed by protobuf entries or a cached view.
 #[derive(Clone, Debug)]
 struct FileStatesMap {
     data: Vec<crate::protos::local_working_copy::FileStateEntry>,
+    cached: Option<file_state_cache::CachedFileStates>,
+    snapshot_validated: bool,
 }
 
 impl FileStatesMap {
     fn new() -> Self {
-        Self { data: Vec::new() }
+        Self {
+            data: Vec::new(),
+            cached: None,
+            snapshot_validated: false,
+        }
     }
 
     fn from_proto(
@@ -491,7 +500,11 @@ impl FileStatesMap {
             });
         }
         debug_assert!(is_file_state_entries_proto_unique_and_sorted(&data));
-        Self { data }
+        Self {
+            data,
+            cached: None,
+            snapshot_validated: false,
+        }
     }
 
     /// Merges changed and deleted entries into this map. The changed entries
@@ -504,10 +517,20 @@ impl FileStatesMap {
         if changed_file_states.is_empty() && deleted_files.is_empty() {
             return;
         }
+        self.snapshot_validated = false;
         debug_assert!(
             changed_file_states.is_sorted_by(|(path1, _), (path2, _)| path1 < path2),
             "changed_file_states must be sorted and have no duplicates"
         );
+        if deleted_files.is_empty()
+            && let Some(cached) = &mut self.cached
+            && file_state_cache::replace(cached, &changed_file_states).is_some()
+        {
+            return;
+        }
+        if let Some(cached) = self.cached.take() {
+            self.data = FileStates::from_cached(&cached).entries_to_proto();
+        }
         self.data = itertools::merge_join_by(
             mem::take(&mut self.data),
             changed_file_states,
@@ -532,38 +555,262 @@ impl FileStatesMap {
     }
 
     fn clear(&mut self) {
+        self.snapshot_validated = false;
         self.data.clear();
+        self.cached = None;
     }
 
     /// Returns read-only map containing all file states.
     fn all(&self) -> FileStates<'_> {
-        FileStates::from_sorted(&self.data)
+        if let Some(cached) = &self.cached {
+            FileStates::from_cached(cached)
+        } else {
+            FileStates::from_sorted(&self.data)
+        }
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+enum FileStateSource<'a> {
+    Proto(&'a [crate::protos::local_working_copy::FileStateEntry]),
+    Cached(&'a file_state_cache::CachedFileStates),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FileStateEntries<'a> {
+    source: FileStateSource<'a>,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Clone, Copy)]
+enum FileStateRef<'a> {
+    Proto(Option<&'a crate::protos::local_working_copy::FileState>),
+    Cached(&'a [u8]),
+}
+
+#[derive(Clone, Copy)]
+struct FileStateEntryRef<'a> {
+    path: &'a str,
+    state: FileStateRef<'a>,
+}
+
+impl FileStateEntryRef<'_> {
+    fn proto_state(&self) -> Option<crate::protos::local_working_copy::FileState> {
+        match self.state {
+            FileStateRef::Proto(value) => value.copied(),
+            FileStateRef::Cached(row) => file_state_cache::state(row),
+        }
+    }
+
+    fn file_state(&self) -> FileState {
+        file_state_from_proto(&self.proto_state().unwrap())
+    }
+
+    fn to_proto(self) -> crate::protos::local_working_copy::FileStateEntry {
+        crate::protos::local_working_copy::FileStateEntry {
+            path: self.path.to_owned(),
+            state: self.proto_state(),
+        }
+    }
+}
+
+impl<'a> FileStateEntries<'a> {
+    fn from_proto(data: &'a [crate::protos::local_working_copy::FileStateEntry]) -> Self {
+        Self {
+            source: FileStateSource::Proto(data),
+            start: 0,
+            end: data.len(),
+        }
+    }
+
+    fn from_cached(data: &'a file_state_cache::CachedFileStates) -> Self {
+        Self {
+            source: FileStateSource::Cached(data),
+            start: 0,
+            end: data.len(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.end - self.start
+    }
+
+    fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+
+    fn entry(&self, index: usize) -> FileStateEntryRef<'a> {
+        assert!(index < self.len());
+        let index = self.start + index;
+        match self.source {
+            FileStateSource::Proto(data) => {
+                let entry = &data[index];
+                FileStateEntryRef {
+                    path: &entry.path,
+                    state: FileStateRef::Proto(entry.state.as_ref()),
+                }
+            }
+            FileStateSource::Cached(data) => {
+                let (path, row) = data.entry(index);
+                FileStateEntryRef {
+                    path,
+                    state: FileStateRef::Cached(row),
+                }
+            }
+        }
+    }
+
+    fn slice(&self, range: Range<usize>) -> Self {
+        assert!(range.start <= range.end && range.end <= self.len());
+        Self {
+            source: self.source,
+            start: self.start + range.start,
+            end: self.start + range.end,
+        }
+    }
+
+    fn partition_point(&self, mut predicate: impl FnMut(&str) -> bool) -> usize {
+        match self.source {
+            FileStateSource::Proto(data) => {
+                data[self.start..self.end].partition_point(|entry| predicate(&entry.path))
+            }
+            FileStateSource::Cached(data) => data
+                .rows(self.start..self.end)
+                .partition_point(|row| predicate(data.entry_from_row(row).0)),
+        }
+    }
+
+    fn binary_search_by(&self, mut compare: impl FnMut(&str) -> Ordering) -> Result<usize, usize> {
+        match self.source {
+            FileStateSource::Proto(data) => {
+                data[self.start..self.end].binary_search_by(|entry| compare(&entry.path))
+            }
+            FileStateSource::Cached(data) => data
+                .rows(self.start..self.end)
+                .binary_search_by(|row| compare(data.entry_from_row(row).0)),
+        }
+    }
+
+    fn iter(&self) -> FileStateEntriesIter<'a> {
+        FileStateEntriesIter {
+            entries: *self,
+            range: 0..self.len(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FileStateEntriesIter<'a> {
+    entries: FileStateEntries<'a>,
+    range: Range<usize>,
+}
+
+impl<'a> Iterator for FileStateEntriesIter<'a> {
+    type Item = FileStateEntryRef<'a>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.range.next().map(|index| self.entries.entry(index))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.range.size_hint()
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.range.nth(n).map(|index| self.entries.entry(index))
+    }
+}
+
+impl DoubleEndedIterator for FileStateEntriesIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.range
+            .next_back()
+            .map(|index| self.entries.entry(index))
+    }
+
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        self.range
+            .nth_back(n)
+            .map(|index| self.entries.entry(index))
+    }
+}
+
+impl ExactSizeIterator for FileStateEntriesIter<'_> {}
+impl iter::FusedIterator for FileStateEntriesIter<'_> {}
+
+/// Iterates cached file states, decoding only entries that are requested.
+#[derive(Clone, Debug)]
+pub struct FileStatesIter<'a> {
+    entries: FileStateEntriesIter<'a>,
+}
+
+impl<'a> Iterator for FileStatesIter<'a> {
+    type Item = (&'a RepoPath, FileState);
+    fn next(&mut self) -> Option<Self::Item> {
+        self.entries.next().map(file_state_entry_from_view)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.entries.size_hint()
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.entries.nth(n).map(file_state_entry_from_view)
+    }
+}
+
+impl DoubleEndedIterator for FileStatesIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.entries.next_back().map(file_state_entry_from_view)
+    }
+
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        self.entries.nth_back(n).map(file_state_entry_from_view)
+    }
+}
+
+impl ExactSizeIterator for FileStatesIter<'_> {}
+impl iter::FusedIterator for FileStatesIter<'_> {}
 
 /// Read-only map of path to file states, possibly filtered by path prefix.
 #[derive(Clone, Copy, Debug)]
 pub struct FileStates<'a> {
-    data: &'a [crate::protos::local_working_copy::FileStateEntry],
+    data: FileStateEntries<'a>,
 }
 
 impl<'a> FileStates<'a> {
     fn from_sorted(data: &'a [crate::protos::local_working_copy::FileStateEntry]) -> Self {
         debug_assert!(is_file_state_entries_proto_unique_and_sorted(data));
-        Self { data }
+        Self {
+            data: FileStateEntries::from_proto(data),
+        }
+    }
+
+    fn from_cached(cached: &'a file_state_cache::CachedFileStates) -> Self {
+        Self {
+            data: FileStateEntries::from_cached(cached),
+        }
+    }
+
+    fn entries_to_proto(&self) -> Vec<crate::protos::local_working_copy::FileStateEntry> {
+        self.data.iter().map(|entry| entry.to_proto()).collect()
     }
 
     /// Returns file states under the given directory path.
     pub fn prefixed(&self, base: &RepoPath) -> Self {
         let range = self.prefixed_range(base);
-        Self::from_sorted(&self.data[range])
+        Self {
+            data: self.data.slice(range),
+        }
     }
 
     /// Faster version of `prefixed("<dir>/<base>")`. Requires that all entries
     /// share the same prefix `dir`.
     fn prefixed_at(&self, dir: &RepoPath, base: &RepoPathComponent) -> Self {
         let range = self.prefixed_range_at(dir, base);
-        Self::from_sorted(&self.data[range])
+        Self {
+            data: self.data.slice(range),
+        }
     }
 
     /// Returns true if this contains no entries.
@@ -579,8 +826,7 @@ impl<'a> FileStates<'a> {
     /// Returns file state for the given `path`.
     pub fn get(&self, path: &RepoPath) -> Option<FileState> {
         let pos = self.exact_position(path)?;
-        let (_, state) = file_state_entry_from_proto(&self.data[pos]);
-        Some(state)
+        Some(self.data.entry(pos).file_state())
     }
 
     /// Returns the executable bit state if `path` is a normal file.
@@ -595,17 +841,12 @@ impl<'a> FileStates<'a> {
     /// the same prefix `dir`.
     fn get_at(&self, dir: &RepoPath, name: &RepoPathComponent) -> Option<FileState> {
         let pos = self.exact_position_at(dir, name)?;
-        let (_, state) = file_state_entry_from_proto(&self.data[pos]);
-        Some(state)
+        Some(self.data.entry(pos).file_state())
     }
 
     fn exact_position(&self, path: &RepoPath) -> Option<usize> {
         self.data
-            .binary_search_by(|entry| {
-                RepoPath::from_internal_string(&entry.path)
-                    .unwrap()
-                    .cmp(path)
-            })
+            .binary_search_by(|entry| RepoPath::from_internal_string(entry).unwrap().cmp(path))
             .ok()
     }
 
@@ -615,7 +856,7 @@ impl<'a> FileStates<'a> {
         let prefix_len = dir.as_internal_file_string().len() + slash_len;
         self.data
             .binary_search_by(|entry| {
-                let tail = entry.path.get(prefix_len..).unwrap_or("");
+                let tail = entry.get(prefix_len..).unwrap_or("");
                 match tail.split_once('/') {
                     // "<name>/*" > "<name>"
                     Some((pre, _)) => pre.cmp(name.as_internal_str()).then(Ordering::Greater),
@@ -628,12 +869,15 @@ impl<'a> FileStates<'a> {
     fn prefixed_range(&self, base: &RepoPath) -> Range<usize> {
         let start = self
             .data
-            .partition_point(|entry| RepoPath::from_internal_string(&entry.path).unwrap() < base);
-        let len = self.data[start..].partition_point(|entry| {
-            RepoPath::from_internal_string(&entry.path)
-                .unwrap()
-                .starts_with(base)
-        });
+            .partition_point(|entry| RepoPath::from_internal_string(entry).unwrap() < base);
+        let len = self
+            .data
+            .slice(start..self.data.len())
+            .partition_point(|entry| {
+                RepoPath::from_internal_string(entry)
+                    .unwrap()
+                    .starts_with(base)
+            });
         start..(start + len)
     }
 
@@ -642,35 +886,35 @@ impl<'a> FileStates<'a> {
         let slash_len = usize::from(!dir.is_root());
         let prefix_len = dir.as_internal_file_string().len() + slash_len;
         let start = self.data.partition_point(|entry| {
-            let tail = entry.path.get(prefix_len..).unwrap_or("");
+            let tail = entry.get(prefix_len..).unwrap_or("");
             let entry_name = tail.split_once('/').map_or(tail, |(name, _)| name);
             entry_name < base.as_internal_str()
         });
-        let len = self.data[start..].partition_point(|entry| {
-            let tail = entry.path.get(prefix_len..).unwrap_or("");
-            let entry_name = tail.split_once('/').map_or(tail, |(name, _)| name);
-            entry_name == base.as_internal_str()
-        });
+        let len = self
+            .data
+            .slice(start..self.data.len())
+            .partition_point(|entry| {
+                let tail = entry.get(prefix_len..).unwrap_or("");
+                let entry_name = tail.split_once('/').map_or(tail, |(name, _)| name);
+                entry_name == base.as_internal_str()
+            });
         start..(start + len)
     }
 
     /// Iterates file state entries sorted by path.
     pub fn iter(&self) -> FileStatesIter<'a> {
-        self.data.iter().map(file_state_entry_from_proto)
+        FileStatesIter {
+            entries: self.data.iter(),
+        }
     }
 
     /// Iterates sorted file paths.
     pub fn paths(&self) -> impl ExactSizeIterator<Item = &'a RepoPath> + use<'a> {
         self.data
             .iter()
-            .map(|entry| RepoPath::from_internal_string(&entry.path).unwrap())
+            .map(|entry| RepoPath::from_internal_string(entry.path).unwrap())
     }
 }
-
-type FileStatesIter<'a> = iter::Map<
-    slice::Iter<'a, crate::protos::local_working_copy::FileStateEntry>,
-    fn(&crate::protos::local_working_copy::FileStateEntry) -> (&RepoPath, FileState),
->;
 
 impl<'a> IntoIterator for FileStates<'a> {
     type Item = (&'a RepoPath, FileState);
@@ -736,11 +980,11 @@ fn file_state_to_proto(file_state: &FileState) -> crate::protos::local_working_c
     proto
 }
 
-fn file_state_entry_from_proto(
-    proto: &crate::protos::local_working_copy::FileStateEntry,
-) -> (&RepoPath, FileState) {
-    let path = RepoPath::from_internal_string(&proto.path).unwrap();
-    (path, file_state_from_proto(proto.state.as_ref().unwrap()))
+fn file_state_entry_from_view(entry: FileStateEntryRef<'_>) -> (&RepoPath, FileState) {
+    (
+        RepoPath::from_internal_string(entry.path).unwrap(),
+        entry.file_state(),
+    )
 }
 
 fn file_state_entry_to_proto(
@@ -931,6 +1175,12 @@ fn can_create_new_file(disk_path: &Path) -> Result<bool, CheckoutError> {
 }
 
 const RESERVED_DIR_NAMES: &[&str] = &[".git", ".kk", ".jj"];
+
+fn has_nested_repository(directory: &Path) -> bool {
+    RESERVED_DIR_NAMES
+        .iter()
+        .any(|name| directory.join(name).symlink_metadata().is_ok())
+}
 
 fn file_identity_from_symlink_path(disk_path: &Path) -> io::Result<Option<FileIdentity>> {
     match FileIdentity::from_symlink_path(disk_path) {
@@ -1308,16 +1558,28 @@ impl TreeState {
     }
 
     async fn set_tree(&mut self, new_tree: &MergedTree) -> Result<(), BackendError> {
+        self.set_tree_with_rules(new_tree, false).await
+    }
+
+    async fn set_tree_with_rules(
+        &mut self,
+        new_tree: &MergedTree,
+        attribute_rules_unchanged: bool,
+    ) -> Result<(), BackendError> {
+        if self.tree.tree_ids_and_labels() != new_tree.tree_ids_and_labels() {
+            self.file_states.snapshot_validated = false;
+        }
         // Missing working-copy attributes fall back to the recorded tree, including
         // attributes outside sparse paths. Recheck policies after that fallback changes.
-        if let Some(entry) = self
-            .tree
-            .diff(
-                new_tree,
-                &crate::repo_attributes::AttributesMatcher(&EverythingMatcher),
-            )
-            .next()
-            .await
+        if !attribute_rules_unchanged
+            && let Some(entry) = self
+                .tree
+                .diff(
+                    new_tree,
+                    &crate::repo_attributes::AttributesMatcher(&EverythingMatcher),
+                )
+                .next()
+                .await
         {
             entry.values?;
             self.conversion_fingerprint = None;
@@ -1338,18 +1600,50 @@ impl TreeState {
 
     fn read(&mut self, tree_state_path: &Path, mut file: File) -> Result<(), TreeStateError> {
         self.update_own_mtime();
-        let mut buf = Vec::new();
-        file.read_to_end(&mut buf)
-            .map_err(|err| TreeStateError::ReadTreeState {
-                path: tree_state_path.to_owned(),
-                source: err,
-            })?;
-        let proto = crate::protos::local_working_copy::TreeState::decode(&*buf).map_err(|err| {
-            TreeStateError::DecodeTreeState {
-                path: tree_state_path.to_owned(),
-                source: err,
-            }
-        })?;
+        let source = file
+            .metadata()
+            .ok()
+            .and_then(|metadata| file_state_cache::signature(&metadata));
+        let cached =
+            source.and_then(|signature| file_state_cache::load(&self.state_path, signature));
+        let (proto, file_states) =
+            if let Some(cached) = cached {
+                cached
+            } else {
+                let mut buf = Vec::new();
+                file.read_to_end(&mut buf)
+                    .map_err(|err| TreeStateError::ReadTreeState {
+                        path: tree_state_path.to_owned(),
+                        source: err,
+                    })?;
+                let mut proto = crate::protos::local_working_copy::TreeState::decode(&*buf)
+                    .map_err(|err| TreeStateError::DecodeTreeState {
+                        path: tree_state_path.to_owned(),
+                        source: err,
+                    })?;
+                let file_states = FileStatesMap::from_proto(
+                    mem::take(&mut proto.file_states),
+                    proto.is_file_states_sorted,
+                );
+                proto.is_file_states_sorted = true;
+                if let Some(source) = source
+                    && file
+                        .metadata()
+                        .ok()
+                        .and_then(|metadata| file_state_cache::signature(&metadata))
+                        == Some(source)
+                {
+                    file_state_cache::save(
+                        &self.state_path,
+                        &mut proto,
+                        file_states.all().data,
+                        source,
+                        false,
+                        false,
+                    );
+                }
+                (proto, file_states)
+            };
         #[expect(deprecated)]
         if proto.tree_ids.is_empty() {
             self.tree = MergedTree::resolved(
@@ -1368,8 +1662,7 @@ impl TreeState {
                 ConflictLabels::from_vec(proto.conflict_labels),
             );
         }
-        self.file_states =
-            FileStatesMap::from_proto(proto.file_states, proto.is_file_states_sorted);
+        self.file_states = file_states;
         self.sparse_patterns = sparse_patterns_from_proto(proto.sparse_patterns.as_ref());
         self.watchman_clock = proto.watchman_clock;
         self.conversion_fingerprint = proto.conversion_fingerprint;
@@ -1377,7 +1670,7 @@ impl TreeState {
         {
             self.pending_lfs_checkout = proto
                 .pending_lfs_checkout
-                .and_then(PendingLfsCheckout::from_proto);
+                .map(PendingLfsCheckout::from_encoded);
         }
         Ok(())
     }
@@ -1393,7 +1686,6 @@ impl TreeState {
             .map(|id| id.to_bytes())
             .collect();
         proto.conflict_labels = self.tree.labels().as_slice().to_owned();
-        proto.file_states = self.file_states.data.clone();
         // `FileStatesMap` is guaranteed to be sorted.
         proto.is_file_states_sorted = true;
         let mut sparse_patterns = crate::protos::local_working_copy::SparsePatterns::default();
@@ -1406,33 +1698,103 @@ impl TreeState {
         proto.watchman_clock = self.watchman_clock.clone();
         proto.conversion_fingerprint = self.conversion_fingerprint;
         #[cfg(feature = "git")]
+        let borrowed_pending = self
+            .pending_lfs_checkout
+            .as_ref()
+            .is_some_and(PendingLfsCheckout::is_encoded);
+        #[cfg(feature = "git")]
         {
             proto.pending_lfs_checkout = self
                 .pending_lfs_checkout
-                .as_ref()
-                .map(PendingLfsCheckout::to_proto);
+                .as_mut()
+                .map(|pending| pending.take_encoded().unwrap_or_else(|| pending.encode()));
         }
 
-        let wrap_write_err = |source| TreeStateError::WriteTreeState {
-            path: self.state_path.clone(),
-            source,
+        #[cfg(feature = "git")]
+        let cache_eligible = self.file_states.all().data.len() >= file_state_cache::MIN_FILES;
+        let moved_states = self.file_states.cached.is_none();
+        proto.file_states = if moved_states {
+            mem::take(&mut self.file_states.data)
+        } else {
+            Vec::new()
         };
-        let mut temp_file =
-            new_temp_file_with_default_permissions(&self.state_path).map_err(wrap_write_err)?;
-        temp_file
-            .as_file_mut()
-            .write_all(&proto.encode_to_vec())
-            .map_err(wrap_write_err)?;
-        // update own write time while we before we rename it, so we know
-        // there is no unknown data in it
-        self.update_own_mtime();
-        let target_path = self.state_path.join("tree_state");
-        persist_temp_file(temp_file, &target_path).map_err(|source| {
-            TreeStateError::PersistTreeState {
-                path: target_path.clone(),
+        #[cfg(feature = "git")]
+        let cached_pending = if cache_eligible
+            && proto
+                .pending_lfs_checkout
+                .as_ref()
+                .is_some_and(|bytes| !bytes.is_empty() && PendingLfsCheckout::can_rebuild(bytes))
+        {
+            // An absent record requests discovery. Keep reconstructible data
+            // in the validated cache, avoiding a second durable copy on every
+            // ordinary edit. Unknown extensions remain in the durable record.
+            proto.pending_lfs_checkout.take()
+        } else {
+            None
+        };
+        let result = (|| {
+            let wrap_write_err = |source| TreeStateError::WriteTreeState {
+                path: self.state_path.clone(),
                 source,
-            }
-        })?;
+            };
+            let mut temp_file =
+                new_temp_file_with_default_permissions(&self.state_path).map_err(wrap_write_err)?;
+            let bytes = if moved_states {
+                proto.encode_to_vec()
+            } else {
+                file_state_cache::encode_tree_state(&proto, self.file_states.all().data)
+            };
+            temp_file
+                .as_file_mut()
+                .write_all(&bytes)
+                .map_err(wrap_write_err)?;
+            // Update our write time before the rename while the file is private.
+            self.update_own_mtime();
+            // TODO: Retry if persisting fails (it will on Windows if the file happened to
+            // be open for read).
+            let target_path = self.state_path.join("tree_state");
+            persist_temp_file(temp_file, &target_path).map_err(|source| {
+                TreeStateError::PersistTreeState {
+                    path: target_path.clone(),
+                    source,
+                }
+            })?;
+            Ok::<_, TreeStateError>(
+                fs::metadata(&target_path)
+                    .ok()
+                    .and_then(|metadata| file_state_cache::signature(&metadata)),
+            )
+        })();
+        #[cfg(feature = "git")]
+        if let Some(pending) = cached_pending {
+            proto.pending_lfs_checkout = Some(pending);
+        }
+        // Return the owned entries even when encoding or publication failed.
+        if moved_states {
+            self.file_states.data = mem::take(&mut proto.file_states);
+        }
+        if let Ok(Some(source)) = &result {
+            #[cfg(feature = "git")]
+            let pending_unchanged = borrowed_pending;
+            #[cfg(not(feature = "git"))]
+            let pending_unchanged = false;
+            file_state_cache::save(
+                &self.state_path,
+                &mut proto,
+                self.file_states.all().data,
+                *source,
+                self.file_states.snapshot_validated,
+                pending_unchanged,
+            );
+        }
+        #[cfg(feature = "git")]
+        if borrowed_pending {
+            self.pending_lfs_checkout
+                .as_mut()
+                .unwrap()
+                .restore_encoded(proto.pending_lfs_checkout.take().unwrap());
+        }
+        let _ = result?;
         #[cfg(feature = "git")]
         if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
             crate::lfs::state::flush(backend);
@@ -1522,6 +1884,7 @@ impl TreeState {
         &mut self,
         options: &SnapshotOptions<'_>,
     ) -> Result<(bool, SnapshotStats), SnapshotError> {
+        let was_validated = self.file_states.snapshot_validated;
         let (is_dirty, stats) = self.snapshot_files(options).await?;
         #[cfg(feature = "git")]
         let mut is_dirty = is_dirty;
@@ -1530,18 +1893,7 @@ impl TreeState {
             let result = async {
                 let mut changed = false;
                 if self.pending_lfs_checkout.is_none() {
-                    let paths = if self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>().is_some() {
-                        crate::lfs::state::candidates(&self.tree).map_err(|err| {
-                            CheckoutError::Other {
-                                message: "Failed to read LFS directory state".to_owned(),
-                                err: err.into(),
-                            }
-                        })?
-                    } else {
-                        Default::default()
-                    };
-                    let candidates = FilesMatcher::new(paths.into_keys());
-                    changed |= self.refresh_pending_lfs(&candidates).await?;
+                    changed |= self.refresh_pending_lfs(&EverythingMatcher).await?;
                 }
                 // Shared caches can change without a working-copy notification.
                 // Only pending pointers need to be checked after discovery.
@@ -1558,6 +1910,18 @@ impl TreeState {
             if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
                 crate::lfs::state::flush(backend);
             }
+        }
+        if !is_dirty
+            && was_validated != self.file_states.snapshot_validated
+            && let Some(source) = fs::metadata(self.state_path.join("tree_state"))
+                .ok()
+                .and_then(|metadata| file_state_cache::signature(&metadata))
+        {
+            file_state_cache::update_validation(
+                &self.state_path,
+                source,
+                self.file_states.snapshot_validated,
+            );
         }
         Ok((is_dirty, stats))
     }
@@ -1624,6 +1988,30 @@ impl TreeState {
         let has_lfs = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>().is_some();
         #[cfg(not(feature = "git"))]
         let has_lfs = false;
+        let full_scan = matches!(self.fsmonitor_settings, FsmonitorSettings::None)
+            && self.sparse_patterns.len() == 1
+            && self.sparse_patterns[0].is_root();
+        let probed_paths = if has_lfs
+            && full_scan
+            && !policies_changed
+            && submodule_updates.is_empty()
+            && self.file_states.snapshot_validated
+        {
+            self.snapshot_changes(options)
+        } else {
+            None
+        };
+        if probed_paths.as_ref().is_some_and(BTreeSet::is_empty) {
+            is_dirty |= self.watchman_clock.take().is_some();
+            return Ok((is_dirty, SnapshotStats::default()));
+        }
+        let probed_matcher = probed_paths.as_ref().map(FilesMatcher::new);
+        let matcher = IntersectionMatcher::new(
+            &matcher,
+            probed_matcher
+                .as_ref()
+                .map_or(&EverythingMatcher as &dyn Matcher, |matcher| matcher),
+        );
         let attributes = if has_lfs
             || matches!(
                 self.target_eol_strategy.mode(),
@@ -1653,6 +2041,34 @@ impl TreeState {
                     &self.working_copy_path,
                     &self.tree,
                     attributes.as_ref().expect("LFS attributes loaded").clone(),
+                    (full_scan
+                        && !policies_changed
+                        && submodule_updates.is_empty()
+                        && self.file_states.snapshot_validated
+                        && self.tree.tree_ids().is_resolved())
+                    .then(|| {
+                        // Unchanged rules only need the old representation of
+                        // paths being rescanned. Rule changes need every old
+                        // LFS path so removed rules can generate a manifest.
+                        let states = self.file_states.all();
+                        let entries = if let Some(paths) = &probed_paths {
+                            Either::Left(paths.iter().filter_map(|path| {
+                                let path: &RepoPath = path.as_ref();
+                                Some((path, states.get(path)?))
+                            }))
+                        } else {
+                            Either::Right(states.iter())
+                        };
+                        entries
+                            .filter(|(_, state)| {
+                                state.conversion_policy == 9
+                                    && matches!(state.file_type, FileType::Normal { .. })
+                                    && state.materialized_conflict_data.is_none()
+                            })
+                            .map(|(path, _)| path.to_owned())
+                            .collect()
+                    }),
+                    probed_matcher.is_some(),
                 )
                 .await
                 .map_err(|err| SnapshotError::Other {
@@ -1674,6 +2090,7 @@ impl TreeState {
         let (invalid_utf8_paths_tx, invalid_utf8_paths_rx) = channel();
         let (deleted_files_tx, deleted_files_rx) = channel();
 
+        let tracked_attributes = AtomicBool::new(true);
         trace_span!("traverse filesystem").in_scope(|| -> Result<(), SnapshotError> {
             let snapshotter = FileSnapshotter {
                 tree_state: self,
@@ -1695,6 +2112,8 @@ impl TreeState {
                 lfs: lfs.as_ref(),
                 eol: eol.as_ref(),
                 attributes: attributes.as_deref(),
+                probe_changed: None,
+                tracked_attributes: &tracked_attributes,
             };
             let directory_to_visit = DirectoryToVisit {
                 dir: RepoPathBuf::root(),
@@ -1746,14 +2165,13 @@ impl TreeState {
         let mut changed_file_states = file_states_rx.into_iter().collect_vec();
         let new_tree = tree_builder.write_tree().await?;
         #[cfg(feature = "git")]
-        let new_tree = if let Some(lfs) = &lfs {
-            let mut manifest = lfs.manifest();
+        let new_tree = if let Some(lfs) = lfs {
             let result = async {
                 let new_tree = lfs
                     .restore_ordinary_files(&new_tree, eol.as_ref(), &self.target_eol_strategy)
                     .await?;
-                manifest
-                    .reconcile(&self.working_copy_path, &new_tree)
+                let manifest = lfs
+                    .into_snapshot_manifest(&self.working_copy_path, &new_tree)
                     .await?;
                 let tree = manifest.write_tree(&new_tree).await?;
                 let path = crate::lfs_manifest::path();
@@ -1780,6 +2198,22 @@ impl TreeState {
         } else {
             new_tree
         };
+        #[cfg(feature = "git")]
+        let pending_may_change = probed_matcher.is_none()
+            || changed_file_states.iter().any(|(path, state)| {
+                state.conversion_policy == 9
+                    || self
+                        .file_states
+                        .all()
+                        .get(path)
+                        .is_some_and(|old| old.conversion_policy == 9)
+            })
+            || deleted_files.iter().any(|path| {
+                self.file_states
+                    .all()
+                    .get(path)
+                    .is_some_and(|old| old.conversion_policy == 9)
+            });
         changed_file_states.sort_unstable_by(|(path1, _), (path2, _)| path1.cmp(path2));
         #[cfg(feature = "git")]
         let lfs_changed_paths = FilesMatcher::new(
@@ -1792,9 +2226,11 @@ impl TreeState {
         self.file_states
             .merge_in(changed_file_states, &deleted_files);
         is_dirty |= new_tree.tree_ids_and_labels() != self.tree.tree_ids_and_labels();
-        self.set_tree(&new_tree).await?;
+        self.set_tree_with_rules(&new_tree, probed_matcher.is_some())
+            .await?;
         #[cfg(feature = "git")]
         if self.pending_lfs_checkout.is_some()
+            && pending_may_change
             && !lfs_changed_paths.visit(RepoPath::root()).is_nothing()
         {
             is_dirty |= self
@@ -1831,7 +2267,87 @@ impl TreeState {
                 tracing::info!("not updating watchman clock because there are untracked files");
             }
         }
+        self.file_states.snapshot_validated = has_lfs
+            && full_scan
+            && tracked_attributes.load(AtomicOrdering::Relaxed)
+            && self.conversion_fingerprint == Some(fingerprint)
+            && match attributes.as_ref() {
+                Some(attributes) => attributes.matches_tree(&self.tree).await.unwrap_or(false),
+                None => true,
+            };
         Ok((is_dirty, stats))
+    }
+
+    fn snapshot_changes(&self, options: &SnapshotOptions<'_>) -> Option<BTreeSet<RepoPathBuf>> {
+        let changed = AtomicBool::new(false);
+        let tracked_attributes = AtomicBool::new(true);
+        let (tree_entries_tx, tree_entries_rx) = channel();
+        let (file_states_tx, file_states_rx) = channel();
+        let (untracked_paths_tx, untracked_paths_rx) = channel();
+        let (invalid_utf8_paths_tx, invalid_utf8_paths_rx) = channel();
+        let (deleted_files_tx, deleted_files_rx) = channel();
+        let result = trace_span!("traverse filesystem").in_scope(|| {
+            let snapshotter = FileSnapshotter {
+                tree_state: self,
+                current_tree: &self.tree,
+                matcher: &EverythingMatcher,
+                sparse_matcher: &EverythingMatcher,
+                start_tracking_matcher: options.start_tracking_matcher,
+                force_tracking_matcher: options.force_tracking_matcher,
+                tree_entries_tx,
+                file_states_tx,
+                untracked_paths_tx,
+                invalid_utf8_paths_tx,
+                deleted_files_tx,
+                error: OnceLock::new(),
+                progress: None,
+                max_new_file_size: options.max_new_file_size,
+                #[cfg(feature = "git")]
+                lfs: None,
+                eol: None,
+                attributes: None,
+                probe_changed: Some(&changed),
+                tracked_attributes: &tracked_attributes,
+            };
+            rayon::scope(|scope| {
+                snapshotter.spawn_ok(scope, |scope| {
+                    snapshotter.visit_directory(
+                        DirectoryToVisit {
+                            dir: RepoPathBuf::root(),
+                            disk_dir: self.working_copy_path.clone(),
+                            git_ignore: options.base_ignores.clone(),
+                            file_states: self.file_states.all(),
+                        },
+                        scope,
+                    )
+                });
+            });
+            snapshotter.into_result()
+        });
+        if result.is_err()
+            || changed.load(AtomicOrdering::Relaxed)
+            || !tracked_attributes.load(AtomicOrdering::Relaxed)
+            || tree_entries_rx.try_recv().is_ok()
+            || untracked_paths_rx.try_recv().is_ok()
+            || invalid_utf8_paths_rx.try_recv().is_ok()
+        {
+            return None;
+        }
+        let deleted: Vec<_> = deleted_files_rx.into_iter().collect();
+        if deleted.iter().any(|path| {
+            path.as_internal_file_string() == ".kklfs"
+                || path
+                    .split()
+                    .is_some_and(|(_, name)| name.as_internal_str() == ".gitattributes")
+        }) {
+            return None;
+        }
+        let paths = file_states_rx
+            .into_iter()
+            .map(|(path, _)| path)
+            .chain(deleted)
+            .collect();
+        Some(paths)
     }
 
     #[instrument(skip_all)]
@@ -1925,7 +2441,7 @@ enum PresentDirEntryKind {
     File,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct PresentDirEntries {
     dirs: HashSet<String>,
     files: HashSet<String>,
@@ -1951,11 +2467,15 @@ struct FileSnapshotter<'a> {
     lfs: Option<&'a crate::lfs::WorkingCopyConversion>,
     eol: Option<&'a crate::eol::EolRules>,
     attributes: Option<&'a RepositoryAttributes>,
+    probe_changed: Option<&'a AtomicBool>,
+    tracked_attributes: &'a AtomicBool,
 }
 
 #[derive(Clone, Copy, Default)]
 struct SnapshotConversion {
     is_lfs: bool,
+    #[cfg(feature = "git")]
+    was_recorded_lfs: bool,
     eol: Option<crate::eol::EolPolicy>,
 }
 
@@ -1991,7 +2511,11 @@ impl FileSnapshotter<'_> {
         F: FnOnce(&rayon::Scope<'scope>) -> Result<(), SnapshotError> + Send + 'scope,
     {
         scope.spawn(|scope| {
-            if self.error.get().is_some() {
+            if self.error.get().is_some()
+                || self
+                    .probe_changed
+                    .is_some_and(|changed| changed.load(AtomicOrdering::Relaxed))
+            {
                 return;
             }
             match body(scope) {
@@ -2023,6 +2547,40 @@ impl FileSnapshotter<'_> {
             file_states,
         } = directory_to_visit;
 
+        let entries = disk_dir.read_dir().and_then(|entries| {
+            entries
+                .map(|entry| {
+                    entry.map(|entry| {
+                        let name = entry.file_name();
+                        (entry, name)
+                    })
+                })
+                .collect::<io::Result<Vec<_>>>()
+        });
+        let mut dir_entries = match entries {
+            Ok(entries) => entries,
+            Err(_) if !dir.is_root() && has_nested_repository(&disk_dir) => {
+                self.emit_deleted_files(&dir, file_states, &PresentDirEntries::default());
+                return Ok(());
+            }
+            Err(err) => {
+                return Err(SnapshotError::Other {
+                    message: format!("Failed to read directory {}", disk_dir.display()),
+                    err: err.into(),
+                });
+            }
+        };
+        // Unix directory names without dots or non-ASCII bytes cannot alias a
+        // reserved metadata name. Keep filesystem lookup for possible aliases.
+        let may_have_metadata = !cfg!(unix)
+            || dir_entries.iter().any(|(_, name)| {
+                let bytes = name.as_encoded_bytes();
+                bytes.first() == Some(&b'.') || !bytes.is_ascii()
+            });
+        if !dir.is_root() && may_have_metadata && has_nested_repository(&disk_dir) {
+            self.emit_deleted_files(&dir, file_states, &PresentDirEntries::default());
+            return Ok(());
+        }
         let git_ignore_file_name = RepoPathComponent::new(".gitignore").expect("static string");
         if let Some(git_ignore_contents) = self
             .read_gitignore(&disk_dir, &dir, git_ignore_file_name)
@@ -2031,13 +2589,6 @@ impl FileSnapshotter<'_> {
             let git_ignore_disk_path = disk_dir.join(git_ignore_file_name.as_internal_str());
             git_ignore = git_ignore.chain(&dir, &git_ignore_disk_path, &git_ignore_contents)?;
         }
-        let dir_entries: Vec<_> = disk_dir
-            .read_dir()
-            .and_then(|entries| entries.try_collect())
-            .map_err(|err| SnapshotError::Other {
-                message: format!("Failed to read directory {}", disk_dir.display()),
-                err: err.into(),
-            })?;
         let attributes = self
             .attributes
             .map(|attributes| attributes.directory_rules(&dir))
@@ -2047,22 +2598,26 @@ impl FileSnapshotter<'_> {
                 err: err.into(),
             })?;
         let (dirs, files) = dir_entries
-            .into_par_iter()
+            .par_iter_mut()
             // Don't split into too many small jobs. For a small directory,
             // sequential scan should be fast enough.
             .with_min_len(100)
-            .filter_map(|entry| {
-                self.process_dir_entry(
-                    &dir,
-                    &git_ignore,
-                    file_states,
-                    &entry,
-                    scope,
-                    attributes.as_deref(),
-                )
-                .block_on()
-                .transpose()
-            })
+            .map_init(
+                gix_attributes::search::Outcome::default,
+                |outcome, (entry, name)| {
+                    self.process_dir_entry(
+                        &dir,
+                        &git_ignore,
+                        file_states,
+                        (entry, std::mem::take(name)),
+                        scope,
+                        attributes.as_deref().map(|rules| (rules, outcome)),
+                    )
+                    .block_on()
+                    .transpose()
+                },
+            )
+            .flatten()
             .map(|item| match item {
                 Ok((PresentDirEntryKind::Dir, name)) => Ok(Either::Left(name)),
                 Ok((PresentDirEntryKind::File, name)) => Ok(Either::Right(name)),
@@ -2070,6 +2625,12 @@ impl FileSnapshotter<'_> {
             })
             .collect::<Result<_, _>>()?;
         let present_entries = PresentDirEntries { dirs, files };
+        if self
+            .probe_changed
+            .is_some_and(|changed| changed.load(AtomicOrdering::Relaxed))
+        {
+            return Ok(());
+        }
         self.emit_deleted_files(&dir, file_states, &present_entries);
         Ok(())
     }
@@ -2111,12 +2672,18 @@ impl FileSnapshotter<'_> {
         dir: &RepoPath,
         git_ignore: &Arc<GitIgnoreFile>,
         file_states: FileStates<'scope>,
-        entry: &DirEntry,
+        entry: (&DirEntry, OsString),
         scope: &rayon::Scope<'scope>,
-        attributes: Option<&DirectoryRules>,
+        attributes: Option<(&DirectoryRules, &mut gix_attributes::search::Outcome)>,
     ) -> Result<Option<(PresentDirEntryKind, String)>, SnapshotError> {
+        let (entry, file_name) = entry;
+        if self
+            .probe_changed
+            .is_some_and(|changed| changed.load(AtomicOrdering::Relaxed))
+        {
+            return Ok(None);
+        }
         let file_type = entry.file_type().unwrap();
-        let file_name = entry.file_name();
         let name_string = match file_name.into_string() {
             Ok(name_string) => name_string,
             Err(name) => {
@@ -2134,9 +2701,21 @@ impl FileSnapshotter<'_> {
         let name = RepoPathComponent::new(&name_string).unwrap();
         let path = dir.join(name);
         let maybe_current_file_state = file_states.get_at(dir, name);
+        if name.as_internal_str() == ".gitattributes" && maybe_current_file_state.is_none() {
+            self.tracked_attributes
+                .store(false, AtomicOrdering::Relaxed);
+            if let Some(changed) = self.probe_changed {
+                changed.store(true, AtomicOrdering::Relaxed);
+            }
+        }
         if let Some(file_state) = &maybe_current_file_state
             && file_state.file_type == FileType::GitSubmodule
         {
+            if name.as_internal_str() == ".gitattributes"
+                && let Some(changed) = self.probe_changed
+            {
+                changed.store(true, AtomicOrdering::Relaxed);
+            }
             return Ok(None);
         }
 
@@ -2150,15 +2729,20 @@ impl FileSnapshotter<'_> {
             // See https://github.com/jj-vcs/jj/issues/4349.
             // To solve this, we ignore all nested repos entirely.
             let disk_dir = entry.path();
-            for &name in RESERVED_DIR_NAMES {
-                if disk_dir.join(name).symlink_metadata().is_ok() {
-                    return Ok(None);
-                }
-            }
-
             if git_ignore.matches_dir(&path)
                 && self.force_tracking_matcher.visit(&path).is_nothing()
             {
+                if has_nested_repository(&disk_dir) {
+                    return Ok(None);
+                }
+                if let Some(changed) = self.probe_changed
+                    && file_states.paths().next().is_some()
+                {
+                    // Tracked-only traversal cannot see newly added, ignored
+                    // attribute files. Let the full scan evaluate their rules.
+                    changed.store(true, AtomicOrdering::Relaxed);
+                    return Ok(None);
+                }
                 // If the whole directory is ignored by .gitignore, visit only
                 // paths we're already tracking. This is because .gitignore in
                 // ignored directory must be ignored. It's also more efficient.
@@ -2225,7 +2809,9 @@ impl FileSnapshotter<'_> {
                     .map_err(|err| snapshot_error_for_mtime_out_of_range(err, &entry.path()))?
                 {
                     let values = attributes
-                        .map_or_else(PathAttributes::default, |rules| rules.at_path(&path));
+                        .map_or_else(PathAttributes::default, |(rules, outcome)| {
+                            rules.at_path(&path, outcome)
+                        });
                     self.process_present_file(
                         path,
                         &entry.path(),
@@ -2305,11 +2891,32 @@ impl FileSnapshotter<'_> {
         mut new_file_state: FileState,
         attributes: PathAttributes,
     ) -> Result<(), SnapshotError> {
+        if let Some(changed) = self.probe_changed {
+            let clean = if let Some(current) = maybe_current_file_state {
+                new_file_state.conversion_policy = current.conversion_policy;
+                new_file_state.is_clean(current) && current.mtime < self.tree_state.own_mtime
+            } else {
+                false
+            };
+            let control = path.as_internal_file_string() == ".kklfs"
+                || path
+                    .split()
+                    .is_some_and(|(_, name)| name.as_internal_str() == ".gitattributes");
+            if control
+                && (!matches!(new_file_state.file_type, FileType::Normal { .. })
+                    || !self.probe_control_unchanged(&path, disk_path).await)
+            {
+                changed.store(true, AtomicOrdering::Relaxed);
+            } else if !clean {
+                self.file_states_tx.send((path, new_file_state)).ok();
+            }
+            return Ok(());
+        }
         let mut conversion = SnapshotConversion::default();
         if matches!(new_file_state.file_type, FileType::Normal { .. }) {
             #[cfg(feature = "git")]
             if let Some(lfs) = self.lfs {
-                conversion.is_lfs = lfs.track_file(
+                (conversion.is_lfs, conversion.was_recorded_lfs) = lfs.track_file(
                     &path,
                     attributes,
                     new_file_state.size,
@@ -2328,6 +2935,10 @@ impl FileSnapshotter<'_> {
                 self.tree_state.target_eol_strategy.legacy_policy()
             };
         }
+        #[cfg(feature = "git")]
+        if !matches!(new_file_state.file_type, FileType::Normal { .. }) {
+            conversion.was_recorded_lfs = self.lfs.is_some_and(|lfs| lfs.is_recorded(&path));
+        }
 
         let update = self
             .get_updated_tree_value(
@@ -2339,10 +2950,7 @@ impl FileSnapshotter<'_> {
             )
             .await?;
         #[cfg(feature = "git")]
-        if let Some(lfs) = self.lfs
-            && lfs.is_recorded(&path)
-            && !conversion.is_lfs
-        {
+        if !conversion.is_lfs && conversion.was_recorded_lfs {
             // Restoring a pointer placeholder may have replaced the disk file.
             new_file_state.mtime = MillisSinceEpoch(0);
         }
@@ -2362,6 +2970,33 @@ impl FileSnapshotter<'_> {
         Ok(())
     }
 
+    async fn probe_control_unchanged(&self, path: &RepoPath, disk: &Path) -> bool {
+        let Ok(value) = self.current_tree.path_value(path).await else {
+            return false;
+        };
+        let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+            return false;
+        };
+        let Ok(bytes) = fs::read(disk) else {
+            return false;
+        };
+        let Ok(mut file) = self.store().read_file(path, id).await else {
+            return false;
+        };
+        let mut recorded = Vec::new();
+        if file.read_to_end(&mut recorded).await.is_err() {
+            return false;
+        }
+        if path
+            .split()
+            .is_some_and(|(_, name)| name.as_internal_str() == ".gitattributes")
+        {
+            crate::repo_attributes::same_rules(&bytes, &recorded)
+        } else {
+            bytes == recorded
+        }
+    }
+
     /// Emits file paths that don't exist in the `present_entries`.
     fn emit_deleted_files(
         &self,
@@ -2369,30 +3004,41 @@ impl FileSnapshotter<'_> {
         file_states: FileStates<'_>,
         present_entries: &PresentDirEntries,
     ) {
-        let file_state_chunks = file_states.iter().chunk_by(|(path, _state)| {
-            // Extract <name> from <dir>, <dir>/<name>, or <dir>/<name>/**.
-            // (file_states may contain <dir> file on file->dir transition.)
-            debug_assert!(path.starts_with(dir));
-            let slash = usize::from(!dir.is_root());
-            let len = dir.as_internal_file_string().len() + slash;
-            let tail = path.as_internal_file_string().get(len..).unwrap_or("");
-            match tail.split_once('/') {
-                Some((name, _)) => (PresentDirEntryKind::Dir, name),
-                None => (PresentDirEntryKind::File, tail),
+        let slash = usize::from(!dir.is_root());
+        let len = dir.as_internal_file_string().len() + slash;
+        let entries = file_states.data;
+        let mut start = 0;
+        while start < entries.len() {
+            // A present directory covers a contiguous range. Find its end
+            // without walking every tracked descendant at each ancestor.
+            let entry = entries.entry(start);
+            let tail = entry.path.get(len..).unwrap_or("");
+            let (present, end) = if let Some((name, _)) = tail.split_once('/') {
+                let group_len = entries.slice(start..entries.len()).partition_point(|path| {
+                    path.get(len..)
+                        .and_then(|tail| tail.strip_prefix(name))
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+                });
+                (present_entries.dirs.contains(name), start + group_len)
+            } else {
+                (present_entries.files.contains(tail), start + 1)
+            };
+            if !present {
+                for entry in entries.slice(start..end).iter() {
+                    let path = RepoPath::from_internal_string(entry.path).unwrap();
+                    // Submodules are retained even when their files disappear.
+                    if !self.matcher.matches(path)
+                        || entry.file_state().file_type == FileType::GitSubmodule
+                    {
+                        continue;
+                    }
+                    if self.deleted_files_tx.send(path.to_owned()).is_err() {
+                        return;
+                    }
+                }
             }
-        });
-        file_state_chunks
-            .into_iter()
-            .filter(|&((kind, name), _)| match kind {
-                PresentDirEntryKind::Dir => !present_entries.dirs.contains(name),
-                PresentDirEntryKind::File => !present_entries.files.contains(name),
-            })
-            .flat_map(|(_, chunk)| chunk)
-            // Whether or not the entry exists, submodule should be ignored
-            .filter(|(_, state)| state.file_type != FileType::GitSubmodule)
-            .filter(|(path, _)| self.matcher.matches(path))
-            .try_for_each(|(path, _)| self.deleted_files_tx.send(path.to_owned()))
-            .ok();
+            start = end;
+        }
     }
 
     async fn get_updated_tree_value(
@@ -2651,7 +3297,7 @@ impl FileSnapshotter<'_> {
 
         #[cfg(feature = "git")]
         if let Some(lfs) = self.lfs
-            && lfs.is_recorded(path)
+            && conversion.was_recorded_lfs
         {
             // An explicit non-LFS rule can turn a recorded LFS file back into
             // ordinary contents. Never record the placeholder as those contents.
@@ -3458,6 +4104,12 @@ impl CheckoutState {
     }
 }
 
+#[derive(Clone, PartialEq, prost::Message)]
+struct SparseTreeState {
+    #[prost(message, optional, tag = "3")]
+    sparse_patterns: Option<crate::protos::local_working_copy::SparsePatterns>,
+}
+
 /// Working copy stored as files on the local filesystem.
 pub struct LocalWorkingCopy {
     store: Arc<Store>,
@@ -3465,6 +4117,7 @@ pub struct LocalWorkingCopy {
     state_path: PathBuf,
     checkout_state: CheckoutState,
     tree_state: OnceCell<TreeState>,
+    sparse_patterns: OnceCell<Vec<RepoPathBuf>>,
     tree_state_settings: TreeStateSettings,
 }
 
@@ -3487,7 +4140,12 @@ impl WorkingCopy for LocalWorkingCopy {
     }
 
     fn sparse_patterns(&self) -> Result<&[RepoPathBuf], WorkingCopyStateError> {
-        Ok(self.tree_state()?.sparse_patterns())
+        if let Some(state) = self.tree_state.get() {
+            return Ok(state.sparse_patterns());
+        }
+        self.sparse_patterns
+            .get_or_try_init(|| self.read_sparse_patterns())
+            .map(Vec::as_slice)
     }
 
     async fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
@@ -3507,6 +4165,7 @@ impl WorkingCopy for LocalWorkingCopy {
             // TODO: It's expensive to reload the whole tree. We should copy it from `self` if it
             // hasn't changed.
             tree_state: OnceCell::new(),
+            sparse_patterns: OnceCell::new(),
             tree_state_settings: self.tree_state_settings.clone(),
         };
         let old_operation_id = wc.operation_id().clone();
@@ -3563,6 +4222,7 @@ impl LocalWorkingCopy {
             state_path,
             checkout_state,
             tree_state: OnceCell::with_value(tree_state),
+            sparse_patterns: OnceCell::new(),
             tree_state_settings,
         })
     }
@@ -3586,6 +4246,7 @@ impl LocalWorkingCopy {
             state_path,
             checkout_state,
             tree_state: OnceCell::new(),
+            sparse_patterns: OnceCell::new(),
             tree_state_settings,
         })
     }
@@ -3593,6 +4254,38 @@ impl LocalWorkingCopy {
     /// Returns the directory where the working copy state is stored.
     pub fn state_path(&self) -> &Path {
         &self.state_path
+    }
+
+    fn read_sparse_patterns(&self) -> Result<Vec<RepoPathBuf>, WorkingCopyStateError> {
+        let read = || -> Result<_, TreeStateError> {
+            let path = self.state_path.join("tree_state");
+            let source = fs::metadata(&path)
+                .ok()
+                .and_then(|metadata| file_state_cache::signature(&metadata));
+            if let Some(source) = source
+                && let Some(proto) = file_state_cache::sparse(&self.state_path, source)
+            {
+                return Ok(sparse_patterns_from_proto(proto.sparse_patterns.as_ref()));
+            }
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    return Ok(vec![RepoPathBuf::root()]);
+                }
+                Err(source) => {
+                    return Err(TreeStateError::ReadTreeState { path, source });
+                }
+            };
+            // Observation needs only the sparse rules. The full state is read
+            // again under the working-copy lock before mutation.
+            let proto = SparseTreeState::decode(bytes.as_slice())
+                .map_err(|source| TreeStateError::DecodeTreeState { path, source })?;
+            Ok(sparse_patterns_from_proto(proto.sparse_patterns.as_ref()))
+        };
+        read().map_err(|err| WorkingCopyStateError {
+            message: "Failed to read working copy state".to_owned(),
+            err: err.into(),
+        })
     }
 
     #[instrument(skip_all)]

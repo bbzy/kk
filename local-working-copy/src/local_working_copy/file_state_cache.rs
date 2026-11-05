@@ -1,0 +1,1125 @@
+// Copyright 2026 The kk Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Optional fixed-layout views of the authoritative protobuf state file.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::fs::Metadata;
+use std::fs::{self};
+use std::io::Read as _;
+use std::io::Write as _;
+use std::io::{self};
+use std::ops::Range;
+use std::path::Path;
+use std::sync::Arc;
+
+use prost::Message as _;
+
+use super::FileStateEntries;
+use super::FileStatesMap;
+use super::SparseTreeState;
+use crate::protos::local_working_copy as proto;
+
+const MAGIC: &[u8; 8] = b"KKSTC003";
+const HEADER: usize = 108;
+const ROW: usize = 48;
+const NAME: &str = "tree_state.cache";
+const SPARSE_NAME: &str = "tree_state.sparse";
+const SPARSE_MAGIC: &[u8; 8] = b"KKSPC001";
+const SPARSE_HEADER: usize = 72;
+const DELTA_NAME: &str = "tree_state.delta";
+const DELTA_MAGIC: &[u8; 8] = b"KKSTD001";
+const DELTA_HEADER: usize = 192;
+const MAX_DELTA_ROWS: usize = 1024;
+const MAX_DELTA_BYTES: usize = 1024 * 1024;
+pub(super) const MIN_FILES: usize = 4096;
+
+#[derive(Clone)]
+pub(super) struct CachedFileStates {
+    bytes: Arc<Vec<u8>>,
+    paths: Arc<String>,
+    row_start: usize,
+    count: usize,
+    base_header: [u8; HEADER],
+    base_pending_len: Option<usize>,
+    changes: BTreeMap<usize, [u8; 32]>,
+}
+
+impl std::fmt::Debug for CachedFileStates {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedFileStates")
+            .field("count", &self.count)
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Signature([u8; 56]);
+
+struct Delta {
+    metadata: proto::TreeState,
+    changes: BTreeMap<usize, [u8; 32]>,
+    snapshot_validated: bool,
+}
+
+pub(super) fn signature(metadata: &Metadata) -> Option<Signature> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let values = [
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len(),
+            metadata.mtime() as u64,
+            metadata.mtime_nsec() as u64,
+            metadata.ctime() as u64,
+            metadata.ctime_nsec() as u64,
+        ];
+        let mut result = [0; 56];
+        for (field, value) in result.chunks_exact_mut(8).zip(values) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        Some(Signature(result))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid file-state cache")
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> io::Result<u64> {
+    Ok(u64::from_le_bytes(
+        bytes
+            .get(at..at.checked_add(8).ok_or_else(invalid)?)
+            .ok_or_else(invalid)?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
+fn usize_at(bytes: &[u8], at: usize) -> io::Result<usize> {
+    usize::try_from(u64_at(bytes, at)?).map_err(|_| invalid())
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn read_delta(directory: &Path) -> io::Result<Vec<u8>> {
+    let file = File::open(directory.join(DELTA_NAME))?;
+    if file.metadata()?.len() > MAX_DELTA_BYTES as u64 {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_DELTA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_DELTA_BYTES {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+fn decode_delta(
+    bytes: &[u8],
+    base: &[u8; HEADER],
+    source: Signature,
+    count: usize,
+) -> io::Result<Delta> {
+    if bytes.len() < DELTA_HEADER + 4
+        || bytes.len() > MAX_DELTA_BYTES
+        || bytes.get(..8) != Some(DELTA_MAGIC)
+        || bytes[8..64] != source.0
+        || bytes[64..172] != base[..]
+        || u32_at(bytes, 188) > 1
+        || crc32fast::hash(&bytes[..bytes.len() - 4]) != u32_at(bytes, bytes.len() - 4)
+    {
+        return Err(invalid());
+    }
+    let meta_len = usize_at(bytes, 172)?;
+    let changes_len = usize_at(bytes, 180)?;
+    if changes_len > MAX_DELTA_ROWS {
+        return Err(invalid());
+    }
+    let records_start = DELTA_HEADER.checked_add(meta_len).ok_or_else(invalid)?;
+    let end = changes_len
+        .checked_mul(40)
+        .and_then(|len| records_start.checked_add(len))
+        .and_then(|end| end.checked_add(4))
+        .ok_or_else(invalid)?;
+    if end != bytes.len() {
+        return Err(invalid());
+    }
+    let metadata =
+        proto::TreeState::decode(&bytes[DELTA_HEADER..records_start]).map_err(|_| invalid())?;
+    if !metadata.file_states.is_empty() || metadata.pending_lfs_checkout.is_some() {
+        return Err(invalid());
+    }
+    let mut changes = BTreeMap::new();
+    let mut previous = None;
+    for row in bytes[records_start..end - 4].chunks_exact(40) {
+        let index = usize_at(row, 0)?;
+        let state = &row[8..];
+        if index >= count
+            || previous.is_some_and(|old| index <= old)
+            || u32_at(state, 28) & !3 != 0
+            || u32_at(state, 28) == 1
+        {
+            return Err(invalid());
+        }
+        changes.insert(index, state.try_into().unwrap());
+        previous = Some(index);
+    }
+    Ok(Delta {
+        metadata,
+        changes,
+        snapshot_validated: u32_at(bytes, 188) == 1,
+    })
+}
+
+fn save_delta(
+    directory: &Path,
+    metadata: &mut proto::TreeState,
+    entries: FileStateEntries<'_>,
+    source: Signature,
+    snapshot_validated: bool,
+    pending_unchanged: bool,
+) -> io::Result<bool> {
+    let super::FileStateSource::Cached(cached) = entries.source else {
+        return Ok(false);
+    };
+    if entries.start != 0 || entries.end != cached.count || cached.changes.len() > MAX_DELTA_ROWS {
+        return Ok(false);
+    }
+    let pending_matches = match (&metadata.pending_lfs_checkout, cached.base_pending_len) {
+        (None, None) | (Some(_), Some(0))
+            if metadata
+                .pending_lfs_checkout
+                .as_ref()
+                .is_none_or(Vec::is_empty) =>
+        {
+            true
+        }
+        (Some(_), Some(_)) => pending_unchanged,
+        _ => false,
+    };
+    if !pending_matches {
+        return Ok(false);
+    }
+    let mut header = [0; HEADER];
+    File::open(directory.join(NAME))?.read_exact(&mut header)?;
+    if header != cached.base_header {
+        return Ok(false);
+    }
+    let pending = metadata.pending_lfs_checkout.take();
+    let encoded = metadata.encode_to_vec();
+    metadata.pending_lfs_checkout = pending;
+    if DELTA_HEADER + encoded.len() + cached.changes.len() * 40 + 4 > MAX_DELTA_BYTES {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    bytes.extend(DELTA_MAGIC);
+    bytes.extend(source.0);
+    bytes.extend(cached.base_header);
+    bytes.extend((encoded.len() as u64).to_le_bytes());
+    bytes.extend((cached.changes.len() as u64).to_le_bytes());
+    bytes.extend(u32::from(snapshot_validated).to_le_bytes());
+    bytes.extend(encoded);
+    for (index, state) in &cached.changes {
+        bytes.extend((*index as u64).to_le_bytes());
+        bytes.extend(state);
+    }
+    bytes.extend(crc32fast::hash(&bytes).to_le_bytes());
+    write_named_cache(directory, DELTA_NAME, &bytes)?;
+    Ok(true)
+}
+
+fn header(bytes: &[u8], expected: Signature) -> io::Result<(usize, usize, usize)> {
+    if bytes.len() < HEADER
+        || bytes.get(..8) != Some(MAGIC)
+        || bytes[8..64] != expected.0
+        || crc32fast::hash(include_bytes!("../protos/local_working_copy.proto"))
+            != u32_at(bytes, 96)
+        || u32_at(bytes, 100) > 1
+        || crc32fast::hash(&bytes[..104]) != u32_at(bytes, 104)
+    {
+        return Err(invalid());
+    }
+    Ok((
+        usize_at(bytes, 64)?,
+        usize_at(bytes, 72)?,
+        usize_at(bytes, 80)?,
+    ))
+}
+
+impl CachedFileStates {
+    pub(super) fn len(&self) -> usize {
+        self.count
+    }
+
+    pub(super) fn entry(&self, index: usize) -> (&str, &[u8]) {
+        self.entry_from_row(&self.rows(0..self.count)[index])
+    }
+
+    pub(super) fn rows(&self, range: Range<usize>) -> &[[u8; ROW]] {
+        &self.bytes[self.row_start..].as_chunks::<ROW>().0[range]
+    }
+
+    pub(super) fn entry_from_row<'a>(&'a self, row: &'a [u8; ROW]) -> (&'a str, &'a [u8]) {
+        // Decode validated both offsets and UTF-8 boundaries before exposing rows.
+        let offset = u64::from_le_bytes(row[32..40].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(row[40..48].try_into().unwrap()) as usize;
+        (&self.paths[offset..offset + length], row)
+    }
+}
+
+pub(super) fn replace(
+    cached: &mut CachedFileStates,
+    changed: &[(jj_core::repo_path::RepoPathBuf, super::FileState)],
+) -> Option<()> {
+    // Use the linear merge for bulk updates instead of repeated searches.
+    let comparisons = cached.count.checked_ilog2().unwrap_or(0) as usize + 1;
+    if changed.len().saturating_mul(comparisons) > cached.count {
+        return None;
+    }
+    let entries = FileStateEntries::from_cached(cached);
+    let positions = changed
+        .iter()
+        .map(|(path, _)| {
+            entries
+                .binary_search_by(|old| {
+                    jj_core::repo_path::RepoPath::from_internal_string(old)
+                        .unwrap()
+                        .cmp(path)
+                })
+                .ok()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let bytes = Arc::make_mut(&mut cached.bytes);
+    for ((_, state), index) in changed.iter().zip(positions) {
+        let start = cached.row_start + index * ROW;
+        write_state(
+            &mut bytes[start..start + 32],
+            Some(super::file_state_to_proto(state)),
+        );
+        cached
+            .changes
+            .insert(index, bytes[start..start + 32].try_into().unwrap());
+    }
+    Some(())
+}
+
+fn write_state(row: &mut [u8], state: Option<proto::FileState>) {
+    let value = state.unwrap_or_default();
+    row[..8].copy_from_slice(&value.mtime_millis_since_epoch.to_le_bytes());
+    row[8..16].copy_from_slice(&value.size.to_le_bytes());
+    row[16..20].copy_from_slice(&value.file_type.to_le_bytes());
+    row[20..24].copy_from_slice(
+        &value
+            .materialized_conflict_data
+            .unwrap_or_default()
+            .conflict_marker_len
+            .to_le_bytes(),
+    );
+    row[24..28].copy_from_slice(&value.conversion_policy.to_le_bytes());
+    let flags =
+        u32::from(value.materialized_conflict_data.is_some()) | (u32::from(state.is_some()) << 1);
+    row[28..32].copy_from_slice(&flags.to_le_bytes());
+}
+
+pub(super) fn encode_tree_state(
+    metadata: &proto::TreeState,
+    entries: FileStateEntries<'_>,
+) -> Vec<u8> {
+    debug_assert!(metadata.file_states.is_empty());
+    let paths_len: usize = entries.iter().map(|entry| entry.path.len()).sum();
+    let mut bytes = Vec::with_capacity(metadata.encoded_len() + paths_len + entries.len() * ROW);
+    metadata
+        .encode(&mut bytes)
+        .expect("Vec buffer cannot be exhausted");
+    let mut proto = proto::FileStateEntry::default();
+    for entry in entries.iter() {
+        proto.path.clear();
+        proto.path.push_str(entry.path);
+        proto.state = entry.proto_state();
+        // TreeState.file_states is repeated message field 2. Field ordering
+        // is immaterial; entry ordering remains the map's repository order.
+        bytes.push(0x12);
+        proto
+            .encode_length_delimited(&mut bytes)
+            .expect("Vec buffer cannot be exhausted");
+    }
+    bytes
+}
+
+pub(super) fn state(row: &[u8]) -> Option<proto::FileState> {
+    let flags = u32_at(row, 28);
+    (flags & 2 != 0).then(|| proto::FileState {
+        mtime_millis_since_epoch: i64::from_le_bytes(row[..8].try_into().unwrap()),
+        size: u64::from_le_bytes(row[8..16].try_into().unwrap()),
+        file_type: i32::from_le_bytes(row[16..20].try_into().unwrap()),
+        materialized_conflict_data: (flags & 1 != 0).then(|| proto::MaterializedConflictData {
+            conflict_marker_len: u32_at(row, 20),
+        }),
+        conversion_policy: u32_at(row, 24),
+    })
+}
+
+#[cfg(test)]
+fn decode(bytes: Vec<u8>, expected: Signature) -> io::Result<(proto::TreeState, CachedFileStates)> {
+    let length = bytes.len();
+    read_cache(io::Cursor::new(bytes), length, expected, None)
+        .map(|(metadata, cached, _)| (metadata, cached))
+}
+
+fn read_cache(
+    mut reader: impl io::Read,
+    length: usize,
+    expected: Signature,
+    delta_bytes: Option<&[u8]>,
+) -> io::Result<(proto::TreeState, CachedFileStates, bool)> {
+    let mut bytes = [0; HEADER];
+    reader.read_exact(&mut bytes)?;
+    let base_source = Signature(bytes[8..64].try_into().unwrap());
+    let (count, meta_len, path_len) = header(&bytes, base_source)?;
+    let delta = if base_source == expected {
+        None
+    } else {
+        Some(decode_delta(
+            delta_bytes.ok_or_else(invalid)?,
+            &bytes,
+            expected,
+            count,
+        )?)
+    };
+    let row_len = count.checked_mul(ROW).ok_or_else(invalid)?;
+    let fixed_len = HEADER
+        .checked_add(meta_len)
+        .and_then(|length| length.checked_add(row_len))
+        .and_then(|length| length.checked_add(path_len))
+        .ok_or_else(invalid)?;
+    let pending_len = length.checked_sub(fixed_len).ok_or_else(invalid)?;
+    let mut crc = crc32fast::Hasher::new();
+    let (metadata, mut rows, paths, pending) = {
+        let mut read_part = |length: usize| -> io::Result<Vec<u8>> {
+            let mut part = Vec::with_capacity(length);
+            reader.by_ref().take(length as u64).read_to_end(&mut part)?;
+            if part.len() != length {
+                return Err(invalid());
+            }
+            crc.update(&part);
+            Ok(part)
+        };
+        (
+            read_part(meta_len)?,
+            read_part(row_len)?,
+            read_part(path_len)?,
+            read_part(pending_len)?,
+        )
+    };
+    if reader.read(&mut [0])? != 0
+        || crc.finalize() != u32_at(&bytes, 88)
+        || crc32fast::hash(&metadata) != u32_at(&bytes, 92)
+    {
+        return Err(invalid());
+    }
+    let mut metadata = proto::TreeState::decode(metadata.as_slice()).map_err(|_| invalid())?;
+    if !metadata.file_states.is_empty() {
+        return Err(invalid());
+    }
+    match metadata.pending_lfs_checkout.as_mut() {
+        Some(marker) if marker.is_empty() => *marker = pending,
+        None if pending.is_empty() => {}
+        _ => return Err(invalid()),
+    }
+    let base_pending_len = metadata.pending_lfs_checkout.as_ref().map(Vec::len);
+    let paths = String::from_utf8(paths).map_err(|_| invalid())?;
+    let mut end = 0;
+    for row in rows.chunks_exact(ROW) {
+        let start = usize_at(row, 32)?;
+        let length = usize_at(row, 40)?;
+        if start != end || u32_at(row, 28) & !3 != 0 || u32_at(row, 28) == 1 {
+            return Err(invalid());
+        }
+        end = start.checked_add(length).ok_or_else(invalid)?;
+        paths.get(start..end).ok_or_else(invalid)?;
+    }
+    if end != paths.len() {
+        return Err(invalid());
+    }
+    let mut changes = BTreeMap::new();
+    let mut snapshot_validated = u32_at(&bytes, 100) == 1;
+    if let Some(delta) = delta {
+        let pending = metadata.pending_lfs_checkout.take();
+        metadata = delta.metadata;
+        metadata.pending_lfs_checkout = pending;
+        changes = delta.changes;
+        snapshot_validated = delta.snapshot_validated;
+        for (index, state) in &changes {
+            rows[index * ROW..index * ROW + 32].copy_from_slice(state);
+        }
+    }
+    Ok((
+        metadata,
+        CachedFileStates {
+            bytes: Arc::new(rows),
+            paths: Arc::new(paths),
+            row_start: 0,
+            count,
+            base_header: bytes,
+            base_pending_len,
+            changes,
+        },
+        snapshot_validated,
+    ))
+}
+
+pub(super) fn load(
+    directory: &Path,
+    expected: Signature,
+) -> Option<(proto::TreeState, FileStatesMap)> {
+    let file = File::open(directory.join(NAME)).ok()?;
+    let length = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    let delta = read_delta(directory).ok();
+    let (metadata, cached, snapshot_validated) =
+        read_cache(file, length, expected, delta.as_deref()).ok()?;
+    Some((
+        metadata,
+        FileStatesMap {
+            data: Vec::new(),
+            cached: Some(cached),
+            snapshot_validated,
+        },
+    ))
+}
+
+pub(super) fn sparse(directory: &Path, expected: Signature) -> Option<SparseTreeState> {
+    if let Some(cached) = fs::read(directory.join(SPARSE_NAME))
+        .ok()
+        .and_then(|bytes| decode_sparse(&bytes, expected))
+    {
+        return Some(cached);
+    }
+    let mut file = File::open(directory.join(NAME)).ok()?;
+    let mut bytes = vec![0; HEADER];
+    file.read_exact(&mut bytes).ok()?;
+    let (_, meta_len, _) = header(&bytes, expected).ok()?;
+    let end = HEADER.checked_add(meta_len)?;
+    if u64::try_from(end).ok()? > file.metadata().ok()?.len() {
+        return None;
+    }
+    bytes.resize(end, 0);
+    file.read_exact(&mut bytes[HEADER..]).ok()?;
+    if crc32fast::hash(&bytes[HEADER..]) != u32_at(&bytes, 92) {
+        return None;
+    }
+    let sparse = SparseTreeState::decode(&bytes[HEADER..]).ok()?;
+    save_sparse(directory, &sparse, expected);
+    Some(sparse)
+}
+
+fn decode_sparse(bytes: &[u8], expected: Signature) -> Option<SparseTreeState> {
+    if bytes.len() < SPARSE_HEADER
+        || &bytes[..8] != SPARSE_MAGIC
+        || bytes[8..64] != expected.0
+        || u32_at(bytes, 64)
+            != crc32fast::hash(include_bytes!("../protos/local_working_copy.proto"))
+        || u32_at(bytes, 68) != crc32fast::hash(&bytes[SPARSE_HEADER..])
+    {
+        return None;
+    }
+    SparseTreeState::decode(&bytes[SPARSE_HEADER..]).ok()
+}
+
+fn save_sparse(directory: &Path, sparse: &SparseTreeState, source: Signature) {
+    let body = sparse.encode_to_vec();
+    let mut bytes = Vec::with_capacity(SPARSE_HEADER + body.len());
+    bytes.extend(SPARSE_MAGIC);
+    bytes.extend(source.0);
+    bytes.extend(
+        crc32fast::hash(include_bytes!("../protos/local_working_copy.proto")).to_le_bytes(),
+    );
+    bytes.extend(crc32fast::hash(&body).to_le_bytes());
+    bytes.extend(body);
+    if let Err(err) = write_named_cache(directory, SPARSE_NAME, &bytes) {
+        tracing::debug!(%err, "could not persist sparse-pattern cache");
+    }
+}
+
+fn encode(
+    metadata: &mut proto::TreeState,
+    entries: FileStateEntries<'_>,
+    source: Signature,
+    snapshot_validated: bool,
+) -> Vec<u8> {
+    debug_assert!(metadata.file_states.is_empty());
+    // Keep the presence marker in protobuf metadata, and the opaque pending
+    // bytes in their own segment so reads can transfer their buffer directly.
+    let pending = metadata.pending_lfs_checkout.take();
+    metadata.pending_lfs_checkout = pending.as_ref().map(|_| Vec::new());
+    let encoded_metadata = metadata.encode_to_vec();
+    metadata.pending_lfs_checkout = pending;
+    let pending = metadata.pending_lfs_checkout.as_deref().unwrap_or_default();
+    let metadata = encoded_metadata;
+    let (rows, paths): (Cow<'_, [u8]>, Cow<'_, [u8]>) = match entries.source {
+        super::FileStateSource::Cached(cached)
+            if entries.start == 0 && entries.end == cached.count =>
+        {
+            (
+                Cow::Borrowed(&cached.bytes[cached.row_start..]),
+                Cow::Borrowed(cached.paths.as_bytes()),
+            )
+        }
+        _ => {
+            let mut rows = Vec::with_capacity(entries.len() * ROW);
+            let mut paths = Vec::new();
+            for entry in entries.iter() {
+                let mut row = [0; ROW];
+                write_state(&mut row, entry.proto_state());
+                row[32..40].copy_from_slice(&(paths.len() as u64).to_le_bytes());
+                row[40..48].copy_from_slice(&(entry.path.len() as u64).to_le_bytes());
+                rows.extend(row);
+                paths.extend_from_slice(entry.path.as_bytes());
+            }
+            (Cow::Owned(rows), Cow::Owned(paths))
+        }
+    };
+    let mut bytes =
+        Vec::with_capacity(HEADER + metadata.len() + rows.len() + paths.len() + pending.len());
+    bytes.extend(MAGIC);
+    bytes.extend(source.0);
+    bytes.extend((entries.len() as u64).to_le_bytes());
+    bytes.extend((metadata.len() as u64).to_le_bytes());
+    bytes.extend((paths.len() as u64).to_le_bytes());
+    bytes.extend([0; 20]);
+    bytes.extend(&metadata);
+    bytes.extend_from_slice(&rows);
+    bytes.extend_from_slice(&paths);
+    bytes.extend(pending);
+    let body_crc = crc32fast::hash(&bytes[HEADER..]);
+    bytes[88..92].copy_from_slice(&body_crc.to_le_bytes());
+    bytes[92..96].copy_from_slice(&crc32fast::hash(&metadata).to_le_bytes());
+    bytes[96..100].copy_from_slice(
+        &crc32fast::hash(include_bytes!("../protos/local_working_copy.proto")).to_le_bytes(),
+    );
+    bytes[100..104].copy_from_slice(&u32::from(snapshot_validated).to_le_bytes());
+    let header_crc = crc32fast::hash(&bytes[..104]);
+    bytes[104..108].copy_from_slice(&header_crc.to_le_bytes());
+    bytes
+}
+
+pub(super) fn save(
+    directory: &Path,
+    metadata: &mut proto::TreeState,
+    entries: FileStateEntries<'_>,
+    source: Signature,
+    snapshot_validated: bool,
+    pending_unchanged: bool,
+) {
+    if entries.len() < MIN_FILES {
+        return;
+    }
+    let result = if save_delta(
+        directory,
+        metadata,
+        entries,
+        source,
+        snapshot_validated,
+        pending_unchanged,
+    )
+    .unwrap_or(false)
+    {
+        Ok(())
+    } else {
+        write_cache(
+            directory,
+            &encode(metadata, entries, source, snapshot_validated),
+        )
+    };
+    if let Err(err) = result {
+        tracing::debug!(%err, "could not persist file-state cache");
+    }
+    save_sparse(
+        directory,
+        &SparseTreeState {
+            sparse_patterns: metadata.sparse_patterns.clone(),
+        },
+        source,
+    );
+}
+
+fn write_cache(directory: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_named_cache(directory, NAME, bytes)
+}
+
+fn write_named_cache(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let mut file = super::new_temp_file_with_default_permissions(directory)?;
+    file.write_all(bytes)?;
+    // These files are rebuildable and checked against durable tree_state.
+    // Publish atomically, but let crash loss or damage become a cache miss
+    // rather than synchronizing the disk again for each derived file.
+    file.persist(directory.join(name))
+        .map_err(|err| err.error)?;
+    Ok(())
+}
+
+pub(super) fn update_validation(directory: &Path, source: Signature, validated: bool) {
+    let result = (|| -> io::Result<()> {
+        let mut bytes = fs::read(directory.join(NAME))?;
+        if header(&bytes, source).is_err() {
+            if bytes.len() < HEADER {
+                return Err(invalid());
+            }
+            let base: &[u8; HEADER] = bytes[..HEADER].try_into().unwrap();
+            let base_source = Signature(base[8..64].try_into().unwrap());
+            let (count, _, _) = header(base, base_source)?;
+            let mut bytes = read_delta(directory)?;
+            let delta = decode_delta(&bytes, base, source, count)?;
+            if delta.snapshot_validated == validated {
+                return Ok(());
+            }
+            bytes[188..192].copy_from_slice(&u32::from(validated).to_le_bytes());
+            let end = bytes.len() - 4;
+            let crc = crc32fast::hash(&bytes[..end]);
+            bytes[end..].copy_from_slice(&crc.to_le_bytes());
+            return write_named_cache(directory, DELTA_NAME, &bytes);
+        }
+        if u32_at(&bytes, 100) == u32::from(validated) {
+            return Ok(());
+        }
+        bytes[100..104].copy_from_slice(&u32::from(validated).to_le_bytes());
+        let crc = crc32fast::hash(&bytes[..104]);
+        bytes[104..108].copy_from_slice(&crc.to_le_bytes());
+        write_cache(directory, &bytes)
+    })();
+    if let Err(err) = result {
+        tracing::debug!(%err, "could not update file-state cache validation");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use jj_core::repo_path::RepoPath;
+    use jj_core::repo_path::RepoPathBuf;
+
+    fn fixtures(count: usize) -> FileStatesMap {
+        let entries = (0..count)
+            .map(|index| proto::FileStateEntry {
+                path: format!("dir-{}/file-{index:05}", index % 3),
+                state: Some(proto::FileState {
+                    mtime_millis_since_epoch: -(index as i64),
+                    size: u64::MAX - index as u64,
+                    file_type: (index % 5) as i32,
+                    materialized_conflict_data: (index % 2 == 0).then_some(
+                        proto::MaterializedConflictData {
+                            conflict_marker_len: index as u32,
+                        },
+                    ),
+                    conversion_policy: index as u32,
+                }),
+            })
+            .collect();
+        FileStatesMap::from_proto(entries, false)
+    }
+
+    #[test]
+    fn cached_views_preserve_lookup_prefix_and_mutation() {
+        let mut original = fixtures(32);
+        let signature = Signature([0; 56]);
+        let mut metadata = proto::TreeState {
+            sparse_patterns: Some(proto::SparsePatterns {
+                prefixes: vec!["dir-0".to_owned()],
+            }),
+            pending_lfs_checkout: Some(vec![0xff]),
+            ..Default::default()
+        };
+        let (decoded, cached) = decode(
+            encode(&mut metadata, original.all().data, signature, false),
+            signature,
+        )
+        .unwrap();
+        assert_eq!(decoded, metadata);
+        let mut cached = FileStatesMap {
+            data: Vec::new(),
+            cached: Some(cached),
+            snapshot_validated: false,
+        };
+        assert_eq!(
+            cached.all().entries_to_proto(),
+            original.all().entries_to_proto()
+        );
+        for directory in ["", "dir-0", "dir-1", "missing"] {
+            let path = RepoPath::from_internal_string(directory).unwrap();
+            assert_eq!(
+                cached.all().prefixed(path).entries_to_proto(),
+                original.all().prefixed(path).entries_to_proto()
+            );
+        }
+        for entry in original.all().data.iter() {
+            let path = RepoPath::from_internal_string(entry.path).unwrap();
+            assert_eq!(cached.all().get(path), original.all().get(path));
+            let (parent, name) = path.split().unwrap();
+            assert_eq!(
+                cached.all().prefixed(parent).get_at(parent, name),
+                original.all().get(path)
+            );
+        }
+        let edited = vec![(
+            RepoPathBuf::from_internal_string("dir-0/file-00000").unwrap(),
+            super::super::FileState::placeholder(),
+        )];
+        cached.merge_in(edited.clone(), &HashSet::new());
+        original.merge_in(edited, &HashSet::new());
+        let mut expected = metadata.clone();
+        expected.file_states = original.all().entries_to_proto();
+        let bytes = encode_tree_state(&metadata, cached.all().data);
+        assert_eq!(
+            proto::TreeState::decode(bytes.as_slice()).unwrap(),
+            expected
+        );
+        let bytes = encode(&mut metadata, cached.all().data, signature, false);
+        let (_, reloaded) = decode(bytes, signature).unwrap();
+        assert_eq!(
+            super::super::FileStates::from_cached(&reloaded).entries_to_proto(),
+            expected.file_states
+        );
+        let modified = vec![
+            (
+                RepoPathBuf::from_internal_string("dir-0/file-00000").unwrap(),
+                super::super::FileState::placeholder(),
+            ),
+            (
+                RepoPathBuf::from_internal_string("dir-0/new").unwrap(),
+                super::super::FileState::placeholder(),
+            ),
+        ];
+        let deleted =
+            HashSet::from([RepoPathBuf::from_internal_string("dir-1/file-00001").unwrap()]);
+        cached.merge_in(modified.clone(), &deleted);
+        original.merge_in(modified, &deleted);
+        assert_eq!(
+            cached.all().entries_to_proto(),
+            original.all().entries_to_proto()
+        );
+        cached.clear();
+        assert!(cached.all().is_empty());
+    }
+
+    #[test]
+    fn pending_segments_preserve_presence_and_opaque_bytes() {
+        let map = fixtures(4);
+        let source = Signature([0; 56]);
+        for pending in [None, Some(Vec::new()), Some(vec![0xff; 512 * 1024])] {
+            let mut metadata = proto::TreeState {
+                pending_lfs_checkout: pending,
+                ..Default::default()
+            };
+            let expected = metadata.clone();
+            let bytes = encode(&mut metadata, map.all().data, source, false);
+            assert_eq!(metadata, expected);
+            let (actual, cached) = decode(bytes, source).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(
+                FileStatesMap {
+                    data: Vec::new(),
+                    cached: Some(cached),
+                    snapshot_validated: false
+                }
+                .all()
+                .entries_to_proto(),
+                map.all().entries_to_proto()
+            );
+        }
+    }
+
+    #[test]
+    fn segmented_cache_rejects_overflow_and_unexpected_pending_data() {
+        let map = fixtures(4);
+        let source = Signature([0; 56]);
+        let bytes = encode(
+            &mut proto::TreeState::default(),
+            map.all().data,
+            source,
+            false,
+        );
+        for offset in [64, 72, 80] {
+            let mut corrupted = bytes.clone();
+            corrupted[offset..offset + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+            let crc = crc32fast::hash(&corrupted[..104]);
+            corrupted[104..108].copy_from_slice(&crc.to_le_bytes());
+            assert!(decode(corrupted, source).is_err());
+        }
+        let mut corrupted = bytes;
+        corrupted.push(0xff);
+        let body_crc = crc32fast::hash(&corrupted[HEADER..]);
+        corrupted[88..92].copy_from_slice(&body_crc.to_le_bytes());
+        let header_crc = crc32fast::hash(&corrupted[..104]);
+        corrupted[104..108].copy_from_slice(&header_crc.to_le_bytes());
+        assert!(decode(corrupted, source).is_err());
+    }
+
+    #[test]
+    fn cache_rejects_stale_headers_truncation_and_corruption() {
+        let map = fixtures(4);
+        let signature = Signature([0; 56]);
+        let bytes = encode(
+            &mut proto::TreeState::default(),
+            map.all().data,
+            signature,
+            false,
+        );
+        assert!(decode(bytes.clone(), Signature([1; 56])).is_err());
+        for length in [0, HEADER - 1, bytes.len() - 1] {
+            assert!(decode(bytes[..length].to_vec(), signature).is_err());
+        }
+        for offset in [0, 64, 88, 96, HEADER, bytes.len() - 1] {
+            let mut corrupted = bytes.clone();
+            corrupted[offset] ^= 1;
+            assert!(decode(corrupted, signature).is_err());
+        }
+    }
+
+    #[test]
+    fn sparse_cache_is_independent_and_rejects_stale_or_corrupt_data() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = Signature([0; 56]);
+        let expected = SparseTreeState {
+            sparse_patterns: Some(proto::SparsePatterns {
+                prefixes: vec!["selected".to_owned()],
+            }),
+        };
+        save_sparse(root.path(), &expected, source);
+        let bytes = fs::read(root.path().join(SPARSE_NAME))?;
+        assert!(bytes.len() < 128);
+        assert_eq!(
+            sparse(root.path(), source).unwrap().sparse_patterns,
+            expected.sparse_patterns
+        );
+        assert!(decode_sparse(&bytes, Signature([1; 56])).is_none());
+        for length in [0, SPARSE_HEADER - 1, bytes.len() - 1] {
+            assert!(decode_sparse(&bytes[..length], source).is_none());
+        }
+        for offset in [0, 8, 64, 68, bytes.len() - 1] {
+            let mut corrupted = bytes.clone();
+            corrupted[offset] ^= 1;
+            assert!(decode_sparse(&corrupted, source).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_cache_preserves_base_and_rejects_stale_or_damaged_updates() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut reference = fixtures(MIN_FILES);
+        let mut metadata = proto::TreeState {
+            pending_lfs_checkout: Some(vec![0xff; 512 * 1024]),
+            ..Default::default()
+        };
+        let base_source = Signature([1; 56]);
+        save(
+            root.path(),
+            &mut metadata,
+            reference.all().data,
+            base_source,
+            false,
+            false,
+        );
+        let base = fs::read(root.path().join(NAME))?;
+        let (_, mut loaded) = load(root.path(), base_source).unwrap();
+        let unchanged = loaded.clone();
+        for (round, path) in ["dir-0/file-00000", "dir-1/file-00001"]
+            .into_iter()
+            .enumerate()
+        {
+            let changed = vec![(
+                RepoPathBuf::from_internal_string(path).unwrap(),
+                super::super::FileState::placeholder(),
+            )];
+            loaded.merge_in(changed.clone(), &HashSet::new());
+            reference.merge_in(changed, &HashSet::new());
+            metadata.tree_ids = vec![vec![round as u8; 20]];
+            let source = Signature([round as u8 + 2; 56]);
+            save(
+                root.path(),
+                &mut metadata,
+                loaded.all().data,
+                source,
+                false,
+                true,
+            );
+            assert_eq!(fs::read(root.path().join(NAME))?, base);
+            assert!(fs::metadata(root.path().join(DELTA_NAME))?.len() < 1024);
+            let (actual, next) = load(root.path(), source).unwrap();
+            assert_eq!(actual, metadata);
+            assert_eq!(
+                next.all().entries_to_proto(),
+                reference.all().entries_to_proto()
+            );
+            update_validation(root.path(), source, true);
+            assert!(load(root.path(), source).unwrap().1.snapshot_validated);
+            update_validation(root.path(), source, false);
+            assert!(!load(root.path(), source).unwrap().1.snapshot_validated);
+            loaded = next;
+        }
+        assert_eq!(
+            unchanged.all().entries_to_proto(),
+            fixtures(MIN_FILES).all().entries_to_proto()
+        );
+        let source = Signature([3; 56]);
+        assert!(load(root.path(), Signature([4; 56])).is_none());
+        let delta = fs::read(root.path().join(DELTA_NAME))?;
+        for length in [0, DELTA_HEADER - 1, delta.len() - 1] {
+            fs::write(root.path().join(DELTA_NAME), &delta[..length])?;
+            assert!(load(root.path(), source).is_none());
+        }
+        let records = DELTA_HEADER + usize_at(&delta, 172)?;
+        for (offset, replacement) in [
+            (172, u64::MAX.to_le_bytes().to_vec()),
+            (records, (MIN_FILES as u64).to_le_bytes().to_vec()),
+            (records + 40, delta[records..records + 8].to_vec()),
+            (records + 8 + 28, 1u32.to_le_bytes().to_vec()),
+        ] {
+            let mut damaged = delta.clone();
+            damaged[offset..offset + replacement.len()].copy_from_slice(&replacement);
+            let end = damaged.len() - 4;
+            let crc = crc32fast::hash(&damaged[..end]);
+            damaged[end..].copy_from_slice(&crc.to_le_bytes());
+            fs::write(root.path().join(DELTA_NAME), damaged)?;
+            assert!(load(root.path(), source).is_none());
+        }
+        fs::write(root.path().join(DELTA_NAME), &delta)?;
+        let mut damaged = base.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        fs::write(root.path().join(NAME), damaged)?;
+        assert!(load(root.path(), source).is_none());
+        let different = encode(&mut metadata, reference.all().data, base_source, false);
+        fs::write(root.path().join(NAME), different)?;
+        assert!(load(root.path(), source).is_none());
+        fs::remove_file(root.path().join(NAME))?;
+        assert!(load(root.path(), source).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_cache_falls_back_on_pending_changes_and_publication_failure() -> io::Result<()> {
+        for pending_change in [false, true] {
+            let root = tempfile::tempdir()?;
+            let map = fixtures(MIN_FILES);
+            let mut metadata = proto::TreeState {
+                pending_lfs_checkout: Some(vec![0xff]),
+                ..Default::default()
+            };
+            save(
+                root.path(),
+                &mut metadata,
+                map.all().data,
+                Signature([1; 56]),
+                false,
+                false,
+            );
+            let (_, mut loaded) = load(root.path(), Signature([1; 56])).unwrap();
+            loaded.merge_in(
+                vec![(
+                    RepoPathBuf::from_internal_string("dir-0/file-00000").unwrap(),
+                    super::super::FileState::placeholder(),
+                )],
+                &HashSet::new(),
+            );
+            if pending_change {
+                metadata.pending_lfs_checkout = Some(vec![42]);
+            } else {
+                fs::create_dir(root.path().join(DELTA_NAME))?;
+            }
+            let source = Signature([2; 56]);
+            save(
+                root.path(),
+                &mut metadata,
+                loaded.all().data,
+                source,
+                false,
+                !pending_change,
+            );
+            let (actual, next) = load(root.path(), source).unwrap();
+            assert_eq!(actual, metadata);
+            assert_eq!(
+                next.all().entries_to_proto(),
+                loaded.all().entries_to_proto()
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persisted_cache_tracks_source_identity_and_is_optional() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("tree_state");
+        fs::write(&path, b"source")?;
+        let source = File::open(&path)?;
+        let signature = super::signature(&source.metadata()?).unwrap();
+        let map = fixtures(MIN_FILES);
+        let mut metadata = proto::TreeState {
+            sparse_patterns: Some(proto::SparsePatterns {
+                prefixes: vec!["selected".to_owned()],
+            }),
+            ..Default::default()
+        };
+        save(
+            root.path(),
+            &mut metadata,
+            map.all().data,
+            signature,
+            false,
+            false,
+        );
+        let (actual, loaded) = load(root.path(), signature).unwrap();
+        assert_eq!(actual, metadata);
+        assert!(loaded.cached.is_some());
+        assert!(!loaded.snapshot_validated);
+        update_validation(root.path(), signature, true);
+        assert!(load(root.path(), signature).unwrap().1.snapshot_validated);
+        update_validation(root.path(), signature, false);
+        assert!(!load(root.path(), signature).unwrap().1.snapshot_validated);
+        assert_eq!(
+            loaded.all().entries_to_proto(),
+            map.all().entries_to_proto()
+        );
+        assert_eq!(
+            sparse(root.path(), signature).unwrap().sparse_patterns,
+            metadata.sparse_patterns
+        );
+        let modified = source.metadata()?.modified()?;
+        let mut replacement = tempfile::NamedTempFile::new_in(root.path())?;
+        replacement.write_all(b"source")?;
+        replacement
+            .as_file()
+            .set_times(fs::FileTimes::new().set_modified(modified))?;
+        replacement.persist(&path)?;
+        let new_signature = super::signature(&fs::metadata(&path)?).unwrap();
+        assert!(signature != new_signature);
+        assert!(load(root.path(), new_signature).is_none());
+        assert!(sparse(root.path(), new_signature).is_none());
+        fs::remove_file(root.path().join(NAME))?;
+        fs::create_dir(root.path().join(NAME))?;
+        save(
+            root.path(),
+            &mut metadata,
+            map.all().data,
+            new_signature,
+            false,
+            false,
+        );
+        assert!(load(root.path(), new_signature).is_none());
+        assert_eq!(fs::read(path)?, b"source");
+        Ok(())
+    }
+}

@@ -444,6 +444,9 @@ fn test_parent_observes_change_ids_without_snapshotting_child_contents() {
     assert_eq!(current(&env, "parent/deps/child"), id);
     assert!(!parent.root().join(".git").exists());
     assert!(!parent.root().join("deps/child/.git").exists());
+    parent
+        .run_jj(["submodule", "add", &url, "deps/other"])
+        .success();
     for _ in 0..3 {
         parent.run_jj(["status"]).success();
         assert_eq!(current(&env, "parent/deps/child"), id);
@@ -451,10 +454,10 @@ fn test_parent_observes_change_ids_without_snapshotting_child_contents() {
     assert!(
         parent
             .root()
-            .join(".kk/repo/submodule-observations/v1")
+            .join(".kk/repo/submodule-observations/v2")
             .is_dir()
     );
-    let checkout_path = parent.root().join("deps/child/.kk/working_copy/checkout");
+    let checkout_path = parent.root().join("deps/other/.kk/working_copy/checkout");
     let checkout = std::fs::read(&checkout_path).unwrap();
     std::fs::write(&checkout_path, b"invalid checkout state").unwrap();
     let failed = parent.run_jj(["status"]);

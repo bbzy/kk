@@ -66,9 +66,10 @@ pub struct TreeState {
     /// External attribute/configuration inputs, for filesystem-monitor invalidation.
     #[prost(uint64, optional, tag = "8")]
     pub conversion_fingerprint: ::core::option::Option<u64>,
-    /// Absent means discovery is required; present with no files means none pending.
-    #[prost(message, optional, tag = "9")]
-    pub pending_lfs_checkout: ::core::option::Option<PendingLfsCheckout>,
+    /// Encoded PendingLfsCheckout, retaining the message wire format for lazy decoding.
+    /// Absent means discovery is required; present and empty means none pending.
+    #[prost(bytes = "vec", optional, tag = "9")]
+    pub pending_lfs_checkout: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchmanClock {

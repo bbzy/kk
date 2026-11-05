@@ -8,6 +8,8 @@ use std::fs::Metadata;
 use std::io;
 use std::sync::Arc;
 
+use futures::StreamExt as _;
+use prost::Message as _;
 use tempfile::NamedTempFile;
 
 use super::ExecBit;
@@ -20,8 +22,10 @@ use jj_git_backend::git_backend::GitBackend;
 use crate::lfs::Cache;
 use crate::lfs::Pointer;
 use crate::lfs::WorkingCopyConversion;
+use jj_core::matchers::EverythingMatcher;
 use jj_core::matchers::IntersectionMatcher;
 use jj_core::matchers::Matcher;
+use jj_core::matchers::Visit;
 use crate::protos::local_working_copy as proto;
 use crate::repo_attributes::AttributeSource;
 use crate::repo_attributes::RepositoryAttributes;
@@ -33,12 +37,85 @@ use jj_working_copy::working_copy::CheckoutStats;
 /// Derived from the recorded tree and the working files, saved with TreeState.
 #[derive(Default)]
 pub(super) struct PendingLfsCheckout {
-    files: BTreeMap<RepoPathBuf, Vec<u8>>,
+    files: BTreeMap<RepoPathBuf, PendingLfsFile>,
+    encoded: Option<Vec<u8>>,
+}
+
+#[derive(PartialEq)]
+struct PendingLfsFile {
+    bytes: Vec<u8>,
+    pointer: Pointer,
 }
 
 impl PendingLfsCheckout {
-    pub(super) fn from_proto(value: proto::PendingLfsCheckout) -> Option<Self> {
-        let mut files = BTreeMap::new();
+    pub(super) fn is_encoded(&self) -> bool {
+        self.encoded.is_some()
+    }
+
+    pub(super) fn take_encoded(&mut self) -> Option<Vec<u8>> {
+        self.encoded.take()
+    }
+
+    pub(super) fn restore_encoded(&mut self, bytes: Vec<u8>) {
+        self.encoded = Some(bytes);
+    }
+
+    /// Known records can be reconstructed from the saved tree after cache loss.
+    /// Preserve unrecognized wire fields in the authoritative state verbatim.
+    pub(super) fn can_rebuild(bytes: &[u8]) -> bool {
+        fn known_fields(mut bytes: &[u8], entry: bool) -> bool {
+            while !bytes.is_empty() {
+                let Ok((tag, prost::encoding::WireType::LengthDelimited)) =
+                    prost::encoding::decode_key(&mut bytes)
+                else {
+                    return false;
+                };
+                if tag != 1 && !(entry && tag == 2) {
+                    return false;
+                }
+                let Some(len) = prost::encoding::decode_varint(&mut bytes)
+                    .ok()
+                    .and_then(|len| usize::try_from(len).ok())
+                else {
+                    return false;
+                };
+                let Some((value, rest)) = bytes.split_at_checked(len) else {
+                    return false;
+                };
+                if !entry && !known_fields(value, true) {
+                    return false;
+                }
+                bytes = rest;
+            }
+            true
+        }
+        known_fields(bytes, false)
+    }
+
+    pub(super) fn from_encoded(bytes: Vec<u8>) -> Self {
+        Self {
+            encoded: (!bytes.is_empty()).then_some(bytes),
+            ..Self::default()
+        }
+    }
+
+    fn decode(&mut self) -> bool {
+        let Some(bytes) = self.encoded.take() else {
+            return true;
+        };
+        let Some(decoded) = proto::PendingLfsCheckout::decode(bytes.as_slice())
+            .ok()
+            .and_then(Self::from_proto)
+        else {
+            return false;
+        };
+        *self = decoded;
+
+        true
+    }
+
+    fn from_proto(value: proto::PendingLfsCheckout) -> Option<Self> {
+        let mut entries = Vec::with_capacity(value.files.len());
         for entry in value.files {
             let path = RepoPathBuf::from_internal_string(entry.path).ok()?;
             for component in path.components() {
@@ -47,25 +124,38 @@ impl PendingLfsCheckout {
             if path.is_root() || crate::lfs_manifest::is_control_file(&path) {
                 return None;
             }
-            Pointer::parse(&entry.pointer)?;
-            if files.insert(path, entry.pointer).is_some() {
-                return None;
-            }
+            let pointer = Pointer::parse(&entry.pointer)?;
+            entries.push((
+                path,
+                PendingLfsFile {
+                    bytes: entry.pointer,
+                    pointer,
+                },
+            ));
         }
-        Some(Self { files })
+        let count = entries.len();
+        let files = BTreeMap::from_iter(entries);
+        (files.len() == count).then_some(Self {
+            files,
+            encoded: None,
+        })
     }
 
-    pub(super) fn to_proto(&self) -> proto::PendingLfsCheckout {
+    pub(super) fn encode(&self) -> Vec<u8> {
+        if let Some(bytes) = &self.encoded {
+            return bytes.clone();
+        }
         proto::PendingLfsCheckout {
             files: self
                 .files
                 .iter()
-                .map(|(path, pointer)| proto::PendingLfsFile {
+                .map(|(path, file)| proto::PendingLfsFile {
                     path: path.as_internal_file_string().to_owned(),
-                    pointer: pointer.clone(),
+                    pointer: file.bytes.clone(),
                 })
                 .collect(),
         }
+        .encode_to_vec()
     }
 }
 
@@ -82,6 +172,18 @@ impl TreeState {
         &mut self,
         matcher: &dyn Matcher,
     ) -> Result<bool, CheckoutError> {
+        let rebuild = self
+            .pending_lfs_checkout
+            .as_mut()
+            .is_some_and(|pending| !pending.decode());
+        if rebuild {
+            self.pending_lfs_checkout = None;
+        }
+        let matcher = if rebuild {
+            &EverythingMatcher as &dyn Matcher
+        } else {
+            matcher
+        };
         let sparse_matcher = self.sparse_matcher();
         let candidates = IntersectionMatcher::new(matcher, sparse_matcher.as_ref());
         let mut discovered = BTreeMap::new();
@@ -109,30 +211,50 @@ impl TreeState {
                 err: err.into(),
             })?
             .expect("Git backend was checked above");
-            let paths =
-                crate::lfs::state::candidates(&self.tree).map_err(|err| CheckoutError::Other {
-                    message: "Failed to read LFS directory state".to_owned(),
-                    err: err.into(),
-                })?;
-            for path in paths.into_keys().filter(|path| candidates.matches(path)) {
-                let value = self.tree.path_value(&path).await?;
-                let Some(TreeValue::File { id, .. }) = value.as_normal() else {
-                    continue;
-                };
+            let paths = if matches!(candidates.visit(RepoPath::root()), Visit::AllRecursively) {
+                crate::lfs::state::candidates(&self.tree)
+                    .map_err(|err| CheckoutError::Other {
+                        message: "Failed to read LFS directory state".to_owned(),
+                        err: err.into(),
+                    })?
+                    .into_iter()
+                    .map(|(path, bytes)| (path, Some(bytes)))
+                    .collect()
+            } else {
+                let mut paths = Vec::new();
+                let mut entries = self.tree.entries_matching(&candidates);
+                while let Some((path, value)) = entries.next().await {
+                    if matches!(value?.as_normal(), Some(TreeValue::File { .. })) {
+                        paths.push((path, None));
+                    }
+                }
+                paths
+            };
+            for (path, known_bytes) in paths {
                 if !lfs.matches(&path).map_err(|err| CheckoutError::Other {
                     message: "Failed to match LFS attributes".to_owned(),
                     err: err.into(),
                 })? {
                     continue;
                 }
-                let bytes = crate::lfs::state::small_contents(&self.store, id)
-                    .map_err(|err| CheckoutError::Other {
-                        message: "Failed to read an LFS pointer".to_owned(),
-                        err: err.into(),
-                    })?
-                    .unwrap_or_default();
-                if Pointer::parse(&bytes).is_some() {
-                    discovered.insert(path, bytes);
+                let bytes = if let Some(bytes) =
+                    known_bytes.filter(|_| self.tree.tree_ids().is_resolved())
+                {
+                    bytes
+                } else {
+                    let value = self.tree.path_value(&path).await?;
+                    let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+                        continue;
+                    };
+                    crate::lfs::state::small_contents(&self.store, id)
+                        .map_err(|err| CheckoutError::Other {
+                            message: "Failed to read an LFS pointer".to_owned(),
+                            err: err.into(),
+                        })?
+                        .unwrap_or_default()
+                };
+                if let Some(pointer) = Pointer::parse(&bytes) {
+                    discovered.insert(path, PendingLfsFile { bytes, pointer });
                 }
             }
         }
@@ -147,8 +269,11 @@ impl TreeState {
             changed |= !keep;
             keep
         });
-        for (path, bytes) in discovered {
-            changed |= pending.files.insert(path, bytes.clone()).as_ref() != Some(&bytes);
+        for (path, file) in discovered {
+            if pending.files.get(&path) != Some(&file) {
+                pending.files.insert(path, file);
+                changed = true;
+            }
         }
         Ok(changed)
     }
@@ -161,7 +286,7 @@ impl TreeState {
         let Some(pending) = &self.pending_lfs_checkout else {
             return Ok((stats, false));
         };
-        if pending.files.is_empty() {
+        if pending.encoded.is_none() && pending.files.is_empty() {
             return Ok((stats, false));
         }
         let cache = self.store.backend_impl::<GitBackend>()
@@ -171,19 +296,55 @@ impl TreeState {
                 message: "Failed to open LFS cache".to_owned(),
                 err: err.into(),
             })?;
+        let mut objects_exist = None;
+        let mut rebuilt = false;
+        if pending.encoded.is_some() {
+            match cache.objects_directory_exists() {
+                // No payload can be restored. Keep the wire bytes without
+                // allocating and parsing every pending pointer. Explicit
+                // checkout decodes them in refresh_pending_lfs first.
+                Ok(false) => return Ok((stats, false)),
+                Ok(true) => objects_exist = Some(true),
+                Err(_) => {}
+            }
+            if !self.pending_lfs_checkout.as_mut().unwrap().decode() {
+                self.pending_lfs_checkout = None;
+                self.refresh_pending_lfs(&EverythingMatcher).await?;
+                rebuilt = true;
+            }
+        }
         let sparse_matcher = self.sparse_matcher();
+        let pending = self.pending_lfs_checkout.as_ref().unwrap();
         let mut finished = Vec::new();
         let mut states = Vec::new();
-        for (path, bytes) in &pending.files {
-            let pointer = Pointer::parse(bytes).expect("pending pointers were validated");
+        for (path, file) in &pending.files {
+            let PendingLfsFile { bytes, pointer } = file;
             if !sparse_matcher.matches(path) || !pointer.can_materialize() {
                 finished.push(path.clone());
                 stats.skipped_files += 1;
                 continue;
             }
+            let exists = match objects_exist {
+                Some(exists) => exists,
+                None => {
+                    let exists =
+                        cache
+                            .objects_directory_exists()
+                            .map_err(|err| CheckoutError::Other {
+                                message: "Failed to inspect LFS cache".to_owned(),
+                                err: err.into(),
+                            })?;
+                    objects_exist = Some(exists);
+                    exists
+                }
+            };
+            if !exists {
+                stats.skipped_files += 1;
+                continue;
+            }
             // Missing payloads cannot change the working file. Keep the pending
             // state and avoid reading it until there is something to restore.
-            match cache.object_path(&pointer).symlink_metadata() {
+            match cache.object_path(pointer).symlink_metadata() {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     stats.skipped_files += 1;
                     continue;
@@ -223,7 +384,7 @@ impl TreeState {
                 {
                     return Ok(Materialization::Obsolete);
                 }
-                let Some(mut payload) = cache.open(&pointer)? else {
+                let Some(mut payload) = cache.open(pointer)? else {
                     return Ok(Materialization::Pending);
                 };
                 let parent = disk_path.parent().expect("tracked file has a parent");
@@ -265,7 +426,7 @@ impl TreeState {
                 Materialization::Pending => stats.skipped_files += 1,
             }
         }
-        let changed = !finished.is_empty();
+        let changed = rebuilt || !finished.is_empty();
         let pending = self.pending_lfs_checkout.as_mut().unwrap();
         for path in finished {
             pending.files.remove(&path);
@@ -282,5 +443,60 @@ impl TreeState {
         let changed = self.refresh_pending_lfs(matcher).await?;
         let (stats, materialized) = self.materialize_pending_lfs().await?;
         Ok((stats, changed || materialized))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct LegacyTreeState {
+        #[prost(message, optional, tag = "9")]
+        pending_lfs_checkout: Option<proto::PendingLfsCheckout>,
+    }
+
+    #[test]
+    fn pending_wire_format_remains_compatible_and_lazy() {
+        let bytes = Pointer::new(gix::hash::ObjectId::from_bytes_or_panic(&[1; 32]), 3).encode();
+        for files in [
+            Vec::new(),
+            vec![proto::PendingLfsFile {
+                path: "file.bin".to_owned(),
+                pointer: bytes,
+            }],
+        ] {
+            let pending = proto::PendingLfsCheckout { files };
+            let legacy = LegacyTreeState {
+                pending_lfs_checkout: Some(pending.clone()),
+            };
+            let current = proto::TreeState::decode(legacy.encode_to_vec().as_slice()).unwrap();
+            let encoded = current.pending_lfs_checkout.as_ref().unwrap();
+            assert!(PendingLfsCheckout::can_rebuild(encoded));
+            let mut extended = encoded.clone();
+            extended.extend([0x98, 0x06, 0x01]);
+            assert!(!PendingLfsCheckout::can_rebuild(&extended));
+            if let Some(file) = pending.files.first() {
+                let mut entry = file.encode_to_vec();
+                entry.extend([0x98, 0x06, 0x01]);
+                let mut extended = vec![0x0a];
+                prost::encoding::encode_varint(entry.len() as u64, &mut extended);
+                extended.extend(entry);
+                assert!(!PendingLfsCheckout::can_rebuild(&extended));
+            }
+            let mut lazy = PendingLfsCheckout::from_encoded(encoded.clone());
+            assert!(lazy.files.is_empty());
+            assert_eq!(lazy.encoded.is_some(), !pending.files.is_empty());
+            assert_eq!(lazy.encode(), pending.encode_to_vec());
+            let decoded_legacy =
+                LegacyTreeState::decode(current.encode_to_vec().as_slice()).unwrap();
+            assert_eq!(decoded_legacy.pending_lfs_checkout, Some(pending.clone()));
+            assert!(lazy.decode());
+            assert_eq!(lazy.files.len(), pending.files.len());
+            assert!(lazy.encoded.is_none());
+        }
+        let mut invalid = PendingLfsCheckout::from_encoded(vec![0xff]);
+        assert!(!PendingLfsCheckout::can_rebuild(&[0xff]));
+        assert!(!invalid.decode());
     }
 }

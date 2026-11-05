@@ -33,6 +33,7 @@ blake2 = { workspace = true }
 bstr = { workspace = true }
 clru = { workspace = true }
 curl = { workspace = true, optional = true }
+crc32fast = { workspace = true }
 digest = { workspace = true }
 either = { workspace = true }
 futures = { workspace = true }

@@ -421,7 +421,7 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
         let store = self.store.clone();
         self.work.push(async move {
             let result = store
-                .write_tree(&key.0, tree)
+                .write_tree_with_base(&key.0, tree, Some(&key.1))
                 .await
                 .map(|tree| tree.id().clone());
             WorkItem::WrittenTree {

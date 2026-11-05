@@ -49,6 +49,24 @@ impl Pointer {
         }
 
         let text = std::str::from_utf8(bytes).ok()?;
+        // Canonical pointers need neither duplicate-key tracking nor an extras map.
+        // Keep the general parser for legacy versions, extensions and other layouts.
+        if let Some(rest) =
+            text.strip_prefix("version https://git-lfs.github.com/spec/v1\noid sha256:")
+            && let Some((hex, size)) = rest.split_once("\nsize ")
+            && let Some(size) = size.strip_suffix('\n')
+            && hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            && !size.is_empty()
+            && size.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(Self::new(
+                gix_hash::ObjectId::from_hex(hex.as_bytes()).ok()?,
+                size.parse().ok()?,
+            ));
+        }
         let mut lines = text.lines();
         let version = lines.next()?.strip_prefix("version ")?;
         if !matches!(
@@ -131,5 +149,45 @@ impl Pointer {
     /// Whether native checkout can materialize the payload without filters.
     pub fn can_materialize(&self) -> bool {
         !self.extensions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_and_general_layouts_have_the_same_pointer() {
+        let oid = "0123456789abcdef".repeat(4);
+        let canonical = format!("version {VERSION}\noid sha256:{oid}\nsize 3\n");
+        let expected = Pointer::new(gix_hash::ObjectId::from_hex(oid.as_bytes()).unwrap(), 3);
+        for bytes in [
+            canonical.clone(),
+            canonical.trim_end().to_owned(),
+            canonical.replace('\n', "\r\n"),
+            canonical.replace("size 3", "size 0003"),
+            canonical.replace(VERSION, "https://hawser.github.com/spec/v1"),
+            format!("version {VERSION}\nsize 3\noid sha256:{oid}\n"),
+        ] {
+            assert_eq!(Pointer::parse(bytes.as_bytes()), Some(expected.clone()));
+        }
+        for bytes in [
+            format!("{canonical}size 4\n"),
+            canonical.replace("size 3", "size 18446744073709551616"),
+            canonical.replace("size 3", "size -3"),
+            canonical.replace("size 3", "size "),
+            canonical.replace(&oid, &oid.to_uppercase()),
+            format!("{canonical}\n"),
+        ] {
+            assert!(Pointer::parse(bytes.as_bytes()).is_none(), "{bytes:?}");
+        }
+        let extended =
+            Pointer::parse(format!("{canonical}ext-0-test required\n").as_bytes()).unwrap();
+        assert!(!extended.can_materialize());
+        assert!(
+            String::from_utf8(extended.encode())
+                .unwrap()
+                .contains("ext-0-test required")
+        );
     }
 }

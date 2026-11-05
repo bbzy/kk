@@ -391,11 +391,14 @@ pub struct SubmoduleBindings {
 
 impl SubmoduleBindings {
     /// Reads binding metadata once, without retaining it across commands.
-    pub fn load(root: &Path) -> Result<Self, SubmoduleError> {
-        Ok(Self {
-            directory: storage_directory(root)?,
-            entries: bindings(root)?,
-        })
+    pub fn load(root: &Path, states: &SubmoduleStates) -> Result<Self, SubmoduleError> {
+        let directory = storage_directory(root)?;
+        let entries = if let Some(id) = &states.storage_id {
+            load_bindings(&bindings_path_in(&directory, id)?)?
+        } else {
+            BTreeMap::new()
+        };
+        Ok(Self { directory, entries })
     }
 
     /// Checks the declared source against this command's binding snapshot.
@@ -410,12 +413,12 @@ impl SubmoduleBindings {
         matches_binding(binding, module, url)
     }
 
-    /// Validates a live child's ownership and returns its shared repository.
+    /// Returns the owned repository and the pointer bytes used to validate it.
     pub fn validated_repository(
         &self,
         path: &RepoPathBuf,
         disk: &Path,
-    ) -> Result<PathBuf, SubmoduleError> {
+    ) -> Result<(PathBuf, Vec<u8>), SubmoduleError> {
         let binding = self
             .entries
             .get(path.as_internal_file_string())
@@ -424,8 +427,13 @@ impl SubmoduleBindings {
             })?;
         validate_key(&binding.key)?;
         let repository = repository_path_for_key(&self.directory, &binding.key)?;
+        #[cfg(unix)]
+        if let Some((true, pointer)) = repository_identity_matches(&repository, disk) {
+            return Ok((repository, pointer));
+        }
         validate_repository(&repository, disk)?;
-        Ok(repository)
+        let pointer = fs::read(workspace_metadata_dir(disk).join("repo"))?;
+        Ok((repository, pointer))
     }
 }
 
@@ -446,10 +454,14 @@ fn bindings_path(root: &Path) -> Result<PathBuf, SubmoduleError> {
     let id = SubmoduleStates::load(root)?
         .storage_id
         .ok_or_else(|| SubmoduleError("Submodule storage is not initialized".into()))?;
+    bindings_path_in(&storage_directory(root)?, &id)
+}
+
+fn bindings_path_in(storage: &Path, id: &str) -> Result<PathBuf, SubmoduleError> {
     if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(SubmoduleError("Invalid submodule workspace ID".into()));
     }
-    let workspaces = storage_directory(root)?.join("workspaces");
+    let workspaces = storage.join("workspaces");
     validate_directory(&workspaces)?;
     let directory = workspaces.join(id);
     validate_directory(&directory)?;
@@ -457,10 +469,15 @@ fn bindings_path(root: &Path) -> Result<PathBuf, SubmoduleError> {
 }
 
 fn bindings(root: &Path) -> Result<BTreeMap<String, SubmoduleBinding>, SubmoduleError> {
-    if SubmoduleStates::load(root)?.storage_id.is_none() {
+    let states = SubmoduleStates::load(root)?;
+    let Some(id) = &states.storage_id else {
         return Ok(BTreeMap::new());
-    }
-    match fs::read_to_string(bindings_path(root)?) {
+    };
+    load_bindings(&bindings_path_in(&storage_directory(root)?, id)?)
+}
+
+fn load_bindings(path: &Path) -> Result<BTreeMap<String, SubmoduleBinding>, SubmoduleError> {
+    match fs::read_to_string(path) {
         Ok(text) => toml_edit::de::from_str(&text)
             .map_err(|err| SubmoduleError(format!("Invalid submodule bindings: {err}"))),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -893,15 +910,82 @@ pub fn validate_working_copy(
     validate_repository(&expected, disk)
 }
 
+/// Opaque checkout/config input for the versioned observation cache.
+pub fn observation_file_state(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = fs::metadata(path)?;
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid observation file",
+            ));
+        }
+        let mut bytes = Vec::with_capacity(64);
+        for value in [
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len(),
+            metadata.mtime() as u64,
+            metadata.mtime_nsec() as u64,
+            metadata.ctime() as u64,
+            metadata.ctime_nsec() as u64,
+            u64::from(metadata.mode()),
+        ] {
+            bytes.extend(value.to_le_bytes());
+        }
+        Ok(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::read(path)
+    }
+}
+
 fn validate_repository(expected: &Path, disk: &Path) -> Result<(), SubmoduleError> {
-    let loader = DefaultWorkspaceLoaderFactory.create(disk)?;
-    if fs::canonicalize(loader.repo_path())? != expected {
+    #[cfg(unix)]
+    let same = match repository_identity_matches(expected, disk) {
+        Some((same, _)) => same,
+        None => repository_path_matches(expected, disk)?,
+    };
+    #[cfg(not(unix))]
+    let same = repository_path_matches(expected, disk)?;
+    if !same {
         return Err(SubmoduleError(format!(
             "Submodule {} does not use its shared repository; legacy layouts are unsupported",
             disk.display()
         )));
     }
     Ok(())
+}
+
+fn repository_path_matches(expected: &Path, disk: &Path) -> Result<bool, SubmoduleError> {
+    let loader = DefaultWorkspaceLoaderFactory.create(disk)?;
+    // Pointer-backed loaders have already canonicalized the repository path.
+    Ok(loader.repo_path() == expected || fs::canonicalize(loader.repo_path())? == expected)
+}
+
+#[cfg(unix)]
+fn repository_identity_matches(expected: &Path, disk: &Path) -> Option<(bool, Vec<u8>)> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let metadata = workspace_metadata_dir(disk);
+    let pointer = metadata.join("repo");
+    if !pointer.is_file() {
+        return None;
+    }
+    let bytes = fs::read(pointer).ok()?;
+    let target = crate::file_util::path_from_bytes(&bytes).ok()?;
+    let actual = fs::metadata(metadata.join(target)).ok()?;
+    let expected = fs::metadata(expected).ok()?;
+    Some((
+        actual.is_dir()
+            && expected.is_dir()
+            && actual.dev() == expected.dev()
+            && actual.ino() == expected.ino(),
+        bytes,
+    ))
 }
 
 /// Adopts an embedded repository without changing commits or operation history.
@@ -1331,6 +1415,63 @@ pub async fn gitlink(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn observation_state_detects_preserved_mtime_edits_and_replacements() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("checkout");
+        fs::write(&path, "before")?;
+        let modified = fs::metadata(&path)?.modified()?;
+        let before = observation_file_state(&path)?;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        fs::write(&path, "edited")?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_times(fs::FileTimes::new().set_modified(modified))?;
+        assert_ne!(observation_file_state(&path)?, before);
+        let held = fs::File::open(&path)?;
+        let before = observation_file_state(&path)?;
+        let mut replacement = tempfile::NamedTempFile::new_in(root.path())?;
+        replacement.write_all(b"edited")?;
+        replacement
+            .as_file()
+            .set_times(fs::FileTimes::new().set_modified(modified))?;
+        replacement.persist(&path).map_err(|err| err.error)?;
+        assert_ne!(observation_file_state(&path)?, before);
+        drop(held);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repository_identity_follows_pointer_targets_and_rejects_other_owners()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root = fs::canonicalize(temporary.path())?;
+        let owned = root.join("owned");
+        let other = root.join("outside/other");
+        fs::create_dir(&owned)?;
+        fs::create_dir_all(&other)?;
+        fs::create_dir(root.join("outside/owned"))?;
+        let child = root.join("child");
+        fs::create_dir_all(child.join(".kk"))?;
+        let pointer = child.join(".kk/repo");
+        fs::write(&pointer, "../../owned")?;
+        assert!(validate_repository(&owned, &child).is_ok());
+        std::os::unix::fs::symlink(&owned, root.join("alias"))?;
+        fs::write(&pointer, "../../alias")?;
+        assert!(validate_repository(&owned, &child).is_ok());
+        std::os::unix::fs::symlink(&other, root.join("wrong-alias"))?;
+        // Lexically cancelling wrong-alias/.. would incorrectly name `owned`.
+        fs::write(&pointer, "../../wrong-alias/../owned")?;
+        assert!(validate_repository(&owned, &child).is_err());
+        fs::remove_file(&pointer)?;
+        fs::create_dir(&pointer)?;
+        assert!(validate_repository(&owned, &child).is_err());
+        Ok(())
+    }
 
     #[test]
     fn modules_preserve_unrelated_config() {

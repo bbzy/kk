@@ -11,13 +11,17 @@ use std::io;
 use std::sync::Mutex;
 
 use blake2::Digest as _;
+use itertools::EitherOrBoth;
+use itertools::Itertools as _;
 use serde::Deserialize;
 use serde::Serialize;
 
 const POINTER_LIMIT: u64 = 1024;
+const CANDIDATE_BRANCHES: &[u8] = b"KKLFC001\n";
 use jj_core::backend::Backend as _;
 use jj_core::backend::Commit;
 use jj_core::backend::Tree;
+use jj_core::backend::TreeId;
 use jj_core::backend::TreeValue;
 use jj_core::content_hash::ContentHash;
 use jj_core::derived_data::DataId;
@@ -47,11 +51,16 @@ struct StoredNode {
 pub(crate) struct State {
     data: DerivedDataStore,
     nodes: DerivedData<StoredNode>,
+    legacy_nodes: DerivedData<StoredNode>,
+    blobs: DerivedData<StoredNode>,
+    ordinary_blobs: DerivedData<bool>,
+    dirty_ordinary_blobs: HashSet<gix::ObjectId>,
     loaded_nodes: HashMap<gix::ObjectId, Node>,
     history: DerivedData<bool>,
     policies: DerivedData<Vec<String>>,
     dirty_nodes: HashMap<gix::ObjectId, Node>,
-    dirty_node_ids: HashSet<gix::ObjectId>,
+    dirty_summaries: HashMap<gix::ObjectId, StoredNode>,
+    dirty_node_ids: HashMap<gix::ObjectId, gix::objs::Kind>,
     dirty_history: HashMap<gix::ObjectId, bool>,
     history_inputs: Vec<u8>,
     dirty_policies: HashMap<Vec<u8>, Vec<String>>,
@@ -73,17 +82,22 @@ impl State {
             Err(err) => return Err(err),
         };
         context.extend(serde_json::to_vec(
-            &backend.history_state().map_err(io::Error::other)?.graph,
+            &backend.history_graph().map_err(io::Error::other)?,
         )?);
         let history_inputs = context.clone();
         let context = jj_core::hex_util::encode_hex(&blake2::Blake2b512::digest(&context));
         Ok(Self {
-            nodes: store.namespace("lfs-directory-state", "v2")?,
+            nodes: store.namespace("lfs-directory-state", "v5")?,
+            legacy_nodes: store.namespace("lfs-directory-state", "v4")?,
+            blobs: store.namespace("lfs-blob-state", "v1")?,
+            ordinary_blobs: store.namespace("lfs-ordinary-blobs", "v1")?,
+            dirty_ordinary_blobs: HashSet::new(),
             loaded_nodes: HashMap::new(),
             history: store.namespace("lfs-presence-history-v2", &context)?,
             policies: store.namespace("lfs-path-policies", "v1")?,
             dirty_nodes: HashMap::new(),
-            dirty_node_ids: HashSet::new(),
+            dirty_summaries: HashMap::new(),
+            dirty_node_ids: HashMap::new(),
             dirty_history: HashMap::new(),
             history_inputs,
             dirty_policies: HashMap::new(),
@@ -91,14 +105,23 @@ impl State {
         })
     }
 
-    fn cached_node(&mut self, id: gix::ObjectId) -> Option<Node> {
+    fn cached_node(&mut self, id: gix::ObjectId, kind: gix::objs::Kind) -> Option<Node> {
         if let Some(node) = self.loaded_nodes.get(&id) {
             return Some(node.clone());
         }
+        if kind == gix::objs::Kind::Blob && self.ordinary_blobs.get(id.as_bytes()) == Some(true) {
+            let node = Node::default();
+            self.loaded_nodes.insert(id, node.clone());
+            return Some(node);
+        }
 
-        let stored = self.nodes.get(id.as_bytes())?;
+        // Directory queries must not load shards containing unrelated blobs.
+        let stored = self.stored_node(id, kind)?;
+        if kind == gix::objs::Kind::Blob && !stored.has_lfs && stored.candidates.is_none() {
+            self.dirty_ordinary_blobs.insert(id);
+        }
         let candidates = match stored.candidates {
-            Some(block) => serde_json::from_slice(&self.data.read_block(&block)?).ok()?,
+            Some(block) => read_candidates(&self.data, block)?,
             None => BTreeMap::new(),
         };
         let node = Node {
@@ -109,7 +132,74 @@ impl State {
         Some(node)
     }
 
-    fn node(&mut self, backend: &GitBackend, id: gix::ObjectId) -> io::Result<Node> {
+    fn stored_node(&mut self, id: gix::ObjectId, kind: gix::objs::Kind) -> Option<StoredNode> {
+        if let Some(stored) = self.dirty_summaries.get(&id) {
+            return Some(stored.clone());
+        }
+        if kind != gix::objs::Kind::Tree {
+            return self.blobs.get(id.as_bytes());
+        }
+        if let Some(stored) = self.nodes.get(id.as_bytes()) {
+            return Some(stored);
+        }
+        let stored = self.legacy_nodes.get(id.as_bytes())?;
+        self.dirty_summaries.insert(id, stored.clone());
+        self.dirty_node_ids.insert(id, kind);
+        Some(stored)
+    }
+
+    fn store_node(&self, node: &Node) -> io::Result<StoredNode> {
+        Ok(StoredNode {
+            has_lfs: node.has_lfs,
+            candidates: if node.candidates.is_empty() {
+                None
+            } else {
+                Some(
+                    self.data
+                        .write_block(&encode_candidates(&node.candidates)?)?,
+                )
+            },
+        })
+    }
+
+    fn summary(
+        &mut self,
+        backend: &GitBackend,
+        id: gix::ObjectId,
+        kind: gix::objs::Kind,
+    ) -> io::Result<StoredNode> {
+        if let Some(stored) = self.dirty_summaries.get(&id) {
+            return Ok(stored.clone());
+        }
+        let stored = if let Some(node) = self.dirty_nodes.get(&id) {
+            self.store_node(node)?
+        } else if kind == gix::objs::Kind::Blob
+            && self.ordinary_blobs.get(id.as_bytes()) == Some(true)
+        {
+            return Ok(StoredNode {
+                has_lfs: false,
+                candidates: None,
+            });
+        } else if let Some(stored) = self.stored_node(id, kind) {
+            if kind == gix::objs::Kind::Blob && !stored.has_lfs && stored.candidates.is_none() {
+                self.dirty_ordinary_blobs.insert(id);
+            }
+            return Ok(stored);
+        } else {
+            let node = self.node(backend, id, kind)?;
+            self.store_node(&node)?
+        };
+        self.dirty_summaries.insert(id, stored.clone());
+        self.dirty_node_ids.insert(id, kind);
+        Ok(stored)
+    }
+
+    fn node(
+        &mut self,
+        backend: &GitBackend,
+        id: gix::ObjectId,
+        kind: gix::objs::Kind,
+    ) -> io::Result<Node> {
         if id.as_bytes() == backend.empty_tree_id().as_bytes() {
             return Ok(Node::default());
         }
@@ -117,25 +207,29 @@ impl State {
             .dirty_nodes
             .get(&id)
             .cloned()
-            .or_else(|| self.cached_node(id))
+            .or_else(|| self.cached_node(id, kind))
         {
             return Ok(node);
         }
+        self.dirty_summaries.remove(&id);
+        self.dirty_node_ids.remove(&id);
         // Imported objects are discovered once, stopping at cached subtrees.
         let git = backend.git_repo();
-        let mut pending = vec![(id, false)];
-        while let Some((current, expanded)) = pending.pop() {
+        let mut pending = vec![(id, kind, false)];
+        while let Some((current, kind, expanded)) = pending.pop() {
             if self.dirty_nodes.contains_key(&current) {
                 continue;
             }
-            if let Some(node) = self.cached_node(current) {
+            if let Some(node) = self.cached_node(current, kind) {
                 self.dirty_nodes.insert(current, node);
                 continue;
             }
+            self.dirty_summaries.remove(&current);
+            self.dirty_node_ids.remove(&current);
             let header = git.find_header(current).map_err(io::Error::other)?;
             if header.kind() == gix::objs::Kind::Blob && header.size() >= POINTER_LIMIT {
                 self.dirty_nodes.insert(current, Node::default());
-                self.dirty_node_ids.insert(current);
+                self.dirty_node_ids.insert(current, gix::objs::Kind::Blob);
                 continue;
             }
             let object = git.find_object(current).map_err(io::Error::other)?;
@@ -145,10 +239,15 @@ impl State {
                     let tree = gix::objs::TreeRef::from_bytes(&object.data, git.object_hash())
                         .map_err(io::Error::other)?;
                     if !expanded {
-                        pending.push((current, true));
+                        pending.push((current, gix::objs::Kind::Tree, true));
                         for entry in &tree.entries {
                             if !entry.mode.is_commit() {
-                                pending.push((entry.oid.to_owned(), false));
+                                let kind = if entry.mode.is_tree() {
+                                    gix::objs::Kind::Tree
+                                } else {
+                                    gix::objs::Kind::Blob
+                                };
+                                pending.push((entry.oid.to_owned(), kind, false));
                             }
                         }
                         continue;
@@ -175,9 +274,122 @@ impl State {
                 }
             };
             self.dirty_nodes.insert(current, node);
-            self.dirty_node_ids.insert(current);
+            self.dirty_node_ids.insert(current, object.kind);
         }
         Ok(self.dirty_nodes[&id].clone())
+    }
+
+    fn reuse_base(
+        &mut self,
+        backend: &GitBackend,
+        base: &TreeId,
+        contents: &Tree,
+    ) -> io::Result<Option<StoredNode>> {
+        if base.as_bytes().len() != backend.empty_tree_id().as_bytes().len() {
+            return Ok(None);
+        }
+        let id = gix::ObjectId::from_bytes_or_panic(base.as_bytes());
+        let stored = if base == backend.empty_tree_id() {
+            StoredNode {
+                has_lfs: false,
+                candidates: None,
+            }
+        } else if let Some(stored) = self.stored_node(id, gix::objs::Kind::Tree) {
+            stored
+        } else {
+            return Ok(None);
+        };
+        let git = backend.git_repo();
+        let object = git.find_object(id).map_err(io::Error::other)?;
+        if object.kind != gix::objs::Kind::Tree {
+            return Ok(None);
+        }
+        let tree = gix::objs::TreeRef::from_bytes(&object.data, git.object_hash())
+            .map_err(io::Error::other)?;
+        // Git sorts directories as if their names end in '/'; backend trees
+        // sort by name alone. Compare names in the same order before merging.
+        let mut entries: Vec<_> = tree.entries.iter().collect();
+        entries.sort_unstable_by(|a, b| a.filename.cmp(b.filename));
+        for pair in entries
+            .into_iter()
+            .merge_join_by(contents.entries(), |old, new| {
+                old.filename
+                    .cmp(new.name().as_internal_str().as_bytes().into())
+            })
+        {
+            let (old, new) = match pair {
+                EitherOrBoth::Both(old, new) => (Some(old), Some(new)),
+                EitherOrBoth::Left(old) => (Some(old), None),
+                EitherOrBoth::Right(new) => (None, Some(new)),
+            };
+            let old = old.filter(|entry| !entry.mode.is_commit()).map(|entry| {
+                (
+                    entry.oid.to_owned(),
+                    if entry.mode.is_tree() {
+                        gix::objs::Kind::Tree
+                    } else {
+                        gix::objs::Kind::Blob
+                    },
+                    !entry.mode.is_link(),
+                )
+            });
+            let new = new
+                .and_then(|entry| match entry.value() {
+                    TreeValue::File { id, .. } => {
+                        Some((id.as_bytes(), gix::objs::Kind::Blob, true))
+                    }
+                    TreeValue::Tree(id) => Some((id.as_bytes(), gix::objs::Kind::Tree, true)),
+                    TreeValue::Symlink(id) => Some((id.as_bytes(), gix::objs::Kind::Blob, false)),
+                    TreeValue::GitSubmodule(_) => None,
+                })
+                .map(|(id, kind, regular)| (gix::ObjectId::from_bytes_or_panic(id), kind, regular));
+            if old == new {
+                continue;
+            }
+            // An empty summary proves every old entry contributes no pointer
+            // or empty-file candidate. It needs no individual blob lookups.
+            let before = if !stored.has_lfs && stored.candidates.is_none() {
+                (false, None)
+            } else {
+                self.contribution(backend, old)?
+            };
+            if before != self.contribution(backend, new)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(stored))
+    }
+
+    fn contribution(
+        &mut self,
+        backend: &GitBackend,
+        entry: Option<(gix::ObjectId, gix::objs::Kind, bool)>,
+    ) -> io::Result<(bool, Option<DataId>)> {
+        let Some((id, kind, regular)) = entry else {
+            return Ok((false, None));
+        };
+        let summary = self.summary(backend, id, kind)?;
+        Ok((
+            summary.has_lfs,
+            if regular { summary.candidates } else { None },
+        ))
+    }
+
+    fn tree_has_lfs(&mut self, backend: &GitBackend, id: gix::ObjectId) -> io::Result<bool> {
+        if let Some(node) = self
+            .dirty_nodes
+            .get(&id)
+            .or_else(|| self.loaded_nodes.get(&id))
+        {
+            return Ok(node.has_lfs);
+        }
+        // The intrinsic classification is complete even when the separately
+        // stored candidate list needs rebuilding. Candidate readers validate
+        // every referenced block before using any paths.
+        if let Some(stored) = self.stored_node(id, gix::objs::Kind::Tree) {
+            return Ok(stored.has_lfs);
+        }
+        Ok(self.node(backend, id, gix::objs::Kind::Tree)?.has_lfs)
     }
 
     fn history(&self, id: gix::ObjectId) -> Option<bool> {
@@ -188,31 +400,37 @@ impl State {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let mut entries = Vec::new();
-        for id in &self.dirty_node_ids {
-            let node = &self.dirty_nodes[id];
-            let candidates = if node.candidates.is_empty() {
-                None
+        let mut trees = Vec::new();
+        let mut blobs = Vec::new();
+        for (id, kind) in &self.dirty_node_ids {
+            let stored = if let Some(stored) = self.dirty_summaries.get(id) {
+                stored.clone()
             } else {
-                Some(
-                    self.data
-                        .write_block(&serde_json::to_vec(&node.candidates)?)?,
-                )
+                self.store_node(&self.dirty_nodes[id])?
             };
-            entries.push((
-                *id,
-                StoredNode {
-                    has_lfs: node.has_lfs,
-                    candidates,
-                },
-            ));
+            if *kind == gix::objs::Kind::Blob && !stored.has_lfs && stored.candidates.is_none() {
+                self.dirty_ordinary_blobs.insert(*id);
+                continue;
+            }
+            let entries = if *kind == gix::objs::Kind::Tree {
+                &mut trees
+            } else {
+                &mut blobs
+            };
+            entries.push((*id, stored));
         }
-        self.nodes.put_many(
-            entries
+        self.nodes
+            .put_many(trees.iter().map(|(id, node)| (id.as_bytes(), node.clone())))?;
+        self.blobs
+            .put_many(blobs.iter().map(|(id, node)| (id.as_bytes(), node.clone())))?;
+        self.ordinary_blobs.put_many(
+            self.dirty_ordinary_blobs
                 .iter()
-                .map(|(id, node)| (id.as_bytes(), node.clone())),
+                .map(|id| (id.as_bytes(), true)),
         )?;
+        self.dirty_ordinary_blobs.clear();
         self.dirty_node_ids.clear();
+        self.dirty_summaries.clear();
         self.loaded_nodes.extend(self.dirty_nodes.drain());
         self.history.put_many(
             self.dirty_history
@@ -230,6 +448,61 @@ impl State {
     }
 }
 
+fn encode_candidates(candidates: &BTreeMap<String, Vec<u8>>) -> io::Result<Vec<u8>> {
+    // Pointer text and empty blobs are UTF-8. Strings avoid serializing each
+    // byte as a separate JSON integer while retaining the exact original bytes.
+    let text = candidates
+        .iter()
+        .map(|(path, bytes)| {
+            std::str::from_utf8(bytes)
+                .map(|text| (path, text))
+                .map_err(io::Error::other)
+        })
+        .collect::<io::Result<BTreeMap<_, _>>>()?;
+    serde_json::to_vec(&text).map_err(io::Error::other)
+}
+
+fn decode_candidates(bytes: &[u8]) -> serde_json::Result<BTreeMap<String, Vec<u8>>> {
+    let text: BTreeMap<String, String> = serde_json::from_slice(bytes)?;
+    Ok(text
+        .into_iter()
+        .map(|(path, text)| (path, text.into_bytes()))
+        .collect())
+}
+
+fn read_candidates(data: &DerivedDataStore, block: DataId) -> Option<BTreeMap<String, Vec<u8>>> {
+    let mut result = BTreeMap::new();
+    let mut pending = vec![(String::new(), block)];
+    while let Some((prefix, block)) = pending.pop() {
+        let bytes = data.read_block(&block)?;
+        if let Some(branches) = bytes.strip_prefix(CANDIDATE_BRANCHES) {
+            let branches: Vec<(String, DataId)> = serde_json::from_slice(branches).ok()?;
+            pending.extend(branches.into_iter().map(|(name, block)| {
+                let path = if name.is_empty() {
+                    prefix.clone()
+                } else if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                (path, block)
+            }));
+        } else {
+            for (suffix, bytes) in decode_candidates(&bytes).ok()? {
+                let path = if prefix.is_empty() {
+                    suffix
+                } else if suffix.is_empty() {
+                    prefix.clone()
+                } else {
+                    format!("{prefix}/{suffix}")
+                };
+                result.insert(path, bytes);
+            }
+        }
+    }
+    Some(result)
+}
+
 fn shared(backend: &GitBackend) -> io::Result<&Mutex<State>> {
     backend
         .lfs_state
@@ -244,7 +517,7 @@ fn history_state(backend: &GitBackend) -> io::Result<std::sync::MutexGuard<'_, S
         Err(err) => return Err(err),
     };
     inputs.extend(serde_json::to_vec(
-        &backend.history_state().map_err(io::Error::other)?.graph,
+        &backend.history_graph().map_err(io::Error::other)?,
     )?);
     if inputs != state.history_inputs {
         let fresh = State::load(backend)?;
@@ -293,33 +566,82 @@ pub(crate) fn record_blob(backend: &GitBackend, id: &[u8], bytes: &[u8]) {
     if let Ok(state) = shared(backend) {
         let mut state = state.lock().unwrap();
         let id = gix::ObjectId::from_bytes_or_panic(id);
-        if !state.dirty_nodes.contains_key(&id) && state.cached_node(id).is_none() {
+        if !state.dirty_nodes.contains_key(&id)
+            && state.cached_node(id, gix::objs::Kind::Blob).is_none()
+        {
             state.dirty_nodes.insert(id, blob(bytes));
-            state.dirty_node_ids.insert(id);
+            state.dirty_node_ids.insert(id, gix::objs::Kind::Blob);
         }
     }
 }
 
 /// Uses the entries already being written; never reopens the resulting tree.
-pub(crate) fn record_tree(backend: &GitBackend, id: gix::ObjectId, tree: &Tree) {
+pub(crate) fn record_tree(
+    backend: &GitBackend,
+    id: gix::ObjectId,
+    tree: &Tree,
+    base: Option<&TreeId>,
+) {
     let result = (|| -> io::Result<()> {
         let mut state = shared(backend)?.lock().unwrap();
-        if state.dirty_nodes.contains_key(&id) || state.cached_node(id).is_some() {
+        if state.dirty_nodes.contains_key(&id)
+            || state.stored_node(id, gix::objs::Kind::Tree).is_some()
+        {
             return Ok(());
         }
-        let mut node = Node::default();
+        if let Some(base) = base
+            && let Ok(Some(stored)) = state.reuse_base(backend, base, tree)
+        {
+            state.dirty_summaries.insert(id, stored);
+            state.dirty_node_ids.insert(id, gix::objs::Kind::Tree);
+            return Ok(());
+        }
+        let mut has_lfs = false;
+        let mut branches = Vec::new();
+        let mut files = Node::default();
         for entry in tree.entries() {
-            let (id, regular) = match entry.value() {
-                TreeValue::File { id, .. } => (id.as_bytes(), true),
-                TreeValue::Tree(id) => (id.as_bytes(), true),
-                TreeValue::Symlink(id) => (id.as_bytes(), false),
+            let (id, regular, kind) = match entry.value() {
+                TreeValue::File { id, .. } => (id.as_bytes(), true, gix::objs::Kind::Blob),
+                TreeValue::Tree(id) => (id.as_bytes(), true, gix::objs::Kind::Tree),
+                TreeValue::Symlink(id) => (id.as_bytes(), false, gix::objs::Kind::Blob),
                 TreeValue::GitSubmodule(_) => continue,
             };
-            let child = state.node(backend, gix::ObjectId::from_bytes_or_panic(id))?;
-            extend(&mut node, entry.name().as_internal_str(), &child, regular);
+            let id = gix::ObjectId::from_bytes_or_panic(id);
+            if kind == gix::objs::Kind::Blob {
+                let child = state.node(backend, id, kind)?;
+                has_lfs |= child.has_lfs;
+                extend(&mut files, entry.name().as_internal_str(), &child, regular);
+            } else {
+                let child = state.summary(backend, id, kind)?;
+                has_lfs |= child.has_lfs;
+                if let Some(block) = child.candidates {
+                    branches.push((entry.name().as_internal_str().to_owned(), block));
+                }
+            }
         }
-        state.dirty_nodes.insert(id, node);
-        state.dirty_node_ids.insert(id);
+        files.has_lfs = has_lfs;
+        // Keep adjacent files in a flat block: expanding a directory must not
+        // require one small block read per pointer. Only directories form edges.
+        let inline = state.store_node(&files)?.candidates;
+        let candidates = if branches.is_empty() {
+            state.loaded_nodes.insert(id, files);
+            inline
+        } else {
+            if let Some(block) = inline {
+                branches.push((String::new(), block));
+            }
+            let mut bytes = CANDIDATE_BRANCHES.to_vec();
+            serde_json::to_writer(&mut bytes, &branches)?;
+            Some(state.data.write_block(&bytes)?)
+        };
+        state.dirty_summaries.insert(
+            id,
+            StoredNode {
+                has_lfs,
+                candidates,
+            },
+        );
+        state.dirty_node_ids.insert(id, gix::objs::Kind::Tree);
         Ok(())
     })();
     if let Err(err) = result {
@@ -332,7 +654,7 @@ fn parents(
     id: &[u8],
     parents: impl Iterator<Item = gix::ObjectId>,
 ) -> io::Result<Vec<gix::ObjectId>> {
-    let graph = &backend.history_state().map_err(io::Error::other)?.graph;
+    let graph = backend.history_graph().map_err(io::Error::other)?;
     let current = jj_core::backend::CommitId::from_bytes(id);
     if graph.is_none()
         && backend
@@ -357,11 +679,10 @@ pub(crate) fn record_commit(backend: &GitBackend, id: &[u8], commit: &Commit) {
         let mut state = history_state(backend)?;
         let mut values = Vec::new();
         for tree in &commit.root_tree {
-            values.push(Some(
-                state
-                    .node(backend, gix::ObjectId::from_bytes_or_panic(tree.as_bytes()))?
-                    .has_lfs,
-            ));
+            values.push(Some(state.tree_has_lfs(
+                backend,
+                gix::ObjectId::from_bytes_or_panic(tree.as_bytes()),
+            )?));
         }
         for parent in parents(
             backend,
@@ -411,7 +732,7 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
             pending.extend(parents.into_iter().map(|p| (p, false)));
             continue;
         }
-        let mut value = state.node(backend, commit.tree())?.has_lfs;
+        let mut value = state.tree_has_lfs(backend, commit.tree())?;
         for parent in parents {
             value |= state.history(parent).expect("parents were processed first");
         }
@@ -428,7 +749,11 @@ pub fn candidates(
     let mut state = shared(backend)?.lock().unwrap();
     let mut result = BTreeMap::new();
     for id in tree.tree_ids() {
-        let node = state.node(backend, gix::ObjectId::from_bytes_or_panic(id.as_bytes()))?;
+        let node = state.node(
+            backend,
+            gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
+            gix::objs::Kind::Tree,
+        )?;
         for (path, bytes) in node.candidates {
             result.insert(
                 jj_core::repo_path::RepoPathBuf::from_internal_string(path)
@@ -446,10 +771,11 @@ pub fn small_contents(
     id: &jj_core::backend::FileId,
 ) -> io::Result<Option<Vec<u8>>> {
     let backend = get_git_backend(store).map_err(io::Error::other)?;
-    let node = shared(backend)?
-        .lock()
-        .unwrap()
-        .node(backend, gix::ObjectId::from_bytes_or_panic(id.as_bytes()))?;
+    let node = shared(backend)?.lock().unwrap().node(
+        backend,
+        gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
+        gix::objs::Kind::Blob,
+    )?;
     Ok(node.candidates.get("").cloned())
 }
 
@@ -553,6 +879,75 @@ mod tests {
         )
     }
 
+    fn directory(name: &str, id: jj_core::backend::TreeId) -> Tree {
+        Tree::from_sorted_entries(vec![(
+            RepoPathComponent::new(name).unwrap().to_owned(),
+            TreeValue::Tree(id),
+        )])
+    }
+
+    #[test]
+    fn ordinary_blob_facts_migrate_without_requiring_the_source_blob() -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let id = backend.git_repo().write_blob(b"ordinary")?.detach();
+        shared(&backend)?.lock().unwrap().blobs.put(
+            id.as_bytes(),
+            StoredNode {
+                has_lfs: false,
+                candidates: None,
+            },
+        )?;
+        let hex = id.to_string();
+        std::fs::remove_file(
+            backend
+                .git_repo_path()
+                .join("objects")
+                .join(&hex[..2])
+                .join(&hex[2..]),
+        )?;
+        assert!(
+            !shared(&backend)?
+                .lock()
+                .unwrap()
+                .node(&backend, id, gix::objs::Kind::Blob)?
+                .has_lfs
+        );
+        flush(&backend);
+        std::fs::remove_dir_all(temp.path().join("lfs-blob-state"))?;
+        let fresh = GitBackend::load(&settings(), &path)?;
+        assert!(
+            !shared(&fresh)?
+                .lock()
+                .unwrap()
+                .node(&fresh, id, gix::objs::Kind::Blob)?
+                .has_lfs
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn candidate_blocks_preserve_exact_text_and_reject_invalid_encoding() -> io::Result<()> {
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\r\noid sha256:{}\r\nsize 1\r\n",
+            "a".repeat(64)
+        );
+        let candidates = BTreeMap::from([
+            ("empty".to_owned(), Vec::new()),
+            ("目录/pointer".to_owned(), pointer.into_bytes()),
+            ("escaped".to_owned(), b"\"\\\n\t".to_vec()),
+        ]);
+        let encoded = encode_candidates(&candidates)?;
+        assert_eq!(decode_candidates(&encoded)?, candidates);
+        assert!(encoded.len() < serde_json::to_vec(&candidates)?.len());
+        assert!(decode_candidates(br#"{"file":[118,101]}"#).is_err());
+        assert!(decode_candidates(b"incomplete").is_err());
+        assert!(encode_candidates(&BTreeMap::from([("file".to_owned(), vec![0xff])])).is_err());
+        Ok(())
+    }
+
     #[test]
     fn directory_state_reuses_written_children_and_survives_reopen() -> crate::tests::TestResult {
         for hash in [gix::hash::Kind::Sha1, gix::hash::Kind::Sha256] {
@@ -582,9 +977,14 @@ mod tests {
             let second = backend
                 .write_tree(RepoPath::root(), &tree(&[("a", id.clone()), ("b", id)]))
                 .block_on()?;
-            let state = shared(&backend)?.lock().unwrap();
+            let mut state = shared(&backend)?.lock().unwrap();
             assert_eq!(
-                state.dirty_nodes[&gix::ObjectId::from_bytes_or_panic(second.as_bytes())]
+                state
+                    .node(
+                        &backend,
+                        gix::ObjectId::from_bytes_or_panic(second.as_bytes()),
+                        gix::objs::Kind::Tree
+                    )?
                     .candidates
                     .len(),
                 2
@@ -601,13 +1001,347 @@ mod tests {
             );
             drop(state);
             flush(&backend);
+            // A persisted directory summary is usable without the blob index
+            // or the original pointer blob (removed above).
+            std::fs::remove_dir_all(path.parent().unwrap().join("lfs-blob-state"))?;
             let fresh = GitBackend::load(&settings(), &path)?;
             let mut state = shared(&fresh)?.lock().unwrap();
-            let node = state.node(&fresh, gix::ObjectId::from_bytes_or_panic(first.as_bytes()))?;
+            let node = state.node(
+                &fresh,
+                gix::ObjectId::from_bytes_or_panic(first.as_bytes()),
+                gix::objs::Kind::Tree,
+            )?;
             assert!(node.has_lfs);
+            assert_eq!(node.candidates.len(), 1);
             assert_eq!(node.candidates.get("a"), Some(&pointer.as_bytes().to_vec()));
             assert!(state.dirty_node_ids.is_empty());
+
+            // A legacy flat block remains usable and is migrated without
+            // depending on the removed pointer blob or blob index.
+            let stored = state.store_node(&node)?;
+            let root = gix::ObjectId::from_bytes_or_panic(first.as_bytes());
+            state.legacy_nodes.put(root.as_bytes(), stored)?;
+            drop(state);
+            std::fs::remove_dir_all(temp.path().join("lfs-directory-state/v5"))?;
+            let migrated = GitBackend::load(&settings(), &path)?;
+            assert_eq!(
+                shared(&migrated)?
+                    .lock()
+                    .unwrap()
+                    .node(&migrated, root, gix::objs::Kind::Tree)?
+                    .candidates,
+                node.candidates
+            );
+            flush(&migrated);
+            std::fs::remove_dir_all(temp.path().join("lfs-directory-state/v4"))?;
+            let reopened = GitBackend::load(&settings(), &path)?;
+            assert!(
+                shared(&reopened)?
+                    .lock()
+                    .unwrap()
+                    .node(&reopened, root, gix::objs::Kind::Tree)?
+                    .has_lfs
+            );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn directory_branches_reuse_candidates_across_unrelated_edits() -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 1\n",
+            "a".repeat(64)
+        );
+        let pointer_id = backend
+            .write_file(RepoPath::root(), &mut pointer.as_bytes())
+            .block_on()?;
+        let empty = backend
+            .write_file(RepoPath::root(), &mut b"".as_slice())
+            .block_on()?;
+        let child = backend
+            .write_tree(
+                RepoPath::root(),
+                &tree(&[("empty", empty), ("pointer", pointer_id.clone())]),
+            )
+            .block_on()?;
+        let mut blocks = Vec::new();
+        let mut last: Option<TreeId> = None;
+        for mut contents in [b"first".as_slice(), b"second".as_slice()] {
+            let ordinary = backend
+                .write_file(RepoPath::root(), &mut contents)
+                .block_on()?;
+            let entries = Tree::from_sorted_entries(vec![
+                (
+                    RepoPathComponent::new("direct")?.to_owned(),
+                    TreeValue::File {
+                        id: pointer_id.clone(),
+                        executable: false,
+                        copy_id: jj_core::backend::CopyId::placeholder(),
+                    },
+                ),
+                (
+                    RepoPathComponent::new("directory")?.to_owned(),
+                    TreeValue::Tree(child.clone()),
+                ),
+                (
+                    RepoPathComponent::new("link")?.to_owned(),
+                    TreeValue::Symlink(jj_core::backend::SymlinkId::new(pointer_id.to_bytes())),
+                ),
+                (
+                    RepoPathComponent::new("ordinary")?.to_owned(),
+                    TreeValue::File {
+                        id: ordinary,
+                        executable: false,
+                        copy_id: jj_core::backend::CopyId::placeholder(),
+                    },
+                ),
+            ]);
+            if let Some(base) = &last {
+                assert!(
+                    shared(&backend)?
+                        .lock()
+                        .unwrap()
+                        .reuse_base(&backend, base, &entries)?
+                        .is_some()
+                );
+            }
+            let id = backend
+                .write_tree_with_base(RepoPath::root(), &entries, last.as_ref())
+                .block_on()?;
+            last = Some(id.clone());
+            let mut state = shared(&backend)?.lock().unwrap();
+            let id = gix::ObjectId::from_bytes_or_panic(id.as_bytes());
+            blocks.push(
+                state
+                    .summary(&backend, id, gix::objs::Kind::Tree)?
+                    .candidates,
+            );
+            let node = state.node(&backend, id, gix::objs::Kind::Tree)?;
+            assert!(node.has_lfs);
+            assert_eq!(
+                node.candidates,
+                BTreeMap::from([
+                    ("direct".to_owned(), pointer.as_bytes().to_vec()),
+                    ("directory/empty".to_owned(), Vec::new()),
+                    ("directory/pointer".to_owned(), pointer.as_bytes().to_vec()),
+                ])
+            );
+        }
+        assert!(blocks[0].is_some());
+        assert_eq!(blocks[0], blocks[1]);
+        let outer = backend
+            .write_tree(RepoPath::root(), &directory("outer", last.unwrap()))
+            .block_on()?;
+        let mut state = shared(&backend)?.lock().unwrap();
+        let outer = state.node(
+            &backend,
+            gix::ObjectId::from_bytes_or_panic(outer.as_bytes()),
+            gix::objs::Kind::Tree,
+        )?;
+        assert_eq!(outer.candidates.len(), 3);
+        assert_eq!(
+            outer.candidates.get("outer/direct"),
+            Some(&pointer.into_bytes())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn empty_base_summary_avoids_unchanged_and_removed_blob_reads() -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let old = backend
+            .git_repo()
+            .write_blob(b"old ordinary file")?
+            .detach();
+        let id = FileId::from_bytes(old.as_bytes());
+        let base = backend
+            .write_tree(
+                RepoPath::root(),
+                &tree(&[("a", id.clone()), ("z", id.clone())]),
+            )
+            .block_on()?;
+        let replacement = backend
+            .write_file(RepoPath::root(), &mut b"replacement".as_slice())
+            .block_on()?;
+        {
+            let mut state = shared(&backend)?.lock().unwrap();
+            state.dirty_nodes.remove(&old);
+            state.loaded_nodes.remove(&old);
+            state.dirty_summaries.remove(&old);
+        }
+        let hex = old.to_string();
+        std::fs::remove_file(
+            backend
+                .git_repo_path()
+                .join("objects")
+                .join(&hex[..2])
+                .join(&hex[2..]),
+        )?;
+        let changed = tree(&[("a", replacement), ("z", id)]);
+        let rewritten = backend
+            .write_tree_with_base(RepoPath::root(), &changed, Some(&base))
+            .block_on()?;
+        let mut state = shared(&backend)?.lock().unwrap();
+        let summary = state
+            .stored_node(
+                gix::ObjectId::from_bytes_or_panic(rewritten.as_bytes()),
+                gix::objs::Kind::Tree,
+            )
+            .expect("base summary was reused without opening either old blob");
+        assert!(!summary.has_lfs);
+        assert!(summary.candidates.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn changed_candidates_and_entry_types_reject_base_reuse() -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 1\n",
+            "a".repeat(64)
+        );
+        let file = backend
+            .write_file(RepoPath::root(), &mut pointer.as_bytes())
+            .block_on()?;
+        let ordinary = backend
+            .write_file(RepoPath::root(), &mut b"ordinary".as_slice())
+            .block_on()?;
+        let empty = backend
+            .write_file(RepoPath::root(), &mut b"".as_slice())
+            .block_on()?;
+        let base = backend
+            .write_tree(
+                RepoPath::root(),
+                &tree(&[("empty", empty.clone()), ("pointer", file.clone())]),
+            )
+            .block_on()?;
+        let link = Tree::from_sorted_entries(vec![
+            (
+                RepoPathComponent::new("empty")?.to_owned(),
+                TreeValue::File {
+                    id: empty.clone(),
+                    executable: false,
+                    copy_id: jj_core::backend::CopyId::placeholder(),
+                },
+            ),
+            (
+                RepoPathComponent::new("pointer")?.to_owned(),
+                TreeValue::Symlink(jj_core::backend::SymlinkId::from_bytes(file.as_bytes())),
+            ),
+        ]);
+        for changed in [
+            tree(&[("empty", empty.clone())]),
+            tree(&[("empty", empty), ("renamed", file.clone())]),
+            tree(&[("empty", ordinary.clone()), ("pointer", file)]),
+            link,
+        ] {
+            assert!(
+                shared(&backend)?
+                    .lock()
+                    .unwrap()
+                    .reuse_base(&backend, &base, &changed)?
+                    .is_none()
+            );
+            let expected = backend.write_tree(RepoPath::root(), &changed).block_on()?;
+            let actual = backend
+                .write_tree_with_base(RepoPath::root(), &changed, Some(&base))
+                .block_on()?;
+            assert_eq!(actual, expected);
+        }
+        let unknown = TreeId::from_bytes(&[42; 20]);
+        let changed = tree(&[("new", ordinary)]);
+        assert!(
+            shared(&backend)?
+                .lock()
+                .unwrap()
+                .reuse_base(&backend, &unknown, &changed)?
+                .is_none()
+        );
+        assert_eq!(
+            backend.write_tree(RepoPath::root(), &changed).block_on()?,
+            backend
+                .write_tree_with_base(RepoPath::root(), &changed, Some(&unknown))
+                .block_on()?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn broken_branch_blocks_rebuild_or_report_missing_source() -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 1\n",
+            "a".repeat(64)
+        );
+        let file = backend
+            .write_file(RepoPath::root(), &mut pointer.as_bytes())
+            .block_on()?;
+        let child = backend
+            .write_tree(RepoPath::root(), &tree(&[("a", file.clone())]))
+            .block_on()?;
+        let root = backend
+            .write_tree(RepoPath::root(), &directory("child", child.clone()))
+            .block_on()?;
+        let block = shared(&backend)?
+            .lock()
+            .unwrap()
+            .summary(
+                &backend,
+                gix::ObjectId::from_bytes_or_panic(child.as_bytes()),
+                gix::objs::Kind::Tree,
+            )?
+            .candidates
+            .unwrap();
+        flush(&backend);
+        let encoded = serde_json::to_value(&block)?;
+        let hex = encoded.as_str().unwrap();
+        let block_path = temp
+            .path()
+            .join("derived-data/blocks")
+            .join(&hex[..2])
+            .join(hex);
+        std::fs::write(block_path, b"corrupt")?;
+        let root = gix::ObjectId::from_bytes_or_panic(root.as_bytes());
+        let fresh = GitBackend::load(&settings(), &path)?;
+        assert_eq!(
+            shared(&fresh)?
+                .lock()
+                .unwrap()
+                .node(&fresh, root, gix::objs::Kind::Tree)?
+                .candidates
+                .get("child/a"),
+            Some(&pointer.into_bytes())
+        );
+        let hex = file.hex();
+        std::fs::remove_file(
+            backend
+                .git_repo_path()
+                .join("objects")
+                .join(&hex[..2])
+                .join(&hex[2..]),
+        )?;
+        std::fs::remove_dir_all(temp.path().join("lfs-blob-state"))?;
+        let missing = GitBackend::load(&settings(), &path)?;
+        assert!(
+            shared(&missing)?
+                .lock()
+                .unwrap()
+                .node(&missing, root, gix::objs::Kind::Tree)
+                .is_err()
+        );
         Ok(())
     }
 
@@ -624,7 +1358,7 @@ mod tests {
             !shared(&backend)?
                 .lock()
                 .unwrap()
-                .node(&backend, id)?
+                .node(&backend, id, gix::objs::Kind::Blob)?
                 .has_lfs
         );
         flush(&backend);
@@ -634,10 +1368,16 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join("lfs-directory-state");
+            .join("lfs-ordinary-blobs");
         std::fs::remove_dir_all(cache)?;
         let fresh = GitBackend::load(&settings(), &path)?;
-        assert!(!shared(&fresh)?.lock().unwrap().node(&fresh, id)?.has_lfs);
+        assert!(
+            !shared(&fresh)?
+                .lock()
+                .unwrap()
+                .node(&fresh, id, gix::objs::Kind::Blob)?
+                .has_lfs
+        );
         let hex = id.to_string();
         std::fs::remove_file(
             fresh
@@ -651,7 +1391,7 @@ mod tests {
             shared(&missing)?
                 .lock()
                 .unwrap()
-                .node(&missing, id)
+                .node(&missing, id, gix::objs::Kind::Blob)
                 .is_err()
         );
         Ok(())

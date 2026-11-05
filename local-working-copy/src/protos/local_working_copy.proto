@@ -70,8 +70,9 @@ message TreeState {
   WatchmanClock watchman_clock = 4;
   // External attribute/configuration inputs, for filesystem-monitor invalidation.
   optional uint64 conversion_fingerprint = 8;
-  // Absent means discovery is required; present with no files means none pending.
-  PendingLfsCheckout pending_lfs_checkout = 9;
+  // Encoded PendingLfsCheckout, retaining the message wire format for lazy decoding.
+  // Absent means discovery is required; present and empty means none pending.
+  optional bytes pending_lfs_checkout = 9;
 }
 
 message WatchmanClock {

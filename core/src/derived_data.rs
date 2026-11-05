@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::io::BufWriter;
 use std::io::Write as _;
 use std::path::Component;
 use std::path::Path;
@@ -223,7 +224,11 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
             entries.extend(updates);
             let checksum = checksum(&entries);
             let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
-            serde_json::to_writer(file.as_file_mut(), &Shard { entries, checksum })?;
+            {
+                let mut writer = BufWriter::new(file.as_file_mut());
+                serde_json::to_writer(&mut writer, &Shard { entries, checksum })?;
+                writer.flush()?;
+            }
             file.persist(path).map_err(|err| err.error)?;
         }
         Ok(())
@@ -322,6 +327,19 @@ mod tests {
         )?;
         second.refresh();
         assert_eq!(second.get(&key), None);
+        Ok(())
+    }
+
+    #[test]
+    fn large_values_survive_publication_and_reload() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        let value = vec!["path".repeat(4097), "路径".repeat(4099)];
+        let data = store.namespace::<Vec<String>>("large-values", "v1")?;
+        data.put_many([(&[1][..], value.clone()), (&[2][..], value.clone())])?;
+        let reloaded = store.namespace::<Vec<String>>("large-values", "v1")?;
+        assert_eq!(reloaded.get(&[1]), Some(value.clone()));
+        assert_eq!(reloaded.get(&[2]), Some(value));
         Ok(())
     }
 

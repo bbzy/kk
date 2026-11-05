@@ -922,6 +922,16 @@ pub trait Backend: Any + Send + Sync + Debug {
     /// ID.
     async fn write_tree(&self, path: &RepoPath, contents: &Tree) -> BackendResult<TreeId>;
 
+    /// Writes a rewritten tree with an optional base for derived-data reuse.
+    async fn write_tree_with_base(
+        &self,
+        path: &RepoPath,
+        contents: &Tree,
+        _base: Option<&TreeId>,
+    ) -> BackendResult<TreeId> {
+        self.write_tree(path, contents).await
+    }
+
     /// Reads the commit with the given ID.
     ///
     /// The returned future may be polled by a different task than the one that

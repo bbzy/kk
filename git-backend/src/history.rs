@@ -40,6 +40,51 @@ pub struct HistoryGraph {
     pub missing: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// A validated snapshot that defers constructing maintenance-only IDs.
+pub(crate) struct HistoryView {
+    pub(crate) graph: Option<HistoryGraph>,
+    source: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "ShallowState", deny_unknown_fields)]
+struct GraphRecord {
+    #[serde(rename = "discarded", deserialize_with = "commit_ids::validate_only")]
+    _discarded: (),
+    #[serde(default)]
+    graph: Option<HistoryGraph>,
+}
+
+impl HistoryView {
+    pub(crate) fn load(repo_path: &Path) -> io::Result<Self> {
+        match fs::read(repo_path.join("shallow-state")) {
+            Ok(bytes) => {
+                let record: GraphRecord =
+                    serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+                if let Some(graph) = &record.graph {
+                    graph.validate()?;
+                }
+                Ok(Self {
+                    graph: record.graph,
+                    source: Some(bytes),
+                })
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self {
+                graph: None,
+                source: None,
+            }),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(crate) fn full_state(&self) -> io::Result<ShallowState> {
+        match &self.source {
+            Some(bytes) => serde_json::from_slice(bytes).map_err(io::Error::other),
+            None => Ok(ShallowState::default()),
+        }
+    }
+}
+
 impl HistoryGraph {
     /// Backend marker intentionally unrecognized by older binaries.
     pub const STORE_TYPE: &str = "git-partial-history-v2";
@@ -232,6 +277,49 @@ pub mod commit_ids {
     use jj_core::object_id::ObjectId as _;
     use serde::Deserialize as _;
     use serde::Serialize as _;
+
+    /// Checks the same ID syntax as `deserialize` without retaining the IDs.
+    pub(super) fn validate_only<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<(), D::Error> {
+        struct ValidatedId;
+        impl<'de> serde::Deserialize<'de> for ValidatedId {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct IdVisitor;
+                impl serde::de::Visitor<'_> for IdVisitor {
+                    type Value = ValidatedId;
+                    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        formatter.write_str("a string")
+                    }
+                    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                        if matches!(value.len(), 40 | 64)
+                            && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        {
+                            Ok(ValidatedId)
+                        } else {
+                            Err(E::custom("invalid shallow commit ID"))
+                        }
+                    }
+                }
+                deserializer.deserialize_str(IdVisitor)
+            }
+        }
+        struct IdsVisitor;
+        impl<'de> serde::de::Visitor<'de> for IdsVisitor {
+            type Value = ();
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a sequence")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<(), A::Error> {
+                while sequence.next_element::<ValidatedId>()?.is_some() {}
+                Ok(())
+            }
+        }
+        deserializer.deserialize_seq(IdsVisitor)
+    }
     /// Serializes commit IDs as hexadecimal strings.
     pub fn serialize<S: serde::Serializer>(
         ids: &BTreeSet<CommitId>,
@@ -254,5 +342,93 @@ pub mod commit_ids {
                     .ok_or_else(|| serde::de::Error::custom("invalid shallow commit ID"))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_view_preserves_validation_and_full_state() -> io::Result<()> {
+        let temp = crate::tests::new_temp_dir();
+        let valid_graph = serde_json::json!({"version": 2, "generation": 1, "missing": {("a".repeat(40)): ["b".repeat(40)]}});
+        let inputs = [
+            serde_json::json!({"discarded": []}),
+            serde_json::json!({"discarded": ["A".repeat(40), "a".repeat(40), "0".repeat(64)], "graph": valid_graph}),
+            serde_json::json!({"discarded": ["g".repeat(40)]}),
+            serde_json::json!({"discarded": ["a".repeat(39)]}),
+            serde_json::json!({"discarded": ["a".repeat(42)]}),
+            serde_json::json!({"discarded": [1]}),
+            serde_json::json!({"discarded": null}),
+            serde_json::json!({}),
+            serde_json::json!({"discarded": [], "unexpected": true}),
+            serde_json::json!({"discarded": [], "graph": {"version": 3, "generation": 0, "missing": {}}}),
+            serde_json::json!({"discarded": [], "graph": {"version": 2, "generation": 0, "missing": {("a".repeat(40)): ["a".repeat(40)]}}}),
+        ];
+        for input in inputs {
+            fs::write(
+                temp.path().join("shallow-state"),
+                serde_json::to_vec(&input)?,
+            )?;
+            let full = ShallowState::load(temp.path());
+            let view = HistoryView::load(temp.path());
+            assert_eq!(full.is_ok(), view.is_ok(), "{input}");
+            if let (Ok(full), Ok(view)) = (full, view) {
+                assert_eq!(
+                    serde_json::to_value(&full.graph)?,
+                    serde_json::to_value(&view.graph)?
+                );
+                assert_eq!(
+                    serde_json::to_value(full)?,
+                    serde_json::to_value(view.full_state()?)?
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn graph_and_full_accessors_share_a_consistent_snapshot() -> crate::tests::TestResult {
+        let settings = crate::git_backend::GitBackendSettings {
+            git_executable: "git".into(),
+            write_change_id_header: false,
+            user_name: "Someone".into(),
+            user_email: "someone@example.com".into(),
+        };
+        for full_first in [false, true] {
+            let temp = crate::tests::new_temp_dir();
+            let store = temp.path().join("store");
+            fs::create_dir(&store)?;
+            drop(GitBackend::init_internal(
+                &settings,
+                &store,
+                gix::hash::Kind::Sha1,
+            )?);
+            let mut state = ShallowState {
+                discarded: BTreeSet::from([CommitId::try_from_hex("a".repeat(40)).unwrap()]),
+                graph: Some(HistoryGraph {
+                    version: 2,
+                    generation: 1,
+                    missing: BTreeMap::new(),
+                }),
+            };
+            state.save(temp.path())?;
+            let backend = GitBackend::load(&settings, &store)?;
+            if full_first {
+                backend.history_state()?;
+            } else {
+                backend.history_graph()?;
+            }
+            state.graph.as_mut().unwrap().generation = 2;
+            state.discarded.clear();
+            state.save(temp.path())?;
+            assert_eq!(backend.history_graph()?.unwrap().generation, 1);
+            assert_eq!(backend.history_state()?.discarded.len(), 1);
+            let fresh = GitBackend::load(&settings, &store)?;
+            assert_eq!(fresh.history_graph()?.unwrap().generation, 2);
+            assert!(fresh.history_state()?.discarded.is_empty());
+        }
+        Ok(())
     }
 }

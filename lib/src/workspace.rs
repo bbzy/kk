@@ -626,10 +626,7 @@ impl Workspace {
         &mut self,
     ) -> Result<LockedWorkspace<'_>, WorkingCopyStateError> {
         let locked_wc = self.working_copy.start_mutation().await?;
-        Ok(LockedWorkspace {
-            base: self,
-            locked_wc,
-        })
+        Ok(LockedWorkspace::new(self, locked_wc))
     }
 
     /// Checks out `commit` in the working copy and records `operation_id` as
@@ -670,6 +667,13 @@ impl Workspace {
 pub struct LockedWorkspace<'a> {
     base: &'a mut Workspace,
     locked_wc: Box<dyn LockedWorkingCopy>,
+}
+
+impl<'a> LockedWorkspace<'a> {
+    /// Wraps a mutation acquired from this workspace's working copy.
+    pub fn new(base: &'a mut Workspace, locked_wc: Box<dyn LockedWorkingCopy>) -> Self {
+        Self { base, locked_wc }
+    }
 }
 
 impl LockedWorkspace<'_> {

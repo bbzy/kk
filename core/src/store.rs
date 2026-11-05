@@ -280,7 +280,17 @@ impl Store {
         path: &RepoPath,
         tree: backend::Tree,
     ) -> BackendResult<Tree> {
-        let tree_id = self.backend.write_tree(path, &tree).await?;
+        self.write_tree_with_base(path, tree, None).await
+    }
+
+    /// Writes a rewritten tree, allowing the backend to reuse derived base data.
+    pub async fn write_tree_with_base(
+        self: &Arc<Self>,
+        path: &RepoPath,
+        tree: backend::Tree,
+        base: Option<&TreeId>,
+    ) -> BackendResult<Tree> {
+        let tree_id = self.backend.write_tree_with_base(path, &tree, base).await?;
         let data = Arc::new(tree);
         self.tree_cache
             .insert((path.to_owned(), tree_id.clone()), data.clone());

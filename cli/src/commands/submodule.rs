@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
@@ -45,6 +46,7 @@ use jj_lib::submodule::SubmoduleState;
 use jj_lib::submodule::SubmoduleStates;
 use jj_lib::workspace::Workspace;
 use jj_lib::workspace::workspace_metadata_dir;
+use rayon::prelude::*;
 
 use crate::cli_util::CommandHelper;
 use crate::cli_util::WorkspaceCommandHelper;
@@ -1678,16 +1680,29 @@ pub(crate) fn finish_checkout<'a>(
 }
 
 /// Observes child revision metadata without snapshotting child files.
-pub(crate) async fn observe_submodules(
-    ui: &Ui,
+pub(crate) enum SubmoduleObservationTask {
+    Ready(SubmoduleStates),
+    Pending(std::thread::JoinHandle<Result<SubmoduleObservationInputs, submodule::SubmoduleError>>),
+}
+
+type ObservationCandidate = (Submodule, PathBuf, CommitId, Option<[u8; 64]>);
+
+pub(crate) struct SubmoduleObservationInputs {
+    states: SubmoduleStates,
+    candidates: Vec<ObservationCandidate>,
+    cache: jj_lib::derived_data::DerivedData<bool>,
+}
+
+/// Starts child metadata reads independently of the parent working-copy load.
+pub(crate) async fn prepare_submodule_observation(
     parent: &WorkspaceCommandHelper,
-) -> Result<(Vec<SubmoduleObservation>, SubmoduleStates), CommandError> {
+) -> Result<SubmoduleObservationTask, CommandError> {
     let states = SubmoduleStates::load(parent.workspace_root())?;
     if states.modules.is_empty()
         || parent.get_wc_commit_id().is_none()
         || parent.command_helper().global_args().no_integrate_operation
     {
-        return Ok((Vec::new(), states));
+        return Ok(SubmoduleObservationTask::Ready(states));
     }
 
     let commit = parent
@@ -1707,64 +1722,148 @@ pub(crate) async fn observe_submodules(
         .as_resolved()
         .is_none()
     {
-        return Ok((Vec::new(), states));
+        return Ok(SubmoduleObservationTask::Ready(states));
     }
 
     let sparse = PrefixMatcher::new(parent.working_copy().sparse_patterns()?);
-    let bindings = submodule::SubmoduleBindings::load(parent.workspace_root())?;
+    let bindings = submodule::SubmoduleBindings::load(parent.workspace_root(), &states)?;
     let observation_cache =
         jj_lib::derived_data::DerivedDataStore::new(parent.repo_path().to_owned())
-            .namespace::<bool>("submodule-observations", "v1")
+            .namespace::<bool>("submodule-observations", "v2")
             .expect("literal cache namespace");
-    let mut observations = Vec::new();
+    let mut candidates = Vec::new();
+    let mut resolved_urls = BTreeMap::new();
     for module in ModulesFile::load(parent.workspace_root())?.modules()? {
         let Some(state) = states.modules.get(module.path.as_internal_file_string()) else {
             continue;
         };
-        let url =
-            submodule::resolve_url(parent.workspace_root(), parent.repo().as_ref(), &module.url)?;
-        if !bindings.matches_declaration(&module, &url)? {
+        let url = match resolved_urls.entry(module.url.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(submodule::resolve_url(
+                parent.workspace_root(),
+                parent.repo().as_ref(),
+                &module.url,
+            )?),
+        };
+        if !bindings.matches_declaration(&module, url)? {
             continue;
         }
         if state.checkout.is_none() || !sparse.matches(&module.path) {
             continue;
         }
 
-        let Some(expected) = submodule::gitlink(
-            parent.repo().as_ref(),
-            parent.workspace_name(),
-            &module.path,
-        )
-        .await
-        .ok()
-        .flatten() else {
+        let Ok(value) = commit.tree().path_value(&module.path).await else {
             continue;
         };
-        let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
-        if !workspace_metadata_dir(&disk).is_dir() {
+        let Some(Some(TreeValue::GitSubmodule(expected))) = value.as_resolved() else {
+            continue;
+        };
+        if expected == parent.repo().store().root_commit_id() {
             continue;
         }
+        candidates.push((module, expected.clone()));
+    }
+    if candidates.is_empty() {
+        return Ok(SubmoduleObservationTask::Ready(states));
+    }
+    let root = parent.workspace_root().to_owned();
+    Ok(SubmoduleObservationTask::Pending(std::thread::spawn(
+        move || {
+            let candidates: Vec<_> = candidates
+                .into_par_iter()
+                .map(
+                    |(module, expected)| -> Result<_, submodule::SubmoduleError> {
+                        let disk = submodule::child_path(&root, &module.path)?;
+                        if !workspace_metadata_dir(&disk).is_dir() {
+                            return Ok(None);
+                        }
+                        let state = &states.modules[module.path.as_internal_file_string()];
+                        let observation_key = (|| -> Option<_> {
+                            state.observed_change.as_ref()?;
+                            let metadata = workspace_metadata_dir(&disk);
+                            let (repository, pointer) =
+                                bindings.validated_repository(&module.path, &disk).ok()?;
+                            let mut inputs = vec![
+                                disk.as_os_str().as_encoded_bytes().to_vec(),
+                                submodule::observation_file_state(
+                                    &metadata.join("working_copy/checkout"),
+                                )
+                                .ok()?,
+                                pointer,
+                                expected.to_bytes(),
+                                serde_json::to_vec(state).ok()?,
+                            ];
+                            for path in
+                                [repository.join("config.toml"), metadata.join("config.toml")]
+                            {
+                                inputs.push(match submodule::observation_file_state(&path) {
+                                    Ok(bytes) => bytes,
+                                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                        Vec::new()
+                                    }
+                                    Err(_) => return None,
+                                });
+                            }
+                            Some(jj_lib::content_hash::blake2b_hash(&inputs).into())
+                        })();
+                        Ok(Some((module, disk, expected, observation_key)))
+                    },
+                )
+                .collect::<Vec<_>>()
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .flatten()
+                .collect();
 
-        let observation_key = (|| -> Option<_> {
-            state.observed_change.as_ref()?;
-            let metadata = workspace_metadata_dir(&disk);
-            let repository = bindings.validated_repository(&module.path, &disk).ok()?;
-            let mut inputs = vec![
-                disk.as_os_str().as_encoded_bytes().to_vec(),
-                fs::read(metadata.join("working_copy/checkout")).ok()?,
-                fs::read(metadata.join("repo")).ok()?,
-                expected.to_bytes(),
-                serde_json::to_vec(state).ok()?,
-            ];
-            for path in [repository.join("config.toml"), metadata.join("config.toml")] {
-                inputs.push(match fs::read(path) {
-                    Ok(bytes) => bytes,
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                    Err(_) => return None,
-                });
-            }
-            Some(jj_lib::content_hash::blake2b_hash(&inputs))
-        })();
+            Ok(SubmoduleObservationInputs {
+                states,
+                candidates,
+                cache: observation_cache,
+            })
+        },
+    )))
+}
+
+pub(crate) async fn finish_submodule_observation(
+    task: SubmoduleObservationTask,
+    ui: &Ui,
+    parent: &WorkspaceCommandHelper,
+) -> Result<(Vec<SubmoduleObservation>, SubmoduleStates), CommandError> {
+    let inputs = match task {
+        SubmoduleObservationTask::Ready(states) => return Ok((Vec::new(), states)),
+        SubmoduleObservationTask::Pending(worker) => worker
+            .join()
+            .unwrap_or_else(|err| std::panic::resume_unwind(err))?,
+    };
+    let SubmoduleObservationInputs {
+        states,
+        candidates,
+        cache: observation_cache,
+    } = inputs;
+    let mut observations = Vec::new();
+
+    // All ownership and metadata checks above still run before a group hit.
+    // Warm observations can then read one shard instead of one per child.
+    let group_key = candidates
+        .iter()
+        .map(|(_, _, _, key)| key.as_ref().map(|key| key.to_vec()))
+        .collect::<Option<Vec<_>>>()
+        .filter(|keys| !keys.is_empty())
+        .map(|mut keys| {
+            keys.push(b"submodule-observations-group-v2".to_vec());
+            jj_lib::content_hash::blake2b_hash(&keys)
+        });
+    if group_key
+        .as_ref()
+        .is_some_and(|key| observation_cache.get(key) == Some(true))
+    {
+        return Ok((observations, states));
+    }
+
+    let mut all_unchanged = true;
+    for (module, disk, expected, observation_key) in candidates {
+        let state = &states.modules[module.path.as_internal_file_string()];
         if observation_key
             .as_ref()
             .is_some_and(|key| observation_cache.get(key) == Some(true))
@@ -1785,6 +1884,7 @@ pub(crate) async fn observe_submodules(
                 contextual
             })?;
         let Some(actual) = child.get_wc_commit_id() else {
+            all_unchanged = false;
             continue;
         };
         let commit = child.repo().store().get_commit_async(actual).await?;
@@ -1805,6 +1905,7 @@ pub(crate) async fn observe_submodules(
             None
         };
         let switched_change = previous_change.as_ref().is_some_and(|id| *id != change_id);
+        all_unchanged &= !switched_change && state.observed_change.is_some();
         if !switched_change
             && state.observed_change.is_some()
             && let Some(key) = observation_key
@@ -1826,6 +1927,12 @@ pub(crate) async fn observe_submodules(
                 switched_change,
             });
         }
+    }
+    if all_unchanged
+        && let Some(key) = group_key
+        && let Err(err) = observation_cache.put(&key, true)
+    {
+        tracing::debug!(%err, "could not persist submodule observation group");
     }
     Ok((observations, states))
 }

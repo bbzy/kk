@@ -98,11 +98,7 @@ impl PushScanner {
         for id in &boundaries {
             hash.update(id.as_bytes());
         }
-        let graph = backend
-            .history_state()
-            .map_err(io::Error::other)?
-            .graph
-            .clone();
+        let graph = backend.history_graph().map_err(io::Error::other)?.cloned();
         hash.update(serde_json::to_vec(&graph)?);
         let context = hex_util::encode_hex(&hash.finalize());
         let store = DerivedDataStore::new(

@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 use crate::repo_attributes::{AttributeSource,RepositoryAttributes};
 use jj_core::merged_tree::MergedTree;
-use jj_core::repo_path::RepoPath;
+use jj_core::repo_path::{RepoPath, RepoPathBuf};
 use jj_core::store::Store;
 use std::collections::BTreeSet;
 pub(crate) use jj_git_backend::lfs_state as state;
@@ -26,7 +26,8 @@ use jj_git_backend::git_backend::GitBackend;
 use crate::repo_attributes::PathAttributes;
 pub use jj_git_backend::lfs::{Cache, Pointer};
 
-use std::sync::RwLock;
+use std::sync::{OnceLock,RwLock};
+use crate::repo_attributes::DirectoryRules;
 use futures::{AsyncReadExt as _, StreamExt as _};
 use futures::io::AllowStdIo;
 use jj_core::backend::TreeValue;
@@ -47,7 +48,9 @@ pub async fn reconcile_manifest(root: &Path, tree: &MergedTree) -> io::Result<Me
 pub struct WorkingCopyConversion {
     pub cache: Cache,
     pub(crate) attributes: Arc<RepositoryAttributes>,
-    manifest: RwLock<Manifest>,
+    manifest: Manifest,
+    added_files: OnceLock<RwLock<BTreeSet<RepoPathBuf>>>,
+    snapshot_manifest: Option<(MergedTree, BTreeSet<RepoPathBuf>, bool)>,
 }
 
 impl WorkingCopyConversion {
@@ -60,7 +63,9 @@ impl WorkingCopyConversion {
         Ok(Self {
             cache,
             attributes,
-            manifest: RwLock::new(manifest),
+            manifest,
+            added_files: OnceLock::new(),
+            snapshot_manifest: None,
         })
     }
 
@@ -95,16 +100,26 @@ impl WorkingCopyConversion {
         root: &Path,
         tree: &MergedTree,
         attributes: Arc<RepositoryAttributes>,
+        preserved: Option<BTreeSet<RepoPathBuf>>,
+        rules_unchanged: bool,
     ) -> io::Result<Self> {
         let mut manifest = Manifest::load_worktree(root, tree).await?;
-        manifest.files.extend(Manifest::load(tree).await?.files);
+        let mut recorded = Manifest::load(tree).await?;
+        manifest.files.append(&mut recorded.files);
         manifest.reconcile(root, tree).await?;
+        let reconciled_files = manifest.files.clone();
         // Keep the recorded representation when shared rules are removed,
         // including pointers whose payloads are absent or have become small.
         let empty = BTreeSet::new();
-        if let Some(paths) = state::policy_paths(tree, b"preserved", &empty)? {
-            manifest.files.extend(paths);
-            return Self::from_attributes(store, attributes, manifest);
+        let preserved = match preserved {
+            Some(paths) => Some(paths),
+            None => state::policy_paths(tree, b"preserved", &empty)?,
+        };
+        if let Some(mut paths) = preserved {
+            manifest.files.append(&mut paths);
+            let mut conversion = Self::from_attributes(store, attributes, manifest)?;
+            conversion.snapshot_manifest = Some((tree.clone(), reconciled_files, rules_unchanged));
+            return Ok(conversion);
         }
         let previous = Self::new(store, root, tree, AttributeSource::Revision)
             .await?
@@ -112,6 +127,12 @@ impl WorkingCopyConversion {
         let mut preserved = BTreeSet::new();
         for path in state::candidates(tree)?.into_keys() {
             if !previous.matches(&path)? {
+                continue;
+            }
+            // A resolved tree's candidate paths already prove the blob is an
+            // empty file or a pointer. Merged sides still need resolution below.
+            if tree.tree_ids().is_resolved() {
+                preserved.insert(path);
                 continue;
             }
             let value = tree.path_value(&path).await.map_err(io::Error::other)?;
@@ -125,8 +146,10 @@ impl WorkingCopyConversion {
             }
         }
         state::remember_policy(tree, b"preserved", &empty, &preserved)?;
-        manifest.files.extend(preserved);
-        Self::from_attributes(store, attributes, manifest)
+        manifest.files.append(&mut preserved);
+        let mut conversion = Self::from_attributes(store, attributes, manifest)?;
+        conversion.snapshot_manifest = Some((tree.clone(), reconciled_files, rules_unchanged));
+        Ok(conversion)
     }
 
     pub(crate) fn filter(&self, path: &RepoPath) -> io::Result<Option<bool>> {
@@ -141,7 +164,11 @@ impl WorkingCopyConversion {
     }
 
     pub(crate) fn is_recorded(&self, path: &RepoPath) -> bool {
-        self.manifest.read().unwrap().files.contains(path)
+        self.manifest.files.contains(path)
+            || self
+                .added_files
+                .get()
+                .is_some_and(|files| files.read().unwrap().contains(path))
     }
 
     pub(crate) fn track_file(
@@ -151,26 +178,50 @@ impl WorkingCopyConversion {
         size: u64,
         limit: u64,
         is_new_file: bool,
-    ) -> bool {
+    ) -> (bool, bool) {
         if crate::lfs_manifest::is_control_file(path) {
-            return false;
+            return (false, self.is_recorded(path));
         }
         let filter = attributes.lfs;
+        let recorded = self.is_recorded(path);
         if filter == Some(false) {
-            return false;
+            return (false, recorded);
         }
 
-        let recorded = self.is_recorded(path);
         let track = filter == Some(true) || (is_new_file && size > limit);
         if track && !recorded {
-            self.manifest.write().unwrap().files.insert(path.to_owned());
+            self.added_files
+                .get_or_init(Default::default)
+                .write()
+                .unwrap()
+                .insert(path.to_owned());
         }
 
-        recorded || track
+        (recorded || track, recorded)
     }
 
-    pub(crate) fn manifest(&self) -> Manifest {
-        self.manifest.read().unwrap().clone()
+    pub(crate) async fn into_snapshot_manifest(
+        self,
+        root: &Path,
+        tree: &MergedTree,
+    ) -> io::Result<Manifest> {
+        let mut manifest = self.manifest;
+        let added = self.added_files.into_inner();
+        if added.is_none()
+            && let Some((original, files, rules_unchanged)) = self.snapshot_manifest
+            && (original.tree_ids_and_labels() == tree.tree_ids_and_labels()
+                || (rules_unchanged && files.is_empty()))
+        {
+            // Unchanged rules cannot create a manifest record if there were no
+            // records or new LFS associations before this scan.
+            manifest.files = files;
+            return Ok(manifest);
+        }
+        if let Some(files) = added {
+            manifest.files.append(&mut files.into_inner().unwrap());
+        }
+        manifest.reconcile(root, tree).await?;
+        Ok(manifest)
     }
 
     /// Applies explicit ordinary-storage rules even to sparse-excluded pointers.
@@ -181,8 +232,27 @@ impl WorkingCopyConversion {
         fallback: &crate::eol::TargetEolStrategy,
     ) -> io::Result<MergedTree> {
         let mut builder = None;
-        for path in &self.manifest().files {
-            if self.filter(path)? != Some(false) {
+        let mut directory_rules: Option<(RepoPathBuf, Arc<DirectoryRules>)> = None;
+        let mut outcome = gix_attributes::search::Outcome::default();
+        let added_files = self
+            .added_files
+            .get()
+            .map(|files| files.read().unwrap().clone())
+            .unwrap_or_default();
+        for path in self.manifest.files.union(&added_files) {
+            let directory = path.parent().unwrap_or(RepoPath::root());
+            if directory_rules
+                .as_ref()
+                .is_none_or(|(current, _)| &**current != directory)
+            {
+                directory_rules = Some((
+                    directory.to_owned(),
+                    self.attributes.directory_rules(directory)?,
+                ));
+                outcome = gix_attributes::search::Outcome::default();
+            }
+            let (_, rules) = directory_rules.as_ref().unwrap();
+            if !rules.may_disable_lfs() || rules.at_path(path, &mut outcome).lfs != Some(false) {
                 continue;
             }
             let values = tree.path_value(path).await.map_err(io::Error::other)?;
@@ -227,16 +297,18 @@ impl WorkingCopyConversion {
             }
             let restored = Merge::from_vec(restored);
             if restored != values {
-                builder.get_or_insert_with(|| MergedTreeBuilder::new(tree.clone())).set_or_remove_merge(path.clone(), restored).map_err(io::Error::other)?;
+                builder
+                    .get_or_insert_with(|| MergedTreeBuilder::new(tree.clone()))
+                    .set_or_remove_merge(path.clone(), restored).map_err(io::Error::other)?;
             }
         }
+
         match builder {
             Some(builder) => builder.write_tree().await.map_err(io::Error::other),
             None => Ok(tree.clone()),
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {

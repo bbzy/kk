@@ -127,6 +127,85 @@ fn to_owned_path_vec(paths: &[&RepoPath]) -> Vec<RepoPathBuf> {
 }
 
 #[test]
+fn test_sparse_observation_reloads_full_state_under_mutation_lock() -> TestResult {
+    let mut workspace = TestWorkspace::init();
+    let repo = workspace.repo.clone();
+    let root = workspace.workspace.workspace_root().to_owned();
+    let current: &LocalWorkingCopy = workspace.workspace.working_copy().downcast_ref().unwrap();
+    let observer = LocalWorkingCopy::load(
+        repo.store().clone(),
+        root,
+        current.state_path().to_owned(),
+        repo.settings(),
+    )?;
+    assert_eq!(observer.sparse_patterns()?, [RepoPathBuf::root()]);
+    let patterns = vec![repo_path_buf("selected")];
+    let mut locked = workspace
+        .workspace
+        .start_working_copy_mutation()
+        .block_on()?;
+    locked
+        .locked_wc()
+        .set_sparse_patterns(patterns.clone())
+        .block_on()?;
+    locked.finish(repo.op_id().clone()).block_on()?;
+    assert_eq!(observer.sparse_patterns()?, [RepoPathBuf::root()]);
+    let locked = observer.start_mutation().block_on()?;
+    assert_eq!(locked.sparse_patterns()?, patterns);
+    Ok(())
+}
+
+#[test_case(1; "owned states")]
+#[test_case(4128; "cached states")]
+fn test_save_failure_preserves_file_states_for_retry(file_count: usize) -> TestResult {
+    let mut workspace = TestWorkspace::init();
+    let root = workspace.workspace.workspace_root().to_owned();
+    for index in 0..file_count {
+        std::fs::write(root.join(format!("file-{index:05}")), "contents")?;
+    }
+    workspace.snapshot()?;
+    let wc: &LocalWorkingCopy = workspace.workspace.working_copy().downcast_ref().unwrap();
+    let state_path = wc.state_path().to_owned();
+    let settings = TreeStateSettings::try_from_user_settings(workspace.repo.settings())?;
+    let mut state = TreeState::load(
+        workspace.repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    let before = state
+        .file_states()
+        .iter()
+        .map(|(path, state)| (path.to_owned(), state))
+        .collect_vec();
+    let source = state_path.join("tree_state");
+    std::fs::remove_file(&source)?;
+    std::fs::create_dir(&source)?;
+    assert!(state.save().is_err());
+    assert_eq!(
+        state
+            .file_states()
+            .iter()
+            .map(|(path, state)| (path.to_owned(), state))
+            .collect_vec(),
+        before
+    );
+
+    std::fs::remove_dir(&source)?;
+    state.save()?;
+    let reloaded = TreeState::load(workspace.repo.store().clone(), root, state_path, &settings)?;
+    assert_eq!(
+        reloaded
+            .file_states()
+            .iter()
+            .map(|(path, state)| (path.to_owned(), state))
+            .collect_vec(),
+        before
+    );
+    Ok(())
+}
+
+#[test]
 fn test_root() -> TestResult {
     // Test that the working copy is clean and empty after init.
     let mut test_workspace = TestWorkspace::init();
@@ -142,6 +221,62 @@ fn test_root() -> TestResult {
     let wc_commit = repo.store().get_commit(wc_commit_id)?;
     assert_tree_eq!(new_tree, wc_commit.tree());
     assert_tree_eq!(new_tree, repo.store().empty_merged_tree());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_file_state_cache_snapshot_changes_and_recovery() -> TestResult {
+    let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = workspace.workspace.workspace_root().to_owned();
+    for index in 0..4128 {
+        std::fs::write(root.join(format!("file-{index:05}")), "original")?;
+    }
+    let initial = workspace.snapshot()?;
+    let wc: &LocalWorkingCopy = workspace.workspace.working_copy().downcast_ref().unwrap();
+    let cache = wc.state_path().join("tree_state.cache");
+    assert!(cache.is_file());
+    assert_tree_eq!(initial, workspace.snapshot()?);
+    std::fs::write(root.join("file-00000"), "modified contents")?;
+    std::fs::remove_file(root.join("file-00001"))?;
+    std::fs::rename(root.join("file-00002"), root.join("renamed"))?;
+    std::fs::set_permissions(
+        root.join("file-00003"),
+        std::fs::Permissions::from_mode(0o755),
+    )?;
+    let changed = workspace.snapshot()?;
+    let value = changed.path_value(repo_path("file-00000")).block_on()?;
+    let Some(TreeValue::File { id, .. }) = value.as_resolved().unwrap() else {
+        panic!("expected file");
+    };
+    assert_eq!(
+        testutils::read_file(workspace.repo.store(), repo_path("file-00000"), id),
+        b"modified contents"
+    );
+    for name in ["file-00001", "file-00002"] {
+        assert!(changed.path_value(repo_path(name)).block_on()?.is_absent());
+    }
+    assert!(
+        !changed
+            .path_value(repo_path("renamed"))
+            .block_on()?
+            .is_absent()
+    );
+    assert_matches!(
+        changed
+            .path_value(repo_path("file-00003"))
+            .block_on()?
+            .as_resolved(),
+        Some(Some(TreeValue::File {
+            executable: true,
+            ..
+        }))
+    );
+    let mut bytes = std::fs::read(&cache)?;
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&cache, bytes)?;
+    assert_tree_eq!(changed, workspace.snapshot()?);
+    assert_tree_eq!(changed, workspace.snapshot()?);
     Ok(())
 }
 
@@ -2027,6 +2162,8 @@ fn test_dotgit_ignored() -> TestResult {
 
 #[test_case(".GIT", ".git"; "git")]
 #[test_case(".JJ", ".jj"; "jj")]
+#[test_case(".KK", ".kk"; "kk")]
+#[test_case(".KK", ".kk"; "kk unicode alias")]
 fn test_nested_repo_ignored_icase_fs(marker: &str, reserved: &str) -> TestResult {
     let mut test_workspace = TestWorkspace::init();
     let workspace_root = test_workspace.workspace.workspace_root().to_owned();
@@ -2043,6 +2180,30 @@ fn test_nested_repo_ignored_icase_fs(marker: &str, reserved: &str) -> TestResult
             test_workspace.repo.store().empty_merged_tree_id()
         );
     }
+    Ok(())
+}
+
+#[test_case(".git"; "git")]
+#[test_case(".kk"; "kk")]
+#[test_case(".jj"; "jj")]
+fn test_tracked_directory_becoming_nested_repository_is_removed(marker: &str) -> TestResult {
+    let mut workspace = TestWorkspace::init();
+    let root = workspace.workspace.workspace_root().to_owned();
+    std::fs::create_dir(root.join("nested"))?;
+    std::fs::write(root.join("nested/file"), "tracked contents")?;
+    assert!(
+        workspace
+            .snapshot()?
+            .path_value(repo_path("nested/file"))
+            .block_on()?
+            .is_present()
+    );
+
+    std::fs::create_dir(root.join("nested").join(marker))?;
+    // A nested repository's ignore rules must not be read by the outer scan.
+    std::fs::write(root.join("nested/.gitignore"), [0xff])?;
+    let tree = workspace.snapshot()?;
+    assert_tree_eq!(tree, workspace.repo.store().empty_merged_tree());
     Ok(())
 }
 

@@ -103,6 +103,7 @@ pest = { workspace = true }
 pollster = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
+rayon = { workspace = true }
 regex = { workspace = true }
 regex-automata = { workspace = true }
 ratatui = { workspace = true }

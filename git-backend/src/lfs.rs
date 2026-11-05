@@ -71,6 +71,14 @@ impl Cache {
             .join(hex)
     }
 
+    pub fn objects_directory_exists(&self) -> io::Result<bool> {
+        match self.root.join("objects").symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Opens and verifies a cached payload. Missing payloads remain pointers.
     pub fn open(&self, pointer: &Pointer) -> io::Result<Option<File>> {
         if !pointer.can_materialize() {

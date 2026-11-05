@@ -19,6 +19,7 @@ include = [
 ]
 
 [dependencies]
+crc32fast = { workspace = true }
 clru = { workspace = true }
 toml_edit = { workspace = true, optional = true }
 gix-parallel = { workspace = true }

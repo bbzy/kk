@@ -15,6 +15,7 @@
 //! Repository-owned attributes, independent of the object storage backend.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -29,6 +30,8 @@ use std::sync::RwLock;
 use bstr::BStr;
 use clru::CLruCache;
 use futures::AsyncReadExt as _;
+#[cfg(feature = "git")]
+use futures::StreamExt as _;
 use gix_attributes::StateRef;
 use gix_filter::eol;
 use pollster::FutureExt as _;
@@ -132,11 +135,38 @@ pub enum AttributeSource {
     Revision,
 }
 
+/// Compares parsed rules without treating comments or line numbers as policies.
+pub(crate) fn same_rules(left: &[u8], right: &[u8]) -> bool {
+    if left == right {
+        return true;
+    }
+    fn parse(
+        bytes: &[u8],
+    ) -> Option<
+        Vec<(
+            gix_attributes::parse::Kind,
+            Vec<gix_attributes::AssignmentRef<'_>>,
+        )>,
+    > {
+        gix_attributes::parse::Lines::new(bytes)
+            .map(|line| {
+                let (kind, assignments, _) = line.ok()?;
+                Some((kind, assignments.collect::<Result<Vec<_>, _>>().ok()?))
+            })
+            .collect()
+    }
+    match (parse(left), parse(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct DirectoryRules {
     search: gix_attributes::Search,
     collection: gix_attributes::search::MetadataCollection,
     inputs: Vec<(RepoPathBuf, Vec<u8>)>,
+    may_disable_lfs: bool,
 }
 
 type RuleKey = (PathBuf, Vec<(RepoPathBuf, Vec<u8>)>);
@@ -171,20 +201,31 @@ pub(crate) struct RepositoryAttributes {
     root: PathBuf,
     source: AttributeSource,
     tree: Option<MergedTree>,
+    revision_directories: Option<BTreeSet<RepoPathBuf>>,
     directories: RwLock<BTreeMap<RepoPathBuf, Arc<DirectoryCell>>>,
 }
 
 impl RepositoryAttributes {
+    #[cfg_attr(not(feature = "git"), expect(unused_variables))]
     pub async fn load(
         root: &Path,
         tree: &MergedTree,
         source: AttributeSource,
-        _scope: &dyn Matcher,
+        scope: &dyn Matcher,
     ) -> io::Result<Self> {
+        #[cfg(feature = "git")]
+        let revision_directories = if matches!(source, AttributeSource::Worktree) {
+            revision_attribute_directories(tree, scope).await
+        } else {
+            None
+        };
+        #[cfg(not(feature = "git"))]
+        let revision_directories = None;
         Ok(Self {
             root: root.to_owned(),
             source,
             tree: Some(tree.clone()),
+            revision_directories,
             directories: RwLock::new(BTreeMap::new()),
         })
     }
@@ -221,6 +262,7 @@ impl RepositoryAttributes {
                     search,
                     collection,
                     inputs: Vec::new(),
+                    may_disable_lfs: false,
                 }))
             };
             if let Some(tree) = &self.tree {
@@ -245,6 +287,10 @@ impl RepositoryAttributes {
             }
         }
         if bytes.is_none()
+            && self
+                .revision_directories
+                .as_ref()
+                .is_none_or(|paths| paths.contains(directory))
             && let Some(tree) = &self.tree
         {
             bytes = async {
@@ -293,6 +339,7 @@ impl RepositoryAttributes {
             }
             let mut rules = inherited.as_ref().clone();
             rules.inputs = inputs;
+            rules.may_disable_lfs |= may_disable_lfs(bytes);
             rules
                 .search
                 .add_patterns_buffer(
@@ -322,6 +369,43 @@ impl RepositoryAttributes {
         Ok(self.resolve(path, false)?.values)
     }
 
+    /// Whether all rules actually used by this scan match the resulting tree.
+    pub async fn matches_tree(&self, tree: &MergedTree) -> io::Result<bool> {
+        let inputs = {
+            let directories = self.directories.read().unwrap();
+            let mut inputs = BTreeMap::new();
+            for cell in directories.values() {
+                let Some(Ok(rules)) = cell.get() else {
+                    return Ok(false);
+                };
+                for (directory, bytes) in &rules.inputs {
+                    inputs
+                        .entry(directory.clone())
+                        .or_insert_with(|| bytes.clone());
+                }
+            }
+            inputs
+        };
+        for (directory, bytes) in inputs {
+            let path = directory.join(RepoPathComponent::new(".gitattributes").unwrap());
+            let value = tree.path_value(&path).await.map_err(io::Error::other)?;
+            let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+                return Ok(false);
+            };
+            let mut recorded = Vec::new();
+            tree.store()
+                .read_file(&path, id)
+                .await
+                .map_err(io::Error::other)?
+                .read_to_end(&mut recorded)
+                .await?;
+            if bytes != recorded {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn resolve(
         &self,
         path: &RepoPath,
@@ -334,18 +418,40 @@ impl RepositoryAttributes {
 }
 
 impl DirectoryRules {
-    pub fn at_path(&self, path: &RepoPath) -> PathAttributes {
-        self.resolve(path, false, Path::new("")).values
+    pub fn may_disable_lfs(&self) -> bool {
+        self.may_disable_lfs
+    }
+
+    pub fn at_path(
+        &self,
+        path: &RepoPath,
+        outcome: &mut gix_attributes::search::Outcome,
+    ) -> PathAttributes {
+        if self.inputs.is_empty() {
+            return PathAttributes::default();
+        }
+        self.resolve_with_outcome(path, false, Path::new(""), outcome)
+            .values
     }
 
     fn resolve(&self, path: &RepoPath, include_sources: bool, root: &Path) -> ResolvedAttributes {
         let mut outcome = gix_attributes::search::Outcome::default();
+        self.resolve_with_outcome(path, include_sources, root, &mut outcome)
+    }
+
+    fn resolve_with_outcome(
+        &self,
+        path: &RepoPath,
+        include_sources: bool,
+        root: &Path,
+        outcome: &mut gix_attributes::search::Outcome,
+    ) -> ResolvedAttributes {
         outcome.initialize(&self.collection);
         self.search.pattern_matching_relative_path(
             BStr::new(path.as_internal_file_string()),
             gix_glob::pattern::Case::Sensitive,
             Some(false),
-            &mut outcome,
+            outcome,
         );
         let mut values = PathAttributes::default();
         let mut sources = Vec::new();
@@ -369,11 +475,183 @@ impl DirectoryRules {
     }
 }
 
+#[cfg(feature = "git")]
+async fn revision_attribute_directories(
+    tree: &MergedTree,
+    scope: &dyn Matcher,
+) -> Option<BTreeSet<RepoPathBuf>> {
+    tree.store().backend_impl::<jj_git_backend::git_backend::GitBackend>()?;
+    if !matches!(scope.visit(RepoPath::root()), Visit::AllRecursively) {
+        // A narrow scan can read its few fallback attribute paths directly.
+        // Loading a global policy shard costs more than those lookups.
+        return None;
+    }
+    let input = BTreeSet::new();
+    if let Ok(Some(cached)) =
+        crate::lfs::state::policy_paths(tree, b"attribute-directories", &input)
+    {
+        return Some(cached);
+    }
+    let matcher = AttributesMatcher(&jj_core::matchers::EverythingMatcher);
+    let mut entries = tree.entries_matching(&matcher);
+    let mut directories = BTreeSet::new();
+    while let Some((path, value)) = entries.next().await {
+        // An unavailable unrelated subtree must not break a scoped operation.
+        if !value.ok()?.is_resolved() {
+            return None;
+        }
+        if let Some((parent, name)) = path.split()
+            && name.as_internal_str() == ".gitattributes"
+        {
+            directories.insert(parent.to_owned());
+        }
+    }
+    if let Err(err) =
+        crate::lfs::state::remember_policy(tree, b"attribute-directories", &input, &directories)
+    {
+        tracing::debug!(%err, "could not cache revision attribute directories");
+    }
+    Some(directories)
+}
+
+fn may_disable_lfs(bytes: &[u8]) -> bool {
+    for line in gix_attributes::parse::Lines::new(bytes) {
+        let Ok((_, assignments, _)) = line else {
+            // Malformed or unsupported input must keep the full matching path.
+            return true;
+        };
+        for assignment in assignments {
+            let Ok(assignment) = assignment else {
+                return true;
+            };
+            let mut values = PathAttributes::default();
+            values.apply(assignment.name.as_str(), assignment.state);
+            if values.lfs == Some(false) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use rayon::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn rule_comparison_preserves_patterns_macros_and_parse_errors() {
+        let rules = b"[attr]media filter=lfs -text\n*.bin media\n";
+        assert!(same_rules(
+            rules,
+            b"# before\n[attr]media filter=lfs -text\n# between\n*.bin media\n# after"
+        ));
+        assert!(same_rules(
+            b"*.bin filter=lfs\n",
+            b"\xef\xbb\xbf# comment\n*.bin filter=lfs\r\n"
+        ));
+        assert!(same_rules(
+            "目录/*.bin filter=lfs\n".as_bytes(),
+            "# comment\n目录/*.bin filter=lfs\n".as_bytes()
+        ));
+        assert!(!same_rules(
+            rules,
+            b"[attr]media filter=off -text\n*.bin media\n"
+        ));
+        assert!(!same_rules(
+            b"#*.bin filter=lfs\n",
+            b"\\#*.bin filter=lfs\n"
+        ));
+        assert!(!same_rules(
+            b"#*.bin filter=lfs\n",
+            b"\"#*.bin\" filter=lfs\n"
+        ));
+        assert!(!same_rules(
+            b"*.bin invalid?\n",
+            b"# comment\n*.bin invalid?\n"
+        ));
+    }
+
+    #[cfg(feature = "git")]
+    #[test]
+    fn recorded_tree_index_changes_without_hiding_worktree_rules() -> testutils::TestResult {
+        let root = testutils::new_temp_dir();
+        let settings = jj_config::settings::UserSettings::from_config_and_home_dir(
+            jj_config::config::StackedConfig::with_defaults(),
+            None,
+        )?;
+        let backend_path = root.path().join("store");
+        fs::create_dir(&backend_path)?;
+        let store = jj_core::store::Store::new(
+            Box::new(jj_git_backend::git_backend::GitBackend::init_internal(
+                &crate::tests::git_settings(),
+                &backend_path,
+                gix::hash::Kind::Sha1,
+            )?),
+            jj_core::signing::Signer::new(None, vec![]),
+            settings.merge_options()?,
+        );
+        let empty = store.empty_merged_tree();
+        let path = RepoPath::from_internal_string("recorded/.gitattributes")?;
+        let id = store
+            .write_file(path, &mut b"*.bin filter=lfs\n".as_slice())
+            .block_on()?;
+        let mut builder = jj_core::merged_tree_builder::MergedTreeBuilder::new(empty.clone());
+        builder.set_or_remove(
+            path.to_owned(),
+            Some(TreeValue::File {
+                id,
+                executable: false,
+                copy_id: jj_core::backend::CopyId::placeholder(),
+            }),
+        );
+        let recorded = builder.write_tree().block_on()?;
+        let scoped = jj_core::matchers::FilesMatcher::new([RepoPath::from_internal_string(
+            "recorded/file.bin",
+        )?]);
+        let partial =
+            RepositoryAttributes::load(root.path(), &recorded, AttributeSource::Worktree, &scoped)
+                .block_on()?;
+        assert!(partial.revision_directories.is_none());
+        assert_eq!(
+            partial
+                .at_path(RepoPath::from_internal_string("recorded/file.bin")?)?
+                .lfs,
+            Some(true)
+        );
+        let load = |tree: &MergedTree| {
+            RepositoryAttributes::load(
+                root.path(),
+                tree,
+                AttributeSource::Worktree,
+                &jj_core::matchers::EverythingMatcher,
+            )
+            .block_on()
+        };
+        let first = load(&recorded)?;
+        assert!(
+            first
+                .revision_directories
+                .as_ref()
+                .unwrap()
+                .contains(path.parent().unwrap())
+        );
+        let file = RepoPath::from_internal_string("recorded/file.bin")?;
+        assert_eq!(first.at_path(file)?.lfs, Some(true));
+        let absent = RepoPath::from_internal_string("unrecorded/file.bin")?;
+        assert_eq!(first.at_path(absent)?.lfs, None);
+        fs::create_dir(root.path().join("unrecorded"))?;
+        fs::write(
+            root.path().join("unrecorded/.gitattributes"),
+            "*.bin -filter\n",
+        )?;
+        assert_eq!(load(&recorded)?.at_path(absent)?.lfs, Some(false));
+        assert_eq!(load(&empty)?.at_path(file)?.lfs, None);
+        assert_eq!(load(&recorded)?.at_path(file)?.lfs, Some(true));
+        Ok(())
+    }
 
     #[test]
     fn separate_operations_share_rules_and_invalidate_changed_inputs() -> Result<(), Box<dyn std::error::Error>> {
@@ -437,6 +715,7 @@ mod tests {
             root: root.path().to_owned(),
             source: AttributeSource::Worktree,
             tree: None,
+            revision_directories: None,
             directories: RwLock::new(BTreeMap::new()),
         };
         (0..512)
@@ -462,6 +741,22 @@ mod tests {
                 Ok(())
             })?;
         let root_rules = attributes.directory_rules(RepoPath::root())?;
+        assert!(!root_rules.may_disable_lfs());
+        let ordinary_rules =
+            attributes.directory_rules(RepoPath::from_internal_string("ordinary").unwrap())?;
+        assert!(ordinary_rules.may_disable_lfs());
+        let mut outcome = gix_attributes::search::Outcome::default();
+        for name in ["first.bin", "unmatched.txt", "last.bin", "unmatched.txt"] {
+            let path = RepoPath::from_internal_string(name).unwrap();
+            let values = root_rules.at_path(path, &mut outcome);
+            let matched = name.ends_with(".bin");
+            assert_eq!(values.lfs, matched.then_some(true));
+            assert_eq!(
+                values.text,
+                matched.then_some(eol::AttributesDigest::Binary)
+            );
+        }
+
         let inherited =
             attributes.directory_rules(RepoPath::from_internal_string("inherited").unwrap())?;
         assert!(Arc::ptr_eq(&root_rules, &inherited));
@@ -478,5 +773,25 @@ mod tests {
         };
         assert_eq!(next.at_path(path)?.lfs, Some(true));
         Ok(())
+    }
+
+    #[test]
+    fn lfs_disable_summary_is_conservative() {
+        for bytes in [
+            b"*.bin filter=lfs -text\n".as_slice(),
+            b"[attr]media filter=lfs -text\n*.bin media\n",
+            b"*.bin !filter\n",
+        ] {
+            assert!(!may_disable_lfs(bytes));
+        }
+        for bytes in [
+            b"*.bin -filter\n".as_slice(),
+            b"*.bin filter\n",
+            b"*.bin filter=other\n",
+            b"[attr]ordinary -filter\n*.bin ordinary\n",
+            b"*.bin invalid/name\n",
+        ] {
+            assert!(may_disable_lfs(bytes));
+        }
     }
 }
