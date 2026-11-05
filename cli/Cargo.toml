@@ -98,7 +98,6 @@ jj-lib = { workspace = true }
 jj-local-working-copy = { workspace = true }
 maplit = { workspace = true }
 mimalloc = { workspace = true }
-mlua = { workspace = true }
 once_cell = { workspace = true }
 pest = { workspace = true }
 pollster = { workspace = true }

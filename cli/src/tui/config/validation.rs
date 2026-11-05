@@ -38,7 +38,7 @@ impl Kind {
 
 impl Configuration {
     pub(super) fn validate_values(&self) -> Result<(), String> {
-        // Keep unknown keys available to Lua, as the Go decoder does. Validate
+        // Retain unknown keys for configuration compatibility. Validate
         // the fields consumed by the UI so mistyped values cannot become defaults.
         for (kind, paths) in [
             (
@@ -189,14 +189,14 @@ mod tests {
         }
         config
             .overlay(
-                "[preview]\nwidth_percentage = 65\n[my_lua_config]\ncustom = 'retained'",
+                "[preview]\nwidth_percentage = 65\n[custom_settings]\ncustom = 'retained'",
                 Path::new(""),
             )
             .unwrap();
         assert_eq!(config.number(&["preview", "width_percentage"]), Some(65.0));
         assert_eq!(
             config
-                .get(&["my_lua_config", "custom"])
+                .get(&["custom_settings", "custom"])
                 .and_then(toml::Value::as_str),
             Some("retained")
         );

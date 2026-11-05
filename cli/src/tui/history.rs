@@ -471,6 +471,7 @@ impl Revisions {
         self.snapshot.running
     }
 
+    #[cfg(test)]
     pub fn change_workspace(&mut self, workspace: PathBuf) {
         self.stream = None;
         self.workspace = workspace;

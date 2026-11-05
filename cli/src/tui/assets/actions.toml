@@ -1445,3 +1445,7 @@ scopes = ["undo"]
 [[actions]]
 name = "ui.open_rbuild"
 scopes = ["revisions"]
+
+[[actions]]
+name = "revisions.evolog.split"
+scopes = ["revisions.evolog"]

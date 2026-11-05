@@ -700,13 +700,13 @@ fn terminal_appearance_switches_variants_and_keeps_the_queried_palette() {
     );
     assert_eq!(app.theme.background_blend, 0.2);
     assert_eq!(app.theme.terminal.palette[&8], Rgb([128; 3]));
-    let mut state = crate::tui::scripting::State::default();
-    app.sync_script_state(&mut state);
-    assert!(!state.dark);
+    let mut state = crate::tui::selection::State::default();
+    app.sync_selection_state(&mut state);
+    assert!(!app.theme.terminal.dark);
 }
 
 #[test]
-fn invalid_lua_action_arguments_report_errors_before_changing_state() {
+fn invalid_builtin_action_arguments_report_errors_before_changing_state() {
     let mut app = loaded();
     app.drain_effects();
     let original = app.revisions.revset.clone();
@@ -1577,111 +1577,6 @@ fn delayed_navigation_cannot_override_newer_queries_or_user_selection() {
 }
 
 #[test]
-fn lua_navigation_uses_visible_pages_exact_ids_and_explicit_scroll_policy() {
-    let mut app = loaded();
-    app.revisions.rows = (0..10)
-        .map(|index| history::Revision {
-            change_id: format!("change{index}"),
-            commit_id: format!("commit{index}"),
-            working_copy: index == 0,
-            ..app.revisions.rows[0].clone()
-        })
-        .collect();
-    app.history_list
-        .layout(Rect::new(0, 0, 100, 10), &[2; 10], Some(0));
-    app.navigate_script(&serde_json::json!({"by":5, "page":true, "ensureView":false}));
-    assert_eq!(app.revisions.cursor, 3);
-    assert!(!app.ensure_visible);
-    app.navigate_script(&serde_json::json!({"to":"CHANGE1", "target":"work", "by":5}));
-    assert_eq!(app.revisions.cursor, 1);
-    app.navigate_script(&serde_json::json!({"by":0}));
-    assert_eq!(app.revisions.cursor, 2);
-    app.navigate_script(&serde_json::json!({"target":"work", "ensureView":false}));
-    assert_eq!(app.revisions.cursor, 0);
-    assert!(!app.ensure_visible);
-    app.navigate_script(&serde_json::json!({"by":i64::MIN}));
-    assert_eq!(app.revisions.cursor, 0);
-}
-
-#[test]
-fn lua_navigation_can_disable_streaming_without_starting_another_history_process() {
-    let mut app = loaded();
-    let ticket = app.revisions.request_recorded();
-    app.revisions.start_stream(&ticket);
-    assert!(app.history_batch(
-        &ticket,
-        history::stream::Batch {
-            rows: history::parse_log(LOG.as_bytes()).unwrap(),
-            has_more: true,
-        }
-    ));
-    app.drain_effects();
-    app.navigate_script(&serde_json::json!({"by":100, "allowStream":false}));
-    assert_eq!(app.revisions.cursor, 1);
-    assert!(
-        !app.drain_effects()
-            .iter()
-            .any(|effect| matches!(effect, Effect::HistoryMore(_)))
-    );
-    app.select(0);
-    app.navigate_script(&serde_json::json!({"by":100}));
-    assert_eq!(app.revisions.cursor, 0);
-    assert!(
-        app.drain_effects()
-            .iter()
-            .any(|effect| matches!(effect, Effect::HistoryMore(current) if current == &ticket))
-    );
-    app.navigate_script(&serde_json::json!({"by":100}));
-    assert!(
-        !app.drain_effects()
-            .iter()
-            .any(|effect| matches!(effect, Effect::HistoryMore(_)))
-    );
-}
-
-#[test]
-fn lua_navigation_resolves_both_change_and_commit_ids_without_stealing_newer_selection() {
-    let mut app = loaded();
-    app.navigate_script(&serde_json::json!({"to":"topic"}));
-    let kind = app
-        .drain_effects()
-        .into_iter()
-        .find_map(|effect| match effect {
-            Effect::Read {
-                kind: kind @ Read::Navigate { .. },
-                ..
-            } => Some(kind),
-            _ => None,
-        })
-        .unwrap();
-    app.reply(Reply::Read {
-        kind,
-        workspace: app.revisions.workspace.clone(),
-        result: Ok(b"different-hidden-change;BBB\n".to_vec()),
-    });
-    assert_eq!(app.revisions.cursor, 1);
-    app.navigate_script(&serde_json::json!({"target":"parent", "ensureView":false}));
-    let kind = app
-        .drain_effects()
-        .into_iter()
-        .find_map(|effect| match effect {
-            Effect::Read {
-                kind: kind @ Read::Navigate { .. },
-                ..
-            } => Some(kind),
-            _ => None,
-        })
-        .unwrap();
-    app.reply(Reply::Read {
-        kind,
-        workspace: app.revisions.workspace.clone(),
-        result: Ok(b"aaa".to_vec()),
-    });
-    assert_eq!(app.revisions.cursor, 0);
-    assert!(!app.ensure_visible);
-}
-
-#[test]
 fn explicit_refresh_controls_checks_and_target_without_overwriting_newer_navigation() {
     let mut app = loaded();
     app.toggle_selected();
@@ -1912,7 +1807,7 @@ fn details_keyboard_filter_and_restore_keep_selection_and_use_literal_files() {
 }
 
 #[test]
-fn details_ignore_old_replies_and_export_file_selection_to_lua() {
+fn details_ignore_old_replies_and_export_file_selection() {
     let mut app = loaded();
     key(&mut app, KeyCode::Right, KeyModifiers::empty());
     let old = finish_details(&mut app, "false $\nM a.txt\n");
@@ -1924,8 +1819,8 @@ fn details_ignore_old_replies_and_export_file_selection_to_lua() {
         result: Ok(b"false $\nM stale.txt\n".to_vec()),
     });
     key(&mut app, KeyCode::Char(' '), KeyModifiers::empty());
-    let mut state = crate::tui::scripting::State::default();
-    app.sync_script_state(&mut state);
+    let mut state = crate::tui::selection::State::default();
+    app.sync_selection_state(&mut state);
     assert_eq!(
         state.highlighted.as_ref().unwrap().file.as_deref(),
         Some("b.txt")
@@ -1975,43 +1870,6 @@ fn details_scroll_keeps_current_file_visible_and_scopes_block_revision_keys() {
 }
 
 #[test]
-fn lua_input_and_choose_keep_modal_keys_and_report_cancel_separately() {
-    use serde_json::json;
-    let mut app = loaded();
-    let id = app
-        .open_lua_dialog(
-            "input",
-            &json!([{ "title": "Description", "value": "draft " }]),
-        )
-        .unwrap();
-    key(&mut app, KeyCode::Char('q'), KeyModifiers::empty());
-    key(&mut app, KeyCode::Char('j'), KeyModifiers::empty());
-    assert_eq!(app.current().unwrap().change, "one");
-    assert!(
-        !app.drain_effects()
-            .iter()
-            .any(|effect| matches!(effect, Effect::Quit))
-    );
-    key(&mut app, KeyCode::Enter, KeyModifiers::empty());
-    assert_eq!(
-        app.dialog_results.remove(&id),
-        Some(Some("draft qj".into()))
-    );
-    let id = app
-        .open_lua_dialog(
-            "choose",
-            &json!([{ "options": ["one", "two"], "ordered": true }]),
-        )
-        .unwrap();
-    key(&mut app, KeyCode::Char('/'), KeyModifiers::empty());
-    app.event(Event::Paste("two".into()));
-    key(&mut app, KeyCode::Esc, KeyModifiers::empty());
-    assert!(!app.dialog_results.contains_key(&id));
-    key(&mut app, KeyCode::Esc, KeyModifiers::empty());
-    assert_eq!(app.dialog_results.remove(&id), Some(None));
-}
-
-#[test]
 fn help_filters_all_bindings_and_overlay_blocks_background_mouse() {
     let mut app = loaded();
     key(&mut app, KeyCode::F(1), KeyModifiers::empty());
@@ -2058,8 +1916,8 @@ fn evolog_restore_freezes_historical_source_and_tracks_destination() {
         result: Ok(LOG.as_bytes().to_vec()),
     });
     key(&mut app, KeyCode::Char('j'), KeyModifiers::empty());
-    let mut state = crate::tui::scripting::State::default();
-    app.sync_script_state(&mut state);
+    let mut state = crate::tui::selection::State::default();
+    app.sync_selection_state(&mut state);
     assert_eq!(
         state.highlighted.as_ref().unwrap().commit_id.as_deref(),
         Some("bbb")
@@ -2109,8 +1967,8 @@ fn oplog_selection_and_diff_use_operation_ids_and_closed_reads_are_ignored() {
     let old = kind.clone();
     app.reply(Reply::Read { kind, workspace: app.revisions.workspace.clone(), result: Ok(b"@  abcdef012345 author\n|  newest\nO invalid\n\xe2\x97\x8b  012345abcdef author\n|  older\n".to_vec()) });
     key(&mut app, KeyCode::Char('j'), KeyModifiers::empty());
-    let mut state = crate::tui::scripting::State::default();
-    app.sync_script_state(&mut state);
+    let mut state = crate::tui::selection::State::default();
+    app.sync_selection_state(&mut state);
     assert_eq!(
         state.highlighted.unwrap().operation_id.as_deref(),
         Some("012345abcdef")
@@ -3180,4 +3038,85 @@ fn write_refresh_failure_marks_retained_data_and_allows_recovery() {
     app.write_busy = false;
     app.event(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
     assert_eq!(app.revisions.cursor, 1);
+}
+
+#[test]
+fn evolog_split_is_native_and_stops_after_duplicate_failure() {
+    let mut app = loaded();
+    let mut evolution = history::Evolution::new(app.current().unwrap());
+    evolution.rows = history::parse_log(LOG.as_bytes()).unwrap();
+    evolution.cursor = 1;
+    app.operation = Some(Operation::Evolution(evolution));
+    app.drain_effects();
+    assert!(app.action("revisions.evolog.split", &toml::Table::new(), false));
+    let effect = app
+        .drain_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Execute {
+                applied,
+                workspace,
+                operation_generation,
+                selection_generation,
+                ..
+            } => Some((
+                applied,
+                workspace,
+                operation_generation,
+                selection_generation,
+            )),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(effect.0.request.command, "duplicate");
+    let restore = effect.0.on_success.as_ref().unwrap();
+    assert_eq!(restore.request.command, "restore");
+    assert!(restore.request.arguments.iter().any(|arg| arg == "bbb"));
+    app.reply(Reply::Executed {
+        applied: effect.0,
+        workspace: effect.1,
+        operation_generation: effect.2,
+        selection_generation: effect.3,
+        abandon_checked: Vec::new(),
+        result: Err("duplicate failed".into()),
+    });
+    assert!(
+        !app.drain_effects()
+            .iter()
+            .any(|effect| matches!(effect, Effect::Execute { .. }))
+    );
+}
+
+#[test]
+fn evolog_split_rejects_current_commit_without_writes() {
+    let mut app = loaded();
+    let mut evolution = history::Evolution::new(app.current().unwrap());
+    evolution.rows = history::parse_log(LOG.as_bytes()).unwrap();
+    evolution.revision.commit = evolution.rows[0].commit_id.clone();
+    app.operation = Some(Operation::Evolution(evolution));
+    app.drain_effects();
+    app.action("revisions.evolog.split", &toml::Table::new(), false);
+    assert!(app.drain_effects().is_empty());
+    assert!(
+        app.flash
+            .last_text()
+            .unwrap()
+            .contains("hidden evolog commit")
+    );
+}
+
+#[test]
+fn default_selection_toggles_then_requests_parent() {
+    let mut app = loaded();
+    let current = app.current().unwrap();
+    app.drain_effects();
+    app.action("revisions.toggle_select", &toml::Table::new(), false);
+    assert!(app.revisions.checked.contains_key(&current.commit));
+    assert!(app.drain_effects().iter().any(|effect| matches!(
+        effect,
+        Effect::Read {
+            kind: Read::Navigate { .. },
+            ..
+        }
+    )));
 }

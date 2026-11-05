@@ -5,7 +5,6 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::text::Span;
 use ratatui::text::Text;
-use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::bindings::Leak;
@@ -102,55 +101,6 @@ pub enum Outcome {
 }
 
 impl Overlay {
-    pub fn from_lua(id: u64, kind: &str, payload: &Value) -> Result<Self, String> {
-        let empty = Vec::new();
-        let arguments = payload.as_array().unwrap_or(&empty);
-        let first = arguments.first().unwrap_or(&Value::Null);
-        let text = |key| first.get(key).map(lua_string).unwrap_or_default();
-        if kind == "input" {
-            let prompt = text("prompt");
-            return Ok(Self::Input(InputDialog {
-                id,
-                title: text("title"),
-                prompt: if prompt.is_empty() {
-                    "> ".into()
-                } else {
-                    prompt
-                },
-                input: Input::new(&text("value"), false),
-            }));
-        }
-        let options: Vec<String> = if arguments.len() == 1 && first.is_object() {
-            match first.get("options") {
-                Some(Value::String(value)) => vec![value.clone()],
-                Some(Value::Array(values)) => values.iter().map(lua_string).collect(),
-                _ => Vec::new(),
-            }
-        } else if arguments.len() == 1 && first.is_array() {
-            first.as_array().unwrap().iter().map(lua_string).collect()
-        } else {
-            arguments.iter().map(lua_string).collect()
-        };
-        let ordered = match first.get("ordered") {
-            Some(Value::Bool(value)) => *value,
-            Some(_) => return Err("choose.ordered must be a boolean".into()),
-            None => false,
-        };
-        Ok(Self::Choose(Choice {
-            command_failure: None,
-            id,
-            title: text("title"),
-            visible: (0..options.len()).collect(),
-            options,
-            cursor: 0,
-            ordered,
-            filtering: false,
-            input: Input::new("", false),
-            list: List::default(),
-            ensure_visible: true,
-        }))
-    }
-
     pub fn id(&self) -> Option<u64> {
         match self {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -706,6 +656,25 @@ impl Overlay {
     }
 }
 
+#[cfg(test)]
+impl Choice {
+    pub(crate) fn fixture() -> Self {
+        Self {
+            command_failure: None,
+            id: 1,
+            title: "Title".into(),
+            options: vec!["one".into(), "two".into()],
+            visible: vec![0, 1],
+            cursor: 0,
+            ordered: false,
+            filtering: false,
+            input: Input::new("", false),
+            list: List::default(),
+            ensure_visible: true,
+        }
+    }
+}
+
 impl Choice {
     fn selected(&self) -> Option<String> {
         self.visible
@@ -723,14 +692,6 @@ impl Confirmation {
             return Outcome::Changed;
         }
         Outcome::Execute(Request::new(self.command, std::iter::empty::<&str>()))
-    }
-}
-
-fn lua_string(value: &Value) -> String {
-    match value {
-        Value::String(value) => value.clone(),
-        Value::Null => "nil".into(),
-        _ => value.to_string(),
     }
 }
 
@@ -793,7 +754,6 @@ pub(super) fn border<M: Clone>(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
 
     use super::*;
 
@@ -874,91 +834,5 @@ mod tests {
             "Failed references: {}",
             failures.join(", ")
         );
-    }
-
-    #[test]
-    fn choice_cells_match_go_reference_including_blending_and_narrow_windows() {
-        #[derive(serde::Deserialize, Debug)]
-        struct Fixture {
-            width: u16,
-            height: u16,
-            theme: String,
-            filter: String,
-            ordered: bool,
-            expected: String,
-        }
-        let fixtures: Vec<Fixture> =
-            serde_json::from_str(include_str!("assets/choose.json")).unwrap();
-        for fixture in fixtures {
-            let mut theme = Theme::parse(&fixture.theme, true).unwrap();
-            theme.background_blend = 0.4;
-            theme.terminal.background = Some(crate::tui::theme::colors::Rgb([16; 3]));
-            let mut dialog = Overlay::from_lua(
-                1,
-                "choose",
-                &json!([{
-                    "title": "Choose", "ordered": fixture.ordered,
-                    "options": ["one", "two 界", "three longer option"]
-                }]),
-            )
-            .unwrap();
-            dialog.action("choose.move_down");
-            if !fixture.filter.is_empty() {
-                dialog.action("choose.filter");
-                dialog.paste(&fixture.filter);
-            }
-            let area = Rect::new(0, 0, fixture.width, fixture.height);
-            let mut display = Display::default();
-            dialog.render(&mut display, area, &theme, |_| ());
-            let mut buffer = ratatui::buffer::Buffer::empty(area);
-            display.render(&mut buffer).unwrap();
-            crate::tui::render::assert_reference(
-                &buffer,
-                &fixture.expected,
-                &format!("{fixture:?}"),
-            );
-        }
-    }
-
-    #[test]
-    fn choice_forms_filter_cancel_and_ordered_shortcuts_match_lua_api() {
-        for arguments in [
-            json!(["one", "two"]),
-            json!([["one", "two"]]),
-            json!([{ "options": ["one", "two"] }]),
-        ] {
-            let mut dialog = Overlay::from_lua(1, "choose", &arguments).unwrap();
-            dialog.action("choose.move_down");
-            assert_eq!(
-                dialog.action("choose.apply"),
-                Outcome::Close(Some("two".into()))
-            );
-        }
-        let mut dialog = Overlay::from_lua(
-            2,
-            "choose",
-            &json!([{ "options": ["one", "two"], "ordered": true }]),
-        )
-        .unwrap();
-        dialog.action("choose.filter");
-        dialog.paste("two");
-        assert_eq!(dialog.action("choose.cancel"), Outcome::Changed);
-        assert_eq!(
-            dialog
-                .key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::empty()), 40)
-                .1,
-            Outcome::Close(Some("two".into()))
-        );
-        assert_eq!(dialog.action("choose.cancel"), Outcome::Close(None));
-    }
-
-    #[test]
-    fn input_distinguishes_cancel_from_empty_submission() {
-        let mut dialog = Overlay::from_lua(3, "input", &json!([])).unwrap();
-        assert_eq!(
-            dialog.action("input.apply"),
-            Outcome::Close(Some(String::new()))
-        );
-        assert_eq!(dialog.action("input.cancel"), Outcome::Close(None));
     }
 }

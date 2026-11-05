@@ -7,28 +7,14 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use serde::Deserialize;
-use serde::Serialize;
 
 use super::bindings::Binding;
-use super::bindings::Keys;
 
 mod validation;
 
 const DEFAULT_CONFIG: &str = include_str!("assets/config.toml");
 const DEFAULT_BINDINGS: &str = include_str!("assets/bindings.toml");
 const ACTION_CATALOG: &str = include_str!("assets/actions.toml");
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Action {
-    pub name: String,
-    pub lua: String,
-    pub args: toml::Table,
-    pub desc: String,
-    pub key: Keys,
-    pub seq: Keys,
-    pub scope: String,
-}
 
 #[derive(Clone, Debug)]
 pub struct ConfigPaths {
@@ -107,15 +93,14 @@ impl ConfigPaths {
 pub struct Configuration {
     pub document: toml::Table,
     pub bindings: Vec<Binding>,
-    pub actions: Vec<Action>,
     pub paths: ConfigPaths,
-    pub lua_sources: Vec<(PathBuf, String)>,
     pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Builtin {
     pub name: String,
+    #[cfg(test)]
     pub scopes: Vec<String>,
 }
 
@@ -212,12 +197,7 @@ impl Configuration {
                     .map_err(|error| format!("{}: {error}", path.display()))?;
             }
         }
-        for directory in directories {
-            let path = directory.join("config.lua");
-            if let Some(source) = read_optional(&path)? {
-                config.lua_sources.push((path, source));
-            }
-        }
+
         Ok(config)
     }
 
@@ -225,9 +205,7 @@ impl Configuration {
         let mut config = Self {
             document: toml::Table::new(),
             bindings: Vec::new(),
-            actions: Vec::new(),
             paths,
-            lua_sources: Vec::new(),
             warnings: Vec::new(),
         };
         config.overlay(DEFAULT_CONFIG, Path::new(""))?;
@@ -257,8 +235,7 @@ impl Configuration {
         for (section, warning) in [
             (
                 "custom_commands",
-                "[custom_commands] is no longer supported; define [[actions]] and [[bindings]] \
-                 instead",
+                "[custom_commands] is no longer supported; bind built-in actions with [[bindings]]",
             ),
             (
                 "leader",
@@ -288,23 +265,13 @@ impl Configuration {
                 self.bindings = profile.bindings;
             }
         }
-        if let Some(actions) = overlay.remove("actions") {
-            let actions: Vec<Action> = actions
-                .try_into()
-                .map_err(|error: toml::de::Error| error.to_string())?;
-            for action in actions {
-                if !action.key.as_slice().is_empty() || !action.seq.as_slice().is_empty() {
-                    self.bindings.push(Binding {
-                        action: action.name.clone(),
-                        scope: action.scope.clone(),
-                        desc: action.desc.clone(),
-                        key: action.key.clone(),
-                        seq: action.seq.clone(),
-                        args: toml::Table::new(),
-                    });
-                }
-                self.actions.push(action);
-            }
+
+        if overlay.contains_key("actions") {
+            return Err(
+                "Lua actions are no longer supported; bind keys to built-in actions using \
+                 [[bindings]]"
+                    .into(),
+            );
         }
         if let Some(bindings) = overlay.remove("bindings") {
             let bindings: Vec<Binding> = bindings
@@ -333,13 +300,6 @@ impl Configuration {
         })
     }
 
-    pub fn action(&self, name: &str) -> Option<&Action> {
-        self.actions
-            .iter()
-            .rev()
-            .find(|action| action.name.trim() == name)
-    }
-
     pub fn validate(&self) -> Result<(), String> {
         self.validate_values()?;
         if let Some(value) = self.get(&["suggest", "exec", "mode"]) {
@@ -348,22 +308,7 @@ impl Configuration {
             )?;
         }
         let catalog = builtins()?;
-        for action in &self.actions {
-            if action.name.trim().is_empty() || action.lua.trim().is_empty() {
-                return Err("actions: name and lua are required".into());
-            }
-            if !action.args.is_empty() {
-                return Err("actions.args is not supported; pass args in binding or lua".into());
-            }
-            let key = !action.key.as_slice().is_empty();
-            let seq = !action.seq.as_slice().is_empty();
-            if key && seq {
-                return Err("actions: must set exactly one of key or seq".into());
-            }
-            if (key || seq) && action.scope.trim().is_empty() {
-                return Err("actions: scope is required when key or seq is set".into());
-            }
-        }
+
         for binding in &self.bindings {
             if binding.action.trim().is_empty() {
                 continue;
@@ -373,9 +318,7 @@ impl Configuration {
             if !binding.scope.trim().is_empty() {
                 binding.validate()?;
             }
-            if self.action(binding.action.trim()).is_some() {
-                continue;
-            }
+
             if !catalog.contains_key(binding.action.trim()) {
                 return Err(format!("unknown action {:?}", binding.action));
             }
@@ -456,9 +399,9 @@ mod tests {
         assert_eq!(
             catalog.len(),
             if cfg!(any(target_os = "linux", target_os = "macos")) {
-                362
+                363
             } else {
-                361
+                362
             }
         );
         assert!(catalog.values().all(|action| !action.scopes.is_empty()));
@@ -470,7 +413,7 @@ mod tests {
                 .and_then(toml::Value::as_bool),
             Some(false)
         );
-        assert!(config.action("revisions.evolog.split").is_some());
+        assert!(builtins().unwrap().contains_key("revisions.evolog.split"));
     }
 
     #[test]
@@ -607,37 +550,14 @@ mod tests {
     }
 
     #[test]
-    fn profile_replaces_defaults_and_inline_actions_precede_explicit_bindings() {
-        let temp = tempfile::tempdir().unwrap();
-        fs::write(
-            temp.path().join("keys.toml"),
-            "bindings = [{ key = 'x', action = 'ui.quit', scope = 'ui' }]",
-        )
-        .unwrap();
-        let mut config = Configuration::embedded(paths(temp.path(), false)).unwrap();
-        config
-            .overlay(
-                r#"
-            bindings_profile = "keys.toml"
-            [[actions]]
-            name = "custom"
-            lua = "flash('custom')"
-            key = "x"
-            scope = "ui"
-            [[bindings]]
-            key = "x"
-            scope = "ui"
-            action = "ui.open_help"
-        "#,
-                temp.path(),
-            )
-            .unwrap();
-        let names: Vec<_> = config
-            .bindings
-            .iter()
-            .map(|binding| binding.action.as_str())
-            .collect();
-        assert_eq!(names, ["ui.quit", "custom", "ui.open_help"]);
+    fn lua_actions_are_rejected_without_changing_configuration() {
+        let mut config = Configuration::embedded(paths(Path::new(""), false)).unwrap();
+        let before = config.document.clone();
+        let error = config
+            .overlay("[[actions]]\nname='custom'\nlua='error()'", Path::new(""))
+            .unwrap_err();
+        assert!(error.contains("Lua actions are no longer supported"));
+        assert_eq!(config.document, before);
     }
 
     #[test]
@@ -672,14 +592,11 @@ mod tests {
             config.get(&["limit"]).and_then(toml::Value::as_integer),
             Some(20)
         );
-        assert_eq!(config.lua_sources.len(), 2);
-        assert!(config.lua_sources[0].1.contains("global"));
         let config = Configuration::load(paths(&global, true), &repository).unwrap();
         assert_eq!(
             config.get(&["limit"]).and_then(toml::Value::as_integer),
             Some(10)
         );
-        assert_eq!(config.lua_sources.len(), 1);
     }
 
     #[test]

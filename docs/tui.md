@@ -12,7 +12,7 @@ and becomes the default restored when the filter is cleared. It can be combined
 with `-R`, but the top-level `-r` cannot be used with an explicit subcommand.
 
 The UI is a native Rust port of kkui/jjui. It retains the existing layout,
-keyboard and mouse controls, themes, action names, and Lua 5.1 APIs. It uses the
+keyboard and mouse controls, themes, and built-in actions. It uses the
 running `kk` executable for repository commands, including external editor
 handoff and credential prompts. No separate kkui installation or Go runtime is
 needed.
@@ -50,31 +50,26 @@ Configuration keeps the inherited names and locations; no migration is needed:
 - On macOS, existing configurations are searched under `~/.config/jjui`,
   `$XDG_CONFIG_HOME/jjui`, and `~/Library/Application Support/jjui`.
 - On Windows, the configuration directory is `%APPDATA%/jjui`.
-- Repository configuration is stored in `.jjui/config.toml` and
-  `.jjui/config.lua` at the workspace root.
+- Repository configuration is stored in `.jjui/config.toml` at the workspace root.
 - An existing directory in `KKUI_CONFIG_DIR` overrides the normal configuration
   location and disables repository configuration.
 
-Global TOML is loaded before repository TOML, followed by global Lua and
-repository Lua. Existing binding profiles, `[[actions]]`, `[[bindings]]`, themes
-under `themes/`, and `KKUI_*` environment variables retain their names. Command
-and search histories retain the `jjui/history` cache location.
+Global TOML is loaded before repository TOML. Binding profiles, `[[bindings]]`,
+themes under `themes/`, and `KKUI_*` environment variables retain their names.
+Command and search histories retain the `jjui/history` cache location.
 
-For example, this remains valid in `config.toml`:
+Lua is no longer supported. `config.lua` files are not loaded; `[[actions]]`
+configuration produces an error. Bind shortcuts directly to built-in actions:
 
 ```toml
 [ui]
 mouse_support = true
 set_window_title = "base"
 
-[[actions]]
-name = "my.refresh"
-lua = 'revisions.refresh(); flash("Refreshed")'
-
 [[bindings]]
 key = "f5"
 scope = "ui"
-action = "my.refresh"
+action = "revisions.refresh"
 ```
 
 The default configuration and action catalog are retained in

@@ -67,8 +67,8 @@ kk help
 kk help -k tutorial
 ```
 
-Run `kk` with no subcommand to open the built-in terminal UI, preserving kkui's
-layout, shortcuts, configuration and Lua actions. It is compiled into `kk` and
+Run `kk` with no subcommand to open the built-in terminal UI, with native
+layout, shortcuts and TOML configuration. It is compiled into `kk` and
 does not require a separate `kkui` executable or Go runtime. See
 [Terminal UI](docs/tui.md) for configuration and common shortcuts.
 

@@ -112,7 +112,7 @@ LFS filtering. LFS files preserve their exact bytes. Normal snapshots and
 revision/sparse checkouts automatically replace unchanged pointers with available
 cached contents, including when the revision has not changed. Missing contents
 remain pointers; these operations never download payloads. `kk diff`,
-`kk file show`, and kkui continue displaying the recorded pointers. Pointer
+`kk file show`, and the kk TUI continue displaying the recorded pointers. Pointer
 conflicts are merged as whole objects rather than independent text lines.
 
 Push publishes tracked revisions together with their LFS contents:

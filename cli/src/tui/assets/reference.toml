@@ -20,6 +20,3 @@ sha256 = "bbef91913972dde36e3a0b31ab7af150f83622875546e048c9dbaaf40985ccf8"
 name = "default.toml"
 sha256 = "fbd6a4e576fd742e68e4182e40ef61e70bb6304caecdb40e5a18a67c12eddd27"
 
-[[assets]]
-name = "types.lua"
-sha256 = "ea85ebeae54942e292b79f7a78535d76455f38caa9e7f7e887ed797fd6d869a7"

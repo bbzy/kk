@@ -104,7 +104,6 @@ maplit = "1.0.2"
 memchr = "2.8.2"
 # no_thp due to perf issues with kernel page compaction, see #9708
 mimalloc = { version = "0.1.52", features = ["no_thp"] }
-mlua = { version = "0.12.1", features = ["lua51", "vendored", "serde"] }
 nix = "0.32.0"
 num_cpus = "1.17.0"
 once_cell = "1.21.4"

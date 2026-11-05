@@ -80,16 +80,16 @@ fn activate(app: &mut App, scope: &str) {
             return;
         }
         "choose" | "input" => {
-            app.overlay = Some(
-                Overlay::from_lua(
-                    1,
-                    scope,
-                    &serde_json::json!([
-                        {"title":"Title", "options":["one", "two"], "value":"draft"}
-                    ]),
-                )
-                .unwrap(),
-            );
+            app.overlay = Some(if scope == "input" {
+                Overlay::Input(crate::tui::overlay::InputDialog {
+                    id: 1,
+                    title: "Title".into(),
+                    prompt: "> ".into(),
+                    input: crate::tui::input::Input::new("draft", false),
+                })
+            } else {
+                Overlay::Choose(crate::tui::overlay::Choice::fixture())
+            });
             return;
         }
         "command_history" => "ui.open_command_history",

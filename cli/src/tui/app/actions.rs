@@ -5,12 +5,6 @@ use crate::tui::operations::Target;
 
 impl App {
     pub fn action(&mut self, name: &str, args: &toml::Table, builtin: bool) -> bool {
-        if !builtin {
-            if let Some(action) = self.config.action(name) {
-                self.effects.push(Effect::Lua(action.lua.clone()));
-                return true;
-            }
-        }
         if let Err(error) = super::super::config::validate_arguments(name, args) {
             self.flash.error(error);
             return true;
@@ -320,7 +314,54 @@ impl App {
                 self.more_history();
             }
             "revisions.refresh" => self.refresh_revisions(false, ""),
-            "revisions.toggle_select" => self.toggle_selected(),
+            "revisions.evolog.split" => {
+                if let Some(Operation::Evolution(evolution)) = &self.operation {
+                    let Some(historical) = evolution.current() else {
+                        self.flash.error("no evolog commit selected");
+                        return true;
+                    };
+                    if historical.commit_id == evolution.revision.commit {
+                        self.flash
+                            .error("select a hidden evolog commit to split at");
+                        return true;
+                    }
+                    let change = evolution.revision.change.clone();
+                    let restore = Applied {
+                        request: Request::new(
+                            "restore",
+                            [
+                                "--from",
+                                &historical.commit_id,
+                                "--into",
+                                &change,
+                                "--restore-descendants",
+                            ],
+                        ),
+                        interactive: false,
+                        select: Some(change.clone()),
+                        display_diff: false,
+                        keep_operation: false,
+                        on_success: None,
+                    };
+                    self.execute(Applied {
+                        request: Request::new(
+                            "duplicate",
+                            ["-r", &change, "--insert-after", &change],
+                        ),
+                        interactive: false,
+                        select: None,
+                        display_diff: false,
+                        keep_operation: true,
+                        on_success: Some(Box::new(restore)),
+                    });
+                }
+            }
+            "revisions.toggle_select" => {
+                self.toggle_selected();
+                if !builtin {
+                    self.action("revisions.jump_to_parent", args, true);
+                }
+            }
             "revisions.cancel" => {
                 if self.operation.is_some() {
                     self.cancel_operation();
@@ -880,9 +921,9 @@ impl App {
     }
 
     fn command_replacements(&self) -> std::collections::BTreeMap<&'static str, String> {
-        use crate::tui::scripting::State;
+        use crate::tui::selection::State;
         let mut state = State::default();
-        self.sync_script_state(&mut state);
+        self.sync_selection_state(&mut state);
         let mut replacements = std::collections::BTreeMap::from([("$revset", state.revset)]);
         if let Some(selected) = state.highlighted {
             for (name, value) in [
@@ -907,7 +948,7 @@ impl App {
         let commits: Vec<_> = state
             .checked
             .iter()
-            .filter(|item| item.kind == crate::tui::scripting::SelectionKind::Revision)
+            .filter(|item| item.kind == crate::tui::selection::SelectionKind::Revision)
             .filter_map(|item| item.commit_id.clone())
             .collect();
         replacements.insert(

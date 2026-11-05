@@ -24,11 +24,7 @@ use super::command::Request;
 use super::command::Runner;
 use super::config::ConfigPaths;
 use super::config::Configuration;
-use super::scripting::Progress;
-use super::scripting::State;
 use super::terminal::Screen;
-
-mod scripts;
 
 enum Message {
     HistoryBatch {
@@ -44,7 +40,8 @@ enum Message {
         text: String,
     },
     App(Reply),
-    Script(Result<Vec<u8>, String>),
+    #[cfg(test)]
+    Recorded(Result<Vec<u8>, String>),
     Command {
         message: Box<Message>,
         feedback: Result<String, String>,
@@ -78,38 +75,8 @@ async fn run_recorded(
     }
 }
 
-enum Waiting {
-    Ready,
-    Running(WaitBoundary),
-    Jobs(Vec<u64>),
-    Command { id: u64, output: bool },
-    Close(u64),
-    Refresh(u64),
-    Dialog(u64),
-}
-
-#[derive(Clone, Copy)]
-struct WaitBoundary {
-    close: u64,
-    refresh: u64,
-}
-
-struct ActiveScript {
-    id: u64,
-    source: Option<String>,
-    waiting: Waiting,
-    values: Vec<serde_json::Value>,
-    result: Option<Result<Progress, String>>,
-}
-
 enum Mutation {
     Action(Effect),
-    Script {
-        runner: Runner,
-        request: Request,
-        interactive: bool,
-        feedback: bool,
-    },
 }
 
 pub struct Session {
@@ -120,9 +87,6 @@ pub struct Session {
     )>,
     runtime: Arc<Runtime>,
     backend: Runner,
-    lua: scripts::Worker,
-    scripts: Vec<ActiveScript>,
-    next_script: u64,
     sender: mpsc::Sender<Completed>,
     receiver: mpsc::Receiver<Completed>,
     jobs: BTreeMap<u64, JoinHandle<()>>,
@@ -185,13 +149,6 @@ impl Session {
         let dark = input
             .detect_background()
             .map_err(|error| error.to_string())?;
-        let state = State {
-            workspace: runner.workspace.to_string_lossy().into_owned(),
-            dark,
-            ..State::default()
-        };
-        let (lua, config, mut runner) =
-            scripts::Worker::initialize(runtime.clone(), runner, state, config)?;
         let mut app =
             App::initialize_with_dark_mode(runner.workspace.clone(), config, dark, revset)?;
         app.working_directory = working_directory;
@@ -216,9 +173,6 @@ impl Session {
                 askpass,
                 runtime,
                 backend: runner,
-                lua,
-                scripts: Vec::new(),
-                next_script: 0,
                 sender,
                 receiver,
                 jobs: BTreeMap::new(),
@@ -289,7 +243,7 @@ impl Session {
                 next_refresh = Instant::now() + Duration::from_secs(interval);
             }
             self.process_effects(app, screen)?;
-            dirty |= self.drive_scripts(app, screen)?;
+            dirty |= self.drive_mutations(app, screen)?;
             self.process_effects(app, screen)?;
             if self.interaction_locked
                 && self.mutation.is_none()
@@ -736,17 +690,7 @@ impl Session {
                 self.mutation = Some(id);
                 Ok(Some(id))
             }
-            Effect::Lua(source) => {
-                self.next_script = self.next_script.wrapping_add(1);
-                self.scripts.push(ActiveScript {
-                    id: self.next_script,
-                    source: Some(source),
-                    waiting: Waiting::Ready,
-                    values: Vec::new(),
-                    result: None,
-                });
-                Ok(None)
-            }
+
             Effect::Shell { command, workspace } => {
                 self.snapshot_cancel.cancel_current();
                 if let Err(error) = external_shell(screen, &workspace, &command) {
@@ -925,323 +869,29 @@ impl Session {
             }
             Message::Command { .. } => unreachable!("command results are not nested"),
             Message::App(reply) => app.complete_reply(reply, !reported),
-            Message::Script(result) => {
-                app.refresh(false);
-                for script in &mut self.scripts {
-                    if let Waiting::Command { id, output } = script.waiting {
-                        if id == completed.id {
-                            script.values = if output {
-                                match &result {
-                                    Ok(bytes) => vec![
-                                        String::from_utf8_lossy(bytes).into_owned().into(),
-                                        serde_json::Value::Null,
-                                    ],
-                                    Err(error) => {
-                                        vec![serde_json::Value::Null, error.clone().into()]
-                                    }
-                                }
-                            } else {
-                                if let Err(error) = &result
-                                    && !reported
-                                {
-                                    app.flash.error(error.clone());
-                                }
-                                Vec::new()
-                            };
-                            script.waiting = Waiting::Ready;
-                        }
-                    }
-                }
-            }
+            #[cfg(test)]
+            Message::Recorded(_) => {}
         }
         if mutated {
             app.refresh(false);
         }
     }
 
-    fn drive_scripts(&mut self, app: &mut App, screen: &mut Screen) -> Result<bool, String> {
-        let mut changed = false;
-        for reply in self.lua.replies() {
-            if let Some(active) = self.scripts.iter_mut().find(|active| active.id == reply.id) {
-                active.result = Some(reply.result);
-                if let Some(workspace) = reply.workspace {
-                    self.backend.workspace = workspace.clone();
-                    if workspace != app.revisions.workspace {
-                        self.snapshot_cancel.cancel_current();
-                        self.history_cancel.cancel_current();
-                        self.history_control.take();
-                        self.preview_cancel.cancel_current();
-                        app.change_workspace(workspace);
-                    }
-                }
-                changed = true;
-            }
-        }
+    fn drive_mutations(&mut self, app: &mut App, screen: &mut Screen) -> Result<bool, String> {
         if !self.pending_mutations.is_empty() {
             self.snapshot_cancel.cancel_current();
         }
         if self.mutation.is_none() && self.snapshots.is_empty() {
-            if let Some((id, mutation)) = self.pending_mutations.pop_front() {
-                match mutation {
-                    Mutation::Action(effect) => {
-                        self.process_reserved_effect(app, screen, effect, Some(id))?;
-                    }
-                    Mutation::Script {
-                        runner,
-                        request,
-                        interactive,
-                        feedback,
-                    } => {
-                        self.snapshot_cancel.cancel_current();
-                        if interactive {
-                            let result = external(screen, &runner, &request).map(|()| Vec::new());
-                            self.complete(
-                                app,
-                                Completed {
-                                    id,
-                                    message: Message::Script(result),
-                                },
-                            );
-                            app.refresh(false);
-                        } else if feedback {
-                            app.flash.running(id, request.display());
-                            let prepared = runner.prepare_feedback(request);
-                            self.spawn_reserved(id, run_recorded(prepared, Message::Script));
-                            self.mutation = Some(id);
-                        } else {
-                            let prepared = runner.prepare(request);
-                            self.spawn_reserved(id, async move {
-                                Message::Script(
-                                    prepared
-                                        .execute()
-                                        .await
-                                        .map_err(|error| error.to_string())
-                                        .and_then(|output| output.success()),
-                                )
-                            });
-                            self.mutation = Some(id);
-                        }
-                    }
-                }
-                changed = true;
-            } else if let Some(ticket) = self.pending_snapshot.take() {
+            if let Some((id, Mutation::Action(effect))) = self.pending_mutations.pop_front() {
+                self.process_reserved_effect(app, screen, effect, Some(id))?;
+                return Ok(true);
+            }
+            if let Some(ticket) = self.pending_snapshot.take() {
                 self.process_effect(app, screen, Effect::Snapshot(ticket))?;
-                changed = true;
+                return Ok(true);
             }
         }
-        // Bound dispatcher work per frame. Command waits always return to the
-        // terminal loop, including the synchronous-looking Lua jj() helper.
-        for _ in 0..64 {
-            let Some(active) = self.scripts.last_mut() else {
-                return Ok(changed);
-            };
-            if let Some(result) = active.result.take() {
-                match result {
-                    Ok(Progress::Complete) => {
-                        self.scripts.pop();
-                    }
-                    Err(error) => {
-                        self.scripts.pop();
-                        app.flash.error(error);
-                    }
-                    Ok(Progress::Yield(step)) => {
-                        let Waiting::Running(boundary) = active.waiting else {
-                            unreachable!("only a running script can yield")
-                        };
-                        let index = self.scripts.len() - 1;
-                        match self.script_step(app, screen, &step, boundary) {
-                            Ok(waiting) => self.scripts[index].waiting = waiting,
-                            Err(error) => {
-                                let active = self.scripts.remove(index);
-                                self.lua.discard(active.id);
-                                app.flash.error(error);
-                            }
-                        }
-                    }
-                }
-                continue;
-            }
-            let ready = match &active.waiting {
-                Waiting::Ready => true,
-                Waiting::Running(_) => false,
-                Waiting::Jobs(jobs) => jobs.iter().all(|id| {
-                    (!self.jobs.contains_key(id) || self.ready_streams.contains(id))
-                        && !self
-                            .pending_mutations
-                            .iter()
-                            .any(|(pending, _)| pending == id)
-                }),
-                Waiting::Command { .. } => false,
-                Waiting::Close(before) => {
-                    if app.close_count != *before {
-                        active.values = vec![app.last_closed_applied.into()];
-                        true
-                    } else {
-                        false
-                    }
-                }
-                Waiting::Refresh(before) => app.refresh_count != *before,
-                Waiting::Dialog(id) => {
-                    if let Some(value) = app.dialog_results.remove(id) {
-                        active.values =
-                            vec![value.map_or(serde_json::Value::Null, serde_json::Value::String)];
-                        true
-                    } else {
-                        false
-                    }
-                }
-            };
-            if !ready {
-                return Ok(changed);
-            }
-            changed = true;
-            let mut state = State::default();
-            app.sync_script_state(&mut state);
-            let result = self.lua.resume(scripts::Step {
-                id: active.id,
-                source: active.source.take(),
-                state,
-                runner: self.backend.clone(),
-                values: std::mem::take(&mut active.values),
-            });
-            if let Err(error) = result {
-                self.scripts.pop();
-                app.flash.error(error);
-            } else {
-                active.waiting = Waiting::Running(WaitBoundary {
-                    close: app.close_count,
-                    refresh: app.refresh_count,
-                });
-                return Ok(changed);
-            }
-        }
-        Ok(changed)
-    }
-
-    fn script_step(
-        &mut self,
-        app: &mut App,
-        screen: &mut Screen,
-        step: &serde_json::Value,
-        boundary: WaitBoundary,
-    ) -> Result<Waiting, String> {
-        let kind = step
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("Lua yielded an invalid operation")?;
-        let payload = &step["payload"];
-        match kind {
-            "input" | "choose" => Ok(Waiting::Dialog(app.open_lua_dialog(kind, payload)?)),
-            "action" => {
-                let name = step
-                    .get("name")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or("Lua action requires a name")?;
-                let args: toml::Table = if step["args"]
-                    .as_object()
-                    .is_some_and(|args| !args.is_empty())
-                {
-                    serde_json::from_value(step["args"].clone())
-                        .map_err(|error| error.to_string())?
-                } else {
-                    toml::Table::new()
-                };
-                let builtin = step
-                    .get("builtin")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                if !app.action(name, &args, builtin) {
-                    return Err(format!("Action has no active handler: {name}"));
-                }
-                Ok(Waiting::Jobs(self.process_effects(app, screen)?))
-            }
-            "jj" | "jj_async" | "jj_interactive" => {
-                let arguments: Vec<String> =
-                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
-                let request = request_from_arguments(arguments)?;
-                let runner = self.backend.clone();
-                // Even a Lua query may snapshot. Queue arbitrary commands with
-                // native mutations, capturing the workspace before yielding.
-                self.next_job = self.next_job.wrapping_add(1);
-                let id = self.next_job;
-                self.begin_write(app);
-                self.pending_mutations.push_back((
-                    id,
-                    Mutation::Script {
-                        runner,
-                        request,
-                        interactive: kind == "jj_interactive",
-                        feedback: kind == "jj_async",
-                    },
-                ));
-                Ok(Waiting::Command {
-                    id,
-                    output: kind == "jj",
-                })
-            }
-            "flash" => {
-                let text = payload
-                    .get("text")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
-                if payload
-                    .get("error")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false)
-                {
-                    app.flash.error(text);
-                } else {
-                    app.flash.message(
-                        text,
-                        payload
-                            .get("sticky")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false),
-                    );
-                }
-                Ok(Waiting::Ready)
-            }
-            // An event may arrive after Lua resumes but before its yielded
-            // request reaches the UI thread. Preserve that event for the wait.
-            "wait_close" => Ok(Waiting::Close(boundary.close)),
-            "wait_refresh" => Ok(Waiting::Refresh(boundary.refresh)),
-            "refresh" => {
-                let before = app.refresh_count;
-                app.refresh_revisions(
-                    payload
-                        .get("keep_selections")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
-                    payload
-                        .get("selected_revision")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or(""),
-                );
-                self.process_effects(app, screen)?;
-                Ok(Waiting::Refresh(before))
-            }
-            "navigate" => {
-                app.navigate_script(payload);
-                Ok(Waiting::Jobs(self.process_effects(app, screen)?))
-            }
-            "shell" => {
-                let workspace = self.backend.workspace.clone();
-                let command = payload
-                    .as_str()
-                    .ok_or("shell command must be a string")?
-                    .to_owned();
-                let job = self.process_effect(app, screen, Effect::Shell { command, workspace })?;
-                Ok(Waiting::Jobs(job.into_iter().collect()))
-            }
-            "theme" => {
-                let name = payload.as_str().ok_or("theme name must be a string")?;
-                if let Err(error) = app.set_theme(name) {
-                    app.flash.error(error);
-                }
-                Ok(Waiting::Ready)
-            }
-            _ => Err(format!("Lua operation has no active handler: {kind}")),
-        }
+        Ok(false)
     }
 
     fn close(&mut self) {
@@ -1253,14 +903,12 @@ impl Session {
         self.history_cancel.close();
         self.preview_cancel.close();
         self.completion_cancel.close();
-        self.lua.close();
         let jobs = std::mem::take(&mut self.jobs);
         self.runtime.block_on(async {
             for (_, job) in jobs {
                 drop(job.await);
             }
         });
-        self.scripts.clear();
     }
 }
 
@@ -1268,10 +916,6 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.close();
     }
-}
-
-fn request_from_arguments(arguments: Vec<String>) -> Result<Request, String> {
-    Request::from_arguments(arguments)
 }
 
 fn backend_arguments(arguments: Vec<OsString>, invocation: &std::path::Path) -> Vec<OsString> {
@@ -1658,11 +1302,11 @@ mod tests {
         ] {
             let prepared = runner.prepare(Request::new(script, [] as [&str; 0]));
             let Message::Command { message, feedback } =
-                runtime.block_on(run_recorded(prepared, Message::Script))
+                runtime.block_on(run_recorded(prepared, Message::Recorded))
             else {
                 panic!("recorded command")
             };
-            let Message::Script(result) = *message else {
+            let Message::Recorded(result) = *message else {
                 panic!("script result")
             };
             if failed {
@@ -1707,28 +1351,7 @@ mod tests {
         });
         let mut screen = Screen::enter(true, None).unwrap();
         session.run(&mut app, &mut screen).unwrap();
-        if std::env::var_os("KK_TUI_TEST_LUA_WAIT").is_some() {
-            let marker = app
-                .revisions
-                .workspace
-                .parent()
-                .unwrap()
-                .join("lua-wait-passed");
-            assert_eq!(std::fs::read_to_string(marker).unwrap(), "passed");
-        }
-        if std::env::var_os("KK_TUI_TEST_LUA_BUSY").is_some() {
-            let marker = app
-                .revisions
-                .workspace
-                .parent()
-                .unwrap()
-                .join("lua-running");
-            assert_eq!(std::fs::read_to_string(marker).unwrap(), "running");
-            assert_eq!(
-                app.revisions.cursor, 1,
-                "navigation must work while Lua computes"
-            );
-        }
+
         if std::env::var_os("KK_TUI_TEST_APPEARANCE").is_some() {
             use crate::tui::theme::colors::Rgb;
             assert!(!app.theme.terminal.dark);

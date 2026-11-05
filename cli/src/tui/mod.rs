@@ -42,7 +42,7 @@ mod recall;
 mod render;
 mod revset;
 mod runtime;
-mod scripting;
+mod selection;
 mod suggestions;
 mod terminal;
 mod theme;

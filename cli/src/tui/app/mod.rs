@@ -156,7 +156,6 @@ pub enum Effect {
         operation_generation: u64,
         selection_generation: u64,
     },
-    Lua(String),
     Shell {
         command: String,
         workspace: PathBuf,
@@ -719,19 +718,6 @@ impl App {
         Ok(())
     }
 
-    pub fn open_lua_dialog(
-        &mut self,
-        kind: &str,
-        payload: &serde_json::Value,
-    ) -> Result<u64, String> {
-        self.next_dialog = self.next_dialog.wrapping_add(1);
-        let dialog = Overlay::from_lua(self.next_dialog, kind, payload)?;
-        self.finish_overlay(None);
-        self.overlay = Some(dialog);
-        self.dispatcher.reset();
-        Ok(self.next_dialog)
-    }
-
     fn finish_overlay(&mut self, value: Option<String>) {
         if let Some(overlay) = self.overlay.take() {
             if let Overlay::Choose(dialog) = &overlay {
@@ -839,6 +825,7 @@ impl App {
             .collect();
     }
 
+    #[cfg(test)]
     pub fn change_workspace(&mut self, workspace: PathBuf) {
         self.affected_changes.clear();
         self.annotation = None;
@@ -2373,10 +2360,9 @@ impl App {
         }
     }
 
-    pub fn sync_script_state(&self, state: &mut super::scripting::State) {
-        use super::scripting::Selected;
-        use super::scripting::SelectionKind;
-        state.dark = self.theme.terminal.dark;
+    pub fn sync_selection_state(&self, state: &mut super::selection::State) {
+        use super::selection::Selected;
+        use super::selection::SelectionKind;
         state.highlighted = self.current().map(|revision| Selected {
             kind: SelectionKind::Revision,
             change_id: Some(revision.change),
@@ -2433,15 +2419,5 @@ impl App {
             state.checked.clear();
         }
         state.revset.clone_from(&self.revisions.revset);
-        state.default_revset.clone_from(&self.default_revset);
-        state.workspace = self.revisions.workspace.to_string_lossy().into_owned();
-        if let Some(Operation::Describe(operation)) = &self.operation {
-            state.properties.insert(
-                "revisions.inline_describe.content".into(),
-                operation.input.value().into(),
-            );
-        } else {
-            state.properties.remove("revisions.inline_describe.content");
-        }
     }
 }
