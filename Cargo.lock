@@ -834,8 +834,6 @@ dependencies = [
 [[package]]
 name = "curl"
 version = "0.4.50"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a45ee8994e5307cb4c60cfc1c20bf7263ffb771ddc135c9f768a14bcbc15b09"
 dependencies = [
  "curl-sys",
  "libc",
@@ -3148,6 +3146,7 @@ dependencies = [
  "async-trait",
  "blake2",
  "bstr",
+ "curl",
  "digest 0.11.3",
  "dunce",
  "either",
