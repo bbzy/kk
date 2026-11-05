@@ -557,6 +557,8 @@ fn formal_submodules_keep_parent_storage_with_exact_pool_override() -> TestResul
             serde_json::to_string(&pool)?
         ),
     );
+    // An unrelated fixture inside a loaded submodule is not a build input.
+    fs::create_dir_all(source.root().join("child/fixture/.kk"))?;
     source.run_jj(["rbuild"]).success();
     assert!(pool.join(".kk/repo").is_dir());
     let work = remote.join("kk-work/source");
@@ -824,5 +826,83 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
     source.run_jj(["rbuild", "logs", id]).success();
     source.write_file("input.txt", "updated source\n");
     source.run_jj(["rbuild", "--host", "test-host"]).success();
+    Ok(())
+}
+
+#[test]
+fn concurrent_submission_waits_for_maintenance_lock() -> TestResult {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let env = environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file(
+        "kk-rbuild.toml",
+        configuration(&env.env_root().join("remote")),
+    );
+    let lock = fs::File::open(store(source.root()).join("maintenance.lock"))?;
+    lock.lock()?;
+    let isolated = env.new_jj_cmd();
+    let mut command = std::process::Command::new(isolated.get_program());
+    command.env_clear();
+    for (key, value) in isolated.get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    let log = env.env_root().join("submission.log");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+
+        command.process_group(0);
+    }
+    let mut child = command
+        .current_dir(source.root())
+        .arg("rbuild")
+        .stderr(fs::File::create(&log)?)
+        .stdout(Stdio::null())
+        .spawn()?;
+    let terminate = |child: &mut std::process::Child| -> TestResult {
+        #[cfg(unix)]
+        nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(child.id().try_into()?),
+            nix::sys::signal::Signal::SIGKILL,
+        )?;
+        #[cfg(not(unix))]
+        child.kill()?;
+        child.wait()?;
+        Ok(())
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if fs::read_to_string(&log)?.contains("Waiting for repository maintenance lock:") {
+            break;
+        }
+        if let Some(status) = child.try_wait()? {
+            panic!(
+                "submission exited before waiting: {status}: {}",
+                fs::read_to_string(&log)?
+            );
+        }
+        if Instant::now() >= deadline {
+            terminate(&mut child)?;
+            panic!("submission did not wait: {}", fs::read_to_string(&log)?);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    lock.unlock()?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            assert!(status.success(), "{}", fs::read_to_string(&log)?);
+            break;
+        }
+        if Instant::now() >= deadline {
+            terminate(&mut child)?;
+            panic!("submission did not complete: {}", fs::read_to_string(&log)?);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     Ok(())
 }

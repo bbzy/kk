@@ -411,6 +411,15 @@ impl CommandHelper {
             } else {
                 lock.try_lock_shared()
             };
+            let result = match result {
+                Err(std::fs::TryLockError::WouldBlock)
+                    if self.data.matches.subcommand_name() == Some("rbuild") =>
+                {
+                    eprintln!("Waiting for repository maintenance lock: {}", path.display());
+                    lock.lock().map_err(std::fs::TryLockError::Error)
+                }
+                result => result,
+            };
             result.map_err(|err| {
                 user_error(format!("Cannot lock repository for maintenance: {err}"))
             })?;

@@ -591,7 +591,6 @@ impl SourceBackend for KkSource<'_> {
     }
 
     fn snapshot(&self, root: &Path, state: &Path) -> Result<Vec<Source>> {
-        let _locks = RepositoryLocks(self.command);
         self.runtime.block_on(async {
             let mut known: BTreeMap<PathBuf, Vec<(PathBuf, TreeValue)>> = BTreeMap::new();
             let mut formal_roots = Vec::new();
@@ -631,6 +630,7 @@ impl SourceBackend for KkSource<'_> {
                     path.display()
                 )?;
                 async {
+                    let _locks = RepositoryLocks(self.command);
                     let mut workspace = self.workspace(path).await?;
                     if let Some(commit) = workspace.get_wc_commit().await.map_err(failure)? {
                         check_runtime_files(path, state, &tree_entries(&commit)?)?;
