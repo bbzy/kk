@@ -411,15 +411,19 @@ impl Session {
         self.process_reserved_effect(app, screen, effect, None)
     }
 
-    fn begin_write(&mut self, app: &mut App) {
-        if !self.interaction_locked {
-            app.refresh_failed = false;
-        }
+    fn invalidate_reads(&mut self) {
         self.stale_reads.append(&mut self.read_jobs);
         self.history_cancel.cancel_current();
         self.history_control.take();
         self.preview_cancel.cancel_current();
         self.completion_cancel.cancel_current();
+    }
+
+    fn begin_write(&mut self, app: &mut App) {
+        if !self.interaction_locked {
+            app.refresh_failed = false;
+        }
+        self.invalidate_reads();
         self.interaction_locked = true;
         app.write_busy = true;
     }
@@ -433,8 +437,7 @@ impl Session {
     ) -> Result<Option<u64>, String> {
         if matches!(
             &effect,
-            Effect::Snapshot(_)
-                | Effect::Execute { .. }
+            Effect::Execute { .. }
                 | Effect::Menu { .. }
                 | Effect::Shell { .. }
                 | Effect::PromptCommand(_)
@@ -482,19 +485,6 @@ impl Session {
                 } else {
                     runner.prepare(request)
                 };
-                if matches!(kind, Read::Details { .. }) {
-                    let result = self
-                        .runtime
-                        .block_on(prepared.execute())
-                        .map_err(|error| error.to_string())
-                        .and_then(|output| output.success());
-                    app.reply(Reply::Read {
-                        kind,
-                        workspace,
-                        result,
-                    });
-                    return Ok(None);
-                }
                 if let Read::History(ticket) = &kind {
                     if let Some(batch_size) = app.log_batch_size() {
                         let ticket = ticket.clone();
@@ -873,7 +863,7 @@ impl Session {
         };
         let wrote = self.mutation == Some(completed.id) || self.snapshots.contains(&completed.id);
         if wrote {
-            self.begin_write(app);
+            self.invalidate_reads();
         }
         self.jobs.remove(&completed.id);
         self.read_jobs.remove(&completed.id);
@@ -1448,6 +1438,125 @@ fn read_clipboard() -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session() -> (Session, App) {
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let backend = Runner {
+            executable: "unused".into(),
+            workspace: "/repository".into(),
+            global_args: Vec::new(),
+            environment: Vec::new(),
+            cancellation: Cancellation::default(),
+            askpass: None,
+        };
+        let config = Configuration::embedded(ConfigPaths {
+            directory: None,
+            overrides_repository: false,
+            history: "unused-history".into(),
+        })
+        .unwrap();
+        let (lua, config, backend) =
+            scripts::Worker::initialize(runtime.clone(), backend, State::default(), config)
+                .unwrap();
+        let app = App::initialize(backend.workspace.clone(), config).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        (
+            Session {
+                input: Default::default(),
+                askpass: None,
+                runtime,
+                backend,
+                lua,
+                scripts: Vec::new(),
+                next_script: 0,
+                sender,
+                receiver,
+                jobs: BTreeMap::new(),
+                next_job: 0,
+                snapshot_cancel: Default::default(),
+                snapshots: Default::default(),
+                history_cancel: Default::default(),
+                history_control: None,
+                ready_streams: Default::default(),
+                preview_cancel: Default::default(),
+                completion_cancel: Default::default(),
+                mutation: None,
+                pending_mutations: Default::default(),
+                pending_snapshot: None,
+                read_jobs: Default::default(),
+                stale_reads: Default::default(),
+                interaction_locked: false,
+                quitting: false,
+            },
+            app,
+        )
+    }
+
+    #[test]
+    fn background_snapshot_completion_invalidates_reads_without_locking_input() {
+        for result in [Ok("new-operation".into()), Err("snapshot failed".into())] {
+            let (mut session, mut app) = session();
+            let ticket = app
+                .drain_effects()
+                .into_iter()
+                .find_map(|effect| match effect {
+                    Effect::Snapshot(ticket) => Some(ticket),
+                    _ => None,
+                })
+                .unwrap();
+            session.snapshots.insert(1);
+            session.read_jobs.insert(2);
+            session.complete(
+                &mut app,
+                Completed {
+                    id: 1,
+                    message: Message::App(Reply::Snapshot {
+                        ticket,
+                        result,
+                        cancelled: false,
+                    }),
+                },
+            );
+            assert!(session.snapshots.is_empty());
+            assert!(session.read_jobs.is_empty());
+            assert!(session.stale_reads.contains(&2));
+            assert!(!session.interaction_locked);
+            assert!(!app.write_busy);
+            app.event(crossterm::event::Event::Key(
+                crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Char('q'),
+                    crossterm::event::KeyModifiers::empty(),
+                ),
+            ));
+            assert!(
+                app.drain_effects()
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Quit))
+            );
+        }
+    }
+
+    #[test]
+    fn mutation_completion_keeps_input_locked_during_refresh() {
+        let (mut session, mut app) = session();
+        session.begin_write(&mut app);
+        session.mutation = Some(1);
+        session.complete(
+            &mut app,
+            Completed {
+                id: 1,
+                message: Message::Script(Ok(Vec::new())),
+            },
+        );
+        assert!(session.mutation.is_none());
+        assert!(session.interaction_locked);
+        assert!(app.write_busy);
+    }
 
     #[test]
     fn backend_paths_follow_the_invocation_and_allow_workspace_switches() {
