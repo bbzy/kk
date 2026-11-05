@@ -427,6 +427,12 @@ impl Revisions {
         })
     }
 
+    pub fn accepts_snapshot(&self, ticket: &Ticket) -> bool {
+        ticket.workspace == self.workspace
+            && ticket.generation == self.snapshot.generation
+            && self.snapshot.running
+    }
+
     pub fn complete_snapshot(
         &mut self,
         ticket: &Ticket,

@@ -7,14 +7,75 @@ use crate::tui::details::Details;
 use crate::tui::details::Filter;
 
 impl App {
+    pub fn opening_details(&self) -> bool {
+        matches!(&self.operation, Some(Operation::Details(details)) if details.opening.is_some())
+    }
+
+    pub(super) fn fail_details_opening(&mut self) {
+        if self.opening_details() {
+            self.close_operation();
+        }
+    }
+
+    pub(super) fn update_details_from_history(&mut self) {
+        let Some(Operation::Details(details)) = &self.operation else {
+            self.request_preview();
+            return;
+        };
+        if matches!(
+            details.opening,
+            Some(details::Opening::Snapshot | details::Opening::Files)
+        ) {
+            return;
+        }
+        let change = details.revision.change.clone();
+        let index = self
+            .revisions
+            .rows
+            .iter()
+            .position(|row| row.change_id == change);
+        let Some(index) = index else {
+            if self.revisions.has_more() {
+                self.more_history();
+                return;
+            }
+            self.fail_details_opening();
+            self.flash
+                .error("Revision is no longer available after synchronization");
+            return;
+        };
+        let row = &self.revisions.rows[index];
+        let revision = operations::Revision {
+            change: row.change_id.clone(),
+            commit: row.commit_id.clone(),
+        };
+        if let Some(Operation::Details(details)) = &mut self.operation {
+            if details.opening == Some(details::Opening::History) || details.revision != revision {
+                details.revision = revision;
+                if details.opening.is_some() {
+                    details.opening = Some(details::Opening::Files);
+                    self.revisions.cursor = index;
+                    self.ensure_visible = true;
+                }
+                self.request_details();
+            }
+        }
+    }
+
     pub(super) fn request_details(&mut self) {
         if let Some(Operation::Details(details)) = &mut self.operation {
+            if matches!(
+                details.opening,
+                Some(details::Opening::Snapshot | details::Opening::History)
+            ) {
+                return;
+            }
             details.generation = details.generation.wrapping_add(1);
             let kind = Read::Details {
                 operation: self.operation_generation,
                 generation: details.generation,
             };
-            let request = backend::status(&details.revision.change);
+            let request = backend::status(&details.revision.commit);
             self.read(kind, request);
         }
     }
@@ -23,8 +84,12 @@ impl App {
         if name == "revisions.open_details" {
             if let Some(current) = self.current() {
                 self.start_operation(Operation::Details(Details::new(current)));
-                self.request_details();
-                self.snapshot();
+                if let Some(Operation::Details(details)) = &mut self.operation {
+                    details.opening = Some(details::Opening::Snapshot);
+                }
+                if !self.revisions.syncing() {
+                    self.snapshot();
+                }
             }
             return true;
         }
@@ -57,8 +122,11 @@ impl App {
                 return true;
             }
             "refresh" => {
-                self.refresh(true);
-                self.request_details();
+                details.opening = Some(details::Opening::Snapshot);
+                details.refresh_after_snapshot = false;
+                if !self.revisions.syncing() {
+                    self.snapshot();
+                }
                 return true;
             }
             "filter" => {

@@ -422,7 +422,7 @@ impl App {
                 MouseAction::CommandHistory,
             );
         }
-        if (self.write_busy || self.refresh_failed)
+        if (self.write_busy || self.opening_details() || self.refresh_failed)
             && self.password.is_none()
             && footer.status.height > 0
         {
@@ -430,7 +430,7 @@ impl App {
             self.display.fill(footer.status, " ", style, 0);
             self.display.text(
                 footer.status,
-                Text::from(if self.write_busy {
+                Text::from(if self.write_busy || self.opening_details() {
                     "Executing / refreshing…"
                 } else {
                     "Refresh failed: displayed data may be stale"
@@ -816,7 +816,7 @@ impl App {
             }
         }
         if let Some(Operation::Details(details)) = &mut self.operation {
-            if details.revision.change == revision.change_id {
+            if details.revision.change == revision.change_id && details.opening.is_none() {
                 let start = highlightable.min(row.lines.len());
                 let gutter = revision.extend_gutter();
                 let (lines, interactions, cursor, focus) = details_lines(

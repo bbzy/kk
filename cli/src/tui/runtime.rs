@@ -280,7 +280,11 @@ impl Session {
                 self.complete(app, completed);
                 dirty = true;
             }
-            if !self.interaction_locked && interval > 0 && Instant::now() >= next_refresh {
+            if !self.interaction_locked
+                && !app.opening_details()
+                && interval > 0
+                && Instant::now() >= next_refresh
+            {
                 app.refresh(true);
                 next_refresh = Instant::now() + Duration::from_secs(interval);
             }
@@ -319,7 +323,7 @@ impl Session {
                 use super::terminal::input::Input;
                 match event {
                     Input::Event(crossterm::event::Event::FocusGained) => {
-                        if !self.interaction_locked {
+                        if !self.interaction_locked && !app.opening_details() {
                             app.refresh(true);
                         }
                     }
@@ -485,6 +489,19 @@ impl Session {
                 } else {
                     runner.prepare(request)
                 };
+                if matches!(kind, Read::Details { .. }) {
+                    let result = self
+                        .runtime
+                        .block_on(prepared.execute())
+                        .map_err(|error| error.to_string())
+                        .and_then(|output| output.success());
+                    app.reply(Reply::Read {
+                        kind,
+                        workspace,
+                        result,
+                    });
+                    return Ok(None);
+                }
                 if let Read::History(ticket) = &kind {
                     if let Some(batch_size) = app.log_batch_size() {
                         let ticket = ticket.clone();
@@ -861,8 +878,8 @@ impl Session {
             }
             completed => completed,
         };
-        let wrote = self.mutation == Some(completed.id) || self.snapshots.contains(&completed.id);
-        if wrote {
+        let mutated = self.mutation == Some(completed.id);
+        if mutated {
             self.invalidate_reads();
         }
         self.jobs.remove(&completed.id);
@@ -937,7 +954,7 @@ impl Session {
                 }
             }
         }
-        if wrote {
+        if mutated {
             app.refresh(false);
         }
     }
@@ -1498,7 +1515,7 @@ mod tests {
     }
 
     #[test]
-    fn background_snapshot_completion_invalidates_reads_without_locking_input() {
+    fn background_snapshot_completion_does_not_cancel_reads_or_lock_input() {
         for result in [Ok("new-operation".into()), Err("snapshot failed".into())] {
             let (mut session, mut app) = session();
             let ticket = app
@@ -1509,8 +1526,15 @@ mod tests {
                     _ => None,
                 })
                 .unwrap();
+            app.reply(Reply::Read {
+                kind: Read::Config,
+                workspace: app.revisions.workspace.clone(),
+                result: Ok(b"[templates]\nlog = 'builtin_log_compact'\n".to_vec()),
+            });
+            app.drain_effects();
             session.snapshots.insert(1);
             session.read_jobs.insert(2);
+            let succeeded = result.is_ok();
             session.complete(
                 &mut app,
                 Completed {
@@ -1523,8 +1547,22 @@ mod tests {
                 },
             );
             assert!(session.snapshots.is_empty());
-            assert!(session.read_jobs.is_empty());
-            assert!(session.stale_reads.contains(&2));
+            assert!(session.read_jobs.contains(&2));
+            assert!(!session.stale_reads.contains(&2));
+            let histories = app
+                .drain_effects()
+                .into_iter()
+                .filter(|effect| {
+                    matches!(
+                        effect,
+                        Effect::Read {
+                            kind: Read::History(_),
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(histories, usize::from(succeeded));
             assert!(!session.interaction_locked);
             assert!(!app.write_busy);
             app.event(crossterm::event::Event::Key(

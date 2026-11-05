@@ -976,6 +976,7 @@ impl App {
             self.refresh_failed = true;
         }
         if self.revisions.fail_stream(ticket, error) {
+            self.fail_details_opening();
             self.pending_search = None;
             self.refresh_count = self.refresh_count.wrapping_add(1);
             self.select_after_refresh = None;
@@ -994,8 +995,7 @@ impl App {
                 self.ensure_visible = true;
             }
         }
-        self.request_preview();
-        self.request_details();
+        self.update_details_from_history();
         self.sync_bookmark_pane();
     }
 
@@ -1160,8 +1160,35 @@ impl App {
                 result,
                 cancelled,
             } => {
+                let valid = self.revisions.accepts_snapshot(&ticket);
+                let failed = result.is_err() && !cancelled;
                 let completion = self.revisions.complete_snapshot(&ticket, result, cancelled);
-                if completion.refresh_recorded {
+                let opening = valid
+                    && matches!(&self.operation,
+                    Some(Operation::Details(details)) if details.opening == Some(details::Opening::Snapshot));
+                let mut refresh_recorded = completion.refresh_recorded;
+                if opening {
+                    if let Some(Operation::Details(details)) = &mut self.operation {
+                        details.refresh_after_snapshot |= refresh_recorded;
+                        refresh_recorded =
+                            !self.revisions.syncing() && details.refresh_after_snapshot;
+                    }
+                }
+                if opening && failed {
+                    self.fail_details_opening();
+                } else if opening && !self.revisions.syncing() {
+                    if let Some(Operation::Details(details)) = &mut self.operation {
+                        details.opening = Some(if refresh_recorded {
+                            details::Opening::History
+                        } else {
+                            details::Opening::Files
+                        });
+                    }
+                    if !refresh_recorded {
+                        self.request_details();
+                    }
+                }
+                if refresh_recorded {
                     self.refresh(false);
                 }
                 if let Some(ticket) = completion.next_snapshot {
@@ -1287,7 +1314,12 @@ impl App {
             if self.write_busy && self.revisions.accepts(&ticket) && result.is_err() {
                 self.refresh_failed = true;
             }
+            let failure = result.as_ref().err().cloned();
             if self.revisions.complete_recorded(&ticket, result) {
+                if let Some(error) = failure {
+                    self.fail_details_opening();
+                    self.flash.error(error);
+                }
                 self.history_updated();
             }
             return;
@@ -1364,6 +1396,9 @@ impl App {
             Ok(bytes) => bytes,
             Err(_) if matches!(kind, Read::Picker { .. }) => return,
             Err(error) => {
+                if matches!(kind, Read::Details { .. }) {
+                    self.fail_details_opening();
+                }
                 self.flash.error(error);
                 return;
             }
@@ -1449,7 +1484,9 @@ impl App {
                 if let Some(Operation::Details(details)) = &mut self.operation {
                     let workspace = &self.revisions.workspace;
                     if let Err(error) = details.load(&bytes, workspace, &self.working_directory) {
+                        self.fail_details_opening();
                         self.flash.error(error);
+                        return;
                     }
                     self.ensure_visible = true;
                     self.request_preview();
@@ -1872,7 +1909,10 @@ impl App {
     }
 
     pub fn event(&mut self, event: Event) {
-        if self.write_busy && self.password.is_none() && !matches!(event, Event::Resize(..)) {
+        if (self.write_busy || self.opening_details())
+            && self.password.is_none()
+            && !matches!(event, Event::Resize(..))
+        {
             return;
         }
 

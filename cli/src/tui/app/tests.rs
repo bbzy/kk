@@ -1,3 +1,4 @@
+mod details_opening;
 mod search;
 
 use crossterm::event::KeyCode;
@@ -1825,6 +1826,17 @@ fn rebase_keyboard_flow_captures_source_and_submits_current_target() {
 }
 
 fn finish_details(app: &mut App, summary: &str) -> Read {
+    if app.opening_details() && app.revisions.syncing() {
+        app.reply(Reply::Snapshot {
+            ticket: Ticket {
+                workspace: app.revisions.workspace.clone(),
+                generation: 1,
+            },
+            result: Ok("operation".into()),
+            cancelled: false,
+        });
+        finish_history(app);
+    }
     let kind = app
         .drain_effects()
         .into_iter()

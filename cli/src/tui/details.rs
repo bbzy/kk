@@ -75,8 +75,17 @@ impl Confirmation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    Snapshot,
+    History,
+    Files,
+}
+
 #[derive(Clone, Debug)]
 pub struct Details {
+    pub opening: Option<Opening>,
+    pub refresh_after_snapshot: bool,
     pub revision: Revision,
     pub files: Vec<File>,
     pub visible: Vec<usize>,
@@ -93,6 +102,8 @@ pub struct Details {
 impl Details {
     pub fn new(revision: Revision) -> Self {
         Self {
+            opening: None,
+            refresh_after_snapshot: false,
             revision,
             files: Vec::new(),
             visible: Vec::new(),
@@ -115,6 +126,7 @@ impl Details {
             file.selected = selected.contains(&file.path);
         }
         self.loaded = true;
+        self.opening = None;
         self.rebuild(preferred.as_deref());
         Ok(())
     }
