@@ -23,10 +23,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::io::BufWriter;
+use std::io::Read as _;
+use std::io::Seek as _;
+use std::io::SeekFrom;
 use std::io::Write as _;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use blake2::Blake2b512;
@@ -49,7 +53,7 @@ pub struct DerivedDataStore {
 pub struct DerivedData<V> {
     repo_path: PathBuf,
     directory: PathBuf,
-    shards: Mutex<HashMap<String, BTreeMap<String, V>>>,
+    shards: Mutex<HashMap<String, CachedShard<V>>>,
 }
 
 /// Content address of an immutable derived-data block.
@@ -68,6 +72,31 @@ pub struct ComputationGuard {
 struct Shard<V> {
     entries: BTreeMap<String, V>,
     checksum: String,
+}
+
+#[derive(Debug)]
+struct CachedShard<V> {
+    entries: BTreeMap<String, V>,
+    pending: BTreeMap<String, V>,
+    checksum: Option<String>,
+    write_token: Arc<()>,
+}
+
+impl<V> Default for CachedShard<V> {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            checksum: None,
+            write_token: Arc::new(()),
+        }
+    }
+}
+
+impl<V> CachedShard<V> {
+    fn get(&self, key: &str) -> Option<&V> {
+        self.pending.get(key).or_else(|| self.entries.get(key))
+    }
 }
 
 impl DerivedDataStore {
@@ -203,33 +232,72 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
                 .or_default()
                 .insert(key, value);
         }
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let write_token = Arc::new(());
         {
             let mut shards = self.shards.lock().unwrap();
             for (shard, entries) in &updates {
-                shards
+                let cached = shards
                     .entry(shard.clone())
-                    .or_insert_with(|| read_shard(&self.directory.join(shard)).unwrap_or_default())
-                    .extend(entries.clone());
+                    .or_insert_with(|| read_shard(&self.directory.join(shard)).unwrap_or_default());
+                cached.pending.extend(entries.clone());
+                cached.write_token = write_token.clone();
             }
-        }
-        if updates.is_empty() {
-            return Ok(());
         }
         create_directories(&self.repo_path, &self.directory)?;
         for (shard, updates) in updates {
             let lock = open_lock(&self.directory.join(format!("{shard}.lock")))?;
             lock.lock()?;
-            let path = self.directory.join(shard);
-            let mut entries = read_shard(&path).unwrap_or_default();
-            entries.extend(updates);
+            let path = self.directory.join(&shard);
+            let expected = self
+                .shards
+                .lock()
+                .unwrap()
+                .get(&shard)
+                .and_then(|cached| cached.checksum.clone());
+            // The trailer identifies a previously verified immutable snapshot.
+            // Check it under the publication lock before reusing that snapshot.
+            let unchanged = expected
+                .as_deref()
+                .is_some_and(|checksum| matches_checksum(&path, checksum));
+            let (reused, mut pending) = {
+                let shards = self.shards.lock().unwrap();
+                match shards.get(&shard) {
+                    Some(cached) => (
+                        (unchanged && cached.checksum == expected).then(|| cached.entries.clone()),
+                        cached.pending.clone(),
+                    ),
+                    None => (None, BTreeMap::new()),
+                }
+            };
+            let mut entries =
+                reused.unwrap_or_else(|| read_shard(&path).unwrap_or_default().entries);
+            // Preserve earlier failed publications. This call's values win in
+            // publication order if another local writer has queued the same key.
+            pending.extend(updates);
+            entries.extend(pending);
             let checksum = checksum(&entries);
+            let published = Shard { entries, checksum };
             let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
             {
                 let mut writer = BufWriter::new(file.as_file_mut());
-                serde_json::to_writer(&mut writer, &Shard { entries, checksum })?;
+                serde_json::to_writer(&mut writer, &published)?;
                 writer.flush()?;
             }
             file.persist(path).map_err(|err| err.error)?;
+            if let Some(cached) = self.shards.lock().unwrap().get_mut(&shard) {
+                if Arc::ptr_eq(&cached.write_token, &write_token) {
+                    cached.entries = published.entries;
+                    cached.pending.clear();
+                    cached.checksum = Some(published.checksum);
+                } else {
+                    // A newer local writer still owns the pending overlay.
+                    // Keep it and reload the published base on its next write.
+                    cached.checksum = None;
+                }
+            }
         }
         Ok(())
     }
@@ -276,12 +344,37 @@ fn open_lock(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
-fn read_shard<V: DeserializeOwned + ContentHash>(path: &Path) -> io::Result<BTreeMap<String, V>> {
+fn matches_checksum(path: &Path, checksum: &str) -> bool {
+    const PREFIX: &[u8] = b",\"checksum\":\"";
+    const SUFFIX: &[u8] = b"\"}";
+    const CHECKSUM_LEN: usize = 128;
+    const TRAILER_LEN: usize = PREFIX.len() + CHECKSUM_LEN + SUFFIX.len();
+
+    let matches = || -> io::Result<bool> {
+        if checksum.len() != CHECKSUM_LEN {
+            return Ok(false);
+        }
+        let mut file = fs::File::open(path)?;
+        file.seek(SeekFrom::End(-(TRAILER_LEN as i64)))?;
+        let mut trailer = [0; TRAILER_LEN];
+        file.read_exact(&mut trailer)?;
+        Ok(trailer.starts_with(PREFIX)
+            && trailer.ends_with(SUFFIX)
+            && &trailer[PREFIX.len()..PREFIX.len() + CHECKSUM_LEN] == checksum.as_bytes())
+    };
+    matches().unwrap_or(false)
+}
+
+fn read_shard<V: DeserializeOwned + ContentHash>(path: &Path) -> io::Result<CachedShard<V>> {
     let shard: Shard<V> = serde_json::from_slice(&fs::read(path)?)?;
     if checksum(&shard.entries) != shard.checksum {
         return Err(io::Error::other("invalid derived-data checksum"));
     }
-    Ok(shard.entries)
+    Ok(CachedShard {
+        entries: shard.entries,
+        checksum: Some(shard.checksum),
+        ..CachedShard::default()
+    })
 }
 
 fn checksum<V: ContentHash>(entries: &BTreeMap<String, V>) -> String {
@@ -327,6 +420,120 @@ mod tests {
         )?;
         second.refresh();
         assert_eq!(second.get(&key), None);
+        Ok(())
+    }
+
+    #[test]
+    fn publication_merges_a_changed_verified_snapshot() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        let first = store.namespace::<bool>("cache", "v1")?;
+        first.put(&[0x12, 1], false)?;
+        let second = store.namespace::<bool>("cache", "v1")?;
+        second.put_many([(&[0x12, 1][..], true), (&[0x12, 2][..], true)])?;
+        first.put(&[0x12, 3], false)?;
+        let expected = [Some(true), Some(true), Some(false)];
+        assert_eq!(
+            first.get_many([&[0x12, 1][..], &[0x12, 2][..], &[0x12, 3][..]]),
+            expected
+        );
+        assert_eq!(
+            store.namespace::<bool>("cache", "v1")?.get_many([
+                &[0x12, 1][..],
+                &[0x12, 2][..],
+                &[0x12, 3][..],
+            ]),
+            expected
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verified_memory_repairs_a_damaged_shard_body() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        let data = store.namespace::<bool>("cache", "v1")?;
+        data.put(&[0x12, 1], true)?;
+        let path = temp.path().join("cache/v1/12");
+        let bytes = fs::read_to_string(&path)?;
+        fs::write(&path, bytes.replace("\"1201\":true", "\"1201\":false"))?;
+        assert_eq!(
+            store.namespace::<bool>("cache", "v1")?.get(&[0x12, 1]),
+            None
+        );
+        data.put(&[0x12, 2], false)?;
+        assert_eq!(
+            store
+                .namespace::<bool>("cache", "v1")?
+                .get_many([&[0x12, 1][..], &[0x12, 2][..]]),
+            [Some(true), Some(false)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn publication_accepts_noncanonical_valid_json() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        let data = store.namespace::<bool>("cache", "v1")?;
+        data.put(&[0x12, 1], true)?;
+        let path = temp.path().join("cache/v1/12");
+        let shard: Shard<bool> = serde_json::from_slice(&fs::read(&path)?)?;
+        fs::write(&path, serde_json::to_vec_pretty(&shard)?)?;
+        data.put(&[0x12, 2], false)?;
+        assert_eq!(
+            store
+                .namespace::<bool>("cache", "v1")?
+                .get_many([&[0x12, 1][..], &[0x12, 2][..]]),
+            [Some(true), Some(false)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_publication_survives_another_producer() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        let data = store.namespace::<bool>("cache", "v1")?;
+        data.put(&[0x12, 1], true)?;
+        let lock = temp.path().join("cache/v1/12.lock");
+        fs::remove_file(&lock)?;
+        fs::create_dir(&lock)?;
+        assert!(data.put(&[0x12, 2], false).is_err());
+        assert_eq!(data.get(&[0x12, 2]), Some(false));
+        fs::remove_dir(&lock)?;
+        store
+            .namespace::<bool>("cache", "v1")?
+            .put(&[0x12, 3], true)?;
+        data.put(&[0x12, 4], false)?;
+        assert_eq!(
+            store.namespace::<bool>("cache", "v1")?.get_many([
+                &[0x12, 1][..],
+                &[0x12, 2][..],
+                &[0x12, 3][..],
+                &[0x12, 4][..],
+            ]),
+            [Some(true), Some(false), Some(true), Some(false)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_publication_through_one_handle_preserves_keys() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        let data = store.namespace::<u64>("cache", "v1")?;
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let data = &data;
+                scope.spawn(move || data.put(&[0x12, i], u64::from(i)).unwrap());
+            }
+        });
+        let reloaded = store.namespace::<u64>("cache", "v1")?;
+        for i in 0..8 {
+            assert_eq!(data.get(&[0x12, i]), Some(u64::from(i)));
+            assert_eq!(reloaded.get(&[0x12, i]), Some(u64::from(i)));
+        }
         Ok(())
     }
 
