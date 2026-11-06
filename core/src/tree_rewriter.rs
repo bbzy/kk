@@ -62,6 +62,19 @@ pub(crate) trait TreeRewriteVisitor {
     /// even if it appears in multiple terms of the merge.
     type Context: Clone + Eq + Hash + Send + 'static;
 
+    fn cache_scope(&self) -> Option<&[u8]> {
+        None
+    }
+
+    /// Complete superset of names whose final values may differ, if known.
+    fn changed_names(
+        &self,
+        _tree: &Tree,
+        _context: &Self::Context,
+    ) -> Option<Vec<RepoPathComponentBuf>> {
+        None
+    }
+
     /// Returns the entries of the rewritten version of `tree`, sorted by name.
     fn visit_tree(
         &self,
@@ -170,6 +183,7 @@ enum WorkItem<C> {
 /// A rewritten tree that's waiting for some of its subtrees to be written.
 struct UnfinishedTree {
     base_tree: Tree,
+    changed_names: Option<Vec<RepoPathComponentBuf>>,
     // Entries of the rewritten tree. Entries for subtrees that have not yet been
     // written, or that turned out to be empty, are `None`.
     entries: Vec<(RepoPathComponentBuf, Option<TreeValue>)>,
@@ -195,7 +209,7 @@ struct TreeRewriter<'visitor, V: TreeRewriteVisitor> {
     // Rewritten trees with new contents that wait to be written until all base
     // trees have been read, so that they can reuse a tree with the same contents
     // that another term keeps (only when rewriting conflicted trees)
-    deferred_writes: Vec<(TreeKey<V::Context>, backend::Tree, TreeContentHash)>,
+    deferred_writes: Vec<(TreeKey<V::Context>, backend::Tree, TreeContentHash, Option<Vec<backend::TreeEntryChange>>)>,
     unfinished_trees: HashMap<TreeKey<V::Context>, UnfinishedTree>,
     // Entries in parent trees to update when we have finished writing a subtree
     parent_trees: HashMap<TreeKey<V::Context>, Vec<EntryKey<V::Context>>>,
@@ -210,8 +224,8 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
                     let tree = result?;
                     self.process_tree(&tree, context);
                     if self.pending_reads == 0 {
-                        for (key, tree, content_hash) in std::mem::take(&mut self.deferred_writes) {
-                            self.write_or_reuse_tree(key, tree, content_hash);
+                        for (key, tree, content_hash, changes) in std::mem::take(&mut self.deferred_writes) {
+                            self.write_or_reuse_tree(key, tree, content_hash, changes);
                         }
                     }
                 }
@@ -259,6 +273,7 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
                         parent_key,
                         &unfinished_tree.base_tree,
                         unfinished_tree.entries,
+                        unfinished_tree.changed_names,
                     );
                 }
             }
@@ -268,6 +283,7 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
 
     fn process_tree(&mut self, tree: &Tree, context: V::Context) {
         let key = (tree.dir().to_owned(), tree.id().clone(), context);
+        let changed_names = self.visitor.changed_names(tree, &key.2);
         let mut new_entries = vec![];
         let mut remaining_subtrees = 0;
         for (index, (name, entry)) in self
@@ -308,12 +324,13 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
                 key,
                 UnfinishedTree {
                     base_tree: tree.clone(),
+                    changed_names,
                     entries: new_entries,
                     remaining_subtrees,
                 },
             );
         } else {
-            self.schedule_write(key, tree, new_entries);
+            self.schedule_write(key, tree, new_entries, changed_names);
         }
     }
 
@@ -346,6 +363,7 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
         key: TreeKey<V::Context>,
         base_tree: &Tree,
         entries: Vec<(RepoPathComponentBuf, Option<TreeValue>)>,
+        changed_names: Option<Vec<RepoPathComponentBuf>>,
     ) {
         let tree = backend::Tree::from_sorted_entries(
             entries
@@ -353,6 +371,20 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
                 .filter_map(|(name, value)| Some((name, value?)))
                 .collect(),
         );
+        let changes = changed_names.map(|names| {
+            names
+                .into_iter()
+                .filter_map(|name| {
+                    let before = base_tree.data().value(&name).cloned();
+                    let after = tree.value(&name).cloned();
+                    (before != after).then_some(crate::backend::TreeEntryChange {
+                        name,
+                        before,
+                        after,
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
         if tree.is_empty() && !key.0.is_root() {
             // Empty subtrees are omitted from their parents, so there's no need to write
             // them
@@ -360,7 +392,7 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
             self.record_written_tree(key, tree_id);
             return;
         }
-        if &tree == base_tree.data() {
+        if changes.as_ref().map_or_else(|| &tree == base_tree.data(), Vec::is_empty) {
             let tree_id = base_tree.id().clone();
             if let Some(written_trees) = &mut self.written_trees {
                 let content_hash = tree_content_hash(&key.0, &tree);
@@ -373,17 +405,17 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
             return;
         }
         let Some(written_trees) = &self.written_trees else {
-            self.write_tree(key, tree, None);
+            self.write_tree(key, tree, None, changes);
             return;
         };
         let content_hash = tree_content_hash(&key.0, &tree);
         if self.pending_reads > 0 && !written_trees.contains_key(&content_hash) {
             // A term whose tree hasn't been read yet may keep a tree with these
             // contents, so wait until all base trees have been read.
-            self.deferred_writes.push((key, tree, content_hash));
+            self.deferred_writes.push((key, tree, content_hash, changes));
             return;
         }
-        self.write_or_reuse_tree(key, tree, content_hash);
+        self.write_or_reuse_tree(key, tree, content_hash, changes);
     }
 
     /// Reuses the written tree with `content_hash`, waits for its pending write,
@@ -393,6 +425,7 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
         key: TreeKey<V::Context>,
         tree: backend::Tree,
         content_hash: TreeContentHash,
+        changes: Option<Vec<backend::TreeEntryChange>>,
     ) {
         let written_trees = self.written_trees.as_mut().unwrap();
         match written_trees.entry(content_hash) {
@@ -407,7 +440,7 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
             },
             Entry::Vacant(entry) => {
                 entry.insert(TreeWriteState::Pending(vec![]));
-                self.write_tree(key, tree, Some(content_hash));
+                self.write_tree(key, tree, Some(content_hash), changes);
             }
         }
     }
@@ -417,18 +450,28 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
         key: TreeKey<V::Context>,
         tree: backend::Tree,
         content_hash: Option<TreeContentHash>,
+        changes: Option<Vec<backend::TreeEntryChange>>,
     ) {
+        let cache_scope = self.visitor.cache_scope().map(<[u8]>::to_vec);
         let store = self.store.clone();
         self.work.push(async move {
-            let result = store
-                .write_tree_with_base(&key.0, tree, Some(&key.1))
-                .await
-                .map(|tree| tree.id().clone());
-            WorkItem::WrittenTree {
-                key,
-                content_hash,
-                result,
+            let result = if let Some(changes) = changes {
+                store
+                    .write_tree_with_changes(
+                        &key.0,
+                        tree,
+                        &key.1,
+                        &changes,
+                        cache_scope.as_deref(),
+                    )
+                    .await
+            } else {
+                store
+                    .write_tree_with_base(&key.0, tree, Some(&key.1))
+                    .await
             }
+            .map(|tree| tree.id().clone());
+            WorkItem::WrittenTree { key, content_hash, result }
         });
     }
 }

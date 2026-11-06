@@ -64,6 +64,10 @@ pub(crate) struct State {
     dirty_history: HashMap<gix::ObjectId, bool>,
     history_inputs: Vec<u8>,
     dirty_policies: HashMap<Vec<u8>, Vec<String>>,
+    directory_index: Option<jj_core::lfs_directory::DirectoryIndex>,
+    directory_paths: HashMap<String, jj_core::lfs_directory::DirectoryId>,
+    directory_flags: HashMap<gix::ObjectId, bool>,
+    directory_scope: Option<Vec<u8>>,
 }
 
 fn get_git_backend(store: &jj_core::store::Store) -> io::Result<&GitBackend> {
@@ -75,7 +79,7 @@ fn get_git_backend(store: &jj_core::store::Store) -> io::Result<&GitBackend> {
 impl State {
     fn load(backend: &GitBackend) -> io::Result<Self> {
         let git = backend.git_repo_path();
-        let store = DerivedDataStore::new(git.parent().unwrap().parent().unwrap().to_owned());
+        let store = DerivedDataStore::new_lfs(git.parent().unwrap().parent().unwrap().to_owned());
         let mut context = match std::fs::read(git.join("shallow")) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -102,6 +106,10 @@ impl State {
             history_inputs,
             dirty_policies: HashMap::new(),
             data: store,
+            directory_index: None,
+            directory_paths: HashMap::new(),
+            directory_flags: HashMap::new(),
+            directory_scope: None,
         })
     }
 
@@ -138,6 +146,14 @@ impl State {
         }
         if kind != gix::objs::Kind::Tree {
             return self.blobs.get(id.as_bytes());
+        }
+        if let Some((has_lfs, false)) =
+            jj_core::lfs_directory::presence(self.data.lfs_cache().unwrap(), id.as_bytes())
+        {
+            return Some(StoredNode {
+                has_lfs,
+                candidates: None,
+            });
         }
         if let Some(stored) = self.nodes.get(id.as_bytes()) {
             return Some(stored);
@@ -390,12 +406,20 @@ impl State {
     }
 
     fn tree_has_lfs(&mut self, backend: &GitBackend, id: gix::ObjectId) -> io::Result<bool> {
+        if let Some(value) = self.directory_flags.get(&id) {
+            return Ok(*value);
+        }
         if let Some(node) = self
             .dirty_nodes
             .get(&id)
             .or_else(|| self.loaded_nodes.get(&id))
         {
             return Ok(node.has_lfs);
+        }
+        if let Some((value, _)) =
+            jj_core::lfs_directory::presence(self.data.lfs_cache().unwrap(), id.as_bytes())
+        {
+            return Ok(value);
         }
         // The intrinsic classification is complete even when the separately
         // stored candidate list needs rebuilding. Candidate readers validate
@@ -414,6 +438,7 @@ impl State {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        let mut batch = jj_core::lfs_cache::Batch::default();
         let mut trees = Vec::new();
         let mut blobs = Vec::new();
         for (id, kind) in &self.dirty_node_ids {
@@ -433,30 +458,44 @@ impl State {
             };
             entries.push((*id, stored));
         }
-        self.nodes
-            .put_many_parallel(trees.iter().map(|(id, node)| (id.as_bytes(), node.clone())))?;
-        self.blobs
-            .put_many(blobs.iter().map(|(id, node)| (id.as_bytes(), node.clone())))?;
-        self.ordinary_blobs.put_many(
+        self.nodes.put_many_in(
+            &mut batch,
+            trees.iter().map(|(id, node)| (id.as_bytes(), node.clone())),
+        )?;
+        self.blobs.put_many_in(
+            &mut batch,
+            blobs.iter().map(|(id, node)| (id.as_bytes(), node.clone())),
+        )?;
+        self.ordinary_blobs.put_many_in(
+            &mut batch,
             self.dirty_ordinary_blobs
                 .iter()
                 .map(|id| (id.as_bytes(), true)),
         )?;
-        self.dirty_ordinary_blobs.clear();
-        self.dirty_node_ids.clear();
-        self.dirty_summaries.clear();
-        self.loaded_nodes.extend(self.dirty_nodes.drain());
-        self.history.put_many(
+        self.history.put_many_in(
+            &mut batch,
             self.dirty_history
                 .iter()
                 .map(|(id, value)| (id.as_bytes(), *value)),
         )?;
-        self.dirty_history.clear();
-        self.policies.put_many(
+        self.policies.put_many_in(
+            &mut batch,
             self.dirty_policies
                 .iter()
                 .map(|(key, paths)| (key.as_slice(), paths.clone())),
         )?;
+        if let Some(index) = &mut self.directory_index {
+            index.append(&mut batch)?;
+        }
+        self.data.publish_batch(batch)?;
+        if let Some(index) = &mut self.directory_index {
+            index.published()?;
+        }
+        self.dirty_ordinary_blobs.clear();
+        self.dirty_node_ids.clear();
+        self.dirty_summaries.clear();
+        self.loaded_nodes.extend(self.dirty_nodes.drain());
+        self.dirty_history.clear();
         self.dirty_policies.clear();
         Ok(())
     }
@@ -591,6 +630,452 @@ pub(crate) fn record_blob(backend: &GitBackend, id: &[u8], bytes: &[u8]) {
             state.dirty_nodes.insert(id, node);
             state.dirty_node_ids.insert(id, gix::objs::Kind::Blob);
         }
+    }
+}
+
+/// Uses the entries already being written; never reopens the resulting tree.
+pub(crate) fn record_tree_at(
+    backend: &GitBackend,
+    id: gix::ObjectId,
+    path: &jj_core::repo_path::RepoPath,
+    tree: &Tree,
+    base: Option<&TreeId>,
+    changes: Option<&[jj_core::backend::TreeEntryChange]>,
+    scope: Option<&[u8]>,
+) {
+    let result = (|| -> io::Result<bool> {
+        let mut state = shared(backend)?.lock().unwrap();
+        if scope.is_none() || scope != state.directory_scope.as_deref() {
+            return Ok(false);
+        }
+        let Some(mut index) = state.directory_index.take() else {
+            return Ok(false);
+        };
+        let updated = state.update_directory(backend, &mut index, id, path, tree, base, changes);
+        state.directory_index = Some(index);
+        updated.map(|_| true)
+    })();
+    match result {
+        Ok(true) => {}
+        Ok(false) => record_tree(backend, id, tree, base),
+        Err(err) => {
+            tracing::debug!(%err,"stable LFS directory cache update failed");
+            if let Ok(state) = shared(backend) {
+                state.lock().unwrap().directory_index = None;
+            }
+            record_tree(backend, id, tree, base);
+        }
+    }
+}
+
+/// Starts a working-copy directory cache scope, independently of other workspaces.
+pub fn begin_snapshot(backend: &GitBackend, scope: &[u8], tree: &jj_core::merged_tree::MergedTree) {
+    let result = (|| -> io::Result<()> {
+        let mut state = shared(backend)?.lock().unwrap();
+        state.directory_index = None;
+        state.directory_scope = None;
+        state.directory_paths.clear();
+        state.directory_flags.clear();
+        let Some(root) = tree.tree_ids().as_resolved() else {
+            return Ok(());
+        };
+        let cache = state.data.lfs_cache().unwrap().clone();
+        let (mut index, valid) =
+            jj_core::lfs_directory::DirectoryIndex::load(cache, scope.to_vec(), root.as_bytes())?;
+        let root_id = index.root;
+        state.directory_paths.insert(String::new(), root_id);
+        if !valid {
+            state.build_directory(
+                backend,
+                &mut index,
+                root_id,
+                gix::ObjectId::from_bytes_or_panic(root.as_bytes()),
+                "",
+                false,
+            )?;
+        }
+        state.directory_index = Some(index);
+        state.directory_scope = Some(scope.to_vec());
+        Ok(())
+    })();
+    if let Err(err) = result {
+        tracing::debug!(%err,"could not initialize stable LFS directory cache");
+    }
+}
+
+/// Reconciles final root-only edits (such as a regenerated manifest) into the scope.
+pub async fn reconcile_snapshot(
+    backend: &GitBackend,
+    scope: &[u8],
+    old: &jj_core::merged_tree::MergedTree,
+    new: &jj_core::merged_tree::MergedTree,
+) {
+    let result = async {
+        let (Some(old_root), Some(new_root)) =
+            (old.tree_ids().as_resolved(), new.tree_ids().as_resolved())
+        else {
+            return Ok::<_, io::Error>(());
+        };
+        if old_root == new_root {
+            return Ok(());
+        }
+        {
+            let mut state = shared(backend)?.lock().unwrap();
+            if state.directory_scope.as_deref() == Some(scope)
+                && let Some(index) = state.directory_index.as_mut()
+                && index
+                    .directory(index.root)
+                    .is_ok_and(|node| node.git_oid == new_root.as_bytes())
+            {
+                return Ok(());
+            }
+        }
+        begin_snapshot(backend, scope, old);
+        if shared(backend)?.lock().unwrap().directory_index.is_none() {
+            return Ok(());
+        }
+        enum Work {
+            Read(jj_core::repo_path::RepoPathBuf, TreeId, TreeId),
+            Publish(
+                jj_core::repo_path::RepoPathBuf,
+                TreeId,
+                jj_core::tree::Tree,
+                Vec<jj_core::backend::TreeEntryChange>,
+            ),
+        }
+        let mut pending = vec![Work::Read(
+            jj_core::repo_path::RepoPathBuf::root(),
+            old_root.clone(),
+            new_root.clone(),
+        )];
+        while let Some(work) = pending.pop() {
+            match work {
+                Work::Read(path, base, oid) => {
+                    if base == oid {
+                        continue;
+                    }
+                    let before = old
+                        .store()
+                        .get_tree(path.clone(), &base)
+                        .await
+                        .map_err(io::Error::other)?;
+                    let after = new
+                        .store()
+                        .get_tree(path.clone(), &oid)
+                        .await
+                        .map_err(io::Error::other)?;
+                    let mut changes = Vec::new();
+                    for pair in before
+                        .data()
+                        .entries()
+                        .merge_join_by(after.data().entries(), |a, b| a.name().cmp(b.name()))
+                    {
+                        let (name, before, after) = match pair {
+                            EitherOrBoth::Left(entry) => {
+                                (entry.name().to_owned(), Some(entry.value().clone()), None)
+                            }
+                            EitherOrBoth::Right(entry) => {
+                                (entry.name().to_owned(), None, Some(entry.value().clone()))
+                            }
+                            EitherOrBoth::Both(a, b) => (
+                                a.name().to_owned(),
+                                Some(a.value().clone()),
+                                Some(b.value().clone()),
+                            ),
+                        };
+                        if before != after {
+                            changes.push(jj_core::backend::TreeEntryChange {
+                                name,
+                                before,
+                                after,
+                            });
+                        }
+                    }
+                    let children: Vec<_> = changes
+                        .iter()
+                        .filter_map(|change| {
+                            let Some(TreeValue::Tree(oid)) = &change.after else {
+                                return None;
+                            };
+                            let base = match &change.before {
+                                Some(TreeValue::Tree(base)) => base.clone(),
+                                _ => old.store().empty_tree_id().clone(),
+                            };
+                            Some(Work::Read(path.join(&change.name), base, oid.clone()))
+                        })
+                        .collect();
+                    pending.push(Work::Publish(path, base, after, changes));
+                    pending.extend(children);
+                }
+                Work::Publish(path, base, tree, changes) => record_tree_at(
+                    backend,
+                    gix::ObjectId::from_bytes_or_panic(tree.id().as_bytes()),
+                    &path,
+                    tree.data(),
+                    Some(&base),
+                    Some(&changes),
+                    Some(scope),
+                ),
+            }
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(err) = result {
+        tracing::debug!(%err,"could not reconcile switched LFS directory cache");
+    }
+}
+
+/// Reconciles final root-only edits (such as a regenerated manifest) into the scope.
+pub async fn finish_snapshot(
+    backend: &GitBackend,
+    scope: &[u8],
+    tree: &jj_core::merged_tree::MergedTree,
+) {
+    let result = async {
+        let Some(root) = tree.tree_ids().as_resolved() else {
+            return Ok::<_, io::Error>(());
+        };
+        {
+            let mut state = shared(backend)?.lock().unwrap();
+            if state.directory_scope.as_deref() != Some(scope) {
+                return Ok(());
+            }
+            let Some(index) = state.directory_index.as_mut() else {
+                return Ok(());
+            };
+            if index
+                .directory(index.root)
+                .is_ok_and(|node| node.git_oid == root.as_bytes())
+            {
+                return Ok(());
+            }
+        }
+        let contents = tree
+            .store()
+            .get_tree(jj_core::repo_path::RepoPathBuf::root(), root)
+            .await
+            .map_err(io::Error::other)?;
+        record_tree_at(
+            backend,
+            gix::ObjectId::from_bytes_or_panic(root.as_bytes()),
+            jj_core::repo_path::RepoPath::root(),
+            contents.data(),
+            None,
+            None,
+            Some(scope),
+        );
+        Ok(())
+    }
+    .await;
+    if let Err(err) = result {
+        tracing::debug!(%err,"could not finalize stable LFS directory cache");
+    }
+}
+
+impl State {
+    fn build_directory(
+        &mut self,
+        backend: &GitBackend,
+        index: &mut jj_core::lfs_directory::DirectoryIndex,
+        node: jj_core::lfs_directory::DirectoryId,
+        oid: gix::ObjectId,
+        path: &str,
+        known_empty: bool,
+    ) -> io::Result<()> {
+        // This fallback replaces a complete subtree, including removed names.
+        for name in index.names(node)? {
+            index.set(node, &name, None)?;
+        }
+        if oid.as_bytes() == backend.empty_tree_id().as_bytes() {
+            index.set_oid(node, oid.as_bytes())?;
+            self.directory_flags.insert(oid, false);
+            return Ok(());
+        }
+        let empty = known_empty
+            || self
+                .stored_node(oid, gix::objs::Kind::Tree)
+                .is_some_and(|value| !value.has_lfs && value.candidates.is_none());
+        let git = backend.git_repo();
+        let object = git.find_object(oid).map_err(io::Error::other)?;
+        let tree = gix::objs::TreeRef::from_bytes(&object.data, git.object_hash())
+            .map_err(io::Error::other)?;
+        for entry in tree.entries {
+            let name = std::str::from_utf8(entry.filename).map_err(io::Error::other)?;
+            let value = if entry.mode.is_tree() {
+                let child = index.create(entry.oid.as_bytes());
+                let child_path = if path.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{path}/{name}")
+                };
+                self.directory_paths.insert(child_path.clone(), child);
+                self.build_directory(
+                    backend,
+                    index,
+                    child,
+                    entry.oid.to_owned(),
+                    &child_path,
+                    empty,
+                )?;
+                let summary = index.directory(child)?;
+                Some(jj_core::lfs_directory::Entry::Directory(
+                    child,
+                    summary.has_lfs(),
+                    summary.has_candidates(),
+                ))
+            } else if empty || entry.mode.is_commit() {
+                None
+            } else {
+                let value = self.node(backend, entry.oid.to_owned(), gix::objs::Kind::Blob)?;
+                Some(jj_core::lfs_directory::Entry::File(
+                    value.has_lfs,
+                    (!entry.mode.is_link())
+                        .then(|| value.candidates.get("").cloned())
+                        .flatten(),
+                ))
+            };
+            index.set(node, name, value)?;
+        }
+        index.set_oid(node, oid.as_bytes())?;
+        self.directory_flags
+            .insert(oid, index.directory(node)?.has_lfs());
+        Ok(())
+    }
+
+    fn directory_id(
+        &mut self,
+        index: &mut jj_core::lfs_directory::DirectoryIndex,
+        path: &str,
+    ) -> io::Result<jj_core::lfs_directory::DirectoryId> {
+        if let Some(id) = self.directory_paths.get(path) {
+            return Ok(*id);
+        }
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = self.directory_id(index, parent)?;
+        let id = match index.entry(parent, name)? {
+            Some(jj_core::lfs_directory::Entry::Directory(id, _, _)) => id,
+            _ => index.create(&[]),
+        };
+        self.directory_paths.insert(path.to_owned(), id);
+        Ok(id)
+    }
+
+    fn update_directory(
+        &mut self,
+        backend: &GitBackend,
+        index: &mut jj_core::lfs_directory::DirectoryIndex,
+        oid: gix::ObjectId,
+        path: &jj_core::repo_path::RepoPath,
+        tree: &Tree,
+        base: Option<&TreeId>,
+        changes: Option<&[jj_core::backend::TreeEntryChange]>,
+    ) -> io::Result<()> {
+        use jj_core::lfs_directory::Entry;
+        let path = path.as_internal_file_string();
+        let mut id = self.directory_id(index, path)?;
+        let previous = index.directory(id)?;
+        let complete = base.is_some_and(|base| base.as_bytes() == previous.git_oid);
+        if !complete
+            && base.is_some_and(|base| base == backend.empty_tree_id())
+            && !previous.git_oid.is_empty()
+        {
+            id = index.create(&[]);
+            self.directory_paths.insert(path.to_owned(), id);
+        }
+        let names: Vec<_> = if complete {
+            changes.map(|changes| {
+                changes
+                    .iter()
+                    .map(|change| change.name.as_internal_str().to_owned())
+                    .collect()
+            })
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            let mut names = index.names(id).unwrap_or_default();
+            names.extend(
+                tree.entries()
+                    .map(|entry| entry.name().as_internal_str().to_owned()),
+            );
+            names.sort_unstable();
+            names.dedup();
+            names
+        });
+        // A same-directory move whose old name disappears can retain its node.
+        let mut moved = HashMap::new();
+        if let Some(changes) = changes {
+            for change in changes {
+                if let Some(TreeValue::Tree(old)) = &change.before
+                    && change.after.is_none()
+                    && let Some(Entry::Directory(id, _, _)) =
+                        index.entry(id, change.name.as_internal_str())?
+                {
+                    moved.insert(old.as_bytes().to_vec(), id);
+                }
+            }
+        }
+        for name in names {
+            let component =
+                jj_core::repo_path::RepoPathComponent::new(&name).map_err(io::Error::other)?;
+            let value = match tree.value(component) {
+                Some(TreeValue::Tree(child_oid)) => {
+                    let child_path = if path.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{path}/{name}")
+                    };
+                    let child = if let Some(child) = moved.remove(child_oid.as_bytes()) {
+                        self.directory_paths.insert(child_path.clone(), child);
+                        child
+                    } else {
+                        self.directory_id(index, &child_path)?
+                    };
+                    if index.directory(child)?.git_oid != child_oid.as_bytes() {
+                        self.build_directory(
+                            backend,
+                            index,
+                            child,
+                            gix::ObjectId::from_bytes_or_panic(child_oid.as_bytes()),
+                            &child_path,
+                            false,
+                        )?;
+                    }
+                    let value = index.directory(child)?;
+                    Some(Entry::Directory(
+                        child,
+                        value.has_lfs(),
+                        value.has_candidates(),
+                    ))
+                }
+                Some(TreeValue::File { id: blob, .. }) => {
+                    let value = self.node(
+                        backend,
+                        gix::ObjectId::from_bytes_or_panic(blob.as_bytes()),
+                        gix::objs::Kind::Blob,
+                    )?;
+                    Some(Entry::File(
+                        value.has_lfs,
+                        value.candidates.get("").cloned(),
+                    ))
+                }
+                Some(TreeValue::Symlink(blob)) => {
+                    let value = self.node(
+                        backend,
+                        gix::ObjectId::from_bytes_or_panic(blob.as_bytes()),
+                        gix::objs::Kind::Blob,
+                    )?;
+                    Some(Entry::File(value.has_lfs, None))
+                }
+                _ => None,
+            };
+            index.set(id, &name, value)?;
+        }
+        index.set_oid(id, oid.as_bytes())?;
+        self.directory_flags
+            .insert(oid, index.directory(id)?.has_lfs());
+        Ok(())
     }
 }
 
@@ -766,6 +1251,42 @@ pub fn candidates(
 ) -> io::Result<BTreeMap<jj_core::repo_path::RepoPathBuf, Vec<u8>>> {
     let backend = get_git_backend(tree.store()).map_err(io::Error::other)?;
     let mut state = shared(backend)?.lock().unwrap();
+    if let Some(root) = tree.tree_ids().as_resolved() {
+        if let Some(mut index) = state.directory_index.take() {
+            let result = if index.directory(index.root)?.git_oid == root.as_bytes() {
+                Some(index.candidates())
+            } else {
+                None
+            };
+            state.directory_index = Some(index);
+            if let Some(Ok(result)) = result {
+                return result
+                    .into_iter()
+                    .map(|(path, bytes)| {
+                        Ok((
+                            jj_core::repo_path::RepoPathBuf::from_internal_string(path)
+                                .map_err(io::Error::other)?,
+                            bytes,
+                        ))
+                    })
+                    .collect();
+            }
+        }
+        if let Ok(Some(result)) =
+            jj_core::lfs_directory::candidates(state.data.lfs_cache().unwrap(), root.as_bytes())
+        {
+            return result
+                .into_iter()
+                .map(|(path, bytes)| {
+                    Ok((
+                        jj_core::repo_path::RepoPathBuf::from_internal_string(path)
+                            .map_err(io::Error::other)?,
+                        bytes,
+                    ))
+                })
+                .collect();
+        }
+    }
     let mut result = BTreeMap::new();
     for id in tree.tree_ids() {
         let node = state.node(
@@ -880,6 +1401,19 @@ mod tests {
         }
     }
 
+    fn remove_metadata(
+        root: &std::path::Path,
+        namespace: &str,
+        context: Option<&str>,
+    ) -> crate::tests::TestResult {
+        let connection = rusqlite::Connection::open(root.join("lfs-cache.sqlite"))?;
+        connection.execute(
+            "DELETE FROM metadata WHERE namespace=?1 AND (?2 IS NULL OR context=?2)",
+            rusqlite::params![namespace, context],
+        )?;
+        Ok(())
+    }
+
     fn tree(entries: &[(&str, FileId)]) -> Tree {
         Tree::from_sorted_entries(
             entries
@@ -903,6 +1437,78 @@ mod tests {
             RepoPathComponent::new(name).unwrap().to_owned(),
             TreeValue::Tree(id),
         )])
+    }
+
+    #[test]
+    fn full_directory_rebuild_removes_stale_candidates_including_empty_trees()
+    -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 7\n",
+            "1".repeat(64)
+        );
+        let file = backend
+            .write_file(RepoPath::root(), &mut pointer.as_bytes())
+            .block_on()?;
+        let old = backend
+            .write_tree(RepoPath::root(), &tree(&[("removed", file)]))
+            .block_on()?;
+        let file = backend
+            .write_file(RepoPath::root(), &mut b"ordinary".as_slice())
+            .block_on()?;
+        let new = backend
+            .write_tree(RepoPath::root(), &tree(&[("ordinary", file)]))
+            .block_on()?;
+        let mut state = shared(&backend)?.lock().unwrap();
+        let cache = state.data.lfs_cache().unwrap().clone();
+        let (mut index, _) = jj_core::lfs_directory::DirectoryIndex::load(
+            cache,
+            b"workspace".to_vec(),
+            old.as_bytes(),
+        )?;
+        let root = index.root;
+        state.build_directory(
+            &backend,
+            &mut index,
+            root,
+            gix::ObjectId::from_bytes_or_panic(old.as_bytes()),
+            "",
+            false,
+        )?;
+        assert_eq!(index.candidates()?["removed"], pointer.as_bytes());
+        state.build_directory(
+            &backend,
+            &mut index,
+            root,
+            gix::ObjectId::from_bytes_or_panic(new.as_bytes()),
+            "",
+            false,
+        )?;
+        assert!(index.candidates()?.is_empty());
+        assert!(!index.directory(root)?.has_lfs());
+        state.build_directory(
+            &backend,
+            &mut index,
+            root,
+            gix::ObjectId::from_bytes_or_panic(old.as_bytes()),
+            "",
+            false,
+        )?;
+        assert!(index.directory(root)?.has_lfs());
+        state.build_directory(
+            &backend,
+            &mut index,
+            root,
+            gix::ObjectId::from_bytes_or_panic(backend.empty_tree_id().as_bytes()),
+            "",
+            false,
+        )?;
+        assert!(index.candidates()?.is_empty());
+        assert!(!index.directory(root)?.has_lfs());
+        Ok(())
     }
 
     #[test]
@@ -962,13 +1568,15 @@ mod tests {
         std::fs::create_dir(&path)?;
         let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
         let id = backend.git_repo().write_blob(b"ordinary")?.detach();
-        shared(&backend)?.lock().unwrap().blobs.put(
-            id.as_bytes(),
-            StoredNode {
-                has_lfs: false,
-                candidates: None,
-            },
-        )?;
+        DerivedDataStore::new(temp.path().to_owned())
+            .namespace::<StoredNode>("lfs-blob-state", "v1")?
+            .put(
+                id.as_bytes(),
+                StoredNode {
+                    has_lfs: false,
+                    candidates: None,
+                },
+            )?;
         let hex = id.to_string();
         std::fs::remove_file(
             backend
@@ -1072,7 +1680,7 @@ mod tests {
             flush(&backend);
             // A persisted directory summary is usable without the blob index
             // or the original pointer blob (removed above).
-            std::fs::remove_dir_all(path.parent().unwrap().join("lfs-blob-state"))?;
+            remove_metadata(temp.path(), "lfs-blob-state", None)?;
             let fresh = GitBackend::load(&settings(), &path)?;
             let mut state = shared(&fresh)?.lock().unwrap();
             let node = state.node(
@@ -1091,7 +1699,7 @@ mod tests {
             let root = gix::ObjectId::from_bytes_or_panic(first.as_bytes());
             state.legacy_nodes.put(root.as_bytes(), stored)?;
             drop(state);
-            std::fs::remove_dir_all(temp.path().join("lfs-directory-state/v5"))?;
+            remove_metadata(temp.path(), "lfs-directory-state", Some("v5"))?;
             let migrated = GitBackend::load(&settings(), &path)?;
             assert_eq!(
                 shared(&migrated)?
@@ -1102,7 +1710,7 @@ mod tests {
                 node.candidates
             );
             flush(&migrated);
-            std::fs::remove_dir_all(temp.path().join("lfs-directory-state/v4"))?;
+            remove_metadata(temp.path(), "lfs-directory-state", Some("v4"))?;
             let reopened = GitBackend::load(&settings(), &path)?;
             assert!(
                 shared(&reopened)?
@@ -1377,12 +1985,10 @@ mod tests {
         flush(&backend);
         let encoded = serde_json::to_value(&block)?;
         let hex = encoded.as_str().unwrap();
-        let block_path = temp
-            .path()
-            .join("derived-data/blocks")
-            .join(&hex[..2])
-            .join(hex);
-        std::fs::write(block_path, b"corrupt")?;
+        rusqlite::Connection::open(temp.path().join("lfs-cache.sqlite"))?.execute(
+            "UPDATE blocks SET value=?1 WHERE key=?2",
+            rusqlite::params![b"corrupt".as_slice(), hex.as_bytes()],
+        )?;
         let root = gix::ObjectId::from_bytes_or_panic(root.as_bytes());
         let fresh = GitBackend::load(&settings(), &path)?;
         assert_eq!(
@@ -1402,7 +2008,7 @@ mod tests {
                 .join(&hex[..2])
                 .join(&hex[2..]),
         )?;
-        std::fs::remove_dir_all(temp.path().join("lfs-blob-state"))?;
+        remove_metadata(temp.path(), "lfs-blob-state", None)?;
         let missing = GitBackend::load(&settings(), &path)?;
         assert!(
             shared(&missing)?
@@ -1431,14 +2037,7 @@ mod tests {
                 .has_lfs
         );
         flush(&backend);
-        let cache = backend
-            .git_repo_path()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("lfs-ordinary-blobs");
-        std::fs::remove_dir_all(cache)?;
+        remove_metadata(temp.path(), "lfs-ordinary-blobs", None)?;
         let fresh = GitBackend::load(&settings(), &path)?;
         assert!(
             !shared(&fresh)?

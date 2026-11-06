@@ -46,6 +46,7 @@ use crate::hex_util;
 #[derive(Clone, Debug)]
 pub struct DerivedDataStore {
     repo_path: PathBuf,
+    sqlite: Option<Arc<crate::lfs_cache::LfsCache>>,
 }
 
 /// A typed, sharded map of completed results in one semantic context.
@@ -54,6 +55,7 @@ pub struct DerivedData<V> {
     repo_path: PathBuf,
     directory: PathBuf,
     shards: Mutex<HashMap<String, CachedShard<V>>>,
+    sqlite: Option<(Arc<crate::lfs_cache::LfsCache>, String, String)>,
 }
 
 /// Content address of an immutable derived-data block.
@@ -102,7 +104,31 @@ impl<V> CachedShard<V> {
 impl DerivedDataStore {
     /// Creates a handle without accessing or creating directories.
     pub fn new(repo_path: PathBuf) -> Self {
-        Self { repo_path }
+        Self {
+            repo_path,
+            sqlite: None,
+        }
+    }
+
+    /// Creates an LFS-only SQLite store; other derived-data clients retain their format.
+    pub fn new_lfs(repo_path: PathBuf) -> Self {
+        Self {
+            sqlite: Some(Arc::new(crate::lfs_cache::LfsCache::new(repo_path.clone()))),
+            repo_path,
+        }
+    }
+
+    /// Returns the LFS database handle for directory indexes.
+    pub fn lfs_cache(&self) -> Option<&Arc<crate::lfs_cache::LfsCache>> {
+        self.sqlite.as_ref()
+    }
+
+    /// Commits staged blocks and all namespaced values in one transaction.
+    pub fn publish_batch(&self, batch: crate::lfs_cache::Batch) -> io::Result<()> {
+        match &self.sqlite {
+            Some(cache) => cache.publish(batch),
+            None => Ok(()),
+        }
     }
 
     /// Opens a namespace without creating it. Names and contexts are components.
@@ -110,7 +136,10 @@ impl DerivedDataStore {
     /// The caller must change the context when the value format or meaning
     /// changes. Separate namespaces must not share a directory across value types.
     /// Keys must be nonempty and have a fixed width within a namespace.
-    pub fn namespace<V>(&self, name: &str, context: &str) -> io::Result<DerivedData<V>> {
+    pub fn namespace<V>(&self, name: &str, context: &str) -> io::Result<DerivedData<V>>
+    where
+        V: DeserializeOwned + Serialize + ContentHash,
+    {
         for component in [name, context] {
             if component.is_empty()
                 || Path::new(component).components().count() != 1
@@ -122,16 +151,30 @@ impl DerivedDataStore {
                 return Err(io::Error::other("invalid derived-data namespace component"));
             }
         }
+        let directory = self.repo_path.join(name).join(context);
+        if let Some(cache) = &self.sqlite {
+            if let Err(err) = cache.migrate::<V>(name, context, &directory) {
+                tracing::debug!(%err, name, context, "could not import legacy LFS cache");
+            }
+        }
         Ok(DerivedData {
             repo_path: self.repo_path.clone(),
             directory: self.repo_path.join(name).join(context),
             shards: Mutex::new(HashMap::new()),
+            sqlite: self
+                .sqlite
+                .as_ref()
+                .map(|cache| (cache.clone(), name.to_owned(), context.to_owned())),
         })
     }
 
     /// Publishes a complete immutable block before indexes may reference it.
     pub fn write_block(&self, bytes: &[u8]) -> io::Result<DataId> {
         let id = DataId::for_bytes(bytes);
+        if let Some(cache) = &self.sqlite {
+            cache.stage_block(id.0.as_bytes(), bytes.to_vec());
+            return Ok(id);
+        }
         let path = self.block_path(&id)?;
         if fs::read(&path).is_ok_and(|existing| existing == bytes) {
             return Ok(id);
@@ -146,6 +189,17 @@ impl DerivedDataStore {
 
     /// Reads and verifies a block. Any failure is a cache miss.
     pub fn read_block(&self, id: &DataId) -> Option<Vec<u8>> {
+        if let Some(cache) = &self.sqlite {
+            if let Some(bytes) = cache.read_block(id.0.as_bytes()) {
+                return (DataId::for_bytes(&bytes) == *id).then_some(bytes);
+            }
+            let bytes = fs::read(self.block_path(id).ok()?).ok()?;
+            if DataId::for_bytes(&bytes) != *id {
+                return None;
+            }
+            cache.stage_block(id.0.as_bytes(), bytes.clone());
+            return Some(bytes);
+        }
         let bytes = fs::read(self.block_path(id).ok()?).ok()?;
         (DataId::for_bytes(&bytes) == *id).then_some(bytes)
     }
@@ -178,6 +232,9 @@ impl DataId {
 impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
     /// Reads a completed result, or returns `None` if it must be computed.
     pub fn get(&self, key: &[u8]) -> Option<V> {
+        if let Some((cache, name, context)) = &self.sqlite {
+            return serde_json::from_slice(&cache.get(name, context, key)?).ok();
+        }
         let key = hex_util::encode_hex(key);
         let shard = key.get(..2)?;
         self.shards
@@ -191,6 +248,9 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
 
     /// Reads keys in input order, loading each shard at most once per handle.
     pub fn get_many<'a>(&self, keys: impl IntoIterator<Item = &'a [u8]>) -> Vec<Option<V>> {
+        if self.sqlite.is_some() {
+            return keys.into_iter().map(|key| self.get(key)).collect();
+        }
         let mut shards = self.shards.lock().unwrap();
         keys.into_iter()
             .map(|key| {
@@ -207,6 +267,9 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
 
     /// Drops the read snapshot, for example after waiting for another producer.
     pub fn refresh(&self) {
+        if let Some((cache, name, context)) = &self.sqlite {
+            cache.refresh_namespace(name, context);
+        }
         self.shards.lock().unwrap().clear();
     }
 
@@ -221,6 +284,11 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
     /// Persistence errors are reported to the caller, who may continue with its
     /// already-computed result. Neither calculation nor transport runs under a lock.
     pub fn put_many<'a>(&self, entries: impl IntoIterator<Item = (&'a [u8], V)>) -> io::Result<()> {
+        if let Some((cache, _, _)) = &self.sqlite {
+            let mut batch = crate::lfs_cache::Batch::default();
+            self.put_many_in(&mut batch, entries)?;
+            return cache.publish(batch);
+        }
         let mut updates: BTreeMap<String, BTreeMap<String, V>> = BTreeMap::new();
         for (key, value) in entries {
             let key = hex_util::encode_hex(key);
@@ -311,6 +379,9 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
     where
         V: Send,
     {
+        if self.sqlite.is_some() {
+            return self.put_many(entries);
+        }
         let mut shards: BTreeMap<u8, Vec<(&[u8], V)>> = BTreeMap::new();
         for (key, value) in entries {
             let shard = *key
@@ -346,6 +417,25 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
             }
             result
         })
+    }
+
+    /// Adds this namespace's updates to an LFS transaction.
+    pub fn put_many_in<'a>(
+        &self,
+        batch: &mut crate::lfs_cache::Batch,
+        entries: impl IntoIterator<Item = (&'a [u8], V)>,
+    ) -> io::Result<()> {
+        if let Some((_, name, context)) = &self.sqlite {
+            for (key, value) in entries {
+                if key.is_empty() {
+                    return Err(io::Error::other("empty derived-data key"));
+                }
+                batch.put(name, context, key, serde_json::to_vec(&value)?);
+            }
+            Ok(())
+        } else {
+            self.put_many(entries)
+        }
     }
 
     /// Waits for exclusive computation ownership. Refresh and recheck afterward.
@@ -421,6 +511,12 @@ fn read_shard<V: DeserializeOwned + ContentHash>(path: &Path) -> io::Result<Cach
         checksum: Some(shard.checksum),
         ..CachedShard::default()
     })
+}
+
+pub(crate) fn legacy_shard<V: DeserializeOwned + ContentHash>(
+    path: &Path,
+) -> io::Result<BTreeMap<String, V>> {
+    Ok(read_shard(path)?.entries)
 }
 
 fn checksum<V: ContentHash>(entries: &BTreeMap<String, V>) -> String {

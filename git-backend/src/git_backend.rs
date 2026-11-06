@@ -664,6 +664,71 @@ impl GitBackend {
             .map_err(|err| to_read_object_err(err, tree_id))
     }
 
+    fn write_tree_data(
+        &self,
+        path: &RepoPath,
+        contents: &Tree,
+        base: Option<&TreeId>,
+        changes: Option<&[jj_core::backend::TreeEntryChange]>,
+        cache_scope: Option<&[u8]>,
+    ) -> BackendResult<TreeId> {
+        // Tree entries to be written must be sorted by Entry::filename(), which
+        // is slightly different from the order of our backend::Tree.
+        let entries = contents
+            .entries()
+            .map(|entry| {
+                let filename = BString::from(entry.name().as_internal_str());
+                match entry.value() {
+                    TreeValue::File {
+                        id,
+                        executable: false,
+                        copy_id: _, // TODO: Use the value
+                    } => gix::objs::tree::Entry {
+                        mode: gix::object::tree::EntryKind::Blob.into(),
+                        filename,
+                        oid: gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
+                    },
+                    TreeValue::File {
+                        id,
+                        executable: true,
+                        copy_id: _, // TODO: Use the value
+                    } => gix::objs::tree::Entry {
+                        mode: gix::object::tree::EntryKind::BlobExecutable.into(),
+                        filename,
+                        oid: gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
+                    },
+                    TreeValue::Symlink(id) => gix::objs::tree::Entry {
+                        mode: gix::object::tree::EntryKind::Link.into(),
+                        filename,
+                        oid: gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
+                    },
+                    TreeValue::Tree(id) => gix::objs::tree::Entry {
+                        mode: gix::object::tree::EntryKind::Tree.into(),
+                        filename,
+                        oid: gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
+                    },
+                    TreeValue::GitSubmodule(id) => gix::objs::tree::Entry {
+                        mode: gix::object::tree::EntryKind::Commit.into(),
+                        filename,
+                        oid: gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
+                    },
+                }
+            })
+            .sorted_unstable()
+            .collect();
+        let locked_repo = self.lock_git_repo();
+        let oid = locked_repo
+            .write_object(gix::objs::Tree { entries })
+            .map_err(|err| BackendError::WriteObject {
+                object_type: "tree",
+                source: Box::new(err),
+            })?;
+        let oid = oid.detach();
+        drop(locked_repo);
+        crate::lfs_state::record_tree_at(self, oid, path, contents, base, changes, cache_scope);
+        Ok(TreeId::from_bytes(oid.as_bytes()))
+    }
+
     // Similar to gix's write_blob, but compute the hash outside our lock to
     // reduce contention.
     fn write_blob(
@@ -1437,65 +1502,22 @@ impl Backend for GitBackend {
 
     async fn write_tree_with_base(
         &self,
-        _path: &RepoPath,
+        path: &RepoPath,
         contents: &Tree,
         base: Option<&TreeId>,
     ) -> BackendResult<TreeId> {
-        // Tree entries to be written must be sorted by Entry::filename(), which
-        // is slightly different from the order of our backend::Tree.
-        let entries = contents
-            .entries()
-            .map(|entry| {
-                let filename = BString::from(entry.name().as_internal_str());
-                match entry.value() {
-                    TreeValue::File {
-                        id,
-                        executable: false,
-                        copy_id: _, // TODO: Use the value
-                    } => gix::objs::tree::Entry {
-                        mode: gix::object::tree::EntryKind::Blob.into(),
-                        filename,
-                        oid: gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
-                    },
-                    TreeValue::File {
-                        id,
-                        executable: true,
-                        copy_id: _, // TODO: Use the value
-                    } => gix::objs::tree::Entry {
-                        mode: gix::object::tree::EntryKind::BlobExecutable.into(),
-                        filename,
-                        oid: gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
-                    },
-                    TreeValue::Symlink(id) => gix::objs::tree::Entry {
-                        mode: gix::object::tree::EntryKind::Link.into(),
-                        filename,
-                        oid: gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
-                    },
-                    TreeValue::Tree(id) => gix::objs::tree::Entry {
-                        mode: gix::object::tree::EntryKind::Tree.into(),
-                        filename,
-                        oid: gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
-                    },
-                    TreeValue::GitSubmodule(id) => gix::objs::tree::Entry {
-                        mode: gix::object::tree::EntryKind::Commit.into(),
-                        filename,
-                        oid: gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
-                    },
-                }
-            })
-            .sorted_unstable()
-            .collect();
-        let locked_repo = self.lock_git_repo();
-        let oid = locked_repo
-            .write_object(gix::objs::Tree { entries })
-            .map_err(|err| BackendError::WriteObject {
-                object_type: "tree",
-                source: Box::new(err),
-            })?;
-        let oid = oid.detach();
-        drop(locked_repo);
-        crate::lfs_state::record_tree(self, oid, contents, base);
-        Ok(TreeId::from_bytes(oid.as_bytes()))
+        self.write_tree_data(path, contents, base, None, None)
+    }
+
+    async fn write_tree_with_changes(
+        &self,
+        path: &RepoPath,
+        contents: &Tree,
+        base: &TreeId,
+        changes: &[jj_core::backend::TreeEntryChange],
+        cache_scope: Option<&[u8]>,
+    ) -> BackendResult<TreeId> {
+        self.write_tree_data(path, contents, Some(base), Some(changes), cache_scope)
     }
 
     async fn read_commit(&self, id: &CommitId) -> BackendResult<Commit> {

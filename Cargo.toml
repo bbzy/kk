@@ -127,6 +127,7 @@ regex-automata = "0.4.18"
 rpassword = "7.5.4"
 rustix = { version = "1.1.4", features = ["fs"] }
 rustversion = "1.0.22"
+rusqlite = { version = "0.41.0", features = ["bundled"] }
 same-file = "1.0.6"
 sapling-renderdag = "0.4.0"
 sapling-streampager = "0.12.0"

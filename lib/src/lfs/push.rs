@@ -101,7 +101,7 @@ impl PushScanner {
         let graph = backend.history_graph().map_err(io::Error::other)?.cloned();
         hash.update(serde_json::to_vec(&graph)?);
         let context = hex_util::encode_hex(&hash.finalize());
-        let store = DerivedDataStore::new(
+        let store = DerivedDataStore::new_lfs(
             backend
                 .git_repo_path()
                 .parent()
@@ -175,22 +175,28 @@ impl PushScanner {
         let bytes = serde_json::to_vec(&result)?;
         let block = self.publish(&bytes);
         if self.durable {
+            let mut batch = jj_core::lfs_cache::Batch::default();
             for outcome in [
-                self.objects.put_many(
+                self.objects.put_many_in(
+                    &mut batch,
                     self.object_updates
                         .iter()
                         .map(|(id, value)| (id.as_bytes(), value.clone())),
                 ),
-                self.history.put_many(
+                self.history.put_many_in(
+                    &mut batch,
                     self.history_updates
                         .iter()
                         .map(|(id, value)| (id.as_bytes(), value.clone())),
                 ),
-                self.targets.put(key, block),
+                self.targets.put_many_in(&mut batch, [(key, block)]),
             ] {
                 if let Err(err) = outcome {
                     tracing::debug!(%err, "could not persist LFS derived-data index");
                 }
+            }
+            if let Err(err) = self.store.publish_batch(batch) {
+                tracing::debug!(%err, "could not commit LFS push metadata");
             }
         }
         self.object_updates.clear();

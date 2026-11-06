@@ -53,6 +53,7 @@ use crate::tree_rewriter::rewrite_trees;
 /// overrides below it only remove paths.
 #[derive(Debug)]
 pub struct MergedTreeBuilder {
+    cache_scope: Option<Vec<u8>>,
     base_tree: MergedTree,
     overrides: BTreeMap<RepoPathBuf, MergedTreeValue>,
 }
@@ -64,6 +65,11 @@ pub struct MergedTreeBuilder {
 pub struct ConflictArityMismatchError;
 
 impl MergedTreeBuilder {
+    /// Selects a mutable backend cache scope without changing tree semantics.
+    pub fn with_cache_scope(mut self, scope: Vec<u8>) -> Self {
+        self.cache_scope = Some(scope);
+        self
+    }
     /// Create a new builder with the given trees as base.
     ///
     /// The `base_tree` is assumed to already have its conflicts resolved (e.g.
@@ -71,6 +77,7 @@ impl MergedTreeBuilder {
     /// only resolves overridden paths and simplifies root tree IDs.
     pub fn new(base_tree: MergedTree) -> Self {
         Self {
+            cache_scope: None,
             base_tree,
             overrides: BTreeMap::new(),
         }
@@ -138,7 +145,8 @@ impl MergedTreeBuilder {
             .buffer_unordered(store.concurrency())
             .try_collect::<()>()
             .await?;
-        let visitor = OverridesVisitor::new(self.overrides);
+        let mut visitor = OverridesVisitor::new(self.overrides);
+        visitor.cache_scope = self.cache_scope;
         let root_has_conflict = visitor.overrides.value().has_conflict;
         let roots = Merge::from_vec(
             base_tree_ids
@@ -167,6 +175,7 @@ struct OverrideNode {
 /// trees. Using `None` where the term doesn't matter means that a tree shared
 /// between terms is read and written only once instead of once per term.
 struct OverridesVisitor {
+    cache_scope: Option<Vec<u8>>,
     overrides: RepoPathTree<OverrideNode>,
 }
 
@@ -181,12 +190,34 @@ impl OverridesVisitor {
             };
             node.value_mut().value = Some(value);
         }
-        Self { overrides: tree }
+        Self {
+            overrides: tree,
+            cache_scope: None,
+        }
     }
 }
 
 impl TreeRewriteVisitor for OverridesVisitor {
     type Context = Option<usize>;
+
+    fn cache_scope(&self) -> Option<&[u8]> {
+        self.cache_scope.as_deref()
+    }
+
+    fn changed_names(
+        &self,
+        tree: &Tree,
+        _context: &Self::Context,
+    ) -> Option<Vec<RepoPathComponentBuf>> {
+        Some(
+            self.overrides
+                .get(tree.dir())
+                .unwrap()
+                .children()
+                .map(|(name, _)| name.to_owned())
+                .collect(),
+        )
+    }
 
     fn visit_tree(
         &self,

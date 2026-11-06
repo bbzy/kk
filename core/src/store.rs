@@ -284,6 +284,25 @@ impl Store {
     }
 
     /// Writes a rewritten tree, allowing the backend to reuse derived base data.
+    pub async fn write_tree_with_changes(
+        self: &Arc<Self>,
+        path: &RepoPath,
+        tree: backend::Tree,
+        base: &TreeId,
+        changes: &[backend::TreeEntryChange],
+        cache_scope: Option<&[u8]>,
+    ) -> BackendResult<Tree> {
+        let tree_id = self
+            .backend
+            .write_tree_with_changes(path, &tree, base, changes, cache_scope)
+            .await?;
+        let data = Arc::new(tree);
+        self.tree_cache
+            .insert((path.to_owned(), tree_id.clone()), data.clone());
+        Ok(Tree::new(self.clone(), path.to_owned(), tree_id, data))
+    }
+
+    /// Writes a rewritten tree, allowing the backend to reuse derived base data.
     pub async fn write_tree_with_base(
         self: &Arc<Self>,
         path: &RepoPath,

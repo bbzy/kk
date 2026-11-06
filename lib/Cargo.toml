@@ -69,6 +69,7 @@ toml_edit = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 eyre = { workspace = true }
 hegeltest = { workspace = true }
 indoc = { workspace = true }

@@ -1,0 +1,600 @@
+// Copyright 2026 The kk Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Rebuildable LFS metadata. Payloads and authoritative repository state are
+//! deliberately outside this database.
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use blake2::Blake2b512;
+use blake2::Digest as _;
+use rusqlite::Connection;
+use rusqlite::OptionalExtension as _;
+use rusqlite::params;
+
+type Key = (String, String, Vec<u8>);
+
+/// One independently checksummed metadata record.
+#[derive(Clone, Debug)]
+pub struct Record {
+    /// Encoded value, never an entire namespace or directory index.
+    pub bytes: Vec<u8>,
+    /// Digest of the encoded bytes.
+    pub checksum: Vec<u8>,
+}
+
+impl Record {
+    /// Encodes an integrity-protected record.
+    pub fn new(bytes: Vec<u8>) -> Self {
+        let checksum = Blake2b512::digest(&bytes).to_vec();
+        Self { bytes, checksum }
+    }
+
+    fn valid(&self) -> bool {
+        Blake2b512::digest(&self.bytes).as_slice() == self.checksum
+    }
+}
+
+/// A batch is committed atomically, after all computation has completed.
+#[derive(Default, Debug)]
+pub struct Batch {
+    records: Vec<(Key, Record)>,
+    blocks: Vec<(Vec<u8>, Record)>,
+    pub(crate) graph: Vec<crate::lfs_directory::Mutation>,
+}
+
+impl Batch {
+    /// Adds one namespaced metadata value.
+    pub fn put(&mut self, namespace: &str, context: &str, key: &[u8], bytes: Vec<u8>) {
+        self.records.push((
+            (namespace.to_owned(), context.to_owned(), key.to_vec()),
+            Record::new(bytes),
+        ));
+    }
+
+    /// Adds a content-addressed metadata block.
+    pub fn block(&mut self, key: &[u8], bytes: Vec<u8>) {
+        self.blocks.push((key.to_vec(), Record::new(bytes)));
+    }
+}
+
+#[derive(Debug, Default)]
+struct Database {
+    connection: Option<Connection>,
+    lifecycle: Option<fs::File>,
+    unavailable: bool,
+    records: HashMap<Key, Record>,
+    blocks: HashMap<Vec<u8>, Record>,
+    populated: HashMap<String, HashMap<String, bool>>,
+}
+
+/// A lazy repository-local SQLite handle, shared by its typed namespaces.
+#[derive(Debug)]
+pub struct LfsCache {
+    repo_path: PathBuf,
+    database: Mutex<Database>,
+}
+
+fn error(error: impl std::fmt::Display) -> io::Error {
+    io::Error::other(error.to_string())
+}
+
+fn block_references(bytes: &[u8], pending: &mut Vec<String>) {
+    let bytes = bytes.strip_prefix(b"KKLFC001\n").unwrap_or(bytes);
+    fn visit(value: &serde_json::Value, pending: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(value)
+                if value.len() == 128 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                pending.push(value.clone())
+            }
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    visit(value, pending);
+                }
+            }
+            serde_json::Value::Object(values) => {
+                for value in values.values() {
+                    visit(value, pending);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Ok(value) = serde_json::from_slice(bytes) {
+        visit(&value, pending);
+    }
+}
+
+impl LfsCache {
+    /// Creates a handle without doing I/O.
+    pub fn new(repo_path: PathBuf) -> Self {
+        Self {
+            repo_path,
+            database: Mutex::new(Database::default()),
+        }
+    }
+
+    fn open_database(&self) -> rusqlite::Result<Connection> {
+        let connection = Connection::open(self.repo_path.join("lfs-cache.sqlite"))?;
+        connection.busy_timeout(Duration::from_millis(50))?;
+        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+
+        connection.execute_batch(
+                    "PRAGMA journal_mode=WAL;
+                     PRAGMA synchronous=NORMAL;
+                     PRAGMA foreign_keys=ON;
+                     CREATE TABLE IF NOT EXISTS metadata(
+                       namespace TEXT NOT NULL, context TEXT NOT NULL, key BLOB NOT NULL,
+                       value BLOB NOT NULL, checksum BLOB NOT NULL,
+                       PRIMARY KEY(namespace, context, key)) WITHOUT ROWID;
+                     CREATE TABLE IF NOT EXISTS blocks(
+                       key BLOB PRIMARY KEY, value BLOB NOT NULL, checksum BLOB NOT NULL) WITHOUT ROWID;
+                     CREATE TABLE IF NOT EXISTS migrations(
+                       namespace TEXT NOT NULL, context TEXT NOT NULL,
+                       PRIMARY KEY(namespace, context)) WITHOUT ROWID;"
+                )?;
+        crate::lfs_directory::schema(&connection)?;
+        if version == 0 {
+            connection.pragma_update(None, "user_version", 1)?;
+        }
+        Ok(connection)
+    }
+
+    fn connect<'a>(&self, database: &'a mut Database) -> io::Result<&'a mut Connection> {
+        if database.unavailable {
+            return Err(io::Error::other(
+                "LFS metadata cache unavailable for this handle",
+            ));
+        }
+        if database.connection.is_none() {
+            // Do not recreate a removed repository or any repository ancestors.
+            if !self.repo_path.is_dir() {
+                return Err(io::Error::other("LFS cache repository no longer exists"));
+            }
+            let lifecycle = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(self.repo_path.join("lfs-cache.sqlite.lock"))?;
+            lifecycle.try_lock_shared().map_err(error)?;
+            let result = self.open_database();
+            let result = match result {
+                Err(rusqlite::Error::SqliteFailure(ref failure, _))
+                    if matches!(
+                        failure.code,
+                        rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+                    ) =>
+                {
+                    lifecycle.unlock()?;
+                    lifecycle.try_lock().map_err(error)?;
+                    // Recheck after obtaining exclusive ownership: another process
+                    // may have repaired the database before this one got the lock.
+                    match self.open_database() {
+                        Ok(connection) => Ok(connection),
+                        Err(rusqlite::Error::SqliteFailure(ref failure, _))
+                            if matches!(
+                                failure.code,
+                                rusqlite::ErrorCode::DatabaseCorrupt
+                                    | rusqlite::ErrorCode::NotADatabase
+                            ) =>
+                        {
+                            let backup = self
+                                .repo_path
+                                .join(format!("lfs-cache-corrupt-{:016x}", rand::random::<u64>()));
+                            fs::create_dir(&backup)?;
+                            for name in [
+                                "lfs-cache.sqlite",
+                                "lfs-cache.sqlite-wal",
+                                "lfs-cache.sqlite-shm",
+                            ] {
+                                let path = self.repo_path.join(name);
+                                if path.exists() {
+                                    fs::rename(path, backup.join(name))?;
+                                }
+                            }
+                            self.open_database()
+                        }
+                        other => other,
+                    }
+                }
+                other => other,
+            };
+            lifecycle.lock_shared()?;
+            match result {
+                Ok(connection) => {
+                    database.connection = Some(connection);
+                    database.lifecycle = Some(lifecycle);
+                }
+                Err(err) => {
+                    database.unavailable = true;
+                    return Err(error(err));
+                }
+            }
+        }
+        Ok(database.connection.as_mut().unwrap())
+    }
+
+    pub(crate) fn with_connection<T>(
+        &self,
+        operation: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
+    ) -> io::Result<T> {
+        let mut database = self.database.lock().unwrap();
+        operation(self.connect(&mut database)?).map_err(error)
+    }
+
+    /// Reads a verified record. All cache failures are misses.
+    pub fn get(&self, namespace: &str, context: &str, key: &[u8]) -> Option<Vec<u8>> {
+        let mut database = self.database.lock().unwrap();
+        if !database.records.is_empty() {
+            let owned = (namespace.to_owned(), context.to_owned(), key.to_vec());
+            if let Some(value) = database.records.get(&owned) {
+                return value.valid().then(|| value.bytes.clone());
+            }
+        }
+        let populated = database
+            .populated
+            .get(namespace)
+            .and_then(|contexts| contexts.get(context))
+            .copied();
+        let populated =
+            match populated {
+                Some(populated) => populated,
+                None => {
+                    let populated: bool = self.connect(&mut database).ok()?.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM metadata WHERE namespace=?1 AND context=?2)",
+                    params![namespace, context], |row| row.get(0),
+                ).ok()?;
+                    database
+                        .populated
+                        .entry(namespace.to_owned())
+                        .or_default()
+                        .insert(context.to_owned(), populated);
+                    populated
+                }
+            };
+        if !populated {
+            return None;
+        }
+        let connection = self.connect(&mut database).ok()?;
+        let value = connection
+            .prepare_cached(
+                "SELECT value,checksum FROM metadata WHERE namespace=?1 AND context=?2 AND key=?3",
+            )
+            .ok()?
+            .query_row(params![namespace, context, key], |row| {
+                Ok(Record {
+                    bytes: row.get(0)?,
+                    checksum: row.get(1)?,
+                })
+            })
+            .optional()
+            .ok()??;
+        value.valid().then_some(value.bytes)
+    }
+
+    /// Drops a namespace's empty-read snapshot after waiting for another producer.
+    pub fn refresh_namespace(&self, namespace: &str, context: &str) {
+        if let Some(contexts) = self.database.lock().unwrap().populated.get_mut(namespace) {
+            contexts.remove(context);
+        }
+    }
+
+    /// Reads a verified immutable metadata block.
+    pub fn read_block(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let mut database = self.database.lock().unwrap();
+        if let Some(value) = database.blocks.get(key) {
+            return value.valid().then(|| value.bytes.clone());
+        }
+        let connection = self.connect(&mut database).ok()?;
+        let value = connection
+            .query_row(
+                "SELECT value,checksum FROM blocks WHERE key=?1",
+                [key],
+                |row| {
+                    Ok(Record {
+                        bytes: row.get(0)?,
+                        checksum: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()??;
+        value.valid().then_some(value.bytes)
+    }
+
+    /// Publishes a complete batch; failed persistence retains the results in memory.
+    pub fn publish(&self, batch: Batch) -> io::Result<()> {
+        let mut database = self.database.lock().unwrap();
+        for ((namespace, context, _), _) in &batch.records {
+            database
+                .populated
+                .entry(namespace.clone())
+                .or_default()
+                .insert(context.clone(), true);
+        }
+        database.records.extend(batch.records);
+        database.blocks.extend(batch.blocks);
+        if database.records.is_empty() && database.blocks.is_empty() && batch.graph.is_empty() {
+            return Ok(());
+        }
+        let mut records: Vec<_> = database
+            .records
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let mut blocks: Vec<_> = database
+            .blocks
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        // Match SQLite's primary-key order to avoid random B-tree page churn.
+        records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        blocks.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let connection = self.connect(&mut database)?;
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(error)?;
+        crate::lfs_directory::publish(&transaction, &batch.graph).map_err(error)?;
+        {
+            let mut statement = transaction.prepare_cached(
+                "INSERT INTO metadata(namespace,context,key,value,checksum) VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(namespace,context,key) DO UPDATE SET value=excluded.value,checksum=excluded.checksum"
+            ).map_err(error)?;
+            for ((namespace, context, key), record) in &records {
+                statement
+                    .execute(params![
+                        namespace,
+                        context,
+                        key,
+                        record.bytes,
+                        record.checksum
+                    ])
+                    .map_err(error)?;
+            }
+            let mut statement = transaction
+                .prepare_cached(
+                    "INSERT INTO blocks(key,value,checksum) VALUES(?1,?2,?3)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value,checksum=excluded.checksum",
+                )
+                .map_err(error)?;
+            for (key, record) in &blocks {
+                statement
+                    .execute(params![key, record.bytes, record.checksum])
+                    .map_err(error)?;
+            }
+        }
+        transaction.commit().map_err(error)?;
+        database.records.clear();
+        database.blocks.clear();
+        Ok(())
+    }
+
+    /// Stages a block dependency for the next metadata transaction.
+    pub fn stage_block(&self, key: &[u8], bytes: Vec<u8>) {
+        self.database
+            .lock()
+            .unwrap()
+            .blocks
+            .insert(key.to_vec(), Record::new(bytes));
+    }
+
+    /// Imports one legacy namespace once. Invalid shards are ordinary cache misses.
+    pub fn migrate<V>(&self, namespace: &str, context: &str, directory: &Path) -> io::Result<()>
+    where
+        V: serde::de::DeserializeOwned + serde::Serialize + crate::content_hash::ContentHash,
+    {
+        let mut database = self.database.lock().unwrap();
+        let connection = self.connect(&mut database)?;
+        let done: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM migrations WHERE namespace=?1 AND context=?2)",
+                params![namespace, context],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        if done {
+            return Ok(());
+        }
+        // Read only this known namespace, never scan the entire repository.
+        let mut records = Vec::new();
+        let mut references = Vec::new();
+        match fs::read_dir(directory) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if name.len() != 2 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                        continue;
+                    }
+                    if let Ok(entries) = crate::derived_data::legacy_shard::<V>(&entry.path()) {
+                        for (key, value) in entries {
+                            if let Some(key) = crate::hex_util::decode_hex(&key) {
+                                let bytes = serde_json::to_vec(&value)?;
+                                block_references(&bytes, &mut references);
+                                records.push((key, Record::new(bytes)));
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        let mut blocks = Vec::new();
+        let mut visited = HashSet::new();
+        while let Some(id) = references.pop() {
+            if !visited.insert(id.clone()) {
+                continue;
+            }
+            let path = self
+                .repo_path
+                .join("derived-data/blocks")
+                .join(&id[..2])
+                .join(&id);
+            let Ok(bytes) = fs::read(path) else {
+                continue;
+            };
+            if crate::hex_util::encode_hex(&Blake2b512::digest(&bytes)) != id {
+                continue;
+            }
+            block_references(&bytes, &mut references);
+            blocks.push((id.into_bytes(), Record::new(bytes)));
+        }
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(error)?;
+        for (key, record) in blocks {
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO blocks VALUES(?1,?2,?3)",
+                    params![key, record.bytes, record.checksum],
+                )
+                .map_err(error)?;
+        }
+        for (key, record) in records {
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO metadata VALUES(?1,?2,?3,?4,?5)",
+                    params![namespace, context, key, record.bytes, record.checksum],
+                )
+                .map_err(error)?;
+        }
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO migrations VALUES(?1,?2)",
+                params![namespace, context],
+            )
+            .map_err(error)?;
+        transaction.commit().map_err(error)?;
+        database.populated.remove(namespace);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_namespace_snapshot_refreshes_and_local_publication_is_visible() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = LfsCache::new(temp.path().to_owned());
+        let writer = LfsCache::new(temp.path().to_owned());
+        assert!(cache.get("objects", "v1", b"external").is_none());
+        let mut batch = Batch::default();
+        batch.put("objects", "v1", b"external", b"first".to_vec());
+        writer.publish(batch)?;
+        cache.refresh_namespace("objects", "v1");
+        assert_eq!(
+            cache.get("objects", "v1", b"external"),
+            Some(b"first".to_vec())
+        );
+        assert!(cache.get("other", "v1", b"local").is_none());
+        let mut batch = Batch::default();
+        batch.put("other", "v1", b"local", b"second".to_vec());
+        cache.publish(batch)?;
+        assert_eq!(cache.get("other", "v1", b"local"), Some(b"second".to_vec()));
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_database_rebuilds_under_exclusive_lifecycle_lock() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::write(temp.path().join("lfs-cache.sqlite"), b"not a database")?;
+        let cache = LfsCache::new(temp.path().to_owned());
+        let mut batch = Batch::default();
+        batch.put("objects", "v1", b"key", b"value".to_vec());
+        cache.publish(batch)?;
+        assert_eq!(cache.get("objects", "v1", b"key"), Some(b"value".to_vec()));
+        assert!(
+            fs::read_dir(temp.path())?.any(|entry| entry.is_ok_and(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("lfs-cache-corrupt-")))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn busy_writer_retains_batch_for_retry_and_does_not_wait_forever() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = LfsCache::new(temp.path().to_owned());
+        assert!(cache.get("objects", "v1", b"key").is_none());
+        let connection = Connection::open(temp.path().join("lfs-cache.sqlite")).map_err(error)?;
+        connection.execute_batch("BEGIN IMMEDIATE").map_err(error)?;
+        let mut batch = Batch::default();
+        batch.put("objects", "v1", b"key", b"value".to_vec());
+        let start = std::time::Instant::now();
+        assert!(cache.publish(batch).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(cache.get("objects", "v1", b"key"), Some(b"value".to_vec()));
+        connection.execute_batch("ROLLBACK").map_err(error)?;
+        cache.publish(Batch::default())?;
+        let fresh = LfsCache::new(temp.path().to_owned());
+        assert_eq!(fresh.get("objects", "v1", b"key"), Some(b"value".to_vec()));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_import_preserves_reachable_blocks_after_old_files_are_removed() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let legacy = crate::derived_data::DerivedDataStore::new(temp.path().to_owned());
+        let block = legacy.write_block(b"pointer metadata")?;
+        legacy
+            .namespace::<crate::derived_data::DataId>("lfs-targets", "v1")?
+            .put(b"key", block.clone())?;
+        let store = crate::derived_data::DerivedDataStore::new_lfs(temp.path().to_owned());
+        let values = store.namespace::<crate::derived_data::DataId>("lfs-targets", "v1")?;
+        fs::remove_dir_all(temp.path().join("lfs-targets"))?;
+        fs::remove_dir_all(temp.path().join("derived-data"))?;
+        assert_eq!(values.get(b"key"), Some(block.clone()));
+        assert_eq!(store.read_block(&block), Some(b"pointer metadata".to_vec()));
+        Ok(())
+    }
+
+    #[test]
+    fn batches_survive_reopen_and_do_not_overwrite_unrelated_rows() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = LfsCache::new(temp.path().to_owned());
+        let mut first = Batch::default();
+        first.put("objects", "v1", b"a", b"one".to_vec());
+        first.put("objects", "v1", b"b", b"two".to_vec());
+        cache.publish(first)?;
+        let cache = LfsCache::new(temp.path().to_owned());
+        let mut next = Batch::default();
+        next.put("objects", "v1", b"a", b"new".to_vec());
+        cache.publish(next)?;
+        let fresh = LfsCache::new(temp.path().to_owned());
+        assert_eq!(fresh.get("objects", "v1", b"a"), Some(b"new".to_vec()));
+        assert_eq!(fresh.get("objects", "v1", b"b"), Some(b"two".to_vec()));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_publication_preserves_results_and_repository_is_not_recreated() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("repo");
+        fs::create_dir(&path)?;
+        let cache = LfsCache::new(path.clone());
+        fs::remove_dir(&path)?;
+        let mut batch = Batch::default();
+        batch.put("objects", "v1", b"a", b"one".to_vec());
+        assert!(cache.publish(batch).is_err());
+        assert_eq!(cache.get("objects", "v1", b"a"), Some(b"one".to_vec()));
+        assert!(!path.exists());
+        Ok(())
+    }
+}

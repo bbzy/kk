@@ -51,6 +51,8 @@ pub mod hex_util;
 pub mod index;
 pub mod index_store;
 pub mod iter_util;
+pub mod lfs_cache;
+pub mod lfs_directory;
 pub mod lfs_pointer;
 pub mod matchers;
 pub mod merge;

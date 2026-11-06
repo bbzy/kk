@@ -28,7 +28,6 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::iter;
 use std::num::NonZeroU32;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 

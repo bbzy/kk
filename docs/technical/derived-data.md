@@ -6,7 +6,7 @@ Keys are fixed-width immutable object IDs. Completed values, including negative
 answers, are distinct from missing entries. Failures and pending work are never
 stored as answers.
 
-Small values use checksummed JSON shards. Writers merge under a per-shard file
+Non-LFS small values use checksummed JSON shards. Writers merge under a per-shard file
 lock and atomically replace the shard; batch publication writes each shard once.
 Readers retain a snapshot until refreshed. A separate computation claim can
 serialize producers: claim, refresh, recheck, compute, publish. Computation and
@@ -17,7 +17,39 @@ dependencies before their index entries. Readers must validate referenced
 blocks and recompute if any are missing or damaged. Cache write failures may
 leave an accurate result available in memory; errors reading the source remain
 errors. Storage does not recreate a deleted or moved repository. There is no
-new database, daemon, automatic eviction or change to repository GC policy.
+daemon, automatic eviction or change to repository GC policy for these clients.
+
+## LFS metadata
+
+LFS clients use the repository-local `lfs-cache.sqlite` database. Object
+classifications, history and policy results, push summaries and metadata blocks
+are independently checksummed records. A publication batches its rows and block
+dependencies into one synchronous SQLite transaction; it does not rewrite a JSON
+namespace. WAL permits concurrent readers with a single writer. Lock waits are
+bounded; a failed publication retains computed results in memory. Payload files
+remain in the existing LFS object store, outside SQLite.
+
+Working-copy directory indexes have stable identities, scoped to a working copy.
+Each identity maps to its current Git tree OID, direct candidate records and
+stable child identities. Separate counts distinguish pointer presence from
+candidate presence, including empty files. A pointer-content update does not
+change a parent's child identity. Producers pass changed entry names and final
+values after child trees finish; unchanged contributions do not propagate.
+Writers without complete deltas retain a reconstruction fallback. Checkout and
+reset reconcile the same index with their new tree.
+
+Root bindings and all graph changes commit atomically, conditional on the
+previous binding. Immutable OID facts are separate from mutable directory
+identities, so historical queries cannot accidentally reuse another tree's
+current contents. Candidate enumeration reads a consistent database snapshot.
+Unambiguous directory moves retain identities, copies allocate independent
+identities, and detached unreferenced directory records are reclaimed.
+
+Legacy LFS namespaces and their reachable, verified blocks are imported on first
+use. Old cache files are not removed, and new writes only use SQLite. Missing or
+invalid cache records fall back to source computation; missing source objects
+remain errors. Database replacement after corruption requires exclusive
+ownership of the cache lifecycle lock. No background daemon is introduced.
 
 ## Clients
 

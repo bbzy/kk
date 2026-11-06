@@ -765,6 +765,17 @@ impl Tree {
     }
 }
 
+/// One immediate tree entry changed by a tree writer.
+#[derive(Clone, Debug)]
+pub struct TreeEntryChange {
+    /// Entry basename in the containing directory.
+    pub name: crate::repo_path::RepoPathComponentBuf,
+    /// Previous value, or absent for an insertion.
+    pub before: Option<TreeValue>,
+    /// Final value, or absent for a removal.
+    pub after: Option<TreeValue>,
+}
+
 /// Creates a root commit object.
 pub fn make_root_commit(root_change_id: ChangeId, empty_tree_id: TreeId) -> Commit {
     let timestamp = Timestamp {
@@ -921,6 +932,18 @@ pub trait Backend: Any + Send + Sync + Debug {
     /// Writes the given tree at the given path to the backend and returns its
     /// ID.
     async fn write_tree(&self, path: &RepoPath, contents: &Tree) -> BackendResult<TreeId>;
+
+    /// Writes a tree using complete changes supplied by its producer.
+    async fn write_tree_with_changes(
+        &self,
+        path: &RepoPath,
+        contents: &Tree,
+        base: &TreeId,
+        _changes: &[TreeEntryChange],
+        _cache_scope: Option<&[u8]>,
+    ) -> BackendResult<TreeId> {
+        self.write_tree_with_base(path, contents, Some(base)).await
+    }
 
     /// Writes a rewritten tree with an optional base for derived-data reuse.
     async fn write_tree_with_base(

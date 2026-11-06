@@ -508,17 +508,22 @@ fn test_lfs_directory_summary_recovers_missing_and_corrupt_blocks() -> TestResul
         fs::write(root.join("file.bin"), b"payload".repeat(100))?;
         let tree = workspace.snapshot()?;
         let repo_path = workspace.repo_path();
-        assert!(repo_path.join("lfs-directory-state/v5").is_dir());
-        let blocks = repo_path.join("derived-data/blocks");
+        assert!(repo_path.join("lfs-cache.sqlite").is_file());
+        let connection = rusqlite::Connection::open(repo_path.join("lfs-cache.sqlite"))?;
         if corrupt {
-            for shard in fs::read_dir(&blocks)? {
-                for block in fs::read_dir(shard?.path())? {
-                    fs::write(block?.path(), b"corrupt derived block")?;
-                }
-            }
+            connection.execute(
+                "UPDATE blocks SET value=?1",
+                [b"corrupt derived block".as_slice()],
+            )?;
+            connection.execute(
+                "UPDATE directory_entries SET bytes=?1 WHERE bytes IS NOT NULL",
+                [b"corrupt candidate".as_slice()],
+            )?;
         } else {
-            fs::remove_dir_all(&blocks)?;
+            connection.execute("DELETE FROM blocks", [])?;
+            connection.execute("DELETE FROM directory_entries", [])?;
         }
+        drop(connection);
 
         let reloaded = workspace
             .env
@@ -543,7 +548,7 @@ fn test_lfs_directory_summary_recovers_missing_and_corrupt_blocks() -> TestResul
         assert_eq!(candidates.len(), 1);
         assert!(Pointer::parse(&candidates[testutils::repo_path("file.bin")]).is_some());
         jj_git_backend::lfs_state::flush(get_git_backend(repo.store())?);
-        assert!(blocks.is_dir());
+        assert!(repo_path.join("lfs-cache.sqlite").is_file());
         assert_eq!(
             list_files(repo.store(), &root, &commit.tree())
                 .block_on()?
@@ -567,8 +572,8 @@ fn test_push_cache_rebuilds_missing_blocks_and_preserves_source_errors() -> Test
     assert!(PushScanner::load(repo.as_ref())?.scan(&parent)?.is_needed());
     let backend = get_git_backend(repo.store())?;
     let root = backend.git_repo_path().parent().unwrap().parent().unwrap();
-    let blocks = root.join("derived-data/blocks");
-    fs::remove_dir_all(&blocks)?;
+    let connection = rusqlite::Connection::open(root.join("lfs-cache.sqlite"))?;
+    connection.execute("DELETE FROM blocks", [])?;
     // Index checksums still match, but every referenced block has disappeared.
     assert!(PushScanner::load(repo.as_ref())?.scan(&parent)?.is_needed());
     let mut tx = repo.start_transaction();
@@ -593,7 +598,7 @@ fn test_push_cache_rebuilds_missing_blocks_and_preserves_source_errors() -> Test
     )?;
     assert!(PushScanner::load(repo.as_ref())?.scan(&parent)?.is_needed());
     assert!(PushScanner::load(repo.as_ref())?.scan(&child)?.is_needed());
-    fs::remove_dir_all(&blocks)?;
+    connection.execute("DELETE FROM blocks", [])?;
     assert!(PushScanner::load(repo.as_ref())?.scan(&child).is_err());
     Ok(())
 }
@@ -612,13 +617,13 @@ fn test_push_cache_is_optional_and_shared_between_scanners() -> TestResult {
     assert!(!second.scan(&ordinary)?.is_needed());
     let backend = get_git_backend(repo.store())?;
     let root = backend.git_repo_path().parent().unwrap().parent().unwrap();
-    for name in ["lfs-objects", "lfs-history", "lfs-targets", "derived-data"] {
-        let path = root.join(name);
-        if path.exists() {
-            fs::remove_dir_all(&path)?;
-        }
-        fs::write(path, b"unwritable cache directory")?;
-    }
+    let connection = rusqlite::Connection::open(root.join("lfs-cache.sqlite"))?;
+    connection.execute_batch("CREATE TRIGGER deny_metadata BEFORE INSERT ON metadata BEGIN SELECT RAISE(ABORT,'unwritable cache'); END;
+        CREATE TRIGGER deny_blocks BEFORE INSERT ON blocks BEGIN SELECT RAISE(ABORT,'unwritable cache'); END;")?;
+    let ordinary = commit_with_tree(
+        repo.store(),
+        create_tree(repo, &[(repo_path("plain"), "changed ordinary")]),
+    );
     assert!(
         !PushScanner::load(repo.as_ref())?
             .scan(&ordinary)?
@@ -861,6 +866,92 @@ fn test_lfs_empty_file_with_untracked_rule_updates_manifest() -> TestResult {
     assert_tree_eq!(converted, workspace.snapshot()?);
     fs::remove_file(root.join(".gitattributes"))?;
     assert_tree_eq!(converted, workspace.snapshot()?);
+    Ok(())
+}
+
+#[test]
+fn test_lfs_sqlite_keeps_directory_identity_and_updates_only_candidates() -> TestResult {
+    let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = workspace.workspace.workspace_root().to_owned();
+    fs::create_dir_all(root.join("a/deep"))?;
+    fs::write(root.join(".gitattributes"), "*.bin filter=lfs\n")?;
+    fs::write(root.join("a/deep/file.bin"), b"first payload")?;
+    fs::write(root.join("a/deep/plain.txt"), b"ordinary")?;
+    workspace.snapshot()?;
+    let connection = rusqlite::Connection::open(workspace.repo_path().join("lfs-cache.sqlite"))?;
+    let node = |name: &str| -> rusqlite::Result<Vec<u8>> {
+        connection.query_row(
+            "SELECT child FROM directory_entries WHERE name=?1 AND child IS NOT NULL",
+            [name],
+            |row| row.get(0),
+        )
+    };
+    let deep = node("deep")?;
+    let node_count: i64 =
+        connection.query_row("SELECT COUNT(*) FROM directory_nodes", [], |row| row.get(0))?;
+    fs::write(root.join("a/deep/plain.txt"), b"changed ordinary")?;
+    workspace.snapshot()?;
+    assert_eq!(node("deep")?, deep);
+    let current_count: i64 =
+        connection.query_row("SELECT COUNT(*) FROM directory_nodes", [], |row| row.get(0))?;
+    assert_eq!(current_count, node_count);
+    let candidate_count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM directory_entries WHERE bytes IS NOT NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(candidate_count, 1);
+    fs::write(root.join("a/deep/file.bin"), b"new payload")?;
+    let tree = workspace.snapshot()?;
+    assert_eq!(node("deep")?, deep);
+    let candidates = jj_git_backend::lfs_state::candidates(&tree)?;
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(
+        Pointer::parse(&candidates[repo_path("a/deep/file.bin")])
+            .unwrap()
+            .size,
+        11
+    );
+    Ok(())
+}
+
+#[test]
+fn test_lfs_sqlite_move_reuses_identity_copy_is_independent_and_delete_reclaims() -> TestResult {
+    let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = workspace.workspace.workspace_root().to_owned();
+    fs::create_dir_all(root.join("old/deep"))?;
+    fs::write(root.join(".gitattributes"), "*.bin filter=lfs\n")?;
+    fs::write(root.join("old/deep/file.bin"), b"payload")?;
+    workspace.snapshot()?;
+    let connection = rusqlite::Connection::open(workspace.repo_path().join("lfs-cache.sqlite"))?;
+    let child = |name: &str| -> rusqlite::Result<Vec<u8>> {
+        connection.query_row(
+            "SELECT child FROM directory_entries WHERE name=?1 AND child IS NOT NULL",
+            [name],
+            |row| row.get(0),
+        )
+    };
+    let old = child("old")?;
+    fs::rename(root.join("old"), root.join("renamed"))?;
+    workspace.snapshot()?;
+    assert_eq!(child("renamed")?, old);
+    fs::create_dir_all(root.join("copy/deep"))?;
+    fs::copy(
+        root.join("renamed/deep/file.bin"),
+        root.join("copy/deep/file.bin"),
+    )?;
+    workspace.snapshot()?;
+    let copied = child("copy")?;
+    assert_ne!(copied, old);
+    fs::remove_dir_all(root.join("copy"))?;
+    workspace.snapshot()?;
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM directory_nodes WHERE id=?1)",
+        [&copied],
+        |row| row.get(0),
+    )?;
+    assert!(!exists);
+    assert_eq!(child("renamed")?, old);
     Ok(())
 }
 

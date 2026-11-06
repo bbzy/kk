@@ -1566,6 +1566,16 @@ impl TreeState {
         new_tree: &MergedTree,
         attribute_rules_unchanged: bool,
     ) -> Result<(), BackendError> {
+        #[cfg(feature = "git")]
+        if let Ok(backend) = crate::git::get_git_backend(&self.store) {
+            crate::lfs::state::reconcile_snapshot(
+                backend,
+                self.state_path.as_os_str().as_encoded_bytes(),
+                &self.tree,
+                new_tree,
+            )
+            .await;
+        }
         if self.tree.tree_ids_and_labels() != new_tree.tree_ids_and_labels() {
             self.file_states.snapshot_validated = false;
         }
@@ -2134,7 +2144,8 @@ impl TreeState {
             untracked_paths: untracked_paths_rx.into_iter().collect(),
             invalid_utf8_paths: invalid_utf8_paths_rx.into_iter().collect(),
         };
-        let mut tree_builder = MergedTreeBuilder::new(self.tree.clone());
+        let mut tree_builder = MergedTreeBuilder::new(self.tree.clone())
+            .with_cache_scope(self.state_path.as_os_str().as_encoded_bytes().to_vec());
         for (path, id) in *submodule_updates {
             if sparse_matcher.matches(path)
                 && matches!(
@@ -2163,6 +2174,14 @@ impl TreeState {
             deleted_files
         });
         let mut changed_file_states = file_states_rx.into_iter().collect_vec();
+        #[cfg(feature = "git")]
+        if let Ok(backend) = crate::git::get_git_backend(&self.store) {
+            crate::lfs::state::begin_snapshot(
+                backend,
+                self.state_path.as_os_str().as_encoded_bytes(),
+                &self.tree,
+            );
+        }
         let new_tree = tree_builder.write_tree().await?;
         #[cfg(feature = "git")]
         let new_tree = if let Some(lfs) = lfs {
@@ -2214,6 +2233,15 @@ impl TreeState {
                     .get(path)
                     .is_some_and(|old| old.conversion_policy == 9)
             });
+        #[cfg(feature = "git")]
+        if let Ok(backend) = crate::git::get_git_backend(&self.store) {
+            crate::lfs::state::finish_snapshot(
+                backend,
+                self.state_path.as_os_str().as_encoded_bytes(),
+                &new_tree,
+            )
+            .await;
+        }
         changed_file_states.sort_unstable_by(|(path1, _), (path2, _)| path1.cmp(path2));
         #[cfg(feature = "git")]
         let lfs_changed_paths = FilesMatcher::new(
