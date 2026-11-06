@@ -171,6 +171,20 @@ impl State {
         if let Some(stored) = self.dirty_summaries.get(&id) {
             return Ok(stored.clone());
         }
+        // Newly written ordinary blobs are already classified in memory. Their
+        // enclosing directory summary is persisted; avoid a separate negative
+        // blob publication solely for the write that produced them.
+        if kind == gix::objs::Kind::Blob
+            && self
+                .loaded_nodes
+                .get(&id)
+                .is_some_and(|node| !node.has_lfs && node.candidates.is_empty())
+        {
+            return Ok(StoredNode {
+                has_lfs: false,
+                candidates: None,
+            });
+        }
         let stored = if let Some(node) = self.dirty_nodes.get(&id) {
             self.store_node(node)?
         } else if kind == gix::objs::Kind::Blob
@@ -566,10 +580,15 @@ pub(crate) fn record_blob(backend: &GitBackend, id: &[u8], bytes: &[u8]) {
     if let Ok(state) = shared(backend) {
         let mut state = state.lock().unwrap();
         let id = gix::ObjectId::from_bytes_or_panic(id);
+        let node = blob(bytes);
+        if !node.has_lfs && node.candidates.is_empty() {
+            state.loaded_nodes.insert(id, node);
+            return;
+        }
         if !state.dirty_nodes.contains_key(&id)
             && state.cached_node(id, gix::objs::Kind::Blob).is_none()
         {
-            state.dirty_nodes.insert(id, blob(bytes));
+            state.dirty_nodes.insert(id, node);
             state.dirty_node_ids.insert(id, gix::objs::Kind::Blob);
         }
     }
@@ -884,6 +903,56 @@ mod tests {
             RepoPathComponent::new(name).unwrap().to_owned(),
             TreeValue::Tree(id),
         )])
+    }
+
+    #[test]
+    fn written_ordinary_blobs_need_no_persisted_negative_facts() -> crate::tests::TestResult {
+        for hash in [gix::hash::Kind::Sha1, gix::hash::Kind::Sha256] {
+            let temp = crate::tests::new_temp_dir();
+            let path = temp.path().join("store");
+            std::fs::create_dir(&path)?;
+            let backend = GitBackend::init_internal(&settings(), &path, hash)?;
+            let first = backend
+                .write_file(RepoPath::root(), &mut b"ordinary".as_slice())
+                .block_on()?;
+            let base = backend
+                .write_tree(RepoPath::root(), &tree(&[("file", first)]))
+                .block_on()?;
+            flush(&backend);
+            let second = backend
+                .write_file(RepoPath::root(), &mut b"changed ordinary".as_slice())
+                .block_on()?;
+            let next = backend
+                .write_tree_with_base(
+                    RepoPath::root(),
+                    &tree(&[("file", second.clone())]),
+                    Some(&base),
+                )
+                .block_on()?;
+            flush(&backend);
+            assert!(!temp.path().join("lfs-ordinary-blobs").exists());
+            assert!(!temp.path().join("lfs-blob-state").exists());
+
+            let fresh = GitBackend::load(&settings(), &path)?;
+            let mut state = shared(&fresh)?.lock().unwrap();
+            let directory = state.node(
+                &fresh,
+                gix::ObjectId::from_bytes_or_panic(next.as_bytes()),
+                gix::objs::Kind::Tree,
+            )?;
+            assert!(!directory.has_lfs);
+            assert!(directory.candidates.is_empty());
+            // An independent blob query must still classify the original
+            // object correctly when no persisted negative fact exists.
+            let file = state.node(
+                &fresh,
+                gix::ObjectId::from_bytes_or_panic(second.as_bytes()),
+                gix::objs::Kind::Blob,
+            )?;
+            assert!(!file.has_lfs);
+            assert!(file.candidates.is_empty());
+        }
+        Ok(())
     }
 
     #[test]
