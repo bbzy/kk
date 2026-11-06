@@ -434,7 +434,7 @@ impl State {
             entries.push((*id, stored));
         }
         self.nodes
-            .put_many(trees.iter().map(|(id, node)| (id.as_bytes(), node.clone())))?;
+            .put_many_parallel(trees.iter().map(|(id, node)| (id.as_bytes(), node.clone())))?;
         self.blobs
             .put_many(blobs.iter().map(|(id, node)| (id.as_bytes(), node.clone())))?;
         self.ordinary_blobs.put_many(

@@ -302,6 +302,52 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
         Ok(())
     }
 
+    /// Publishes independent shards concurrently, retaining the normal per-shard
+    /// merge and failure behavior. Small batches use the sequential writer.
+    pub fn put_many_parallel<'a>(
+        &self,
+        entries: impl IntoIterator<Item = (&'a [u8], V)>,
+    ) -> io::Result<()>
+    where
+        V: Send,
+    {
+        let mut shards: BTreeMap<u8, Vec<(&[u8], V)>> = BTreeMap::new();
+        for (key, value) in entries {
+            let shard = *key
+                .first()
+                .ok_or_else(|| io::Error::other("empty derived-data key"))?;
+            shards.entry(shard).or_default().push((key, value));
+        }
+        if shards.len() < 16 {
+            return self.put_many(shards.into_values().flatten());
+        }
+
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |count| count.get())
+            .min(4);
+        if workers == 1 {
+            return self.put_many(shards.into_values().flatten());
+        }
+        let mut batches: Vec<Vec<_>> = (0..workers).map(|_| Vec::new()).collect();
+        for (index, entries) in shards.into_values().enumerate() {
+            batches[index % workers].extend(entries);
+        }
+        std::thread::scope(|scope| {
+            let writers: Vec<_> = batches
+                .into_iter()
+                .map(|batch| scope.spawn(move || self.put_many(batch)))
+                .collect();
+            let mut result = Ok(());
+            for writer in writers {
+                let written = writer.join().expect("derived-data writer panicked");
+                if result.is_ok() {
+                    result = written;
+                }
+            }
+            result
+        })
+    }
+
     /// Waits for exclusive computation ownership. Refresh and recheck afterward.
     ///
     /// This is independent of shard publication locks. Callers must not acquire
@@ -391,6 +437,54 @@ fn checksum<V: ContentHash>(entries: &BTreeMap<String, V>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_publication_failure_preserves_memory_for_retry() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        let data = store.namespace::<bool>("parallel", "v1")?;
+        let keys: Vec<_> = (0..32).map(|shard| [shard, 0]).collect();
+        fs::write(temp.path().join("parallel"), b"blocked")?;
+        assert!(
+            data.put_many_parallel(keys.iter().map(|key| (key.as_slice(), true)))
+                .is_err()
+        );
+        for key in &keys {
+            assert_eq!(data.get(key), Some(true));
+        }
+        fs::remove_file(temp.path().join("parallel"))?;
+        data.put_many_parallel(keys.iter().map(|key| (key.as_slice(), true)))?;
+        let fresh = store.namespace::<bool>("parallel", "v1")?;
+        for key in keys {
+            assert_eq!(fresh.get(&key), Some(true));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_batches_merge_with_other_producers() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = DerivedDataStore::new(temp.path().to_owned());
+        let first = store.namespace::<bool>("parallel", "v1")?;
+        let second = store.namespace::<bool>("parallel", "v1")?;
+        let first_keys: Vec<_> = (0..64).map(|shard| [shard, 0]).collect();
+        let second_keys: Vec<_> = (0..64).map(|shard| [shard, 1]).collect();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                first.put_many_parallel(first_keys.iter().map(|key| (key.as_slice(), true)))
+            });
+            second.put_many_parallel(second_keys.iter().map(|key| (key.as_slice(), false)))?;
+            writer.join().unwrap()
+        })?;
+        let fresh = store.namespace::<bool>("parallel", "v1")?;
+        for key in first_keys {
+            assert_eq!(fresh.get(&key), Some(true));
+        }
+        for key in second_keys {
+            assert_eq!(fresh.get(&key), Some(false));
+        }
+        Ok(())
+    }
 
     #[test]
     fn legacy_bool_encoding_and_batch_merge() -> io::Result<()> {
