@@ -152,7 +152,7 @@ impl GitSubprocessContext {
     ) -> Result<(), GitSubprocessError> {
         let mut command = self.create_command();
         command.args(["config", "--null", "--list", "--includes"]);
-        let bytes = crate::git_shallow_fetch::output(command)?;
+        let bytes = output(command)?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|err| GitSubprocessError::External(err.to_string()))?;
         let quote = |value: &str| {
@@ -1631,4 +1631,16 @@ mod credential_tests {
                 .is_err()
         );
     }
+}
+
+pub(crate) fn output(mut command: Command) -> Result<Vec<u8>, GitSubprocessError> {
+    let output = command
+        .output()
+        .map_err(|err| GitSubprocessError::External(format!("{err:#?}")))?;
+    if !output.status.success() {
+        return Err(GitSubprocessError::External(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    Ok(output.stdout)
 }

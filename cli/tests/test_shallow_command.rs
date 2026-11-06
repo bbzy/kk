@@ -543,7 +543,7 @@ fn test_shallow_resumes_after_collection_failure() {
 }
 
 #[test]
-fn test_fetch_keeps_skipped_refs_and_accepts_known_safe_targets() {
+fn test_fetch_restores_old_refs_and_accepts_known_safe_targets() {
     let env = TestEnvironment::default();
     let fixture = setup(&env);
     let work = env.work_dir("repo");
@@ -554,16 +554,16 @@ fn test_fetch_keeps_skipped_refs_and_accepts_known_safe_targets() {
     set_ref(&fixture.remote, "refs/heads/safe", fixture.tip);
     set_ref(&fixture.remote, "refs/tags/safe-tag", fixture.tip);
     let result = work.run_jj(["fetch", "--all-remotes"]).success();
-    assert!(
-        result.stderr.raw().contains("depends on discarded history"),
-        "{result}"
+    assert!(!result.stderr.raw().contains("Skipped"), "{result}");
+    assert_eq!(
+        target(&work, "master@origin"),
+        fixture.discarded.to_string()
     );
-    assert_eq!(target(&work, "master@origin"), fixture.tip.to_string());
     assert_eq!(target(&work, "safe@origin"), fixture.tip.to_string());
     assert!(
         git::open(work.git_dir())
             .find_object(fixture.discarded)
-            .is_err()
+            .is_ok()
     );
     fixture
         .remote
@@ -577,7 +577,7 @@ fn test_fetch_keeps_skipped_refs_and_accepts_known_safe_targets() {
 }
 
 #[test]
-fn test_fetch_skips_unverifiable_targets_without_filter_support() {
+fn test_fetch_accepts_targets_without_filter_support() {
     let env = TestEnvironment::default();
     let fixture = setup(&env);
     let work = env.work_dir("repo");
@@ -592,23 +592,20 @@ fn test_fetch_skips_unverifiable_targets_without_filter_support() {
     );
     let blob = fixture.remote.write_blob(b"not fetched").unwrap().detach();
     let result = work.run_jj(["fetch"]).success();
-    assert!(
-        result.stderr.raw().contains("cannot verify dependencies"),
-        "{result}"
-    );
-    assert_eq!(target(&work, "master@origin"), fixture.tip.to_string());
+    assert!(!result.stderr.raw().contains("cannot verify dependencies"));
+    assert_eq!(target(&work, "master@origin"), update.commit_id.to_string());
     let backing = git::open(work.git_dir());
-    assert!(backing.find_object(update.commit_id).is_err());
-    assert!(backing.find_object(blob).is_err());
+    assert!(backing.find_object(update.commit_id).is_ok());
+    assert!(backing.find_object(blob).is_ok());
 
     set_ref(&fixture.remote, "refs/heads/new-branch", update.commit_id);
     let result = work.run_jj(["fetch", "-b", "new-branch"]).success();
-    assert!(result.stderr.raw().contains("cannot verify dependencies"));
+    assert!(!result.stderr.raw().contains("cannot verify dependencies"));
     assert!(!result.stderr.raw().contains("No matching branches"));
     assert!(
         git::open(work.git_dir())
             .find_object(update.commit_id)
-            .is_err()
+            .is_ok()
     );
 
     let result = work.run_jj(["fetch", "-b", "absent-branch"]).success();
@@ -617,13 +614,13 @@ fn test_fetch_skips_unverifiable_targets_without_filter_support() {
 
 #[cfg(feature = "git-network")]
 #[test]
-fn test_fetch_metadata_rejects_merge_but_fetches_safe_snapshot() {
+fn test_fetch_accepts_merge_and_safe_snapshot() {
     check_fetch_metadata("2");
 }
 
 #[cfg(feature = "git-network")]
 #[test]
-fn test_fetch_metadata_with_protocol_v1() {
+fn test_fetch_merge_with_protocol_v1() {
     check_fetch_metadata("1");
 }
 
@@ -682,29 +679,28 @@ fn check_fetch_metadata(protocol: &str) {
             )
             .unwrap();
     }
-    // An opaque tag may point to a blob. It must never be explicitly wanted
-    // during metadata inspection, since filters do not omit wanted objects.
     set_ref(&fixture.remote, "refs/tags/blob", forbidden_blob);
+    let boundaries = fs::read(work.git_dir().join("shallow")).unwrap();
     let result = work.run_jj(["fetch", "--all-remotes"]).success();
-    assert!(
-        result.stderr.raw().contains("depends on discarded history"),
-        "{result}"
-    );
+    assert!(!result.stderr.raw().contains("Skipped"), "{result}");
     assert_eq!(target(&work, "master@origin"), safe.commit_id.to_string());
+    assert_eq!(
+        target(&work, "unsafe@origin"),
+        unsafe_commit.commit_id.to_string()
+    );
     let backing = git::open(work.git_dir());
-    assert!(backing.find_object(fixture.discarded).is_err());
-    assert!(backing.find_object(unsafe_commit.commit_id).is_err());
-    assert!(backing.find_object(forbidden_blob).is_err());
+    assert!(backing.find_object(fixture.discarded).is_ok());
+    assert!(backing.find_object(unsafe_commit.commit_id).is_ok());
+    assert!(backing.find_object(forbidden_blob).is_ok());
     assert_eq!(target(&work, "safe-annotated"), safe.commit_id.to_string());
-    for name in ["unsafe", "unsafe-annotated", "blob"] {
-        assert!(
-            backing
-                .try_find_reference(&format!("refs/jj/remote-tags/origin/{name}"))
-                .unwrap()
-                .is_none(),
-            "unexpectedly fetched tag {name} using protocol {protocol}"
-        );
-    }
+    assert_eq!(
+        target(&work, "unsafe-annotated"),
+        unsafe_commit.commit_id.to_string()
+    );
+    assert_eq!(
+        fs::read(work.git_dir().join("shallow")).unwrap(),
+        boundaries
+    );
     // The safe snapshot can reuse content whose only old copy was collected.
     assert!(backing.find_object(fixture.blob).is_ok());
 }
@@ -972,16 +968,12 @@ fn test_fetch_unshallow_preserves_protection_for_unrestored_history() {
             ))
     );
     set_ref(&fixture.remote, "refs/heads/still-discarded", old.commit_id);
-    let result = work.run_jj(["fetch"]).success();
-    assert!(
-        result.stderr.raw().contains("depends on discarded history"),
-        "{result}"
+    work.run_jj(["fetch"]).success();
+    assert_eq!(
+        target(&work, "still-discarded@origin"),
+        old.commit_id.to_string()
     );
-    assert!(
-        git::open(work.git_dir())
-            .find_object(old.commit_id)
-            .is_err()
-    );
+    assert!(git::open(work.git_dir()).find_object(old.commit_id).is_ok());
 }
 
 #[test]

@@ -428,7 +428,7 @@ pub async fn stage_fetch(
     options: GitSubprocessOptions,
     request: serde_json::Value,
 ) -> Result<()> {
-    use crate::git_shallow_fetch::output;
+    use crate::git_subprocess::output;
     use crate::git_subprocess::GitSubprocessContext;
 
     crate::git::validate_remote_name(remote).map_err(|err| invalid(err.to_string()))?;

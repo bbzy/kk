@@ -141,8 +141,8 @@ pub struct FetchArgs {
     /// Restore the history available on the remote
     ///
     /// Also restores history removed by `kk shallow`. Without this option,
-    /// fetch preserves existing shallow boundaries and discarded-history
-    /// protection. If the remote is shallow, some history may remain unavailable.
+    /// fetch preserves existing shallow boundaries, but may restore discarded
+    /// history reached through other parent paths. If the remote is shallow, some history may remain unavailable.
     /// An already complete repository is fetched normally.
     #[arg(long)]
     unshallow: bool,

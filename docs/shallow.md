@@ -52,39 +52,18 @@ coordinated by this lock.
 
 ## Fetch after shallow
 
-After history has actually been discarded, `kk fetch` first inspects commit
-metadata before fetching snapshots. If any parent of a new target depends on a
-discarded commit, that bookmark or tag is skipped. This also applies to a new
-merge on the main branch. An existing skipped remote reference keeps its old
-local target; it is not treated as deleted. Other verified references continue
-to update, and genuinely deleted remote references are still pruned.
+Ordinary `kk fetch` uses Git's native shallow negotiation. Existing shallow
+boundaries remain traversal endpoints, but new branches or merge parent paths
+may restore previously discarded history when they bypass those boundaries.
+Such references are fetched normally; there is no separate commit metadata
+inspection, filter requirement, or metadata download budget.
 
-Dependency inspection stops at a locally retained commit, including an existing
-shallow boundary. Accepted commits receive complete snapshots, even when those
-snapshots reuse content that was previously collected. The payload fetch uses
-the exact object IDs inspected, so a moving remote ref cannot substitute an
-uninspected target.
-
-Metadata inspection requires remote support for Git's `filter tree:0` transfer.
-Inspection is bounded to ancestor depths 32, 128, 512, 2048 and 8192, with a
-cumulative 32 MiB metadata pack budget per remote. If filtering or shallow
-negotiation is unavailable, or dependencies cannot be verified, the affected
-refs are skipped with a reason and counted in a per-remote summary. There is no fallback to downloading their trees or
-blobs. A tag target not available locally or in an advertised branch's inspected
-history is conservatively skipped: an opaque tag may name a blob, and explicitly
-requesting that object could defeat the metadata-only filter.
-
-A branch advertised by the remote still exists when dependency inspection skips
-its update. It is not reported as a missing branch, even if it has never been
-imported locally.
-
-These fetch restrictions apply only to repositories with recorded history
-discarded by `kk shallow`. Ordinary shallow clones retain their existing fetch
-behavior.
+Use `kk fetch --unshallow` to explicitly restore history across existing shallow
+boundaries. Ordinary fetch does not automatically unshallow the repository.
 
 ## Add or extend local history fragments
 
-Ordinary fetch retains discarded-history protection. Explicit finite fetches can
+Explicit finite fetches can
 restore selected snapshots without restoring all their ancestors:
 
 ```shell
@@ -118,7 +97,7 @@ checkout, explicit snapshot comparisons, and creating a child remain available.
 
 Explicitly fetched snapshots are not permanently pinned: a later `kk shallow`
 can remove eligible history under its normal publication, immutability and
-reference rules. Only explicitly restored commits lose discarded protection.
+reference rules.
 
 The first graph update using independent parent edges upgrades the local store
 marker to `git-partial-history-v2`. Older kk versions reject this store rather
@@ -145,7 +124,7 @@ further. A remote that cannot satisfy a date request reports an error without
 falling back to full restoration.
 
 Restoration honors the usual remote, branch, tag, and `--tracked` selections.
-Only verified restored commits lose their discarded-history protection. Commit
+Verified restored commits are removed from discarded-history bookkeeping. Commit
 IDs, local work, and existing operation history are preserved; previously
 discarded operations cannot be restored. Interrupted restoration requires the
 same selection and `--since` expression on retry. Relative dates keep the
