@@ -309,7 +309,8 @@ pub fn child_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleE
             Err(err) => return Err(err.into()),
         }
     }
-    if fs::symlink_metadata(disk.join(".git")).is_ok() {
+    if fs::symlink_metadata(disk.join(".git")).is_ok() && !crate::workspace::has_virtual_git(&disk)
+    {
         return Err(SubmoduleError(format!(
             "Ordinary Git submodule at {} is unsupported; migrate it to kk separately",
             disk.display()

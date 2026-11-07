@@ -325,8 +325,10 @@ or gitlink conflicts with existing kk revision and restore commands.
 ## Creating an empty repo
 
 Use `kk init <name>`. Git data is stored in `.kk/repo/store/git`; the
-workspace has no top-level `.git` directory. Initialization refuses a
-destination containing a `.git` directory or worktree file.
+workspace normally has no top-level `.git` directory.
+[`kk virtual-git generate`](virtual-git.md) can create a marked, one-way Git
+view for build tools; ordinary Git metadata remains unsupported. Initialization
+refuses a destination containing a `.git` directory or worktree file.
 
 ## Using an existing Git repository
 

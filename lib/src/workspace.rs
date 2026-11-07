@@ -162,6 +162,20 @@ pub struct Workspace {
     working_copy: Box<dyn WorkingCopy>,
 }
 
+/// Whether Git metadata is a marked KK compatibility view.
+pub fn has_virtual_git(root: &Path) -> bool {
+    is_virtual_git_metadata(&root.join(".git"))
+}
+
+/// Validate a generated view or its recovery directory without following symlinks.
+pub fn is_virtual_git_metadata(metadata: &Path) -> bool {
+    if !metadata.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let marker = metadata.join("kk-virtual.toml");
+    marker.symlink_metadata().is_ok_and(|m| m.is_file())
+}
+
 /// Whether a workspace contains Git metadata that prevents kk initialization or loading.
 pub fn has_git_repository(workspace_root: &Path) -> bool {
     let git_path = workspace_root.join(".git");
@@ -823,7 +837,7 @@ impl WorkspaceLoader for DefaultWorkspaceLoader {
             }));
         }
 
-        if has_git_repository(&self.workspace_root) {
+        if has_git_repository(&self.workspace_root) && !has_virtual_git(&self.workspace_root) {
             return Err(WorkspaceLoadError::GitWorkingDirectory);
         }
 

@@ -1,0 +1,59 @@
+# Virtual Git metadata
+
+Some build tools require Git metadata even when kk owns the working directory.
+Run `kk virtual-git generate` before invoking those tools. Add `--recursive`
+to include local nested kk repositories and loaded submodules. Missing submodules
+are skipped without being loaded.
+
+Generation reports the current repository, object export progress, and completion
+or failure on stderr. Object progress is reported at most once per second.
+Use the global `--quiet` option to suppress these status messages.
+
+A regular `.git/kk-virtual.toml` file marks the directory as a kk compatibility
+view and stores effective depth, unshallow, trees, blobs and recursive parameters.
+HEAD represents `@-`. Old `kk-virtual` markers are no longer recognized.
+On first generation only depth-one commit records are exported: original IDs, messages,
+authors, dates and parent relationships. No trees, file contents or index are
+generated. Plain `git log` and `git rev-parse` work; file queries, patches,
+statistics and accurate status require `--blobs`.
+
+- `--depth N`: export N commit layers; N must be positive.
+- `--unshallow`: export all locally available ancestors without downloading history.
+- `--trees`: export directory trees, without file contents or an index.
+- `--blobs`: export file contents and an index; implies `--trees`, enabling
+  status and diff. The former `--objects` flag is removed.
+
+`--depth` and `--unshallow` conflict. The former `--shallow` option is removed.
+Combine any mode with `--recursive`; each local target uses the same selection.
+Source shallow boundaries are preserved. All exported tips start at depth one;
+shared ancestors use their shortest parent-edge distance from those tips.
+Subsequent invocations reuse saved parameters. Explicit flags only expand depth
+and capabilities; unshallow, trees, blobs and recursive never revert by omission.
+Each recursive target merges the inherited request with its own saved parameters.
+Use `clean` before generating again to reduce the selection or disable capabilities.
+Parameters are published together with the generated metadata; invalid TOML
+stops generation without replacing the existing view.
+Bookmarks, tags, remote references and addresses are exported where unambiguous.
+Each repository's effective kk `user.name` and `user.email` are refreshed.
+
+Repeat the command to refresh after kk commits or revision changes. Object files
+needed by the selected snapshots are reused incrementally, while references and
+the index are rebuilt from kk. All existing objects, including packs and objects
+no longer reachable from current refs, are retained. New commits connect to
+available parent history instead of re-shallowing existing history. Enabling
+trees or blobs fills in snapshots for that retained history when locally available.
+Generation is manual: later kk operations do not automatically refresh the view.
+Git reads the current working files, but uses the last generated HEAD and index.
+Git writes are never imported into kk and are discarded by regeneration.
+
+Multi-parent working commits, unresolved conflicts, and ambiguous references
+cause generation to fail without replacing the previous view. Each repository
+in a recursive run is handled independently; failures are reported after the
+remaining repositories have been processed.
+
+`kk virtual-git clean` always recurses through local nested kk repositories and
+loaded submodules. It removes only compatibility views with a valid kk virtual
+marker. Ordinary Git metadata is neither overwritten nor removed.
+
+Git objects are independent of kk's object database. Do not treat this view as
+a second version-control workflow: kk remains the source of truth.

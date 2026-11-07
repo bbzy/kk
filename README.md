@@ -83,6 +83,7 @@ repository and its registered workspaces in place.
 - [Terminal UI](docs/tui.md)
 - [Command reference](docs/cli-reference.md)
 - [Git compatibility and migration](docs/git-compatibility.md)
+- [Virtual Git metadata for build tools](docs/virtual-git.md)
 - [Shallow history](docs/shallow.md)
 - [Commit bundles and SSH synchronization](docs/bundle.md)
 - [Remote builds and shared repository pools](docs/remote-build.md)

@@ -146,6 +146,9 @@ This document contains the help content for the `kk` command-line program.
 * [`kk util markdown-help`↴](#kk-util-markdown-help)
 * [`kk util snapshot`↴](#kk-util-snapshot)
 * [`kk version`↴](#kk-version)
+* [`kk virtual-git`↴](#kk-virtual-git)
+* [`kk virtual-git generate`↴](#kk-virtual-git-generate)
+* [`kk virtual-git clean`↴](#kk-virtual-git-clean)
 * [`kk workspace`↴](#kk-workspace)
 * [`kk workspace add`↴](#kk-workspace-add)
 * [`kk workspace forget`↴](#kk-workspace-forget)
@@ -230,6 +233,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `unsign` — Drop a cryptographic signature
 * `util` — Infrequently used commands such as for generating shell completions
 * `version` — Display version information
+* `virtual-git` — Export a one-way Git view for build tools
 * `workspace` — Commands for working with workspaces
 
 ###### **Options:**
@@ -1418,7 +1422,7 @@ If a working-copy commit gets abandoned, it will be given a new, empty commit. T
 * `--all-remotes` — Fetch from all remotes
 * `--unshallow` — Restore the history available on the remote
 
-   Also restores history removed by `kk shallow`. Without this option, fetch preserves existing shallow boundaries and discarded-history protection. If the remote is shallow, some history may remain unavailable. An already complete repository is fetched normally.
+   Also restores history removed by `kk shallow`. Without this option, fetch preserves existing shallow boundaries, but may restore discarded history reached through other parent paths. If the remote is shallow, some history may remain unavailable. An already complete repository is fetched normally.
 * `--since <DATE>` — Restore history since this date (for example, "7 days ago")
 
    Requires --unshallow. Uses committer timestamps and the local time zone. Preserves existing older history. Without this option, --unshallow restores all history available on the selected remotes.
@@ -4402,6 +4406,45 @@ suitable for checks such as these.
 Display version information
 
 **Usage:** `kk version`
+
+
+
+## `kk virtual-git`
+
+Export a one-way Git view for build tools
+
+**Usage:** `kk virtual-git <COMMAND>`
+
+###### **Subcommands:**
+
+* `generate` — Generate or incrementally refresh Git metadata from kk
+* `clean` — Recursively remove only KK-generated Git metadata
+
+
+
+## `kk virtual-git generate`
+
+Generate or incrementally refresh Git metadata from kk.
+
+HEAD represents @-. Use --trees for directory structure, or --blobs for file contents and an index. Saved parameters in .git/kk-virtual.toml are reused and only expanded. Git writes are never imported into kk.
+
+**Usage:** `kk virtual-git generate [OPTIONS]`
+
+###### **Options:**
+
+* `--recursive` — Include local nested workspaces and loaded submodules
+* `--unshallow` — Export all locally available ancestor history
+* `--depth <DEPTH>` — Export this many commit layers (default: 1)
+* `--trees` — Include directory trees without file contents
+* `--blobs` — Include file contents and an index; implies --trees
+
+
+
+## `kk virtual-git clean`
+
+Recursively remove only KK-generated Git metadata
+
+**Usage:** `kk virtual-git clean`
 
 
 

@@ -582,6 +582,9 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
     let mut files = Vec::new();
     let mut has_colocated_workspace = false;
     for root in workspaces.values() {
+        if crate::workspace::has_virtual_git(root) {
+            continue;
+        }
         let dot_git = root.join(".git");
         let metadata = match fs::symlink_metadata(&dot_git) {
             Ok(metadata) => metadata,
@@ -737,13 +740,18 @@ fn check_git_submodules(
     // workspace before suggesting removal of the shared storage.
     let mut initialized = Vec::new();
     for (name, root) in workspaces {
-        if !colocated && fs::symlink_metadata(root.join(".git")).is_err() {
+        if !colocated
+            && (fs::symlink_metadata(root.join(".git")).is_err()
+                || crate::workspace::has_virtual_git(root))
+        {
             continue;
         }
         let declarations = crate::submodule::ModulesFile::load(root).map_err(wrap)?;
         for module in declarations.modules().map_err(wrap)? {
             let path = module.path.to_fs_path(root).map_err(wrap)?;
-            if fs::symlink_metadata(path.join(".git")).is_ok() {
+            if fs::symlink_metadata(path.join(".git")).is_ok()
+                && !crate::workspace::has_virtual_git(&path)
+            {
                 initialized.push(format!(
                     "  {} (workspace '{}')",
                     path.display(),
