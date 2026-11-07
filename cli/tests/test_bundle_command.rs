@@ -1070,3 +1070,26 @@ fn test_bundle_sync_from_resumes_published_imports_on_both_ends() -> TestResult 
     }
     Ok(())
 }
+
+#[test]
+fn test_bundle_apply_rebuilds_missing_index() -> TestResult {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file("file", "payload");
+    source.run_jj(["describe", "-m", "source"]).success();
+    let head = revision(&source, "@", "commit_id");
+    source
+        .run_jj(["bundle", "pack", "root()..@", "../cache.kkbundle"])
+        .success();
+    env.run_jj_in(".", ["init", "target"]).success();
+    let target = env.work_dir("target");
+    for name in ["segments", "op_links", "changed_paths"] {
+        fs::remove_dir_all(target.root().join(".kk/repo/index").join(name))?;
+    }
+    target
+        .run_jj(["bundle", "apply", "../cache.kkbundle"])
+        .success();
+    assert_eq!(revision(&target, &head, "commit_id"), head);
+    Ok(())
+}

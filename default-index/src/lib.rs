@@ -26,6 +26,7 @@
 mod protos;
 
 mod bit_set;
+mod cache_io;
 mod changed_path;
 mod composite;
 mod entry;

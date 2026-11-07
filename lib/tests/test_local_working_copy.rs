@@ -42,6 +42,7 @@ use jj_core::merge::Merge;
 use jj_core::merge::SameChange;
 use jj_core::merged_tree::MergedTree;
 use jj_core::merged_tree_builder::MergedTreeBuilder;
+use jj_core::object_id::ObjectId as _;
 use jj_core::op_store::OperationId;
 use jj_core::ref_name::WorkspaceName;
 use jj_core::repo_path::RepoPath;
@@ -124,6 +125,162 @@ fn check_vfat(dir: &Path) -> bool {
 
 fn to_owned_path_vec(paths: &[&RepoPath]) -> Vec<RepoPathBuf> {
     paths.iter().map(|&path| path.to_owned()).collect()
+}
+
+#[test_case("none", false)]
+#[test_case("none", true)]
+#[test_case("empty", false)]
+#[test_case("empty", true)]
+#[test_case("nested", false)]
+#[test_case("nested", true)]
+fn test_gitlink_updates_preserve_ordinary_snapshot_paths(mode: &str, edit: bool) -> TestResult {
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &workspace.repo;
+    let root = workspace.workspace.workspace_root().to_owned();
+    let state_path = workspace.env.root().join("gitlink-state");
+    std::fs::create_dir(&state_path)?;
+    let settings = TreeStateSettings::try_from_user_settings(repo.settings())?;
+    let mut tx = repo.start_transaction();
+    let before = write_random_commit(tx.repo_mut()).id().clone();
+    let after = write_random_commit(tx.repo_mut()).id().clone();
+    let ordinary = repo_path("ordinary.txt");
+    let module = repo_path_buf("module");
+    let base = create_tree(repo, &[(ordinary, "unchanged\n")]);
+    let mut builder = MergedTreeBuilder::new(base);
+    builder.set_or_remove(module.clone(), Some(TreeValue::GitSubmodule(before)));
+    let tree = builder.write_tree().block_on()?;
+    let mut state = TreeState::init(
+        repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    state.check_out(&tree).block_on()?;
+    std::fs::create_dir(root.join("assets"))?;
+    std::fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n")?;
+    std::fs::write(
+        root.join("assets/payload.bin"),
+        "already materialized parent payload\n",
+    )?;
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    state.save()?;
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    state.save()?;
+    let manifest = std::fs::read(root.join(".kklfs")).ok();
+    let payload_value = state
+        .current_tree()
+        .path_value(repo_path("assets/payload.bin"))
+        .block_on()?;
+    let Some(TreeValue::File { id, .. }) = payload_value.as_normal() else {
+        panic!("parent LFS file lost");
+    };
+    assert!(
+        jj_lib::lfs::Pointer::parse(&testutils::read_file(
+            repo.store(),
+            repo_path("assets/payload.bin"),
+            id
+        ))
+        .is_some()
+    );
+    let cache_store = jj_core::derived_data::DerivedDataStore::new_lfs(
+        workspace.workspace.repo_path().to_owned(),
+    );
+    let cache = cache_store.lfs_cache().unwrap().clone();
+    let scope = state_path.as_os_str().as_encoded_bytes().to_vec();
+    let (index, valid) = jj_core::lfs_directory::DirectoryIndex::load(
+        cache.clone(),
+        scope.clone(),
+        state
+            .current_tree()
+            .tree_ids()
+            .as_resolved()
+            .unwrap()
+            .as_bytes(),
+    )?;
+    assert!(
+        valid,
+        "initial snapshot must publish its directory identity"
+    );
+    let stable_root = index.root;
+    let stable_assets = index.entry(index.root, "assets")?;
+    assert!(
+        stable_assets.is_some(),
+        "materialized LFS subtree must be indexed"
+    );
+    let ordinary_state = state.file_states().get(ordinary).unwrap();
+    let mut observed_settings = settings;
+    if mode != "none" {
+        let mut paths = Vec::new();
+        if mode == "nested" {
+            paths.push(PathBuf::from("module/file"));
+        }
+        if edit {
+            paths.push(PathBuf::from("ordinary.txt"));
+        }
+        observed_settings.fsmonitor_settings = FsmonitorSettings::Test {
+            changed_files: paths,
+        };
+    }
+    let mut state = TreeState::load(
+        repo.store().clone(),
+        root.clone(),
+        state_path,
+        &observed_settings,
+    )?;
+    std::fs::create_dir_all(root.join("module"))?;
+    std::fs::write(root.join("module/file"), "belongs to child\n")?;
+    if edit {
+        std::fs::write(root.join("ordinary.txt"), "ordinary edit\n")?;
+    }
+    let updates = [(module.clone(), after.clone())];
+    let options = SnapshotOptions {
+        submodule_updates: &updates,
+        ..empty_snapshot_options()
+    };
+    assert!(state.snapshot(&options).block_on()?.0);
+    let (index, valid) = jj_core::lfs_directory::DirectoryIndex::load(
+        cache,
+        scope,
+        state
+            .current_tree()
+            .tree_ids()
+            .as_resolved()
+            .unwrap()
+            .as_bytes(),
+    )?;
+    assert!(valid, "new tree must update the existing directory mapping");
+    assert_eq!(
+        index.root, stable_root,
+        "Git OID changes must not replace the stable directory identity"
+    );
+    assert_eq!(index.entry(index.root, "assets")?, stable_assets);
+    assert_eq!(
+        std::fs::read(root.join("assets/payload.bin"))?,
+        b"already materialized parent payload\n"
+    );
+    assert_eq!(std::fs::read(root.join(".kklfs")).ok(), manifest);
+    assert_eq!(
+        state
+            .current_tree()
+            .path_value(&module)
+            .block_on()?
+            .as_normal(),
+        Some(&TreeValue::GitSubmodule(after))
+    );
+    assert!(state.file_states().get(repo_path("module/file")).is_none());
+    if edit {
+        let value = state.current_tree().path_value(ordinary).block_on()?;
+        let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+            panic!("ordinary file lost");
+        };
+        assert_eq!(
+            testutils::read_file(repo.store(), ordinary, id),
+            b"ordinary edit\n"
+        );
+    } else {
+        assert_eq!(state.file_states().get(ordinary).unwrap(), ordinary_state);
+    }
+    Ok(())
 }
 
 #[test]
@@ -607,7 +764,7 @@ fn test_checkout_initializes_conversion_fingerprint(configured: &str, limit: u64
     assert_eq!(state.check_out(&tree).block_on()?.skipped_files, 0);
     state.save()?;
     let saved = working_copy_proto::TreeState::decode(
-        std::fs::read(state_path.join("tree_state"))?.as_slice(),
+        crate::read_tree_state(state_path.join("tree_state"))?.as_slice(),
     )?;
     assert!(saved.conversion_fingerprint.is_some());
 
@@ -694,7 +851,7 @@ fn test_checkout_preserves_unknown_conversion_fingerprint(case: &str) -> TestRes
             }
             let path = state_path.join("tree_state");
             let mut saved =
-                working_copy_proto::TreeState::decode(std::fs::read(&path)?.as_slice())?;
+                working_copy_proto::TreeState::decode(crate::read_tree_state(&path)?.as_slice())?;
             saved.conversion_fingerprint = None;
             if case == "monitored" {
                 saved.watchman_clock = Some(working_copy_proto::WatchmanClock {
@@ -721,7 +878,7 @@ fn test_checkout_preserves_unknown_conversion_fingerprint(case: &str) -> TestRes
     );
     state.save()?;
     let saved = working_copy_proto::TreeState::decode(
-        std::fs::read(state_path.join("tree_state"))?.as_slice(),
+        crate::read_tree_state(state_path.join("tree_state"))?.as_slice(),
     )?;
     assert_eq!(saved.conversion_fingerprint, None);
     let options = SnapshotOptions {
@@ -3176,8 +3333,9 @@ fn test_fsmonitor() -> TestResult {
             working_copy_proto::watchman_clock::WatchmanClock::StringClock("c:1:1".to_string()),
         ),
     };
-    let mut proto =
-        working_copy_proto::TreeState::decode(std::fs::read(&tree_state_path)?.as_slice())?;
+    let mut proto = working_copy_proto::TreeState::decode(
+        crate::read_tree_state(&tree_state_path)?.as_slice(),
+    )?;
     proto.watchman_clock = Some(old_watchman_clock.clone());
     std::fs::write(&tree_state_path, proto.encode_to_vec())?;
 
@@ -3222,7 +3380,9 @@ fn test_fsmonitor() -> TestResult {
     assert_tree_eq!(*tree_state.current_tree(), repo.store().empty_merged_tree());
     // Saving explicitly verifies that the in-memory clock was retained.
     tree_state.save()?;
-    let proto = working_copy_proto::TreeState::decode(std::fs::read(&tree_state_path)?.as_slice())?;
+    let proto = working_copy_proto::TreeState::decode(
+        crate::read_tree_state(&tree_state_path)?.as_slice(),
+    )?;
     assert_eq!(proto.watchman_clock, Some(old_watchman_clock));
 
     let (_, tree_state) = snapshot(&[foo_path]);
@@ -3651,5 +3811,53 @@ fn test_always_store_empty_tree() -> TestResult {
         .expect("empty tree should be stored in the git repo");
     assert_eq!(empty_tree.kind, gix::objs::Kind::Tree);
     assert!(empty_tree.data.is_empty());
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+fn test_shared_watchman_query_rejects_stale_scope_without_another_rpc() -> TestResult {
+    use jj_lib::fsmonitor::WatchmanConfig;
+    use jj_lib::fsmonitor::watchman;
+
+    let workspace = TestWorkspace::init();
+    let local = workspace
+        .workspace
+        .working_copy()
+        .downcast_ref::<LocalWorkingCopy>()
+        .unwrap();
+    let config = WatchmanConfig {
+        register_trigger: false,
+    };
+    let clock = |value: &str| working_copy_proto::WatchmanClock {
+        watchman_clock: Some(
+            working_copy_proto::watchman_clock::WatchmanClock::StringClock(value.to_owned()),
+        ),
+    };
+    let anchor = clock("c:shared-anchor");
+    let result = || (watchman::Clock::from(anchor.clone()), Some(Vec::new()));
+
+    // A matching, unchanged scope may use the shared incremental response.
+    local.prepare_shared_watchman_query(None, config.clone(), result());
+    let reused = local.query_watchman(&config).block_on()?;
+    assert_eq!(working_copy_proto::WatchmanClock::from(reused.0), anchor);
+    assert_eq!(reused.1, Some(Vec::new()));
+
+    // A restored/changed scope clock must crawl, keeping the earlier root anchor.
+    local.prepare_shared_watchman_query(Some(clock("c:old-scope")), config.clone(), result());
+    let stale = local.query_watchman(&config).block_on()?;
+    assert_eq!(working_copy_proto::WatchmanClock::from(stale.0), anchor);
+    assert_eq!(stale.1, None);
+
+    // Concurrent state changes also force a crawl. No Watchman daemon is needed:
+    // an accidental second RPC would fail this test in a service-free environment.
+    local.prepare_shared_watchman_query(None, config.clone(), result());
+    std::fs::write(
+        local.state_path().join("tree_state.sparse"),
+        "changed after preflight",
+    )?;
+    let changed = local.query_watchman(&config).block_on()?;
+    assert_eq!(working_copy_proto::WatchmanClock::from(changed.0), anchor);
+    assert_eq!(changed.1, None);
     Ok(())
 }

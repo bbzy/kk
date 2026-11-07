@@ -16,6 +16,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -56,6 +57,7 @@ use itertools::Itertools as _;
 use jj_config::config::ConfigGetError;
 use jj_config::settings::UserSettings;
 use jj_core::backend::BackendError;
+use jj_core::backend::CommitId;
 use jj_core::backend::CopyId;
 use jj_core::backend::FileId;
 use jj_core::backend::MergedTreeValue;
@@ -145,10 +147,27 @@ mod clean;
 mod file_state_cache;
 #[cfg(feature = "git")]
 mod lfs_checkout;
+pub(crate) mod state_db;
+
 pub use clean::CleanError;
 pub use clean::CleanOptions;
 #[cfg(feature = "git")]
 use lfs_checkout::PendingLfsCheckout;
+
+/// Validates either the legacy protobuf or the transactional state format.
+#[cfg(feature = "git")]
+pub fn validate_tree_state(path: &Path) -> io::Result<()> {
+    let mut file = File::open(path)?;
+    if state_db::is_database(&mut file)? {
+        state_db::load(path)?;
+    } else {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        crate::protos::local_working_copy::TreeState::decode(bytes.as_slice())
+            .map_err(io::Error::other)?;
+    }
+    Ok(())
+}
 
 async fn read_gitignore(
     store: &Store,
@@ -477,6 +496,8 @@ struct FileStatesMap {
     data: Vec<crate::protos::local_working_copy::FileStateEntry>,
     cached: Option<file_state_cache::CachedFileStates>,
     snapshot_validated: bool,
+    dirty_rows: BTreeMap<RepoPathBuf, Option<FileState>>,
+    reset_rows: bool,
 }
 
 impl FileStatesMap {
@@ -485,6 +506,8 @@ impl FileStatesMap {
             data: Vec::new(),
             cached: None,
             snapshot_validated: false,
+            dirty_rows: BTreeMap::new(),
+            reset_rows: false,
         }
     }
 
@@ -504,6 +527,8 @@ impl FileStatesMap {
             data,
             cached: None,
             snapshot_validated: false,
+            dirty_rows: BTreeMap::new(),
+            reset_rows: false,
         }
     }
 
@@ -518,6 +543,12 @@ impl FileStatesMap {
             return;
         }
         self.snapshot_validated = false;
+        for (path, state) in &changed_file_states {
+            self.dirty_rows.insert(path.clone(), Some(state.clone()));
+        }
+        for path in deleted_files {
+            self.dirty_rows.insert(path.clone(), None);
+        }
         debug_assert!(
             changed_file_states.is_sorted_by(|(path1, _), (path2, _)| path1 < path2),
             "changed_file_states must be sorted and have no duplicates"
@@ -558,6 +589,8 @@ impl FileStatesMap {
         self.snapshot_validated = false;
         self.data.clear();
         self.cached = None;
+        self.dirty_rows.clear();
+        self.reset_rows = true;
     }
 
     /// Returns read-only map containing all file states.
@@ -1382,6 +1415,8 @@ pub struct TreeState {
     /// the repo is configured to use the Watchman filesystem monitor and
     /// Watchman has been queried at least once.
     watchman_clock: Option<crate::protos::local_working_copy::WatchmanClock>,
+    #[cfg(feature = "watchman")]
+    prepared_watchman_query: Arc<std::sync::Mutex<Option<PreparedWatchmanQuery>>>,
 
     conflict_marker_style: ConflictMarkerStyle,
     exec_policy: ExecChangePolicy,
@@ -1509,6 +1544,8 @@ impl TreeState {
             own_mtime: MillisSinceEpoch(0),
             symlink_support: check_symlink_support().unwrap_or(false),
             watchman_clock: None,
+            #[cfg(feature = "watchman")]
+            prepared_watchman_query: Arc::default(),
             conflict_marker_style: *conflict_marker_style,
             exec_policy,
             fsmonitor_settings: fsmonitor_settings.clone(),
@@ -1567,7 +1604,7 @@ impl TreeState {
         attribute_rules_unchanged: bool,
     ) -> Result<(), BackendError> {
         #[cfg(feature = "git")]
-        if let Ok(backend) = crate::git::get_git_backend(&self.store) {
+        if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
             crate::lfs::state::reconcile_snapshot(
                 backend,
                 self.state_path.as_os_str().as_encoded_bytes(),
@@ -1610,15 +1647,36 @@ impl TreeState {
 
     fn read(&mut self, tree_state_path: &Path, mut file: File) -> Result<(), TreeStateError> {
         self.update_own_mtime();
-        let source = file
-            .metadata()
-            .ok()
-            .and_then(|metadata| file_state_cache::signature(&metadata));
-        let cached =
-            source.and_then(|signature| file_state_cache::load(&self.state_path, signature));
+        let source = file_state_cache::source_signature(tree_state_path);
+        let cached = source
+            .filter(|_| state_db::cache_safe(&self.state_path))
+            .and_then(|signature| file_state_cache::load(&self.state_path, signature));
         let (proto, file_states) =
             if let Some(cached) = cached {
                 cached
+            } else if state_db::is_database(&mut file).map_err(|source| {
+                TreeStateError::ReadTreeState {
+                    path: tree_state_path.to_owned(),
+                    source,
+                }
+            })? {
+                let (mut metadata, files) = state_db::load(tree_state_path).map_err(|source| {
+                    TreeStateError::ReadTreeState {
+                        path: tree_state_path.to_owned(),
+                        source,
+                    }
+                })?;
+                if let Some(source) = file_state_cache::source_signature(tree_state_path) {
+                    file_state_cache::save(
+                        &self.state_path,
+                        &mut metadata,
+                        files.all().data,
+                        source,
+                        false,
+                        false,
+                    );
+                }
+                (metadata, files)
             } else {
                 let mut buf = Vec::new();
                 file.read_to_end(&mut buf)
@@ -1637,11 +1695,7 @@ impl TreeState {
                 );
                 proto.is_file_states_sorted = true;
                 if let Some(source) = source
-                    && file
-                        .metadata()
-                        .ok()
-                        .and_then(|metadata| file_state_cache::signature(&metadata))
-                        == Some(source)
+                    && file_state_cache::source_signature(tree_state_path) == Some(source)
                 {
                     file_state_cache::save(
                         &self.state_path,
@@ -1722,12 +1776,6 @@ impl TreeState {
 
         #[cfg(feature = "git")]
         let cache_eligible = self.file_states.all().data.len() >= file_state_cache::MIN_FILES;
-        let moved_states = self.file_states.cached.is_none();
-        proto.file_states = if moved_states {
-            mem::take(&mut self.file_states.data)
-        } else {
-            Vec::new()
-        };
         #[cfg(feature = "git")]
         let cached_pending = if cache_eligible
             && proto
@@ -1742,48 +1790,27 @@ impl TreeState {
         } else {
             None
         };
-        let result = (|| {
-            let wrap_write_err = |source| TreeStateError::WriteTreeState {
-                path: self.state_path.clone(),
-                source,
-            };
-            let mut temp_file =
-                new_temp_file_with_default_permissions(&self.state_path).map_err(wrap_write_err)?;
-            let bytes = if moved_states {
-                proto.encode_to_vec()
-            } else {
-                file_state_cache::encode_tree_state(&proto, self.file_states.all().data)
-            };
-            temp_file
-                .as_file_mut()
-                .write_all(&bytes)
-                .map_err(wrap_write_err)?;
-            // Update our write time before the rename while the file is private.
-            self.update_own_mtime();
-            // TODO: Retry if persisting fails (it will on Windows if the file happened to
-            // be open for read).
-            let target_path = self.state_path.join("tree_state");
-            persist_temp_file(temp_file, &target_path).map_err(|source| {
-                TreeStateError::PersistTreeState {
-                    path: target_path.clone(),
+        self.update_own_mtime();
+        let result =
+            state_db::save(&self.state_path, &proto, &self.file_states).map_err(|source| {
+                TreeStateError::WriteTreeState {
+                    path: self.state_path.clone(),
                     source,
                 }
-            })?;
-            Ok::<_, TreeStateError>(
-                fs::metadata(&target_path)
-                    .ok()
-                    .and_then(|metadata| file_state_cache::signature(&metadata)),
-            )
-        })();
+            });
         #[cfg(feature = "git")]
         if let Some(pending) = cached_pending {
             proto.pending_lfs_checkout = Some(pending);
         }
-        // Return the owned entries even when encoding or publication failed.
-        if moved_states {
-            self.file_states.data = mem::take(&mut proto.file_states);
+        if result.is_ok() {
+            self.file_states.dirty_rows.clear();
+            self.file_states.reset_rows = false;
         }
-        if let Ok(Some(source)) = &result {
+        let source = result
+            .as_ref()
+            .ok()
+            .and_then(|()| file_state_cache::source_signature(&self.state_path.join("tree_state")));
+        if let Some(source) = source {
             #[cfg(feature = "git")]
             let pending_unchanged = borrowed_pending;
             #[cfg(not(feature = "git"))]
@@ -1792,7 +1819,7 @@ impl TreeState {
                 &self.state_path,
                 &mut proto,
                 self.file_states.all().data,
-                *source,
+                source,
                 self.file_states.snapshot_validated,
                 pending_unchanged,
             );
@@ -1804,7 +1831,7 @@ impl TreeState {
                 .unwrap()
                 .restore_encoded(proto.pending_lfs_checkout.take().unwrap());
         }
-        let _ = result?;
+        result?;
         #[cfg(feature = "git")]
         if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
             crate::lfs::state::flush(backend);
@@ -1827,28 +1854,30 @@ impl TreeState {
         &self,
         config: &WatchmanConfig,
     ) -> Result<(watchman::Clock, Option<Vec<PathBuf>>), TreeStateError> {
-        let previous_clock = self.watchman_clock.clone().map(watchman::Clock::from);
-
-        let tokio_fn = async || {
-            let fsmonitor = watchman::Fsmonitor::init(&self.working_copy_path, config)
-                .await
-                .map_err(|err| TreeStateError::Fsmonitor(Box::new(err)))?;
-            fsmonitor
-                .query_changed_files(previous_clock)
-                .await
-                .map_err(|err| TreeStateError::Fsmonitor(Box::new(err)))
-        };
-
-        match tokio::runtime::Handle::try_current() {
-            Ok(_handle) => tokio_fn().await,
-            Err(_) => {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|err| TreeStateError::Fsmonitor(Box::new(err)))?;
-                runtime.block_on(tokio_fn())
+        let prepared = self.prepared_watchman_query.lock().unwrap().take();
+        if let Some(mut prepared) = prepared
+            && &prepared.config == config
+        {
+            let sources_match =
+                watchman_query_sources(&self.state_path).as_ref() == Some(&prepared.sources);
+            if prepared.shared {
+                // The shared query predates this snapshot. If the working-copy
+                // state changed, crawl again, retaining that earlier safe anchor.
+                if !sources_match
+                    || prepared.previous_clock.as_ref() != self.watchman_clock.as_ref()
+                {
+                    prepared.result.1 = None;
+                }
+                return Ok(prepared.result);
+            }
+            if prepared.previous_clock.as_ref() == self.watchman_clock.as_ref() && sources_match {
+                return Ok(prepared.result);
             }
         }
+        let previous_clock = self.watchman_clock.clone().map(watchman::Clock::from);
+        watchman::query_changed_files(&self.working_copy_path, config, previous_clock)
+            .await
+            .map_err(TreeStateError::Fsmonitor)
     }
 
     /// Returns whether a Watchman trigger is registered for the working copy.
@@ -1923,9 +1952,8 @@ impl TreeState {
         }
         if !is_dirty
             && was_validated != self.file_states.snapshot_validated
-            && let Some(source) = fs::metadata(self.state_path.join("tree_state"))
-                .ok()
-                .and_then(|metadata| file_state_cache::signature(&metadata))
+            && let Some(source) =
+                file_state_cache::source_signature(&self.state_path.join("tree_state"))
         {
             file_state_cache::update_validation(
                 &self.state_path,
@@ -1950,6 +1978,14 @@ impl TreeState {
         } = options;
 
         let sparse_matcher = self.sparse_matcher();
+        let plain_submodule_updates = submodule_updates.iter().all(|(path, _)| {
+            path.split().is_some_and(|(_, name)| {
+                !matches!(
+                    name.as_internal_str(),
+                    ".gitignore" | ".gitattributes" | ".kklfs"
+                )
+            })
+        });
 
         let mut is_dirty = false;
         let fingerprint = self.conversion_settings_fingerprint(*max_new_file_size);
@@ -1967,7 +2003,7 @@ impl TreeState {
             watchman_clock,
             should_update_watchman_clock,
         } = self
-            .make_fsmonitor_matcher(&self.fsmonitor_settings)
+            .make_fsmonitor_matcher(&self.fsmonitor_settings, submodule_updates)
             .await?;
         let fsmonitor_matcher = match fsmonitor_matcher.as_ref() {
             None => &EverythingMatcher,
@@ -1985,12 +2021,13 @@ impl TreeState {
             sparse_matcher.as_ref(),
             UnionMatcher::new(fsmonitor_matcher, force_tracking_matcher),
         );
-        if matcher.visit(RepoPath::root()).is_nothing() && submodule_updates.is_empty() {
+        if matcher.visit(RepoPath::root()).is_nothing() && plain_submodule_updates {
             // No need to load the current tree, set up channels, etc.
             if should_update_watchman_clock {
                 is_dirty |= self.watchman_clock != watchman_clock;
                 self.watchman_clock = watchman_clock;
             }
+            is_dirty |= self.apply_submodule_updates(submodule_updates).await?;
             return Ok((is_dirty, SnapshotStats::default()));
         }
 
@@ -2004,7 +2041,7 @@ impl TreeState {
         let probed_paths = if has_lfs
             && full_scan
             && !policies_changed
-            && submodule_updates.is_empty()
+            && plain_submodule_updates
             && self.file_states.snapshot_validated
         {
             self.snapshot_changes(options)
@@ -2013,6 +2050,7 @@ impl TreeState {
         };
         if probed_paths.as_ref().is_some_and(BTreeSet::is_empty) {
             is_dirty |= self.watchman_clock.take().is_some();
+            is_dirty |= self.apply_submodule_updates(submodule_updates).await?;
             return Ok((is_dirty, SnapshotStats::default()));
         }
         let probed_matcher = probed_paths.as_ref().map(FilesMatcher::new);
@@ -2053,7 +2091,7 @@ impl TreeState {
                     attributes.as_ref().expect("LFS attributes loaded").clone(),
                     (full_scan
                         && !policies_changed
-                        && submodule_updates.is_empty()
+                        && plain_submodule_updates
                         && self.file_states.snapshot_validated
                         && self.tree.tree_ids().is_resolved())
                     .then(|| {
@@ -2175,7 +2213,7 @@ impl TreeState {
         });
         let mut changed_file_states = file_states_rx.into_iter().collect_vec();
         #[cfg(feature = "git")]
-        if let Ok(backend) = crate::git::get_git_backend(&self.store) {
+        if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
             crate::lfs::state::begin_snapshot(
                 backend,
                 self.state_path.as_os_str().as_encoded_bytes(),
@@ -2234,7 +2272,7 @@ impl TreeState {
                     .is_some_and(|old| old.conversion_policy == 9)
             });
         #[cfg(feature = "git")]
-        if let Ok(backend) = crate::git::get_git_backend(&self.store) {
+        if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
             crate::lfs::state::finish_snapshot(
                 backend,
                 self.state_path.as_os_str().as_encoded_bytes(),
@@ -2304,6 +2342,52 @@ impl TreeState {
                 None => true,
             };
         Ok((is_dirty, stats))
+    }
+
+    async fn apply_submodule_updates(
+        &mut self,
+        updates: &[(RepoPathBuf, CommitId)],
+    ) -> Result<bool, SnapshotError> {
+        if updates.is_empty() {
+            return Ok(false);
+        }
+        let sparse = self.sparse_matcher();
+        let mut builder = MergedTreeBuilder::new(self.tree.clone())
+            .with_cache_scope(self.state_path.as_os_str().as_encoded_bytes().to_vec());
+        for (path, id) in updates {
+            if sparse.matches(path)
+                && matches!(
+                    self.tree.path_value(path).await?.as_normal(),
+                    Some(TreeValue::GitSubmodule(_))
+                )
+            {
+                builder.set_or_remove(path.clone(), Some(TreeValue::GitSubmodule(id.clone())));
+            }
+        }
+        #[cfg(feature = "git")]
+        if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
+            crate::lfs::state::begin_snapshot(
+                backend,
+                self.state_path.as_os_str().as_encoded_bytes(),
+                &self.tree,
+            );
+        }
+        let tree = builder.write_tree().await?;
+        let changed = tree.tree_ids_and_labels() != self.tree.tree_ids_and_labels();
+        #[cfg(feature = "git")]
+        if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
+            crate::lfs::state::finish_snapshot(
+                backend,
+                self.state_path.as_os_str().as_encoded_bytes(),
+                &tree,
+            )
+            .await;
+        }
+        // Gitlink IDs do not change ordinary file states or conversion rules.
+        let validated = self.file_states.snapshot_validated;
+        self.set_tree_with_rules(&tree, true).await?;
+        self.file_states.snapshot_validated = validated;
+        Ok(changed)
     }
 
     fn snapshot_changes(&self, options: &SnapshotOptions<'_>) -> Option<BTreeSet<RepoPathBuf>> {
@@ -2382,6 +2466,7 @@ impl TreeState {
     async fn make_fsmonitor_matcher(
         &self,
         fsmonitor_settings: &FsmonitorSettings,
+        submodule_updates: &[(RepoPathBuf, CommitId)],
     ) -> Result<FsmonitorMatcher, SnapshotError> {
         let (watchman_clock, changed_files) = match fsmonitor_settings {
             FsmonitorSettings::None => (None, None),
@@ -2414,11 +2499,17 @@ impl TreeState {
         let matcher: Option<Box<dyn Matcher>> = match changed_files {
             None => None,
             Some(changed_files) => {
+                let submodules = PrefixMatcher::new(submodule_updates.iter().map(|(path, _)| path));
+                let submodule_roots: HashSet<_> =
+                    submodule_updates.iter().map(|(path, _)| path).collect();
                 let (repo_paths, rule_prefixes) = trace_span!("processing fsmonitor paths")
                     .in_scope(|| {
                         let repo_paths = changed_files
                             .iter()
                             .filter_map(|path| RepoPathBuf::from_relative_path(path).ok())
+                            .filter(|path| {
+                                !submodules.matches(path) || submodule_roots.contains(path)
+                            })
                             .collect_vec();
                         // Rule changes affect files throughout their parent directories,
                         // even if those files have unchanged contents and metadata.
@@ -2619,7 +2710,7 @@ impl FileSnapshotter<'_> {
         }
         let attributes = self
             .attributes
-            .map(|attributes| attributes.directory_rules(&dir))
+            .map(|attributes| attributes.directory_rules_for_scan(&dir, !may_have_metadata))
             .transpose()
             .map_err(|err| SnapshotError::Other {
                 message: format!("Failed to read project attributes in {dir:?}"),
@@ -4147,6 +4238,41 @@ pub struct LocalWorkingCopy {
     tree_state: OnceCell<TreeState>,
     sparse_patterns: OnceCell<Vec<RepoPathBuf>>,
     tree_state_settings: TreeStateSettings,
+    #[cfg(feature = "watchman")]
+    prepared_watchman_query: Arc<std::sync::Mutex<Option<PreparedWatchmanQuery>>>,
+}
+
+#[cfg(feature = "watchman")]
+struct PreparedWatchmanQuery {
+    sources: Vec<Option<file_state_cache::Signature>>,
+    previous_clock: Option<crate::protos::local_working_copy::WatchmanClock>,
+    config: WatchmanConfig,
+    shared: bool,
+    result: (watchman::Clock, Option<Vec<PathBuf>>),
+}
+
+#[cfg(feature = "watchman")]
+fn watchman_query_sources(directory: &Path) -> Option<Vec<Option<file_state_cache::Signature>>> {
+    [
+        "tree_state",
+        "tree_state-journal",
+        "tree_state.delta",
+        "tree_state.cache",
+        "tree_state.sparse",
+    ]
+    .map(|name| match fs::metadata(directory.join(name)) {
+        Ok(metadata) if metadata.is_file() => {
+            if name == "tree_state" {
+                file_state_cache::source_signature(&directory.join(name)).map(Some)
+            } else {
+                file_state_cache::signature(&metadata).map(Some)
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Some(None),
+        _ => None,
+    })
+    .into_iter()
+    .collect()
 }
 
 #[async_trait(?Send)]
@@ -4195,6 +4321,8 @@ impl WorkingCopy for LocalWorkingCopy {
             tree_state: OnceCell::new(),
             sparse_patterns: OnceCell::new(),
             tree_state_settings: self.tree_state_settings.clone(),
+            #[cfg(feature = "watchman")]
+            prepared_watchman_query: self.prepared_watchman_query.clone(),
         };
         let old_operation_id = wc.operation_id().clone();
         let old_tree = wc.tree()?.clone();
@@ -4244,6 +4372,8 @@ impl LocalWorkingCopy {
             message: "Failed to initialize working copy state".to_string(),
             err: err.into(),
         })?;
+        #[cfg(feature = "watchman")]
+        let prepared_watchman_query = tree_state.prepared_watchman_query.clone();
         Ok(Self {
             store,
             working_copy_path,
@@ -4252,6 +4382,8 @@ impl LocalWorkingCopy {
             tree_state: OnceCell::with_value(tree_state),
             sparse_patterns: OnceCell::new(),
             tree_state_settings,
+            #[cfg(feature = "watchman")]
+            prepared_watchman_query,
         })
     }
 
@@ -4276,6 +4408,8 @@ impl LocalWorkingCopy {
             tree_state: OnceCell::new(),
             sparse_patterns: OnceCell::new(),
             tree_state_settings,
+            #[cfg(feature = "watchman")]
+            prepared_watchman_query: Arc::default(),
         })
     }
 
@@ -4287,13 +4421,29 @@ impl LocalWorkingCopy {
     fn read_sparse_patterns(&self) -> Result<Vec<RepoPathBuf>, WorkingCopyStateError> {
         let read = || -> Result<_, TreeStateError> {
             let path = self.state_path.join("tree_state");
-            let source = fs::metadata(&path)
-                .ok()
-                .and_then(|metadata| file_state_cache::signature(&metadata));
+            let source = file_state_cache::source_signature(&path);
             if let Some(source) = source
+                && state_db::cache_safe(&self.state_path)
                 && let Some(proto) = file_state_cache::sparse(&self.state_path, source)
             {
                 return Ok(sparse_patterns_from_proto(proto.sparse_patterns.as_ref()));
+            }
+            if let Ok(mut file) = File::open(&path)
+                && state_db::is_database(&mut file).map_err(|source| {
+                    TreeStateError::ReadTreeState {
+                        path: path.clone(),
+                        source,
+                    }
+                })?
+            {
+                let metadata =
+                    state_db::metadata(&path).map_err(|source| TreeStateError::ReadTreeState {
+                        path: path.clone(),
+                        source,
+                    })?;
+                return Ok(sparse_patterns_from_proto(
+                    metadata.sparse_patterns.as_ref(),
+                ));
             }
             let bytes = match fs::read(&path) {
                 Ok(bytes) => bytes,
@@ -4319,7 +4469,7 @@ impl LocalWorkingCopy {
     #[instrument(skip_all)]
     fn tree_state(&self) -> Result<&TreeState, WorkingCopyStateError> {
         self.tree_state.get_or_try_init(|| {
-            TreeState::load(
+            let state = TreeState::load(
                 self.store.clone(),
                 self.working_copy_path.clone(),
                 self.state_path.clone(),
@@ -4328,8 +4478,75 @@ impl LocalWorkingCopy {
             .map_err(|err| WorkingCopyStateError {
                 message: "Failed to read working copy state".to_string(),
                 err: err.into(),
-            })
+            })?;
+            #[cfg(feature = "watchman")]
+            let state = TreeState {
+                prepared_watchman_query: self.prepared_watchman_query.clone(),
+                ..state
+            };
+            Ok(state)
         })
+    }
+
+    /// Reuses a successful preflight query only while its source state is unchanged.
+    #[cfg(feature = "watchman")]
+    pub fn prepare_watchman_query(
+        &self,
+        previous_clock: crate::protos::local_working_copy::WatchmanClock,
+        config: WatchmanConfig,
+        result: (watchman::Clock, Option<Vec<PathBuf>>),
+    ) {
+        if let Some(sources) = watchman_query_sources(&self.state_path) {
+            *self.prepared_watchman_query.lock().unwrap() = Some(PreparedWatchmanQuery {
+                sources,
+                previous_clock: Some(previous_clock),
+                config,
+                shared: false,
+                result,
+            });
+        }
+    }
+
+    /// Installs a shared query whose coverage was checked by the snapshot owner.
+    /// A concurrent state change forces a full crawl, without issuing another query.
+    #[cfg(feature = "watchman")]
+    pub fn prepare_shared_watchman_query(
+        &self,
+        previous_clock: Option<crate::protos::local_working_copy::WatchmanClock>,
+        config: WatchmanConfig,
+        mut result: (watchman::Clock, Option<Vec<PathBuf>>),
+    ) {
+        let sources = watchman_query_sources(&self.state_path);
+        if sources.is_none() {
+            result.1 = None;
+        }
+        *self.prepared_watchman_query.lock().unwrap() = Some(PreparedWatchmanQuery {
+            sources: sources.unwrap_or_default(),
+            previous_clock,
+            config,
+            shared: true,
+            result,
+        });
+    }
+
+    /// Returns the last snapshot clock only when no LFS discovery or restore is pending.
+    #[cfg(all(feature = "watchman", feature = "git"))]
+    pub async fn idle_snapshot_clock(
+        &self,
+    ) -> Result<Option<crate::protos::local_working_copy::WatchmanClock>, WorkingCopyStateError>
+    {
+        // The helper can outlive its snapshot lock. Reload under a new lock so
+        // a concurrent snapshot cannot publish stale pending-LFS information.
+        let locked = self.start_mutation().await?;
+        let local = locked
+            .downcast_ref::<LockedLocalWorkingCopy>()
+            .expect("local working copy");
+        let state = local.wc.tree_state()?;
+        Ok(state
+            .pending_lfs_checkout
+            .as_ref()
+            .filter(|pending| pending.is_empty())
+            .and(state.watchman_clock.clone()))
     }
 
     fn tree_state_mut(&mut self) -> Result<&mut TreeState, WorkingCopyStateError> {

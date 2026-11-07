@@ -83,8 +83,10 @@ impl FsmonitorSettings {
 /// installed on the system.
 #[cfg(feature = "watchman")]
 pub mod watchman {
+    use std::collections::HashMap;
     use std::path::Path;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use itertools::Itertools as _;
     use thiserror::Error;
@@ -172,8 +174,87 @@ pub mod watchman {
 
     /// Handle to the underlying Watchman instance.
     pub struct Fsmonitor {
-        client: watchman_client::Client,
+        client: Arc<watchman_client::Client>,
         resolved_root: watchman_client::ResolvedRoot,
+    }
+
+    /// One independently clocked request in a shared-connection batch.
+    pub struct ChangesRequest {
+        /// Workspace whose relative paths are returned.
+        pub root: PathBuf,
+        /// Trigger policy for this workspace.
+        pub config: super::WatchmanConfig,
+        /// Last successfully snapshotted clock.
+        pub since: Option<Clock>,
+    }
+
+    /// A successful incremental result, or a reason to use a full snapshot.
+    pub type ChangesResult =
+        Result<(Clock, Option<Vec<PathBuf>>), Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Shares connection/runtime setup without combining independent clocks.
+    pub async fn query_changed_files_many(requests: Vec<ChangesRequest>) -> Vec<ChangesResult> {
+        let count = requests.len();
+        if count == 0 {
+            return Vec::new();
+        }
+        let query = async {
+            info!(queries = count, "Using shared Watchman connection");
+            let client = Arc::new(watchman_client::Connector::new().connect().await?);
+            let mut policies = HashMap::new();
+            let mut results = Vec::with_capacity(count);
+            for request in requests {
+                let result: ChangesResult = async {
+                    let monitor = Fsmonitor::resolve(client.clone(), &request.root).await?;
+                    let root = monitor.resolved_root.project_root().to_owned();
+                    if request.config.register_trigger || policies.get(&root) != Some(&false) {
+                        monitor.configure(&request.config).await?;
+                        policies.insert(root, request.config.register_trigger);
+                    }
+                    Ok(monitor.query_changed_files(request.since).await?)
+                }
+                .await;
+                results.push(result);
+            }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(results)
+        };
+        let results = match tokio::runtime::Handle::try_current() {
+            Ok(_) => query.await,
+            Err(_) => match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(query),
+                Err(err) => Err(Box::new(err) as Box<dyn std::error::Error + Send + Sync>),
+            },
+        };
+        match results {
+            Ok(results) => results,
+            Err(err) => (0..count)
+                .map(|_| Err(Box::new(std::io::Error::other(err.to_string())) as _))
+                .collect(),
+        }
+    }
+
+    /// Queries changes from either a Tokio or a synchronous command executor.
+    pub async fn query_changed_files(
+        root: &Path,
+        config: &super::WatchmanConfig,
+        previous_clock: Option<Clock>,
+    ) -> Result<(Clock, Option<Vec<PathBuf>>), Box<dyn std::error::Error + Send + Sync>> {
+        let query = async || {
+            let monitor = Fsmonitor::init(root, config).await?;
+            Ok(monitor.query_changed_files(previous_clock).await?)
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(_) => query().await,
+            Err(_) => {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                runtime.block_on(query())
+            }
+        }
     }
 
     impl Fsmonitor {
@@ -192,6 +273,15 @@ pub mod watchman {
                 .connect()
                 .await
                 .map_err(Error::WatchmanConnectError)?;
+            let monitor = Self::resolve(Arc::new(client), working_copy_path).await?;
+            monitor.configure(config).await?;
+            Ok(monitor)
+        }
+
+        async fn resolve(
+            client: Arc<watchman_client::Client>,
+            working_copy_path: &Path,
+        ) -> Result<Self, Error> {
             let working_copy_root = watchman_client::CanonicalPath::canonicalize(working_copy_path)
                 .map_err(Error::CanonicalizeRootError)?;
             let resolved_root = client
@@ -199,19 +289,21 @@ pub mod watchman {
                 .await
                 .map_err(Error::ResolveRootError)?;
 
-            let monitor = Self {
+            Ok(Self {
                 client,
                 resolved_root,
-            };
+            })
+        }
 
+        async fn configure(&self, config: &super::WatchmanConfig) -> Result<(), Error> {
             // Registering the trigger causes an unconditional evaluation of the query, so
             // test if it is already registered first.
             if !config.register_trigger {
-                monitor.unregister_trigger().await?;
-            } else if !monitor.is_trigger_registered().await? {
-                monitor.register_trigger().await?;
+                self.unregister_trigger().await?;
+            } else if !self.is_trigger_registered().await? {
+                self.register_trigger().await?;
             }
-            Ok(monitor)
+            Ok(())
         }
 
         /// Query for changed files since the previous point in time.

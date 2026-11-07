@@ -22,6 +22,7 @@ use std::io;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use bstr::BStr;
 use bstr::ByteSlice as _;
@@ -50,6 +51,9 @@ use crate::workspace::workspace_metadata_dir;
 use crate::workspace_store::WorkspaceStore as _;
 
 pub mod gc;
+mod state;
+
+pub use self::state::SubmoduleStateMap;
 
 /// An invalid declaration or failed local submodule operation.
 #[derive(Debug, Error)]
@@ -134,6 +138,31 @@ impl PinCollector {
 /// A parsed modules file retaining comments and unrelated configuration.
 pub struct ModulesFile {
     config: gix::config::File,
+    modules: OnceLock<Vec<Submodule>>,
+}
+
+#[derive(Default)]
+struct ModulePaths {
+    terminal: bool,
+    children: BTreeMap<String, Self>,
+}
+
+impl ModulePaths {
+    fn insert(&mut self, path: &RepoPathBuf) -> bool {
+        let mut node = self;
+        for component in path.as_internal_file_string().split('/') {
+            if node.terminal {
+                return false;
+            }
+            node = node.children.entry(component.to_owned()).or_default();
+        }
+        if node.terminal || !node.children.is_empty() {
+            return false;
+        }
+
+        node.terminal = true;
+        true
+    }
 }
 
 impl ModulesFile {
@@ -145,8 +174,11 @@ impl ModulesFile {
             Default::default(),
         )
         .map_err(|err| SubmoduleError(format!("Invalid .gitmodules: {err}")))?;
-        let file = Self { config };
-        file.modules()?;
+        let file = Self {
+            config,
+            modules: OnceLock::new(),
+        };
+        file.validated_modules()?;
         Ok(file)
     }
 
@@ -164,8 +196,22 @@ impl ModulesFile {
 
     /// Returns validated, non-overlapping declarations in file order.
     pub fn modules(&self) -> Result<Vec<Submodule>, SubmoduleError> {
+        self.validated_modules().cloned()
+    }
+
+    fn validated_modules(&self) -> Result<&Vec<Submodule>, SubmoduleError> {
+        if let Some(modules) = self.modules.get() {
+            return Ok(modules);
+        }
+        let modules = self.parse_modules()?;
+        drop(self.modules.set(modules));
+        Ok(self.modules.get().expect("declarations initialized"))
+    }
+
+    fn parse_modules(&self) -> Result<Vec<Submodule>, SubmoduleError> {
         let mut modules: Vec<Submodule> = Vec::new();
         let mut names = HashSet::new();
+        let mut paths = ModulePaths::default();
         for section in self
             .config
             .sections_by_name("submodule")
@@ -190,14 +236,7 @@ impl ModulesFile {
             let path_string = value("path")?;
             let path = validate_path(&path_string)?;
             let url = value("url")?;
-            if url.is_empty()
-                || !names.insert(name.clone())
-                || modules.iter().any(|other| {
-                    other.path == path
-                        || other.path.starts_with(&path)
-                        || path.starts_with(&other.path)
-                })
-            {
+            if url.is_empty() || !names.insert(name.clone()) || !paths.insert(&path) {
                 return Err(SubmoduleError(format!(
                     "Duplicate, overlapping, or invalid submodule {name:?}"
                 )));
@@ -209,6 +248,7 @@ impl ModulesFile {
 
     /// Adds a declaration using its path as the logical name.
     pub fn add(&mut self, path: &RepoPathBuf, url: &str) -> Result<(), SubmoduleError> {
+        self.modules.take();
         let name = path.as_internal_file_string();
         let mut section = self
             .config
@@ -220,12 +260,13 @@ impl ModulesFile {
         section
             .push("url", Some(BStr::new(url)))
             .map_err(|err| SubmoduleError(err.to_string()))?;
-        self.modules()?;
+        self.validated_modules()?;
         Ok(())
     }
 
     /// Removes one declaration, retaining unrelated sections.
     pub fn remove(&mut self, name: &str) {
+        self.modules.take();
         self.config.remove_section("submodule", name);
     }
 
@@ -935,6 +976,13 @@ pub fn observation_file_state(path: &Path) -> std::io::Result<Vec<u8>> {
         ] {
             bytes.extend(value.to_le_bytes());
         }
+        if matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("tree_state" | "submodules.db")
+        ) && let Some(revision) = crate::local_working_copy::tree_state_revision(path)?
+        {
+            bytes.extend(revision);
+        }
         Ok(bytes)
     }
     #[cfg(not(unix))]
@@ -1096,7 +1144,7 @@ pub fn restore_working_copy(root: &Path, path: &RepoPathBuf) -> Result<bool, Sub
 }
 
 /// Placement state and the last child change observed by its owner.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SubmoduleState {
     /// Resolved URL used to initialize this submodule.
     pub url: String,
@@ -1117,29 +1165,18 @@ pub struct SubmoduleStates {
     pub storage_id: Option<String>,
     /// Entries keyed by normalized repository path.
     #[serde(default)]
-    pub modules: BTreeMap<String, SubmoduleState>,
+    pub modules: SubmoduleStateMap,
 }
 
 impl SubmoduleStates {
     /// Loads state without creating any directories.
     pub fn load(root: &Path) -> Result<Self, SubmoduleError> {
-        match fs::read_to_string(workspace_metadata_dir(root).join("working_copy/submodules.toml"))
-        {
-            Ok(text) => toml_edit::de::from_str(&text)
-                .map_err(|err| SubmoduleError(format!("Invalid submodule workspace state: {err}"))),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(err) => Err(err.into()),
-        }
+        state::load(root)
     }
 
     /// Atomically saves state alongside the workspace's other local metadata.
     pub fn save(&self, root: &Path) -> Result<(), SubmoduleError> {
-        let bytes =
-            toml_edit::ser::to_string(self).map_err(|err| SubmoduleError(err.to_string()))?;
-        write_atomic(
-            &workspace_metadata_dir(root).join("working_copy/submodules.toml"),
-            bytes.as_bytes(),
-        )
+        state::save(self, root)
     }
 }
 
@@ -1499,6 +1536,61 @@ mod tests {
                 .unwrap()
                 .contains("key = value")
         );
+    }
+
+    #[test]
+    fn modules_refresh_after_successful_and_failed_edits() {
+        let mut file =
+            ModulesFile::parse(b"[submodule \"first\"]\npath=deps/a\nurl=first\n").unwrap();
+        let mut copy = file.modules().unwrap();
+        copy[0].url = "changed by caller".into();
+        assert_eq!(file.modules().unwrap()[0].url, "first");
+
+        file.add(&validate_path("deps/b").unwrap(), "second")
+            .unwrap();
+        assert_eq!(
+            file.modules()
+                .unwrap()
+                .iter()
+                .map(|module| module.name.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "deps/b"]
+        );
+        file.remove("first");
+        assert_eq!(
+            file.modules().unwrap()[0].path,
+            validate_path("deps/b").unwrap()
+        );
+
+        assert!(
+            file.add(&validate_path("deps/b/nested").unwrap(), "third")
+                .is_err()
+        );
+        assert!(file.modules().is_err());
+        file.remove("deps/b/nested");
+        assert_eq!(file.modules().unwrap().len(), 1);
+        file.remove("deps/b");
+        assert!(file.modules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn modules_validate_component_prefixes_in_declaration_order() {
+        for (first, second) in [("a", "a/b"), ("a/b", "a"), ("a/b", "a/b")] {
+            let text = format!(
+                "[submodule \"first\"]\npath={first}\nurl=x\n[submodule \"second\"]\npath={second}\nurl=y\n"
+            );
+            let error = ModulesFile::parse(text.as_bytes()).err().unwrap();
+            assert_eq!(
+                error.0,
+                "Duplicate, overlapping, or invalid submodule \"second\""
+            );
+        }
+        let text =
+            b"[submodule \"first\"]\npath=a/bb\nurl=x\n[submodule \"second\"]\npath=a/b\nurl=y\n";
+        let file = ModulesFile::parse(text).unwrap();
+        let modules = file.modules().unwrap();
+        assert_eq!(modules[0].path, validate_path("a/bb").unwrap());
+        assert_eq!(modules[1].path, validate_path("a/b").unwrap());
     }
 
     #[test]

@@ -27,7 +27,6 @@ use super::EolRules;
 use super::EolSettings;
 use super::TargetEolStrategy;
 use jj_core::backend::TreeValue;
-use jj_core::matchers::EverythingMatcher;
 use jj_core::merged_tree::MergedTree;
 use crate::repo_attributes::AttributeSource;
 use jj_core::repo_path::RepoPath;
@@ -70,22 +69,9 @@ impl EolInspector {
         current: &MergedTree,
         settings: EolSettings,
     ) -> io::Result<Self> {
-        let snapshot = EolRules::load(
-            root,
-            current,
-            AttributeSource::Worktree,
-            settings,
-            &EverythingMatcher,
-        )
-        .await?;
-        let checkout = EolRules::load(
-            root,
-            recorded,
-            AttributeSource::Revision,
-            settings,
-            &EverythingMatcher,
-        )
-        .await?;
+        let snapshot = EolRules::for_inspection(root, current, AttributeSource::Worktree, settings);
+        let checkout =
+            EolRules::for_inspection(root, recorded, AttributeSource::Revision, settings);
         #[cfg(feature = "git")]
         let snapshot_lfs = crate::lfs::WorkingCopyConversion::with_attributes(
             current.store(),

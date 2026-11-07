@@ -48,10 +48,10 @@ use jj_core::store::Store;
 use jj_local_util::file_util::IoResultExt as _;
 use jj_local_util::file_util::PathError;
 use jj_local_util::file_util::new_temp_file_with_default_permissions;
-use jj_local_util::file_util::persist_content_addressed_temp_file;
 use smallvec::SmallVec;
 use smallvec::smallvec;
 
+use super::cache_io;
 use super::changed_path::CompositeChangedPathIndex;
 use super::changed_path::collect_changed_paths;
 use super::composite::AsCompositeIndex;
@@ -346,7 +346,33 @@ impl MutableCommitIndexSegment {
         Arc::new(squashed)
     }
 
+    pub(super) fn freeze(&self) -> Arc<ReadonlyCommitIndexSegment> {
+        if self.num_local_commits() == 0
+            && let Some(parent) = &self.parent_file
+        {
+            return parent.clone();
+        }
+        let mut bytes = Vec::new();
+        bytes.extend(COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION.to_le_bytes());
+        self.serialize_parent_filename(&mut bytes);
+        let offset = bytes.len();
+        self.serialize_local_entries(&mut bytes);
+        let id = CommitIndexSegmentId::from_bytes(&Blake2b512::digest(&bytes));
+        let segment = ReadonlyCommitIndexSegment::load_with_parent_file(
+            &mut &bytes[offset..],
+            id,
+            self.parent_file.clone(),
+            self.field_lengths,
+        )
+        .expect("serialized index");
+        segment.mark_unpublished();
+        segment
+    }
+
     pub(super) fn save_in(&self, dir: &Path) -> Result<Arc<ReadonlyCommitIndexSegment>, PathError> {
+        if let Some(parent) = &self.parent_file {
+            parent.ensure_published(dir)?;
+        }
         if self.num_local_commits() == 0
             && let Some(parent_file) = &self.parent_file
         {
@@ -366,8 +392,7 @@ impl MutableCommitIndexSegment {
         let mut temp_file = new_temp_file_with_default_permissions(dir).context(dir)?;
         let file = temp_file.as_file_mut();
         file.write_all(&buf).context(temp_file.path())?;
-        persist_content_addressed_temp_file(temp_file, &index_file_path)
-            .context(&index_file_path)?;
+        cache_io::publish(temp_file, &index_file_path).context(&index_file_path)?;
 
         Ok(ReadonlyCommitIndexSegment::load_with_parent_file(
             &mut &buf[local_entries_offset..],

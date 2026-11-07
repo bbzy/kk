@@ -1,7 +1,7 @@
 // Copyright 2026 The kk Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Optional fixed-layout views of the authoritative protobuf state file.
+//! Optional fixed-layout views of transactional or legacy working-copy state.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -34,7 +34,7 @@ const DELTA_MAGIC: &[u8; 8] = b"KKSTD001";
 const DELTA_HEADER: usize = 192;
 const MAX_DELTA_ROWS: usize = 1024;
 const MAX_DELTA_BYTES: usize = 1024 * 1024;
-pub(super) const MIN_FILES: usize = 4096;
+pub(super) const MIN_FILES: usize = 1024;
 
 #[derive(Clone)]
 pub(super) struct CachedFileStates {
@@ -87,6 +87,17 @@ pub(super) fn signature(metadata: &Metadata) -> Option<Signature> {
     {
         let _ = metadata;
         None
+    }
+}
+
+pub(super) fn source_signature(path: &Path) -> Option<Signature> {
+    let metadata = fs::metadata(path).ok()?;
+    let source = signature(&metadata)?;
+    if let Some(revision) = super::state_db::revision(path).ok()? {
+        let hash = jj_core::content_hash::blake2b_hash(&(source.0.to_vec(), revision));
+        Some(Signature(hash[..56].try_into().unwrap()))
+    } else {
+        Some(source)
     }
 }
 
@@ -333,10 +344,8 @@ fn write_state(row: &mut [u8], state: Option<proto::FileState>) {
     row[28..32].copy_from_slice(&flags.to_le_bytes());
 }
 
-pub(super) fn encode_tree_state(
-    metadata: &proto::TreeState,
-    entries: FileStateEntries<'_>,
-) -> Vec<u8> {
+#[cfg(test)]
+fn encode_tree_state(metadata: &proto::TreeState, entries: FileStateEntries<'_>) -> Vec<u8> {
     debug_assert!(metadata.file_states.is_empty());
     let paths_len: usize = entries.iter().map(|entry| entry.path.len()).sum();
     let mut bytes = Vec::with_capacity(metadata.encoded_len() + paths_len + entries.len() * ROW);
@@ -495,6 +504,8 @@ pub(super) fn load(
             data: Vec::new(),
             cached: Some(cached),
             snapshot_validated,
+            dirty_rows: BTreeMap::new(),
+            reset_rows: false,
         },
     ))
 }
@@ -752,6 +763,8 @@ mod tests {
             data: Vec::new(),
             cached: Some(cached),
             snapshot_validated: false,
+            dirty_rows: BTreeMap::new(),
+            reset_rows: false,
         };
         assert_eq!(
             cached.all().entries_to_proto(),
@@ -832,7 +845,9 @@ mod tests {
                 FileStatesMap {
                     data: Vec::new(),
                     cached: Some(cached),
-                    snapshot_validated: false
+                    snapshot_validated: false,
+                    dirty_rows: BTreeMap::new(),
+                    reset_rows: false,
                 }
                 .all()
                 .entries_to_proto(),
@@ -912,6 +927,40 @@ mod tests {
             let mut corrupted = bytes.clone();
             corrupted[offset] ^= 1;
             assert!(decode_sparse(&corrupted, source).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cache_covers_small_submodule_file_sets() -> io::Result<()> {
+        for count in [MIN_FILES - 1, 2000] {
+            let root = tempfile::tempdir()?;
+            let files = fixtures(count);
+            let mut metadata = proto::TreeState::default();
+            let source = Signature([1; 56]);
+            save(
+                root.path(),
+                &mut metadata,
+                files.all().data,
+                source,
+                true,
+                false,
+            );
+            let cached = load(root.path(), source);
+            if count < MIN_FILES {
+                assert!(cached.is_none());
+            } else {
+                let (actual, loaded) = cached.expect("small submodule should use the cache");
+                assert_eq!(actual, metadata);
+                assert!(loaded.snapshot_validated);
+                assert_eq!(
+                    loaded.all().entries_to_proto(),
+                    files.all().entries_to_proto()
+                );
+                assert!(load(root.path(), Signature([2; 56])).is_none());
+                fs::remove_file(root.path().join(NAME))?;
+                assert!(load(root.path(), source).is_none());
+            }
         }
         Ok(())
     }

@@ -756,7 +756,7 @@ fn test_reindex_from_merged_operation() -> TestResult {
 
     let op_links_dir = test_repo.repo_path().join("index").join("op_links");
     for &op_id in &op_ids_to_delete {
-        fs::remove_file(op_links_dir.join(op_id.hex()))?;
+        fs::remove_file(op_links_dir.join(format!("{}.v2", op_id.hex())))?;
     }
 
     // When re-indexing, one of the merge parent operations will be selected as
@@ -1277,4 +1277,226 @@ fn test_change_id_index() {
         })
     );
     assert_eq!(resolve_prefix("ba"), PrefixResolution::NoMatch);
+}
+
+#[test_case("all-missing", false)]
+#[test_case("all-missing", true)]
+#[test_case("link-truncated", false)]
+#[test_case("link-truncated", true)]
+#[test_case("link-bitflip", false)]
+#[test_case("link-bitflip", true)]
+#[test_case("segments-missing", false)]
+#[test_case("segments-missing", true)]
+#[test_case("segments-bitflip", false)]
+#[test_case("segments-bitflip", true)]
+#[test_case("changed-path-bitflip", false)]
+#[test_case("changed-path-bitflip", true)]
+#[test_case("legacy", false)]
+#[test_case("legacy", true)]
+fn test_index_cache_recovery(mode: &str, readonly: bool) -> TestResult {
+    fn contents(
+        directory: &std::path::Path,
+    ) -> std::io::Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
+        let mut result = std::collections::BTreeMap::new();
+        for entry in directory.read_dir()? {
+            let path = entry?.path();
+            if path.is_dir() {
+                result.extend(contents(&path)?);
+            } else {
+                result.insert(path.clone(), fs::read(path)?);
+            }
+        }
+        Ok(result)
+    }
+    let test_repo = TestRepo::init();
+    let mut tx = test_repo.repo.start_transaction();
+    let tree = create_tree(&test_repo.repo, &[(repo_path("file"), "contents")]);
+    let commit = tx
+        .repo_mut()
+        .new_commit(vec![test_repo.repo.store().root_commit_id().clone()], tree)
+        .write()
+        .block_on()?;
+    let repo = tx.commit("indexed file").block_on()?;
+    let repo = create_n_commits(&repo, 3);
+    let store: &DefaultIndexStore = repo.index_store().downcast_ref().unwrap();
+    store
+        .build_changed_path_index_at_operation(repo.op_id(), repo.store(), 100, |_| ())
+        .block_on()?;
+    let repo = repo.reload_at(repo.operation()).block_on()?;
+    let count = as_readonly_index(&repo).num_commits();
+    let directory = test_repo.repo_path().join("index");
+    let link = directory
+        .join("op_links")
+        .join(format!("{}.v2", repo.op_id().hex()));
+    match mode {
+        "all-missing" => {
+            for name in ["segments", "op_links", "changed_paths"] {
+                fs::remove_dir_all(directory.join(name))?;
+            }
+        }
+        "link-truncated" => {
+            fs::write(&link, b"KKIDX001")?;
+        }
+        "link-bitflip" => {
+            let mut bytes = fs::read(&link)?;
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(&link, bytes)?;
+        }
+        "segments-missing" => {
+            fs::remove_dir_all(directory.join("segments"))?;
+        }
+        "segments-bitflip" | "changed-path-bitflip" => {
+            let name = if mode == "segments-bitflip" {
+                "segments"
+            } else {
+                "changed_paths"
+            };
+            let files = directory
+                .join(name)
+                .read_dir()?
+                .collect::<Result<Vec<_>, _>>()?;
+            assert!(!files.is_empty());
+            for entry in files {
+                let mut bytes = fs::read(entry.path())?;
+                *bytes.last_mut().unwrap() ^= 1;
+                fs::write(entry.path(), bytes)?;
+            }
+        }
+        "legacy" => {
+            let bytes = fs::read(&link)?;
+            fs::write(link.with_file_name(repo.op_id().hex()), &bytes[72..])?;
+            fs::remove_file(&link)?;
+        }
+        _ => unreachable!(),
+    }
+    let unrelated = directory.join("unrelated-cache-marker");
+    fs::write(&unrelated, b"preserve other caches")?;
+    let before = contents(&directory)?;
+    let recovered = if readonly {
+        repo.loader()
+            .load_at_readonly(repo.operation())
+            .block_on()?
+    } else {
+        repo.reload_at(repo.operation()).block_on()?
+    };
+    assert_eq!(as_readonly_index(&recovered).num_commits(), count);
+    assert_eq!(fs::read(&unrelated)?, b"preserve other caches");
+    assert!(index_has_id(recovered.index(), commit.id()));
+    assert!(is_ancestor(
+        as_readonly_index(&recovered),
+        test_repo.repo.store().root_commit_id(),
+        commit.id()
+    ));
+    if let Some(paths) = collect_changed_paths(&recovered, commit.id()) {
+        assert_eq!(paths, vec![repo_path_buf("file")]);
+    }
+    if readonly {
+        assert_eq!(contents(&directory)?, before);
+    } else {
+        let repaired = contents(&directory)?;
+        let reloaded = recovered.reload_at(recovered.operation()).block_on()?;
+        assert_eq!(as_readonly_index(&reloaded).num_commits(), count);
+        assert_eq!(contents(&directory)?, repaired);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test_case(false)]
+#[test_case(true)]
+fn test_index_cache_permission_errors(readonly: bool) -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let test_repo = TestRepo::init();
+    let repo = create_n_commits(&test_repo.repo, 3);
+    let link = test_repo
+        .repo_path()
+        .join("index/op_links")
+        .join(format!("{}.v2", repo.op_id().hex()));
+    let original = fs::metadata(&link)?.permissions();
+    fs::set_permissions(&link, fs::Permissions::from_mode(0))?;
+    // Root bypasses mode bits; this test is also run as an unprivileged user.
+    let denied = fs::read(&link).is_err();
+    if denied {
+        let result = if readonly {
+            repo.loader().load_at_readonly(repo.operation()).block_on()
+        } else {
+            repo.reload_at(repo.operation()).block_on()
+        };
+        fs::set_permissions(&link, original)?;
+        assert!(result.is_err());
+    } else {
+        fs::set_permissions(&link, original)?;
+    }
+    Ok(())
+}
+
+#[test_case(false)]
+#[test_case(true)]
+fn test_write_after_readonly_index_recovery_publishes_parents(changed_paths: bool) -> TestResult {
+    fn files(
+        directory: &std::path::Path,
+    ) -> std::io::Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
+        let mut result = std::collections::BTreeMap::new();
+        for entry in directory.read_dir()? {
+            let path = entry?.path();
+            if path.is_dir() {
+                result.extend(files(&path)?);
+            } else {
+                result.insert(path.clone(), fs::read(path)?);
+            }
+        }
+        Ok(result)
+    }
+    let test_repo = TestRepo::init();
+    let mut tx = test_repo.repo.start_transaction();
+    let tree = create_tree(&test_repo.repo, &[(repo_path("file"), "contents")]);
+    let file_commit = tx
+        .repo_mut()
+        .new_commit(vec![test_repo.repo.store().root_commit_id().clone()], tree)
+        .write()
+        .block_on()?;
+    let repo = tx.commit("indexed file").block_on()?;
+    let mut repo = create_n_commits(&repo, 128);
+    let index = test_repo.repo_path().join("index");
+    if changed_paths {
+        let store: &DefaultIndexStore = repo.index_store().downcast_ref().unwrap();
+        store
+            .build_changed_path_index_at_operation(repo.op_id(), repo.store(), 1000, |_| ())
+            .block_on()?;
+        repo = repo.reload_at(repo.operation()).block_on()?;
+        let retained_link = format!("{}.v2", repo.op_id().hex());
+        repo = create_n_commits(&repo, 20);
+        for entry in index.join("op_links").read_dir()? {
+            let entry = entry?;
+            if entry.file_name() != retained_link.as_str() {
+                fs::remove_file(entry.path())?;
+            }
+        }
+    } else {
+        for name in ["segments", "op_links", "changed_paths"] {
+            fs::remove_dir_all(index.join(name))?;
+        }
+    }
+    let readonly = repo
+        .loader()
+        .load_at_readonly(repo.operation())
+        .block_on()?;
+    let mut tx = readonly.start_transaction();
+    let commit = write_random_commit(tx.repo_mut());
+    let written = tx.commit("write after readonly recovery").block_on()?;
+    let before = files(&index)?;
+    let loaded = written.reload_at(written.operation()).block_on()?;
+    assert!(index_has_id(loaded.index(), commit.id()));
+    assert!(
+        files(&index)? == before,
+        "normal write must publish every referenced segment"
+    );
+    if changed_paths {
+        assert_eq!(
+            collect_changed_paths(&loaded, file_commit.id()),
+            Some(vec![repo_path_buf("file")])
+        );
+    }
+    Ok(())
 }

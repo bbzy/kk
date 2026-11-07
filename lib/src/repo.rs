@@ -400,7 +400,8 @@ impl RepoLoader {
         self.finish_load(op.clone(), view).await
     }
 
-    /// Loads an operation without rebuilding missing or corrupt index caches.
+    /// Loads an operation without writing index caches; missing or corrupt caches
+    /// may be rebuilt in memory.
     pub async fn load_at_readonly(
         &self,
         op: &Operation,

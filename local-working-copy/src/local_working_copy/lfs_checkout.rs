@@ -48,6 +48,11 @@ struct PendingLfsFile {
 }
 
 impl PendingLfsCheckout {
+    #[cfg(feature = "watchman")]
+    pub(super) fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.encoded.as_ref().is_none_or(Vec::is_empty)
+    }
+
     pub(super) fn is_encoded(&self) -> bool {
         self.encoded.is_some()
     }

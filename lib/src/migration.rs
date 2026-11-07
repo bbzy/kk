@@ -263,13 +263,12 @@ fn add_workspace(
     }
 
     let tree_state_path = metadata.join("working_copy/tree_state");
-    crate::protos::local_working_copy::TreeState::decode(read(&tree_state_path)?.as_slice())
-        .map_err(|error| {
-            wrap(format!(
-                "Cannot decode {}: {error}",
-                tree_state_path.display()
-            ))
-        })?;
+    crate::local_working_copy::validate_tree_state(&tree_state_path).map_err(|error| {
+        wrap(format!(
+            "Cannot decode {}: {error}",
+            tree_state_path.display()
+        ))
+    })?;
     let name: WorkspaceNameBuf = checkout.workspace_name.into();
     if expected_name.is_some_and(|expected| expected != &name) {
         return fail(format!(

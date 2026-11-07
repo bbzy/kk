@@ -24,7 +24,6 @@ use futures::io::Cursor;
 use gix_filter::eol;
 
 use jj_config::config::ConfigGetError;
-use jj_core::matchers::Matcher;
 use jj_core::merged_tree::MergedTree;
 use crate::repo_attributes::AttributeSource;
 use crate::repo_attributes::PathAttributes;
@@ -282,18 +281,17 @@ pub(crate) struct EolRules {
 }
 
 impl EolRules {
-    async fn load(
+    fn for_inspection(
         root: &Path,
         tree: &MergedTree,
         source: AttributeSource,
         settings: EolSettings,
-        scope: &dyn Matcher,
-    ) -> std::io::Result<Self> {
-        let attributes = Arc::new(RepositoryAttributes::load(root, tree, source, scope).await?);
-        Ok(Self {
+    ) -> Self {
+        let attributes = Arc::new(RepositoryAttributes::uncached(root, tree, source));
+        Self {
             attributes,
             config: settings.configuration(),
-        })
+        }
     }
 
     pub(crate) fn policy_for_attributes(&self, attributes: PathAttributes) -> EolPolicy {

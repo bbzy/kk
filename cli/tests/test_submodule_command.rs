@@ -435,7 +435,7 @@ fn fetch_child_objects(env: &TestEnvironment, source: &str, destination: &str, i
 }
 
 #[test]
-fn test_parent_observes_change_ids_without_snapshotting_child_contents() {
+fn test_parent_snapshots_child_contents_and_observes_all_commit_changes() {
     let (env, url, id) = fixture();
     let parent = env.work_dir("parent");
     parent
@@ -451,12 +451,6 @@ fn test_parent_observes_change_ids_without_snapshotting_child_contents() {
         parent.run_jj(["status"]).success();
         assert_eq!(current(&env, "parent/deps/child"), id);
     }
-    assert!(
-        parent
-            .root()
-            .join(".kk/repo/submodule-observations/v2")
-            .is_dir()
-    );
     let checkout_path = parent.root().join("deps/other/.kk/working_copy/checkout");
     let checkout = std::fs::read(&checkout_path).unwrap();
     std::fs::write(&checkout_path, b"invalid checkout state").unwrap();
@@ -482,15 +476,35 @@ fn test_parent_observes_change_ids_without_snapshotting_child_contents() {
     std::fs::write(parent.root().join("deps/child/file"), "changed\n").unwrap();
     let before = current(&env, "parent");
     parent.run_jj(["status"]).success();
-    assert_eq!(current(&env, "parent/deps/child"), id);
-    assert_eq!(current(&env, "parent"), before);
+    let snapshotted = current(&env, "parent/deps/child");
+    assert_ne!(snapshotted, id);
+    assert_ne!(current(&env, "parent"), before);
     let child = env.work_dir("parent/deps/child");
+    assert_eq!(
+        child
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "changed\n"
+    );
+    let before = current(&env, "parent");
     child
         .run_jj(["describe", "--ignore-immutable", "-m", "Same change"])
         .success();
     assert_ne!(current(&env, "parent/deps/child"), id);
     parent.run_jj(["submodule", "list"]).success();
-    assert_eq!(current(&env, "parent"), before);
+    assert_ne!(current(&env, "parent"), before);
+    let described = current(&env, "parent/deps/child");
+    assert_ne!(described, snapshotted);
+    assert!(
+        parent
+            .run_jj(["diff", "--git"])
+            .success()
+            .stdout
+            .raw()
+            .contains(&described)
+    );
     child.run_jj(["new"]).success();
     parent.run_jj(["status"]).success();
     let changed = current(&env, "parent/deps/child");
@@ -1087,6 +1101,612 @@ fn test_rejects_existing_git_and_unsafe_paths() {
 }
 
 #[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_snapshot_preflight_reuses_and_invalidates_leaf_results() {
+    let (mut env, url, _) = fixture();
+    env.add_env_var("KK_TIMESTAMP", "2001-02-03T04:05:06+07:00");
+    env.add_env_var("KK_OP_TIMESTAMP", "2001-02-03T04:05:06+07:00");
+    env.add_env_var("KK_RANDOMNESS_SEED", "1");
+    env.add_config(
+        "fsmonitor.backend = 'watchman'\nfsmonitor.watchman.register-snapshot-trigger = false\n",
+    );
+    env.add_env_var(
+        "KK_LOG",
+        "jj_cli::commands::submodule::snapshot=debug,jj_lib::fsmonitor=info",
+    );
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    let hit = "Reusing unchanged submodule snapshot";
+    parent.run_jj(["status"]).success();
+    let warm = parent.run_jj(["status"]).success();
+    assert!(warm.stderr.raw().contains(hit), "{warm}");
+    assert_eq!(
+        warm.stderr
+            .raw()
+            .matches("Querying Watchman for changed files")
+            .count(),
+        1,
+        "{warm}"
+    );
+
+    child.write_file("file", "changed from the parent\n");
+    let changed = parent.run_jj(["status"]).success();
+    assert!(!changed.stderr.raw().contains(hit), "{changed}");
+    assert_eq!(
+        changed
+            .stderr
+            .raw()
+            .matches("Querying Watchman for changed files")
+            .count(),
+        1,
+        "{changed}"
+    );
+    assert!(
+        parent
+            .run_jj(["diff", "--git"])
+            .success()
+            .stdout
+            .raw()
+            .contains("160000")
+    );
+    assert!(
+        parent
+            .run_jj(["status"])
+            .success()
+            .stderr
+            .raw()
+            .contains(hit)
+    );
+
+    child
+        .run_jj(["describe", "-m", "metadata-only rewrite"])
+        .success();
+    let metadata = parent.run_jj(["status"]).success();
+    assert!(!metadata.stderr.raw().contains(hit), "{metadata}");
+    assert!(
+        parent
+            .run_jj(["status"])
+            .success()
+            .stderr
+            .raw()
+            .contains(hit)
+    );
+
+    let configured = parent
+        .run_jj(["--config", "snapshot.max-new-file-size=12345", "status"])
+        .success();
+    assert!(!configured.stderr.raw().contains(hit), "{configured}");
+    parent.run_jj(["status"]).success();
+    assert!(
+        parent
+            .run_jj(["status"])
+            .success()
+            .stderr
+            .raw()
+            .contains(hit)
+    );
+
+    let external_ignore = env.env_root().join("external-ignore");
+    std::fs::write(&external_ignore, "").unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(child.git_dir())
+            .args(["config", "core.excludesFile"])
+            .arg(&external_ignore)
+            .status()
+            .unwrap()
+            .success()
+    );
+    parent.run_jj(["status"]).success();
+    assert!(
+        parent
+            .run_jj(["status"])
+            .success()
+            .stderr
+            .raw()
+            .contains(hit)
+    );
+    std::fs::write(&external_ignore, "external-pattern\n").unwrap();
+    let ignored_rules = parent.run_jj(["status"]).success();
+    assert!(!ignored_rules.stderr.raw().contains(hit), "{ignored_rules}");
+    assert!(
+        parent
+            .run_jj(["status"])
+            .success()
+            .stderr
+            .raw()
+            .contains(hit)
+    );
+
+    let recrawl = std::process::Command::new("watchman")
+        .arg("watch-del")
+        .arg(parent.root())
+        .output()
+        .unwrap();
+    assert!(recrawl.status.success());
+    let fresh = parent.run_jj(["status"]).success();
+    assert!(!fresh.stderr.raw().contains(hit), "{fresh}");
+    assert_eq!(
+        fresh
+            .stderr
+            .raw()
+            .matches("Querying Watchman for changed files")
+            .count(),
+        1,
+        "{fresh}"
+    );
+    assert!(
+        parent
+            .run_jj(["status"])
+            .success()
+            .stderr
+            .raw()
+            .contains(hit)
+    );
+
+    std::fs::remove_dir_all(parent.root().join(".kk/repo/submodule-snapshots")).unwrap();
+    let cold = parent.run_jj(["status"]).success();
+    assert!(!cold.stderr.raw().contains(hit), "{cold}");
+    assert!(
+        parent
+            .run_jj(["status"])
+            .success()
+            .stderr
+            .raw()
+            .contains(hit)
+    );
+    let readonly = parent.run_jj(["--ignore-working-copy", "status"]).success();
+    assert!(!readonly.stderr.raw().contains(hit), "{readonly}");
+    assert!(
+        !readonly.stderr.raw().contains("Querying Watchman"),
+        "{readonly}"
+    );
+    parent.run_jj(["new"]).success();
+    assert_eq!(
+        std::fs::read_to_string(child.root().join("file")).unwrap(),
+        "changed from the parent\n"
+    );
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_snapshot_preflight_keeps_pending_lfs_and_nested_work() {
+    use sha2::Digest as _;
+
+    let (mut env, url, _) = nested_fixture();
+    env.add_env_var("KK_TIMESTAMP", "2001-02-03T04:05:06+07:00");
+    env.add_env_var("KK_OP_TIMESTAMP", "2001-02-03T04:05:06+07:00");
+    env.add_env_var("KK_RANDOMNESS_SEED", "1");
+    env.add_config(
+        "fsmonitor.backend = 'watchman'\nfsmonitor.watchman.register-snapshot-trigger = false\n",
+    );
+    env.add_env_var("KK_LOG", "jj_cli::commands::submodule::snapshot=debug");
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    parent.run_jj(["status"]).success();
+    parent.run_jj(["status"]).success();
+    let leaf = env.work_dir("parent/child/nested");
+    leaf.write_file("file", "captured below an unchanged outer module\n");
+    parent.run_jj(["status"]).success();
+    assert_eq!(
+        leaf.run_jj(["--ignore-working-copy", "file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "captured below an unchanged outer module\n"
+    );
+
+    leaf.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    let payload = b"payload";
+    let oid = format!("{:x}", sha2::Sha256::digest(payload));
+    let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 7\n");
+    leaf.write_file("missing.bin", &pointer);
+    parent.run_jj(["status"]).success();
+    let pending = parent.run_jj(["status"]).success();
+    assert!(
+        !pending
+            .stderr
+            .raw()
+            .contains("Reusing unchanged submodule snapshot"),
+        "{pending}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(leaf.root().join("missing.bin")).unwrap(),
+        pointer
+    );
+    // Simulate another workspace/client filling the shared object cache: no
+    // working-directory file is edited, so a Watchman-only gate would miss it.
+    let object = leaf
+        .git_dir()
+        .join("lfs/objects")
+        .join(&oid[..2])
+        .join(&oid[2..4])
+        .join(&oid);
+    std::fs::create_dir_all(object.parent().unwrap()).unwrap();
+    std::fs::write(object, payload).unwrap();
+    parent.run_jj(["status"]).success();
+    assert_eq!(
+        std::fs::read(leaf.root().join("missing.bin")).unwrap(),
+        payload
+    );
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_snapshot_preflight_reuses_uninitialized_nested_declarations() {
+    let (mut env, url, _) = nested_fixture();
+    env.add_env_var("KK_TIMESTAMP", "2001-02-03T04:05:06+07:00");
+    env.add_env_var("KK_OP_TIMESTAMP", "2001-02-03T04:05:06+07:00");
+    env.add_env_var("KK_RANDOMNESS_SEED", "1");
+    env.add_config(
+        "fsmonitor.backend = 'watchman'\nfsmonitor.watchman.register-snapshot-trigger = false\n",
+    );
+    env.add_env_var("KK_LOG", "jj_cli::commands::submodule::snapshot=debug");
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    assert!(child.root().join(".gitmodules").is_file());
+    assert!(!child.root().join("nested/.kk").exists());
+    parent.run_jj(["status"]).success();
+    let warm = parent.run_jj(["status"]).success();
+    assert!(
+        warm.stderr
+            .raw()
+            .contains("Reusing unchanged submodule snapshot"),
+        "{warm}"
+    );
+    assert!(!child.root().join("nested/.kk").exists());
+
+    child.run_jj(["submodule", "load", "nested"]).success();
+    let nested = env.work_dir("parent/child/nested");
+    nested.write_file("file", "newly loaded nested work\n");
+    parent.run_jj(["status"]).success();
+    assert_eq!(
+        nested
+            .run_jj(["--ignore-working-copy", "file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "newly loaded nested work\n"
+    );
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_snapshot_preflight_batches_metadata_and_checkout() {
+    let (mut env, url, _) = fixture();
+    env.add_env_var("KK_TIMESTAMP", "2001-02-03T04:05:06+07:00");
+    env.add_env_var("KK_OP_TIMESTAMP", "2001-02-03T04:05:06+07:00");
+    env.add_env_var("KK_RANDOMNESS_SEED", "1");
+    env.add_config(
+        "fsmonitor.backend = 'watchman'\nfsmonitor.watchman.register-snapshot-trigger = false\n",
+    );
+    env.add_env_var(
+        "KK_LOG",
+        "jj_cli::commands::submodule::snapshot=debug,jj_lib::fsmonitor=info",
+    );
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    parent.run_jj(["submodule", "add", &url, "a"]).success();
+    parent.run_jj(["submodule", "add", &url, "b"]).success();
+    let child = env.work_dir("parent/a");
+    child.run_jj(["new"]).success();
+    parent.run_jj(["status"]).success();
+    let warm = parent.run_jj(["status"]).success();
+    assert_eq!(
+        warm.stderr
+            .raw()
+            .matches("Using shared Watchman connection")
+            .count(),
+        0,
+        "{warm}"
+    );
+    assert_eq!(
+        warm.stderr
+            .raw()
+            .matches("Querying Watchman for changed files")
+            .count(),
+        1,
+        "{warm}"
+    );
+    assert_eq!(
+        warm.stderr
+            .raw()
+            .matches("Unregistering Watchman trigger")
+            .count(),
+        1,
+        "{warm}"
+    );
+    child
+        .run_jj(["describe", "-m", "same tree, new commit ID"])
+        .success();
+    let metadata = parent.run_jj(["status"]).success();
+    assert!(
+        metadata
+            .stderr
+            .raw()
+            .contains("Reusing submodule file snapshot after metadata update"),
+        "{metadata}"
+    );
+    assert_eq!(
+        metadata
+            .stderr
+            .raw()
+            .matches("Reusing unchanged submodule snapshot")
+            .count(),
+        1,
+        "{metadata}"
+    );
+    parent.run_jj(["new"]).success();
+    child.write_file("file", "retained before moving to the old pin\n");
+    parent.run_jj(["status"]).success();
+    let captured = child
+        .run_jj([
+            "--ignore-working-copy",
+            "log",
+            "-r",
+            "@",
+            "--no-graph",
+            "-T",
+            "commit_id",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .trim()
+        .to_owned();
+    let checkout = parent.run_jj(["edit", "@-"]).success();
+    assert!(
+        checkout
+            .stderr
+            .raw()
+            .contains("Reusing saved submodule snapshot before checkout"),
+        "{checkout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(child.root().join("file")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        child
+            .run_jj([
+                "--ignore-working-copy",
+                "file",
+                "show",
+                "-r",
+                &captured,
+                "file"
+            ])
+            .success()
+            .stdout
+            .raw(),
+        "retained before moving to the old pin\n"
+    );
+}
+
+#[test]
+fn test_parent_snapshot_resolves_urls_only_for_loaded_included_children() {
+    for mode in ["unloaded", "sparse", "loaded"] {
+        let (env, url, _) = fixture();
+        let parent = env.work_dir("parent");
+        parent.run_jj(["submodule", "add", &url, "child"]).success();
+        parent.run_jj(["remote", "add", "origin", &url]).success();
+        match mode {
+            "unloaded" => {
+                parent.run_jj(["submodule", "unload", "child"]).success();
+            }
+            "sparse" => {
+                parent
+                    .run_jj(["sparse", "set", "--clear", "--add", ".gitmodules"])
+                    .success();
+            }
+            _ => {}
+        }
+        let relative = "../".repeat(1000);
+        parent.write_file(
+            ".gitmodules",
+            format!("[submodule \"child\"]\npath=child\nurl={relative}child.git\n"),
+        );
+        let output = parent.run_jj(["status"]);
+        if mode == "loaded" {
+            assert!(!output.status.success(), "{output}");
+            assert!(
+                output
+                    .stderr
+                    .raw()
+                    .contains("Submodule URL escapes its remote path")
+            );
+        } else {
+            output.success();
+            parent.write_file(".gitmodules", "[submodule \"broken\"]\npath=child\n");
+            let invalid = parent.run_jj(["status"]);
+            assert!(!invalid.status.success(), "{invalid}");
+            assert!(invalid.stderr.raw().contains("has no url"));
+        }
+    }
+}
+
+#[test]
+fn test_parent_snapshot_does_not_parse_child_display_templates() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent.run_jj(["new"]).success();
+    let child = env.work_dir("parent/child");
+    let repository = child.root().join(".kk").join(
+        std::fs::read_to_string(child.root().join(".kk/repo"))
+            .unwrap()
+            .trim(),
+    );
+    let config = repository.join("config.toml");
+    let original_config = std::fs::read(&config).unwrap_or_default();
+    let mut changed_config = original_config.clone();
+    changed_config.extend_from_slice(
+        b"\n[templates]\ncommit_summary = 'invalid('\nop_summary = 'invalid('\n",
+    );
+    std::fs::write(&config, changed_config).unwrap();
+    child.write_file("file", "captured without display templates\n");
+
+    parent.run_jj(["status"]).success();
+    let direct = child.run_jj(["status"]);
+    assert!(!direct.status.success(), "{direct}");
+    assert!(!direct.stderr.raw().contains("panicked"));
+
+    std::fs::write(config, original_config).unwrap();
+    assert_eq!(
+        child
+            .run_jj(["--ignore-working-copy", "file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "captured without display templates\n"
+    );
+    let captured = current(&env, "parent/child");
+    assert!(
+        parent
+            .run_jj(["diff", "--git"])
+            .success()
+            .stdout
+            .raw()
+            .contains(&captured)
+    );
+}
+
+#[test]
+fn test_parent_snapshots_child_file_changes_with_or_without_parent_edits() {
+    for parent_changed in [false, true] {
+        let (env, url, original) = fixture();
+        let parent = env.work_dir("parent");
+        parent.run_jj(["submodule", "add", &url, "child"]).success();
+        parent.run_jj(["new"]).success();
+        let child = env.work_dir("parent/child");
+        std::fs::rename(child.root().join("file"), child.root().join("renamed")).unwrap();
+        std::fs::write(child.root().join("renamed"), "renamed and edited\n").unwrap();
+        std::fs::write(child.root().join("added"), "added from the parent\n").unwrap();
+        if parent_changed {
+            std::fs::write(parent.root().join("parent-file"), "parent edit\n").unwrap();
+        }
+
+        parent.run_jj(["status"]).success();
+        let captured = current(&env, "parent/child");
+        assert_ne!(captured, original);
+        let files = child.run_jj(["file", "list"]).success();
+        assert_eq!(files.stdout.raw(), "added\nrenamed\n");
+        assert_eq!(
+            child
+                .run_jj(["file", "show", "renamed"])
+                .success()
+                .stdout
+                .raw(),
+            "renamed and edited\n"
+        );
+        assert!(
+            parent
+                .run_jj(["diff", "--git"])
+                .success()
+                .stdout
+                .raw()
+                .contains(&captured)
+        );
+
+        let parent_commit = current(&env, "parent");
+        parent.run_jj(["status"]).success();
+        assert_eq!(current(&env, "parent/child"), captured);
+        assert_eq!(current(&env, "parent"), parent_commit);
+    }
+}
+
+#[test]
+fn test_parent_new_preserves_automatically_snapshotted_child_work() {
+    let (env, url, original) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    std::fs::write(parent.root().join("child/file"), "child work\n").unwrap();
+
+    parent.run_jj(["new"]).success();
+    let captured = current(&env, "parent/child");
+    assert_ne!(captured, original);
+    assert_checkout_state(&env, "parent", "child", &captured);
+    assert_eq!(
+        std::fs::read_to_string(parent.root().join("child/file")).unwrap(),
+        "child work\n"
+    );
+    assert!(
+        parent
+            .run_jj(["diff", "--git"])
+            .success()
+            .stdout
+            .raw()
+            .is_empty()
+    );
+    parent.run_jj(["status"]).success();
+    assert_eq!(current(&env, "parent/child"), captured);
+}
+
+#[test]
+fn test_parent_snapshot_captures_nested_child_files_recursively() {
+    let (env, url, original_leaf) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    let child = env.work_dir("parent/child");
+    let nested = env.work_dir("parent/child/nested");
+    std::fs::write(nested.root().join("file"), "nested file change\n").unwrap();
+
+    parent.run_jj(["status"]).success();
+    let leaf = current(&env, "parent/child/nested");
+    let direct = current(&env, "parent/child");
+    assert_ne!(leaf, original_leaf);
+    assert!(
+        child
+            .run_jj(["diff", "--git"])
+            .success()
+            .stdout
+            .raw()
+            .contains(&leaf)
+    );
+    assert!(
+        parent
+            .run_jj(["diff", "--git"])
+            .success()
+            .stdout
+            .raw()
+            .contains(&direct)
+    );
+    assert_eq!(
+        nested
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "nested file change\n"
+    );
+
+    std::fs::write(nested.root().join("file"), "later nested change\n").unwrap();
+    let parent_commit = current(&env, "parent");
+    parent.run_jj(["status", "--ignore-working-copy"]).success();
+    assert_eq!(current(&env, "parent/child/nested"), leaf);
+    assert_eq!(current(&env, "parent/child"), direct);
+    assert_eq!(current(&env, "parent"), parent_commit);
+    parent.run_jj(["status"]).success();
+    assert_ne!(current(&env, "parent/child/nested"), leaf);
+}
+
+#[test]
 fn test_retains_mutable_gitlinks_across_child_gc() {
     let (env, url, _) = fixture();
     let parent = env.work_dir("parent");
@@ -1142,7 +1762,8 @@ fn test_workspace_isolation_sparse_and_readonly_snapshot() {
     sibling.run_jj(["status"]).success();
     assert_eq!(current(&env, "sibling/child"), sibling_child);
     parent.run_jj(["status"]).success();
-    assert_eq!(current(&env, "parent/child"), parent_child);
+    assert_ne!(current(&env, "parent/child"), parent_child);
+    assert_eq!(current(&env, "sibling/child"), sibling_child);
     env.work_dir("parent/child").run_jj(["new"]).success();
     parent.run_jj(["status"]).success();
     assert_ne!(current(&env, "parent/child"), parent_child);
@@ -1298,7 +1919,7 @@ fn test_load_preserves_repository_after_remote_history_is_rewritten() {
         .output()
         .unwrap();
     assert!(transferred.status.success());
-    parent.run_jj(["edit", "@"]).success();
+    parent.run_jj(["edit", "updated"]).success();
     assert_eq!(current(&env, "parent/child"), new_child.to_string());
     assert_eq!(
         std::fs::read_to_string(parent.root().join("child/file")).unwrap(),
@@ -1347,23 +1968,30 @@ fn test_recursive_load_keeps_single_operation_head() {
 }
 
 #[test]
-fn test_load_and_list_leave_child_files_and_operation_history_untouched() {
+fn test_load_and_list_snapshot_child_work_once_without_discarding_files() {
     let (env, url, id) = fixture();
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
     let child = env.work_dir("parent/child");
     let checkout = child.root().join(".kk/working_copy/checkout");
-    let before = std::fs::read(&checkout).unwrap();
+
     std::fs::write(child.root().join("file"), "unsnapshotted work\n").unwrap();
     std::fs::write(child.root().join("scratch"), "untracked work\n").unwrap();
     std::fs::rename(&url, format!("{url}.offline")).unwrap();
+    parent.run_jj(["submodule", "list"]).success();
+    let captured = current(&env, "parent/child");
+    assert_ne!(captured, id);
+    parent
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    let before = std::fs::read(&checkout).unwrap();
     for _ in 0..3 {
         parent.run_jj(["submodule", "list"]).success();
         parent
             .run_jj(["submodule", "load", "--recursive"])
             .success();
         assert_eq!(std::fs::read(&checkout).unwrap(), before);
-        assert_eq!(current(&env, "parent/child"), id);
+        assert_eq!(current(&env, "parent/child"), captured);
         assert_eq!(
             std::fs::read_to_string(child.root().join("file")).unwrap(),
             "unsnapshotted work\n"
@@ -1397,10 +2025,21 @@ fn test_load_restores_cached_child_at_its_revision_despite_different_parent_pin(
     assert_eq!(current(&env, "parent/child"), selected);
     assert_eq!(current(&env, "parent"), before);
     let output = parent.run_jj(["submodule", "list"]).success();
-    assert!(output.stdout.raw().starts_with("different child "));
-    parent.run_jj(["edit", "@"]).success();
+    assert!(
+        output.stdout.raw().starts_with("local-work child "),
+        "{output}"
+    );
+    assert_ne!(current(&env, "parent"), before);
+    assert!(
+        parent
+            .run_jj(["diff", "--git"])
+            .success()
+            .stdout
+            .raw()
+            .contains(&selected)
+    );
+    parent.run_jj(["edit", "@-"]).success();
     assert_checkout_state(&env, "parent", "child", &original);
-    assert_eq!(current(&env, "parent"), before);
 }
 
 #[test]
@@ -1515,9 +2154,10 @@ fn test_parent_checkout_preserves_unsnapshotted_child_work_in_history() {
     let (env, url, original) = fixture();
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent.run_jj(["new"]).success();
     let child = env.work_dir("parent/child");
     std::fs::write(child.root().join("file"), "unsnapshotted local work\n").unwrap();
-    parent.run_jj(["new"]).success();
+    parent.run_jj(["edit", "@-"]).success();
     assert_checkout_state(&env, "parent", "child", &original);
     assert_eq!(
         std::fs::read_to_string(child.root().join("file")).unwrap(),
@@ -2009,7 +2649,7 @@ fn test_shared_submodule_offline_objects_and_lfs_with_independent_workspaces() {
     child.run_jj(["new"]).success();
     child.write_file(".gitattributes", "*.bin filter=lfs -text\n");
     child.write_file("payload.bin", b"shared payload\r\nexact bytes\n");
-    child.run_jj(["status"]).success();
+    // The owner captures the child's LFS payload without a child command.
     parent.run_jj(["status"]).success();
     let pin = current(&env, "parent/child");
     let repository = stored_repository(&env, "parent/child");
@@ -2284,12 +2924,15 @@ fn test_shared_submodule_path_rename_restores_same_binding_offline() {
     let repository = stored_repository(&env, "parent/child");
     env.work_dir("parent/child")
         .write_file("scratch", "untracked local files\n");
+    parent.run_jj(["status"]).success();
+    let captured = current(&env, "parent/child");
+    assert_ne!(captured, pin);
     let revision = parent_with_declaration(&env, "moved", &url, &pin);
     parent.run_jj(["new", &revision]).success();
     std::fs::rename(&url, format!("{url}.offline")).unwrap();
     parent.run_jj(["submodule", "load"]).success();
     assert_eq!(stored_repository(&env, "parent/moved"), repository);
-    assert_eq!(current(&env, "parent/moved"), pin);
+    assert_eq!(current(&env, "parent/moved"), captured);
     assert_eq!(
         std::fs::read_to_string(parent.root().join("moved/scratch")).unwrap(),
         "untracked local files\n"
@@ -2407,9 +3050,18 @@ fn test_shared_submodule_workspace_repair_preserves_binding_identity() {
     env.work_dir("sibling/child")
         .run_jj(["workspace", "repair", child.root().to_str().unwrap()])
         .success();
+    assert_eq!(current(&env, "parent/child"), pin);
     parent.run_jj(["submodule", "load"]).success();
     assert_eq!(stored_repository(&env, "parent/child"), repository);
-    assert_eq!(current(&env, "parent/child"), pin);
+    assert_ne!(current(&env, "parent/child"), pin);
+    assert_eq!(
+        child
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .raw(),
+        "unsnapshotted repair data\n"
+    );
     assert_eq!(
         std::fs::read_to_string(child.root().join("file")).unwrap(),
         "unsnapshotted repair data\n"
@@ -2752,4 +3404,116 @@ fn test_load_revision_nested_failure_retains_pin_for_retry() {
         .run_jj(["submodule", "load", "child", "--recursive"])
         .success();
     assert_checkout_state(&env, "parent/child", "nested", &leaf);
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_snapshot_preflight_shares_across_batches_and_failed_passes() {
+    let (mut env, url, _) = fixture();
+    env.add_env_var("KK_TIMESTAMP", "2001-02-03T04:05:06+07:00");
+    env.add_env_var("KK_OP_TIMESTAMP", "2001-02-03T04:05:06+07:00");
+    env.add_env_var("KK_RANDOMNESS_SEED", "1");
+    env.add_config(
+        "fsmonitor.backend = 'watchman'\nfsmonitor.watchman.register-snapshot-trigger = false\n",
+    );
+    env.add_env_var(
+        "KK_LOG",
+        "jj_cli::commands::submodule::snapshot=debug,jj_lib::fsmonitor=info",
+    );
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    for index in 0..9 {
+        parent
+            .run_jj(["submodule", "add", &url, &format!("child{index}")])
+            .success();
+    }
+    parent.run_jj(["status"]).success();
+    let warm = parent.run_jj(["status"]).success();
+    assert_eq!(
+        warm.stderr
+            .raw()
+            .matches("Querying Watchman for changed files")
+            .count(),
+        1,
+        "{warm}"
+    );
+    assert_eq!(
+        warm.stderr
+            .raw()
+            .matches("Reusing unchanged submodule snapshot")
+            .count(),
+        9,
+        "{warm}"
+    );
+
+    // The last child fails after an earlier batch has published leaf proofs.
+    // Retrying must not treat those proofs as coverage of a completed root pass.
+    let last = env.work_dir("parent/child8");
+    let repository = last.root().join(".kk").join(
+        std::fs::read_to_string(last.root().join(".kk/repo"))
+            .unwrap()
+            .trim(),
+    );
+    let config = repository.join("config.toml");
+    let original = std::fs::read(&config).unwrap_or_default();
+    let mut invalid = original.clone();
+    invalid.extend_from_slice(b"\n[snapshot]\nmax-new-file-size = 'invalid'\n");
+    std::fs::write(&config, invalid).unwrap();
+    let failed = parent.run_jj(["status"]);
+    assert!(!failed.status.success(), "{failed}");
+    std::fs::write(config, original).unwrap();
+
+    for index in 0..9 {
+        let child = env.work_dir(format!("parent/child{index}"));
+        child.write_file("added", format!("after failed pass {index}\n"));
+        std::fs::remove_file(child.root().join("file")).unwrap();
+    }
+    parent.write_file("parent-file", "parent changed too\n");
+    let captured = parent.run_jj(["status"]).success();
+    assert_eq!(
+        captured
+            .stderr
+            .raw()
+            .matches("Querying Watchman for changed files")
+            .count(),
+        1,
+        "{captured}"
+    );
+    for index in 0..9 {
+        let child = env.work_dir(format!("parent/child{index}"));
+        assert_eq!(
+            child
+                .run_jj(["--ignore-working-copy", "file", "show", "added"])
+                .success()
+                .stdout
+                .raw(),
+            format!("after failed pass {index}\n")
+        );
+        assert_eq!(
+            child
+                .run_jj(["--ignore-working-copy", "file", "list"])
+                .success()
+                .stdout
+                .raw(),
+            "added\n"
+        );
+    }
+    let warm = parent.run_jj(["status"]).success();
+    assert_eq!(
+        warm.stderr
+            .raw()
+            .matches("Querying Watchman for changed files")
+            .count(),
+        1,
+        "{warm}"
+    );
+    assert_eq!(
+        warm.stderr
+            .raw()
+            .matches("Reusing unchanged submodule snapshot")
+            .count(),
+        9,
+        "{warm}"
+    );
 }

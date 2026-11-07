@@ -18,13 +18,16 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
 use std::fmt::Debug;
-use std::fs::File;
 use std::io;
+use std::io::Cursor;
 use std::io::Read;
+use std::io::Write as _;
 use std::iter;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering as AtomicOrdering;
 
 use async_trait::async_trait;
 use itertools::Itertools as _;
@@ -44,6 +47,9 @@ use jj_core::revset_backend::ResolvedExpression;
 use jj_core::revset_backend::Revset;
 use jj_core::revset_backend::RevsetEvaluationError;
 use jj_core::store::Store;
+use jj_local_util::file_util::IoResultExt as _;
+use jj_local_util::file_util::PathError;
+use jj_local_util::file_util::new_temp_file_with_default_permissions;
 use smallvec::smallvec;
 use thiserror::Error;
 
@@ -250,6 +256,8 @@ impl CommitGraphEntry<'_> {
 //       ids
 // TODO: add a fanout table like git's commit graph has?
 pub(super) struct ReadonlyCommitIndexSegment {
+    // Publication is deferred when a readonly recovery builds this in memory.
+    published: AtomicBool,
     parent_file: Option<Arc<Self>>,
     num_parent_commits: u32,
     id: CommitIndexSegmentId,
@@ -283,51 +291,48 @@ impl ReadonlyCommitIndexSegment {
         id: CommitIndexSegmentId,
         lengths: FieldLengths,
     ) -> Result<Arc<Self>, ReadonlyIndexLoadError> {
-        let mut file = File::open(dir.join(id.hex()))
+        let bytes = super::cache_io::read_segment(&dir.join(id.hex()), id.as_bytes())
             .map_err(|err| ReadonlyIndexLoadError::from_io_err("commit", id.hex(), err))?;
-        Self::load_from(&mut file, dir, id, lengths)
-    }
-
-    /// Loads both parent segments and local entries from the given `file`.
-    pub(super) fn load_from(
-        file: &mut dyn Read,
-        dir: &Path,
-        id: CommitIndexSegmentId,
-        lengths: FieldLengths,
-    ) -> Result<Arc<Self>, ReadonlyIndexLoadError> {
-        let from_io_err = |err| ReadonlyIndexLoadError::from_io_err("commit", id.hex(), err);
-        let read_u32 = |file: &mut dyn Read| {
-            let mut buf = [0; 4];
-            file.read_exact(&mut buf).map_err(from_io_err)?;
-            Ok(u32::from_le_bytes(buf))
-        };
-        let format_version = read_u32(file)?;
-        if format_version != COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION {
+        let mut cursor = Cursor::new(bytes.as_slice());
+        let mut word = [0; 4];
+        cursor
+            .read_exact(&mut word)
+            .map_err(|err| ReadonlyIndexLoadError::from_io_err("commit", id.hex(), err))?;
+        let version = u32::from_le_bytes(word);
+        if version != COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION {
             return Err(ReadonlyIndexLoadError::UnexpectedVersion {
                 kind: "commit",
-                found_version: format_version,
+                found_version: version,
                 expected_version: COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION,
             });
         }
-        let parent_filename_len = read_u32(file)?;
-        let maybe_parent_file = if parent_filename_len > 0 {
-            let mut parent_filename_bytes = vec![0; parent_filename_len as usize];
-            file.read_exact(&mut parent_filename_bytes)
-                .map_err(from_io_err)?;
-            let parent_file_id = CommitIndexSegmentId::try_from_hex(parent_filename_bytes)
-                .ok_or_else(|| {
-                    ReadonlyIndexLoadError::invalid_data(
-                        "commit",
-                        id.hex(),
-                        "parent file name is not valid hex",
-                    )
-                })?;
-            let parent_file = Self::load(dir, parent_file_id, lengths)?;
-            Some(parent_file)
-        } else {
+        cursor
+            .read_exact(&mut word)
+            .map_err(|err| ReadonlyIndexLoadError::from_io_err("commit", id.hex(), err))?;
+        let parent_len = u32::from_le_bytes(word) as usize;
+        if parent_len != 0 && parent_len != 128 {
+            return Err(ReadonlyIndexLoadError::invalid_data(
+                "commit",
+                id.hex(),
+                "invalid parent index ID length",
+            ));
+        }
+        let parent = if parent_len == 0 {
             None
+        } else {
+            let parent_bytes = bytes.get(8..8 + parent_len).ok_or_else(|| {
+                ReadonlyIndexLoadError::invalid_data(
+                    "commit",
+                    id.hex(),
+                    "truncated parent index ID",
+                )
+            })?;
+            let parent_id = CommitIndexSegmentId::try_from_hex(parent_bytes).ok_or_else(|| {
+                ReadonlyIndexLoadError::invalid_data("commit", id.hex(), "invalid parent index ID")
+            })?;
+            Some(Self::load(dir, parent_id, lengths)?)
         };
-        Self::load_with_parent_file(file, id, maybe_parent_file, lengths)
+        Self::load_owned_payload(bytes, 8 + parent_len, id, parent, lengths)
     }
 
     /// Loads local entries from the given `file`, returns new segment linked to
@@ -344,9 +349,6 @@ impl ReadonlyCommitIndexSegment {
             file.read_exact(&mut buf).map_err(from_io_err)?;
             Ok(u32::from_le_bytes(buf))
         };
-        let num_parent_commits = parent_file
-            .as_ref()
-            .map_or(0, |segment| segment.as_composite().num_commits());
         let num_local_commits = read_u32(file)?;
         let num_local_change_ids = read_u32(file)?;
         let num_parent_overflow_entries = read_u32(file)?;
@@ -354,6 +356,53 @@ impl ReadonlyCommitIndexSegment {
         let mut data = vec![];
         file.read_to_end(&mut data).map_err(from_io_err)?;
 
+        Self::from_payload(
+            data,
+            id,
+            parent_file,
+            lengths,
+            [
+                num_local_commits,
+                num_local_change_ids,
+                num_parent_overflow_entries,
+                num_change_overflow_entries,
+            ],
+        )
+    }
+
+    fn load_owned_payload(
+        mut bytes: Vec<u8>,
+        offset: usize,
+        id: CommitIndexSegmentId,
+        parent: Option<Arc<Self>>,
+        lengths: FieldLengths,
+    ) -> Result<Arc<Self>, ReadonlyIndexLoadError> {
+        let header = bytes.get(offset..offset + 16).ok_or_else(|| {
+            ReadonlyIndexLoadError::invalid_data("commit", id.hex(), "truncated index header")
+        })?;
+        let counts = std::array::from_fn(|i| {
+            u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap())
+        });
+        bytes.drain(..offset + 16);
+        Self::from_payload(bytes, id, parent, lengths, counts)
+    }
+
+    fn from_payload(
+        data: Vec<u8>,
+        id: CommitIndexSegmentId,
+        parent_file: Option<Arc<Self>>,
+        lengths: FieldLengths,
+        counts: [u32; 4],
+    ) -> Result<Arc<Self>, ReadonlyIndexLoadError> {
+        let [
+            num_local_commits,
+            num_local_change_ids,
+            num_parent_overflow_entries,
+            num_change_overflow_entries,
+        ] = counts;
+        let num_parent_commits = parent_file
+            .as_ref()
+            .map_or(0, |segment| segment.as_composite().num_commits());
         let commit_graph_entry_size = CommitGraphEntry::size(lengths.commit_id);
         let graph_size = (num_local_commits as usize) * commit_graph_entry_size;
         let commit_lookup_size = (num_local_commits as usize) * 4;
@@ -379,6 +428,7 @@ impl ReadonlyCommitIndexSegment {
         }
 
         Ok(Arc::new(Self {
+            published: AtomicBool::new(true),
             parent_file,
             num_parent_commits,
             id,
@@ -393,6 +443,45 @@ impl ReadonlyCommitIndexSegment {
             change_overflow_base,
             data,
         }))
+    }
+
+    pub(super) fn mark_unpublished(&self) {
+        self.published.store(false, AtomicOrdering::Release);
+    }
+
+    pub(super) fn ensure_published(&self, dir: &Path) -> Result<(), PathError> {
+        if self.published.load(AtomicOrdering::Acquire) {
+            return Ok(());
+        }
+        let mut header = Vec::with_capacity(152);
+        header.extend(COMMIT_INDEX_SEGMENT_FILE_FORMAT_VERSION.to_le_bytes());
+        if let Some(parent) = &self.parent_file {
+            parent.ensure_published(dir)?;
+            let name = parent.id().hex();
+            header.extend(u32::try_from(name.len()).unwrap().to_le_bytes());
+            header.extend(name.as_bytes());
+        } else {
+            header.extend(0_u32.to_le_bytes());
+        }
+        let parent_overflows =
+            u32::try_from((self.change_overflow_base - self.parent_overflow_base) / 4).unwrap();
+        for count in [
+            self.num_local_commits,
+            self.num_local_change_ids,
+            parent_overflows,
+            self.num_change_overflow_entries,
+        ] {
+            header.extend(count.to_le_bytes());
+        }
+        let path = dir.join(self.id.hex());
+        let mut file = new_temp_file_with_default_permissions(dir).context(dir)?;
+        file.as_file_mut().write_all(&header).context(file.path())?;
+        file.as_file_mut()
+            .write_all(&self.data)
+            .context(file.path())?;
+        super::cache_io::publish(file, &path).context(&path)?;
+        self.published.store(true, AtomicOrdering::Release);
+        Ok(())
     }
 
     pub(super) fn as_composite(&self) -> &CompositeCommitIndex {

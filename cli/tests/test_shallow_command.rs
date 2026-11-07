@@ -1696,3 +1696,22 @@ fn test_partial_fetch_resolves_relative_config_includes_at_source() {
         .success();
     assert_eq!(target(&work, "master@origin"), fixture.tip.to_string());
 }
+
+#[test]
+fn test_shallow_rebuilds_missing_index_without_restoring_pruned_history() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    let expected = current(&work);
+    let index = work.root().join(".kk/repo/index");
+    for name in ["segments", "op_links", "changed_paths"] {
+        fs::remove_dir_all(index.join(name)).unwrap();
+    }
+    assert_eq!(current(&work), expected);
+    assert!(index.join("segments").is_dir());
+    work.run_jj(["status"]).success();
+    assert_eq!(current(&work), expected);
+    let git = gix::open(work.git_dir()).unwrap();
+    assert!(git.find_object(fixture.discarded).is_err());
+}

@@ -1,0 +1,856 @@
+// Copyright 2026 The kk Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Conservative preflight for previously snapshotted leaf workspaces.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use jj_lib::backend::CommitId;
+use jj_lib::derived_data::DerivedData;
+use jj_lib::derived_data::DerivedDataStore;
+use jj_lib::fsmonitor::FsmonitorSettings;
+use jj_lib::fsmonitor::WatchmanConfig;
+use jj_lib::fsmonitor::watchman;
+use jj_lib::local_working_copy::LocalWorkingCopy;
+use jj_lib::object_id::ObjectId as _;
+use jj_local_working_copy::protos::local_working_copy::WatchmanClock;
+use jj_local_working_copy::protos::local_working_copy::watchman_clock::WatchmanClock as ClockValue;
+use jj_lib::repo::ReadonlyRepo;
+use jj_lib::repo::Repo as _;
+use jj_lib::submodule;
+use jj_lib::submodule::Submodule;
+use jj_lib::submodule::SubmoduleStates;
+use jj_lib::workspace::Workspace;
+use once_cell::unsync::OnceCell;
+
+use super::SubmoduleObservation;
+use crate::cli_util::CommandHelper;
+use crate::cli_util::WorkspaceCommandHelper;
+use crate::cli_util::base_ignores_for_workspace;
+use crate::command_error::CommandError;
+use crate::ui::Ui;
+
+pub(super) fn cache(parent: &WorkspaceCommandHelper) -> io::Result<DerivedData<Vec<String>>> {
+    DerivedDataStore::new(parent.repo_path().to_owned())
+        .namespace("submodule-snapshots", "watchman-leaf-v4")
+}
+
+/// One query captured before any snapshot in an observation pass. A scope may
+/// use incremental paths only if its cache proves coverage of `previous_clock`.
+/// The common cursor is published only after the owning snapshot succeeds.
+pub(crate) struct SharedQuery {
+    root: PathBuf,
+    canonical_root: PathBuf,
+    config: WatchmanConfig,
+    previous_clock: Option<String>,
+    clock: String,
+    result: (watchman::Clock, Option<Vec<PathBuf>>),
+    cache: DerivedData<Vec<String>>,
+    key: Vec<u8>,
+    parent_files: Option<String>,
+    parent_clock: Option<String>,
+    parent_snapshotted: std::sync::atomic::AtomicBool,
+}
+
+impl SharedQuery {
+    pub(crate) async fn start(parent: &WorkspaceCommandHelper) -> Option<Arc<Self>> {
+        let FsmonitorSettings::Watchman(config) =
+            FsmonitorSettings::from_settings(parent.settings()).ok()?
+        else {
+            return None;
+        };
+        parent.working_copy().downcast_ref::<LocalWorkingCopy>()?;
+        let cache = DerivedDataStore::new(parent.repo_path().to_owned())
+            .namespace("submodule-snapshots", "watchman-shared-v1")
+            .ok()?;
+        let root = parent.workspace_root().to_owned();
+        let canonical_root = root.canonicalize().ok()?;
+        let key = jj_lib::content_hash::blake2b_hash(&root.as_os_str().as_encoded_bytes().to_vec())
+            .to_vec();
+        let record: Option<Vec<String>> = cache.get(&key);
+        let (previous_clock, parent_files, parent_clock) = match record.as_deref() {
+            Some([clock, files, state_clock]) => (
+                Some(clock.clone()),
+                Some(files.clone()),
+                Some(state_clock.clone()),
+            ),
+            _ => (None, None, None),
+        };
+        let since = previous_clock.as_ref().map(|clock| {
+            WatchmanClock {
+                watchman_clock: Some(ClockValue::StringClock(clock.clone())),
+            }
+            .into()
+        });
+        let result = match watchman::query_changed_files(&root, &config, since).await {
+            Ok(result) => result,
+            Err(err) => {
+                tracing::debug!(
+                    ?err,
+                    "Shared Watchman query unavailable; using normal snapshot fallback"
+                );
+                return None;
+            }
+        };
+        let WatchmanClock {
+            watchman_clock: Some(ClockValue::StringClock(clock)),
+        } = result.0.clone().into()
+        else {
+            return None;
+        };
+        Some(Arc::new(Self {
+            root,
+            canonical_root,
+            config,
+            previous_clock,
+            clock,
+            result,
+            cache,
+            key,
+            parent_files,
+            parent_clock,
+            parent_snapshotted: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+
+    fn scope_result(
+        &self,
+        root: &std::path::Path,
+        config: &WatchmanConfig,
+        covered: bool,
+    ) -> Option<(watchman::Clock, Option<Vec<PathBuf>>)> {
+        if config != &self.config {
+            return None;
+        }
+        let canonical = root.canonicalize().ok()?;
+        let prefix = canonical.strip_prefix(&self.canonical_root).ok()?;
+        let paths = if covered {
+            self.result.1.as_ref().map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(|path| {
+                        let relative = path.strip_prefix(prefix).ok()?;
+                        // Metadata changes must not prevent a leaf snapshot cache hit.
+                        if relative.components().next().is_some_and(|component| {
+                            [".git", ".kk", ".jj"]
+                                .iter()
+                                .any(|name| component.as_os_str() == *name)
+                        }) {
+                            return None;
+                        }
+                        Some(relative.to_owned())
+                    })
+                    .collect()
+            })
+        } else {
+            None
+        };
+        Some((self.result.0.clone(), paths))
+    }
+
+    pub(crate) fn prepare(&self, parent: &WorkspaceCommandHelper) {
+        if parent.workspace_root() != self.root {
+            return;
+        }
+        let covered = self.previous_clock.is_some()
+            && file_fingerprint(
+                parent.workspace(),
+                parent.command_helper(),
+                None,
+                &OnceCell::new(),
+            )
+            .as_ref()
+                == self.parent_files.as_ref();
+        if let Some(local) = parent.working_copy().downcast_ref::<LocalWorkingCopy>() {
+            let previous_clock = self.parent_clock.as_ref().map(|clock| WatchmanClock {
+                watchman_clock: Some(ClockValue::StringClock(clock.clone())),
+            });
+            local.prepare_shared_watchman_query(
+                previous_clock,
+                self.config.clone(),
+                self.scope_result(&self.root, &self.config, covered)
+                    .unwrap(),
+            );
+            if covered
+                && file_fingerprint(
+                    parent.workspace(),
+                    parent.command_helper(),
+                    None,
+                    &OnceCell::new(),
+                )
+                .as_ref()
+                    != self.parent_files.as_ref()
+            {
+                local.prepare_shared_watchman_query(
+                    None,
+                    self.config.clone(),
+                    (self.result.0.clone(), None),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn mark_snapshotted(&self, root: &std::path::Path) {
+        if root == self.root {
+            self.parent_snapshotted
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(crate) async fn publish(&self, parent: &WorkspaceCommandHelper) {
+        if !self
+            .parent_snapshotted
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            tracing::debug!("Shared Watchman cursor not cached: owner did not snapshot");
+            return;
+        }
+        let Some(local) = parent.working_copy().downcast_ref::<LocalWorkingCopy>() else {
+            return;
+        };
+        let configuration = OnceCell::new();
+        let Some(files) = file_fingerprint(
+            parent.workspace(),
+            parent.command_helper(),
+            None,
+            &configuration,
+        ) else {
+            return;
+        };
+        let Some(metadata) = metadata_fingerprint(parent.workspace()).await else {
+            tracing::debug!("Shared Watchman cursor not cached: operation state changed");
+            return;
+        };
+        let Some(WatchmanClock {
+            watchman_clock: Some(ClockValue::StringClock(state_clock)),
+        }) = local.idle_snapshot_clock().await.ok().flatten()
+        else {
+            tracing::debug!("Shared Watchman cursor not cached: LFS or clock not idle");
+            return;
+        };
+        if file_fingerprint(
+            parent.workspace(),
+            parent.command_helper(),
+            None,
+            &configuration,
+        )
+        .as_ref()
+            != Some(&files)
+            || metadata_fingerprint(parent.workspace()).await.as_ref() != Some(&metadata)
+        {
+            tracing::debug!("Shared Watchman cursor not cached: snapshot sources changed");
+            return;
+        }
+        if let Err(err) = self
+            .cache
+            .put(&self.key, vec![self.clock.clone(), files, state_clock])
+        {
+            tracing::debug!(?err, "Could not publish shared Watchman cursor");
+        }
+    }
+}
+
+/// Configuration and backend snapshots are immutable for this loaded workspace.
+fn configuration_fingerprint(workspace: &Workspace) -> Option<[u8; 64]> {
+    let mut inputs = vec![
+        env!("KK_VERSION").as_bytes().to_vec(),
+        workspace
+            .workspace_root()
+            .as_os_str()
+            .as_encoded_bytes()
+            .to_vec(),
+    ];
+    for layer in workspace.settings().config().layers() {
+        inputs.push(layer.data.to_string().into_bytes());
+        inputs.push(format!("{:?}", layer.path).into_bytes());
+    }
+    let backend = jj_lib::git::get_git_backend(workspace.repo_loader().store()).ok()?;
+    inputs.push(backend.git_repo().config_snapshot().to_bstring().to_vec());
+    Some(jj_lib::content_hash::blake2b_hash(&inputs).into())
+}
+
+/// Mutable inputs are still read on both sides of the query.
+fn file_fingerprint(
+    workspace: &Workspace,
+    command: &CommandHelper,
+    snapshot_ignores: Option<&jj_lib::gitignore::GitIgnoreFile>,
+    configuration: &OnceCell<Option<[u8; 64]>>,
+) -> Option<String> {
+    let configuration = configuration
+        .get_or_init(|| configuration_fingerprint(workspace))
+        .as_ref()?;
+    let mut inputs = vec![configuration.to_vec()];
+    // Includes external ignore contents, not just the path naming that file.
+    let ignores = format!(
+        "{:?}",
+        base_ignores_for_workspace(
+            command,
+            workspace.workspace_root(),
+            workspace.repo_loader().store()
+        )
+        .ok()?
+    );
+    if snapshot_ignores.is_some_and(|used| format!("{used:?}") != ignores) {
+        return None;
+    }
+    inputs.push(ignores.into_bytes());
+    let metadata = workspace.metadata_dir();
+    for name in [
+        "repo",
+        "working_copy/tree_state",
+        "working_copy/tree_state-journal",
+        "working_copy/tree_state.cache",
+        "working_copy/tree_state.delta",
+        "working_copy/tree_state.sparse",
+        "working_copy/submodules.toml",
+        "working_copy/submodules.db",
+        "working_copy/submodules.db-journal",
+    ] {
+        let path = metadata.join(name);
+        if name == "repo" && path.is_dir() {
+            // Owners may store an internal repository directory here; loaded
+            // children use a pointer file. Fingerprint the directory identity,
+            // without scanning its contents or depending on its mutable mtime.
+            let canonical = path.canonicalize().ok()?;
+            inputs.push(canonical.as_os_str().as_encoded_bytes().to_vec());
+            inputs.push(
+                format!(
+                    "{:?}",
+                    jj_lib::file_util::FileIdentity::from_symlink_path(&canonical).ok()?
+                )
+                .into_bytes(),
+            );
+            continue;
+        }
+        inputs.push(match submodule::observation_file_state(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return None,
+        });
+    }
+    Some(jj_lib::hex_util::encode_hex(
+        &jj_lib::content_hash::blake2b_hash(&inputs),
+    ))
+}
+
+async fn metadata_fingerprint(workspace: &Workspace) -> Option<String> {
+    let heads = workspace
+        .repo_loader()
+        .op_heads_store()
+        .get_op_heads()
+        .await
+        .ok()?;
+    if heads.len() != 1 || &heads[0] != workspace.working_copy().operation_id() {
+        return None;
+    }
+    let checkout =
+        submodule::observation_file_state(&workspace.metadata_dir().join("working_copy/checkout"))
+            .ok()?;
+    Some(jj_lib::hex_util::encode_hex(
+        &jj_lib::content_hash::blake2b_hash(&(heads[0].to_bytes(), checkout)),
+    ))
+}
+
+#[derive(Clone)]
+struct CachedSnapshot {
+    files: String,
+    metadata: String,
+    clock: String,
+    coverage: String,
+    commit: CommitId,
+    change: String,
+    tree: String,
+}
+
+impl CachedSnapshot {
+    fn read(cache: &DerivedData<Vec<String>>, key: &[u8]) -> Option<Self> {
+        let record = cache.get(key)?;
+        let [files, metadata, clock, coverage, commit, change, tree] = record.as_slice() else {
+            return None;
+        };
+        Some(Self {
+            files: files.clone(),
+            metadata: metadata.clone(),
+            clock: clock.clone(),
+            coverage: coverage.clone(),
+            commit: CommitId::try_from_hex(commit)?,
+            change: change.clone(),
+            tree: tree.clone(),
+        })
+    }
+
+    fn previous_clock(&self) -> WatchmanClock {
+        WatchmanClock {
+            watchman_clock: Some(ClockValue::StringClock(self.clock.clone())),
+        }
+    }
+
+    fn publish(&self, cache: &DerivedData<Vec<String>>, key: &[u8]) {
+        if let Err(err) = cache.put(
+            key,
+            vec![
+                self.files.clone(),
+                self.metadata.clone(),
+                self.clock.clone(),
+                self.coverage.clone(),
+                self.commit.hex(),
+                self.change.clone(),
+                self.tree.clone(),
+            ],
+        ) {
+            tracing::debug!(?err, "Could not cache submodule snapshot");
+        }
+    }
+}
+
+struct Proof {
+    files: String,
+    metadata: String,
+}
+
+struct Prepared {
+    module: Submodule,
+    disk: PathBuf,
+    expected: CommitId,
+    workspace: Workspace,
+    config: Option<WatchmanConfig>,
+    configuration: OnceCell<Option<[u8; 64]>>,
+    key: Vec<u8>,
+    record: Option<CachedSnapshot>,
+    proof: Option<Proof>,
+    query: Option<watchman::ChangesResult>,
+    query_prepared: bool,
+    repo: Option<Arc<ReadonlyRepo>>,
+}
+
+impl Prepared {
+    async fn new(
+        parent: &WorkspaceCommandHelper,
+        ui: &Ui,
+        module: Submodule,
+        disk: PathBuf,
+        expected: CommitId,
+        cache: Option<&DerivedData<Vec<String>>>,
+    ) -> Result<Self, CommandError> {
+        let command = parent.command_helper();
+        let (settings, _) = command.settings_for_new_workspace(ui, &disk)?;
+        let workspace = command.load_workspace_at(&disk, &settings)?;
+        let config = match FsmonitorSettings::from_settings(&settings)? {
+            FsmonitorSettings::Watchman(config) => Some(config),
+            _ => None,
+        };
+        let key = if config.is_some() {
+            jj_lib::content_hash::blake2b_hash(&disk.as_os_str().as_encoded_bytes().to_vec())
+                .to_vec()
+        } else {
+            Vec::new()
+        };
+        let record = config
+            .as_ref()
+            .and(cache)
+            .and_then(|cache| CachedSnapshot::read(cache, &key));
+        let configuration = OnceCell::new();
+        let proof = if config.is_some()
+            && workspace
+                .working_copy()
+                .downcast_ref::<LocalWorkingCopy>()
+                .is_some()
+            && let Some(record) = &record
+            && record.commit.as_bytes().len() == workspace.repo_loader().store().commit_id_length()
+            && let Some(files) = file_fingerprint(&workspace, command, None, &configuration)
+            && files == record.files
+            && let Some(metadata) = metadata_fingerprint(&workspace).await
+        {
+            Some(Proof { files, metadata })
+        } else {
+            None
+        };
+        Ok(Self {
+            module,
+            disk,
+            expected,
+            workspace,
+            config,
+            configuration,
+            key,
+            record,
+            proof,
+            query: None,
+            query_prepared: false,
+            repo: None,
+        })
+    }
+
+    fn request(&self) -> Option<watchman::ChangesRequest> {
+        self.proof.as_ref()?;
+        Some(watchman::ChangesRequest {
+            root: self.disk.clone(),
+            config: self.config.clone()?,
+            since: Some(self.record.as_ref()?.previous_clock().into()),
+        })
+    }
+
+    fn shared_result(
+        &self,
+        parent: &WorkspaceCommandHelper,
+        covered: bool,
+    ) -> Option<(watchman::Clock, Option<Vec<PathBuf>>)> {
+        let shared = parent.shared_watchman_query.as_ref()?;
+        shared.scope_result(&self.disk, self.config.as_ref()?, covered)
+    }
+
+    async fn proof_matches(&self, parent: &WorkspaceCommandHelper) -> bool {
+        let Some(proof) = &self.proof else {
+            return false;
+        };
+        file_fingerprint(
+            &self.workspace,
+            parent.command_helper(),
+            None,
+            &self.configuration,
+        )
+        .as_ref()
+            == Some(&proof.files)
+            && metadata_fingerprint(&self.workspace).await.as_ref() == Some(&proof.metadata)
+    }
+
+    async fn try_reuse(
+        &mut self,
+        parent: &WorkspaceCommandHelper,
+        cache: Option<&DerivedData<Vec<String>>>,
+    ) -> Result<Option<SubmoduleObservation>, CommandError> {
+        let Some(Ok(result)) = self.query.take() else {
+            return Ok(None);
+        };
+        if !self.proof_matches(parent).await {
+            return Ok(None);
+        }
+        let record = self
+            .record
+            .as_ref()
+            .expect("query has a cached snapshot")
+            .clone();
+        if !result.1.as_ref().is_some_and(Vec::is_empty) {
+            let local = self
+                .workspace
+                .working_copy()
+                .downcast_ref::<LocalWorkingCopy>()
+                .expect("query has a local working copy");
+            if self.shared_result(parent, false).is_some() {
+                local.prepare_shared_watchman_query(
+                    Some(record.previous_clock()),
+                    self.config.clone().unwrap(),
+                    result,
+                );
+                if !self.proof_matches(parent).await {
+                    local.prepare_shared_watchman_query(
+                        None,
+                        self.config.clone().unwrap(),
+                        self.shared_result(parent, false).unwrap(),
+                    );
+                }
+            } else {
+                local.prepare_watchman_query(
+                    record.previous_clock(),
+                    self.config.clone().unwrap(),
+                    result,
+                );
+            }
+            self.query_prepared = true;
+            return Ok(None);
+        }
+        let proof = self.proof.as_ref().unwrap();
+        let metadata_changed = proof.metadata != record.metadata;
+        let mut actual = record.commit.clone();
+        let mut change = record.change.clone();
+        if metadata_changed || actual != self.expected {
+            let repo = self.workspace.repo_loader().load_at_head(None).await?;
+            let current = repo
+                .view()
+                .get_wc_commit_id(self.workspace.workspace_name())
+                .cloned();
+            self.repo = Some(repo.clone());
+            let Some(current) = current else {
+                return Ok(None);
+            };
+            let commit = repo.store().get_commit_async(&current).await?;
+            if repo.op_id() != self.workspace.working_copy().operation_id()
+                || commit
+                    .tree_ids()
+                    .as_resolved()
+                    .map(|id| id.hex())
+                    .as_deref()
+                    != Some(record.tree.as_str())
+            {
+                return Ok(None);
+            }
+            actual = current;
+            change = commit.change_id().reverse_hex();
+        }
+        if !self.proof_matches(parent).await {
+            return Ok(None);
+        }
+        if actual != self.expected {
+            submodule::retain_commit(
+                self.repo
+                    .as_ref()
+                    .expect("changed pin loaded its operation view")
+                    .as_ref(),
+                &actual,
+            )?;
+        }
+        let coverage = parent
+            .shared_watchman_query
+            .as_ref()
+            .filter(|_| self.shared_result(parent, false).is_some())
+            .map_or_else(|| record.coverage.clone(), |shared| shared.clock.clone());
+        if metadata_changed || coverage != record.coverage {
+            if let Some(cache) = cache {
+                CachedSnapshot {
+                    commit: actual.clone(),
+                    change: change.clone(),
+                    metadata: self.proof.as_ref().unwrap().metadata.clone(),
+                    coverage,
+                    ..record
+                }
+                .publish(cache, &self.key);
+            }
+        }
+        if metadata_changed {
+            tracing::debug!(
+                path = self.module.path.as_internal_file_string(),
+                "Reusing submodule file snapshot after metadata update"
+            );
+        } else {
+            tracing::debug!(
+                path = self.module.path.as_internal_file_string(),
+                "Reusing unchanged submodule snapshot"
+            );
+        }
+        Ok(Some(SubmoduleObservation {
+            path: self.module.path.clone(),
+            expected: self.expected.clone(),
+            actual,
+            change_id: change,
+        }))
+    }
+
+    async fn finish(
+        mut self,
+        parent: &WorkspaceCommandHelper,
+        ui: &Ui,
+        cache: Option<&DerivedData<Vec<String>>>,
+    ) -> Result<SubmoduleObservation, CommandError> {
+        if let Some(observation) = self.try_reuse(parent, cache).await? {
+            return Ok(observation);
+        }
+        if !self.query_prepared
+            && let Some(result) = self.shared_result(parent, false)
+            && let Some(local) = self
+                .workspace
+                .working_copy()
+                .downcast_ref::<LocalWorkingCopy>()
+        {
+            local.prepare_shared_watchman_query(None, self.config.clone().unwrap(), result);
+        }
+        let Self {
+            module,
+            disk,
+            expected,
+            workspace,
+            config,
+            configuration,
+            key,
+            repo,
+            ..
+        } = self;
+        let command = parent.command_helper();
+        let env = command.workspace_environment(ui, &workspace)?;
+        let mut child = parent
+            .child_workspace_helper_from_workspace(ui, &disk, workspace, env, repo, true)
+            .await?;
+        let snapshot_ignores = child.maybe_snapshot_with_base_ignores(ui).await?;
+        let actual = child.get_wc_commit_id().ok_or_else(|| {
+            crate::command_error::user_error("Submodule has no working-copy revision")
+        })?;
+        let commit = child.repo().store().get_commit_async(actual).await?;
+        let change = commit.change_id().reverse_hex();
+        if actual != &expected {
+            submodule::retain_commit(child.repo().as_ref(), actual)?;
+        }
+        let coverage = parent
+            .shared_watchman_query
+            .as_ref()
+            .and_then(|shared| {
+                shared.scope_result(&disk, config.as_ref()?, false)?;
+                Some(shared.clock.clone())
+            })
+            .unwrap_or_default();
+        if let (Some(cache), Some(_), Some(local), Some(tree)) = (
+            cache,
+            config,
+            child.working_copy().downcast_ref::<LocalWorkingCopy>(),
+            commit.tree_ids().as_resolved(),
+        ) && child.working_copy().operation_id() == child.repo().op_id()
+            && SubmoduleStates::load(&disk).is_ok_and(|states| states.modules.is_empty())
+            && snapshot_ignores.is_some()
+            && let Some(files) = file_fingerprint(
+                child.workspace(),
+                command,
+                snapshot_ignores.as_deref(),
+                &configuration,
+            )
+            && let Some(metadata) = metadata_fingerprint(child.workspace()).await
+            && let Some(WatchmanClock {
+                watchman_clock: Some(ClockValue::StringClock(clock)),
+            }) = local.idle_snapshot_clock().await.ok().flatten()
+            && file_fingerprint(
+                child.workspace(),
+                command,
+                snapshot_ignores.as_deref(),
+                &configuration,
+            )
+            .as_ref()
+                == Some(&files)
+            && metadata_fingerprint(child.workspace()).await.as_ref() == Some(&metadata)
+        {
+            CachedSnapshot {
+                files,
+                metadata,
+                clock,
+                coverage,
+                commit: actual.clone(),
+                change: change.clone(),
+                tree: tree.hex(),
+            }
+            .publish(cache, &key);
+        }
+        Ok(SubmoduleObservation {
+            path: module.path,
+            expected,
+            actual: actual.clone(),
+            change_id: change,
+        })
+    }
+}
+
+/// Bound live repository handles while amortizing Watchman connection setup.
+pub(super) async fn observe_all(
+    parent: &WorkspaceCommandHelper,
+    ui: &Ui,
+    candidates: Vec<(Submodule, PathBuf, CommitId)>,
+) -> Result<Vec<SubmoduleObservation>, CommandError> {
+    let cache = cache(parent).ok();
+    let mut candidates = candidates.into_iter();
+    let mut observations = Vec::new();
+    loop {
+        let mut prepared = Vec::new();
+        for _ in 0..8 {
+            let Some((module, disk, expected)) = candidates.next() else {
+                break;
+            };
+            prepared.push(Prepared::new(parent, ui, module, disk, expected, cache.as_ref()).await?);
+        }
+        if prepared.is_empty() {
+            break;
+        }
+        let mut independent = Vec::new();
+        for (index, child) in prepared.iter_mut().enumerate() {
+            let covered = child.proof.is_some()
+                && parent.shared_watchman_query.as_ref().is_some_and(|shared| {
+                    shared.previous_clock.as_ref().is_some_and(|clock| {
+                        child
+                            .record
+                            .as_ref()
+                            .is_some_and(|record| &record.coverage == clock)
+                    })
+                });
+            if let Some(result) = child.shared_result(parent, covered) {
+                child.query = Some(Ok(result));
+            } else if let Some(request) = child.request() {
+                independent.push((index, request));
+            }
+        }
+        let (indices, requests): (Vec<_>, Vec<_>) = independent.into_iter().unzip();
+        for (index, result) in indices
+            .into_iter()
+            .zip(watchman::query_changed_files_many(requests).await)
+        {
+            prepared[index].query = Some(result);
+        }
+        for child in prepared {
+            observations.push(child.finish(parent, ui, cache.as_ref()).await?);
+        }
+    }
+    Ok(observations)
+}
+
+/// A different target pin still needs checkout, but not another file snapshot.
+pub(super) async fn snapshot_before_checkout(
+    parent: &WorkspaceCommandHelper,
+    ui: &Ui,
+    path: &jj_lib::repo_path::RepoPathBuf,
+    child: &mut WorkspaceCommandHelper,
+) -> Result<(), CommandError> {
+    if parent.snapshotted_submodule(path).is_none() {
+        return child.maybe_snapshot(ui).await;
+    }
+    let configuration = OnceCell::new();
+    let workspace = child.workspace();
+    let key = jj_lib::content_hash::blake2b_hash(
+        &workspace
+            .workspace_root()
+            .as_os_str()
+            .as_encoded_bytes()
+            .to_vec(),
+    );
+    let cache = cache(parent).ok();
+    let config = FsmonitorSettings::from_settings(child.settings())?;
+    if let (Some(cache), FsmonitorSettings::Watchman(config), Some(local)) = (
+        cache,
+        config,
+        child.working_copy().downcast_ref::<LocalWorkingCopy>(),
+    ) && let Some(record) = CachedSnapshot::read(&cache, &key)
+        && let Some(files) =
+            file_fingerprint(workspace, parent.command_helper(), None, &configuration)
+        && files == record.files
+        && let Some(metadata) = metadata_fingerprint(workspace).await
+    {
+        let query = watchman::query_changed_files(
+            workspace.workspace_root(),
+            &config,
+            Some(record.previous_clock().into()),
+        )
+        .await;
+        if let Ok(result) = query
+            && file_fingerprint(workspace, parent.command_helper(), None, &configuration).as_ref()
+                == Some(&files)
+            && metadata_fingerprint(workspace).await.as_ref() == Some(&metadata)
+        {
+            if result.1.as_ref().is_some_and(Vec::is_empty)
+                && child.repo().op_id() == child.working_copy().operation_id()
+                && let Some(id) = child.get_wc_commit_id()
+                && child
+                    .repo()
+                    .store()
+                    .get_commit_async(id)
+                    .await?
+                    .tree_ids()
+                    .as_resolved()
+                    .map(|id| id.hex())
+                    .as_deref()
+                    == Some(record.tree.as_str())
+            {
+                tracing::debug!(
+                    path = path.as_internal_file_string(),
+                    "Reusing saved submodule snapshot before checkout"
+                );
+                return Ok(());
+            }
+            local.prepare_watchman_query(record.previous_clock(), config, result);
+        }
+    }
+    child.maybe_snapshot(ui).await
+}

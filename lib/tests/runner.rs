@@ -1,5 +1,40 @@
 use std::path::PathBuf;
 
+// Export a state fixture to the legacy protobuf representation so wire-format
+// compatibility/corruption tests can also seed a migrated working copy.
+fn read_tree_state(path: impl AsRef<std::path::Path>) -> testutils::TestResult<Vec<u8>> {
+    use prost::Message as _;
+    let path = path.as_ref();
+    let bytes = std::fs::read(path)?;
+    if !bytes.starts_with(b"SQLite format 3\0") {
+        return Ok(bytes);
+    }
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let metadata: Vec<u8> =
+        connection.query_row("SELECT state FROM metadata WHERE id=1", [], |row| {
+            row.get(0)
+        })?;
+    let mut proto = jj_local_working_copy::protos::local_working_copy::TreeState::decode(metadata.as_slice())?;
+    let mut query = connection.prepare("SELECT path,state FROM files")?;
+    let rows = query.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+    })?;
+    for row in rows {
+        let (path, state) = row?;
+        proto
+            .file_states
+            .push(jj_local_working_copy::protos::local_working_copy::FileStateEntry {
+                path,
+                state: Some(jj_local_working_copy::protos::local_working_copy::FileState::decode(
+                    state.as_slice(),
+                )?),
+            });
+    }
+    proto.is_file_states_sorted = false;
+    Ok(proto.encode_to_vec())
+}
+
 #[test]
 fn test_no_forgotten_test_files() {
     let test_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");

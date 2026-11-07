@@ -135,7 +135,7 @@ fn test_ordinary_edit_preserves_pending_bytes_and_later_materializes_payload(
     workspace.snapshot()?;
     let state_path = root.join(".kk/working_copy");
     let source = state_path.join("tree_state");
-    let mut saved = proto::TreeState::decode(fs::read(&source)?.as_slice())?;
+    let mut saved = proto::TreeState::decode(crate::read_tree_state(&source)?.as_slice())?;
     let pending = saved.pending_lfs_checkout.get_or_insert_with(|| {
         proto::PendingLfsCheckout {
             files: vec![proto::PendingLfsFile {
@@ -161,7 +161,7 @@ fn test_ordinary_edit_preserves_pending_bytes_and_later_materializes_payload(
     fs::write(root.join("ordinary"), "unrelated contents")?;
     state.snapshot(&empty_snapshot_options()).block_on()?;
     state.save()?;
-    let saved = proto::TreeState::decode(fs::read(&source)?.as_slice())?;
+    let saved = proto::TreeState::decode(crate::read_tree_state(&source)?.as_slice())?;
     assert_eq!(saved.pending_lfs_checkout, Some(expected));
     assert_eq!(fs::read(root.join("file.bin"))?, encoded);
     cache.clean(&mut payload.as_slice()).block_on()?;
@@ -223,9 +223,11 @@ fn test_large_pending_checkout_rebuilds_without_derived_cache(mode: &str) -> Tes
         state.save()?;
     }
     assert!(
-        proto::TreeState::decode(fs::read(state_path.join("tree_state"))?.as_slice())?
-            .pending_lfs_checkout
-            .is_none()
+        proto::TreeState::decode(
+            crate::read_tree_state(state_path.join("tree_state"))?.as_slice()
+        )?
+        .pending_lfs_checkout
+        .is_none()
     );
     drop(state);
     let derived = state_path.join("tree_state.cache");
@@ -1446,7 +1448,7 @@ fn test_lfs_pending_state_bootstrap_and_recovery() -> TestResult {
         ..TreeStateSettings::try_from_user_settings(workspace.repo.settings())?
     };
     let state_path = root.join(".kk/working_copy/tree_state");
-    let saved = proto::TreeState::decode(fs::read(&state_path)?.as_slice())?;
+    let saved = proto::TreeState::decode(crate::read_tree_state(&state_path)?.as_slice())?;
     let saved_pending =
         proto::PendingLfsCheckout::decode(saved.pending_lfs_checkout.as_deref().unwrap())?;
     assert_eq!(saved_pending.files.len(), 1);
@@ -1492,7 +1494,7 @@ fn test_lfs_pending_state_bootstrap_and_recovery() -> TestResult {
         )?;
         assert!(state.snapshot(&empty_snapshot_options()).block_on()?.0);
         state.save()?;
-        let rebuilt = proto::TreeState::decode(fs::read(&state_path)?.as_slice())?;
+        let rebuilt = proto::TreeState::decode(crate::read_tree_state(&state_path)?.as_slice())?;
         assert_eq!(rebuilt.pending_lfs_checkout, saved.pending_lfs_checkout);
         assert_eq!(fs::read(root.join("file.bin"))?, encoded);
         let mut state = TreeState::load(
@@ -1522,7 +1524,7 @@ fn test_lfs_pending_state_tracks_working_files() -> TestResult {
     fs::remove_file(cache.object_path(&pointer))?;
     let pending_paths = || -> TestResult<Vec<String>> {
         let state = proto::TreeState::decode(
-            fs::read(root.join(".kk/working_copy/tree_state"))?.as_slice(),
+            crate::read_tree_state(root.join(".kk/working_copy/tree_state"))?.as_slice(),
         )?;
         Ok(
             proto::PendingLfsCheckout::decode(state.pending_lfs_checkout.unwrap().as_slice())?
@@ -1638,7 +1640,7 @@ fn test_lfs_pending_state_follows_sparse_reset_and_recover() -> TestResult {
     state.snapshot(&empty_snapshot_options()).block_on()?;
     state.save()?;
     let saved = jj_local_working_copy::protos::local_working_copy::TreeState::decode(
-        fs::read(root.join(".kk/working_copy/tree_state"))?.as_slice(),
+        crate::read_tree_state(root.join(".kk/working_copy/tree_state"))?.as_slice(),
     )?;
     assert!(
         jj_local_working_copy::protos::local_working_copy::PendingLfsCheckout::decode(

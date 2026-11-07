@@ -17,11 +17,12 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Debug;
-use std::fs::File;
 use std::io::Read;
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use blake2::Blake2b512;
 use digest::Digest as _;
@@ -42,8 +43,8 @@ use jj_core::tree_merge::resolve_file_values;
 use jj_local_util::file_util::IoResultExt as _;
 use jj_local_util::file_util::PathError;
 use jj_local_util::file_util::new_temp_file_with_default_permissions;
-use jj_local_util::file_util::persist_content_addressed_temp_file;
 
+use super::cache_io;
 use super::entry::GlobalCommitPosition;
 use super::readonly::ReadonlyIndexLoadError;
 
@@ -104,6 +105,7 @@ struct PathPosition(u32);
 ///   make sense to split index files based on path depths.
 /// * Shared paths table to save disk space?
 pub(super) struct ReadonlyChangedPathIndexSegment {
+    published: AtomicBool,
     id: ChangedPathIndexSegmentId,
     num_local_commits: u32,
     num_changed_paths: u32,
@@ -129,9 +131,23 @@ impl ReadonlyChangedPathIndexSegment {
         dir: &Path,
         id: ChangedPathIndexSegmentId,
     ) -> Result<Arc<Self>, ReadonlyIndexLoadError> {
-        let mut file = File::open(dir.join(id.hex()))
+        let mut bytes = cache_io::read_segment(&dir.join(id.hex()), id.as_bytes())
             .map_err(|err| ReadonlyIndexLoadError::from_io_err("changed-path", id.hex(), err))?;
-        Self::load_from(&mut file, id)
+        let header = bytes.get(..20).ok_or_else(|| {
+            ReadonlyIndexLoadError::invalid_data("changed-path", id.hex(), "truncated index header")
+        })?;
+        let words: [u32; 5] = std::array::from_fn(|i| {
+            u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap())
+        });
+        if words[0] != FILE_FORMAT_VERSION {
+            return Err(ReadonlyIndexLoadError::UnexpectedVersion {
+                kind: "changed-path",
+                found_version: words[0],
+                expected_version: FILE_FORMAT_VERSION,
+            });
+        }
+        bytes.drain(..20);
+        Self::from_payload(bytes, id, words[1..].try_into().unwrap())
     }
 
     pub(super) fn load_from(
@@ -161,6 +177,29 @@ impl ReadonlyChangedPathIndexSegment {
         let mut data = vec![];
         file.read_to_end(&mut data).map_err(from_io_err)?;
 
+        Self::from_payload(
+            data,
+            id,
+            [
+                num_local_commits,
+                num_changed_paths,
+                num_paths,
+                num_path_bytes,
+            ],
+        )
+    }
+
+    fn from_payload(
+        data: Vec<u8>,
+        id: ChangedPathIndexSegmentId,
+        counts: [u32; 4],
+    ) -> Result<Arc<Self>, ReadonlyIndexLoadError> {
+        let [
+            num_local_commits,
+            num_changed_paths,
+            num_paths,
+            num_path_bytes,
+        ] = counts;
         let commit_lookup_size = (num_local_commits as usize + 1) * 4;
         let changed_path_lookup_size = (num_changed_paths as usize) * 4;
         let path_lookup_size = (num_paths as usize + 1) * 4;
@@ -180,6 +219,7 @@ impl ReadonlyChangedPathIndexSegment {
         }
 
         Ok(Arc::new(Self {
+            published: AtomicBool::new(true),
             id,
             num_local_commits,
             num_changed_paths,
@@ -190,6 +230,31 @@ impl ReadonlyChangedPathIndexSegment {
             path_bytes_base,
             data,
         }))
+    }
+
+    fn ensure_published(&self, dir: &Path) -> Result<(), PathError> {
+        if self.published.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut header = Vec::with_capacity(20);
+        for count in [
+            FILE_FORMAT_VERSION,
+            self.num_local_commits,
+            self.num_changed_paths,
+            self.num_paths,
+            u32::try_from(self.data.len() - self.path_bytes_base).unwrap(),
+        ] {
+            header.extend(count.to_le_bytes());
+        }
+        let path = dir.join(self.id.hex());
+        let mut file = new_temp_file_with_default_permissions(dir).context(dir)?;
+        file.as_file_mut().write_all(&header).context(file.path())?;
+        file.as_file_mut()
+            .write_all(&self.data)
+            .context(file.path())?;
+        cache_io::publish(file, &path).context(&path)?;
+        self.published.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub(super) fn id(&self) -> &ChangedPathIndexSegmentId {
@@ -360,7 +425,7 @@ impl MutableChangedPathIndexSegment {
         let file_path = dir.join(file_id.hex());
         let mut file = new_temp_file_with_default_permissions(dir).context(dir)?;
         file.as_file_mut().write_all(&buf).context(file.path())?;
-        persist_content_addressed_temp_file(file, &file_path).context(&file_path)?;
+        cache_io::publish(file, &file_path).context(&file_path)?;
 
         let segment = ReadonlyChangedPathIndexSegment::load_from(&mut &buf[..], file_id)
             .expect("in-memory index data should be valid and readable");
@@ -409,10 +474,17 @@ impl CompositeChangedPathIndex {
             .iter()
             .map(|id| ReadonlyChangedPathIndexSegment::load(dir, id.clone()))
             .try_collect()?;
-        let num_commits = readonly_segments
-            .iter()
-            .map(|segment| segment.num_local_commits())
-            .sum();
+        let num_commits = readonly_segments.iter().try_fold(0_u32, |total, segment| {
+            total
+                .checked_add(segment.num_local_commits())
+                .ok_or_else(|| {
+                    ReadonlyIndexLoadError::invalid_data(
+                        "changed-path",
+                        "segments",
+                        "commit count overflow",
+                    )
+                })
+        })?;
         Ok(Self {
             start_commit_pos: Some(start_commit_pos),
             num_commits,
@@ -547,8 +619,25 @@ impl CompositeChangedPathIndex {
         self.mutable_segment = Some(squashed_segment);
     }
 
+    pub(super) fn freeze(&mut self) {
+        if let Some(segment) = self.mutable_segment.take()
+            && !segment.is_empty()
+        {
+            let mut bytes = Vec::new();
+            segment.serialize_into(&mut bytes);
+            let id = ChangedPathIndexSegmentId::from_bytes(&Blake2b512::digest(&bytes));
+            let readonly = ReadonlyChangedPathIndexSegment::load_from(&mut bytes.as_slice(), id)
+                .expect("serialized index");
+            readonly.published.store(false, Ordering::Release);
+            self.readonly_segments.push(readonly);
+        }
+    }
+
     /// Writes mutable segment if exists, turns it into readonly segment.
     pub(super) fn save_in(&mut self, dir: &Path) -> Result<(), PathError> {
+        for segment in &self.readonly_segments {
+            segment.ensure_published(dir)?;
+        }
         let Some(segment) = self.mutable_segment.take() else {
             return Ok(());
         };

@@ -206,6 +206,16 @@ pub(crate) struct RepositoryAttributes {
 }
 
 impl RepositoryAttributes {
+    pub fn uncached(root: &Path, tree: &MergedTree, source: AttributeSource) -> Self {
+        Self {
+            root: root.to_owned(),
+            source,
+            tree: Some(tree.clone()),
+            revision_directories: None,
+            directories: RwLock::new(BTreeMap::new()),
+        }
+    }
+
     #[cfg_attr(not(feature = "git"), expect(unused_variables))]
     pub async fn load(
         root: &Path,
@@ -221,16 +231,22 @@ impl RepositoryAttributes {
         };
         #[cfg(not(feature = "git"))]
         let revision_directories = None;
-        Ok(Self {
-            root: root.to_owned(),
-            source,
-            tree: Some(tree.clone()),
-            revision_directories,
-            directories: RwLock::new(BTreeMap::new()),
-        })
+        let mut attributes = Self::uncached(root, tree, source);
+        attributes.revision_directories = revision_directories;
+        Ok(attributes)
     }
 
     pub fn directory_rules(&self, directory: &RepoPath) -> io::Result<Arc<DirectoryRules>> {
+        self.directory_rules_for_scan(directory, false)
+    }
+
+    /// A complete directory listing can prove the worktree file is absent.
+    /// Recorded attributes still apply, including outside sparse patterns.
+    pub fn directory_rules_for_scan(
+        &self,
+        directory: &RepoPath,
+        worktree_attributes_absent: bool,
+    ) -> io::Result<Arc<DirectoryRules>> {
         let cached = self.directories.read().unwrap().get(directory).cloned();
         let cell = cached.unwrap_or_else(|| {
             self.directories
@@ -242,12 +258,19 @@ impl RepositoryAttributes {
         });
         // Only this directory's first reader does I/O. Other directories and all
         // matching proceed independently of its initialization.
-        cell.get_or_init(|| self.load_directory(directory).map_err(Arc::new))
-            .clone()
-            .map_err(|err| io::Error::new(err.kind(), err))
+        cell.get_or_init(|| {
+            self.load_directory(directory, worktree_attributes_absent)
+                .map_err(Arc::new)
+        })
+        .clone()
+        .map_err(|err| io::Error::new(err.kind(), err))
     }
 
-    fn load_directory(&self, directory: &RepoPath) -> io::Result<Arc<DirectoryRules>> {
+    fn load_directory(
+        &self,
+        directory: &RepoPath,
+        worktree_attributes_absent: bool,
+    ) -> io::Result<Arc<DirectoryRules>> {
         let inherited = if let Some(parent) = directory.parent() {
             self.directory_rules(parent)?
         } else {
@@ -278,7 +301,7 @@ impl RepositoryAttributes {
         let path = directory.join(RepoPathComponent::new(".gitattributes").unwrap());
         let disk_path = path.to_fs_path(&self.root).map_err(io::Error::other)?;
         let mut bytes = None;
-        if matches!(self.source, AttributeSource::Worktree) {
+        if matches!(self.source, AttributeSource::Worktree) && !worktree_attributes_absent {
             match fs::symlink_metadata(&disk_path) {
                 Ok(metadata) if metadata.is_file() => bytes = Some(fs::read(&disk_path)?),
                 Ok(_) => {}
@@ -640,14 +663,27 @@ mod tests {
         );
         let file = RepoPath::from_internal_string("recorded/file.bin")?;
         assert_eq!(first.at_path(file)?.lfs, Some(true));
+        let scanned = load(&recorded)?;
+        scanned.directory_rules_for_scan(file.parent().unwrap(), true)?;
+        assert_eq!(scanned.at_path(file)?.lfs, Some(true));
         let absent = RepoPath::from_internal_string("unrecorded/file.bin")?;
         assert_eq!(first.at_path(absent)?.lfs, None);
+        let absent_scan = load(&recorded)?;
+        absent_scan.directory_rules_for_scan(absent.parent().unwrap(), true)?;
+        assert_eq!(absent_scan.at_path(absent)?.lfs, None);
         fs::create_dir(root.path().join("unrecorded"))?;
         fs::write(
             root.path().join("unrecorded/.gitattributes"),
             "*.bin -filter\n",
         )?;
         assert_eq!(load(&recorded)?.at_path(absent)?.lfs, Some(false));
+        let added_scan = load(&recorded)?;
+        added_scan.directory_rules_for_scan(absent.parent().unwrap(), false)?;
+        assert_eq!(added_scan.at_path(absent)?.lfs, Some(false));
+        fs::remove_file(root.path().join("unrecorded/.gitattributes"))?;
+        let removed_scan = load(&recorded)?;
+        removed_scan.directory_rules_for_scan(absent.parent().unwrap(), true)?;
+        assert_eq!(removed_scan.at_path(absent)?.lfs, None);
         assert_eq!(load(&empty)?.at_path(file)?.lfs, None);
         assert_eq!(load(&recorded)?.at_path(file)?.lfs, Some(true));
         Ok(())
