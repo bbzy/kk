@@ -34,3 +34,9 @@ The currently checked-out Git branch may be moved or deleted. Git HEAD may then
 resolve differently or become unborn, while the index and working files remain
 unchanged. The user is responsible for subsequent Git working-directory state.
 Old virtual-git views must be removed manually before using this workflow.
+
+Synchronization reports its stages, selection counts, object-copy/reuse progress,
+lock waits, concurrent-change retries, reference changes and a completion summary
+on stderr. Progress updates are limited to once per second, with phase boundaries
+and final counts always reported. Use the existing global `--quiet` option to
+suppress status output. Exported commit IDs remain on stdout for scripts.

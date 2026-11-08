@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::io::Write as _;
+use std::time::Duration;
+use std::time::Instant;
 
 use futures::TryStreamExt as _;
+use jj_lib::git_sync;
 use jj_lib::git_sync::Policy;
+use jj_lib::git_sync::Progress;
+use jj_lib::git_sync::ProgressEvent;
 use jj_lib::git_sync::References;
-use jj_lib::git_sync::{self};
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::op_store::RefTarget;
 use jj_lib::ref_name::RefName;
@@ -17,6 +21,168 @@ use crate::cli_util::RevisionArg;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
 use crate::ui::Ui;
+
+#[derive(Default)]
+struct SyncStats {
+    commits: usize,
+    copied: usize,
+    reused: usize,
+    created: usize,
+    updated: usize,
+    deleted: usize,
+    retries: usize,
+}
+
+struct Feedback<'a> {
+    ui: &'a Ui,
+    direction: &'static str,
+    branch_kind: &'static str,
+    stats: SyncStats,
+    last_phase: Option<&'static str>,
+    last_update: Instant,
+}
+
+impl<'a> Feedback<'a> {
+    fn new(ui: &'a Ui, direction: &'static str, branch_kind: &'static str) -> Self {
+        Self {
+            ui,
+            direction,
+            branch_kind,
+            stats: SyncStats::default(),
+            last_phase: None,
+            last_update: Instant::now(),
+        }
+    }
+
+    fn line(&self, message: std::fmt::Arguments<'_>) -> Result<(), String> {
+        let mut output = self.ui.status();
+        writeln!(output, "{message}")
+            .and_then(|_| output.flush())
+            .map_err(|err| err.to_string())
+    }
+
+    fn tick(&mut self, phase: &'static str, complete: bool) -> bool {
+        if complete
+            || self.last_phase != Some(phase)
+            || self.last_update.elapsed() >= Duration::from_secs(1)
+        {
+            self.last_phase = Some(phase);
+            self.last_update = Instant::now();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn report(&mut self, event: ProgressEvent) -> Result<(), String> {
+        match event {
+            ProgressEvent::Stage(message) => {
+                self.last_phase = None;
+                self.line(format_args!("{message}..."))?;
+            }
+            ProgressEvent::Progress {
+                phase,
+                completed,
+                total,
+            } => {
+                if self.tick(phase, total == Some(completed)) {
+                    if let Some(total) = total {
+                        self.line(format_args!("  {phase}: {completed}/{total}."))?;
+                    } else {
+                        self.line(format_args!("  {phase}: {completed} processed."))?;
+                    }
+                }
+            }
+            ProgressEvent::Selected {
+                commits,
+                branches,
+                tags,
+            } => {
+                self.stats.commits = commits;
+                self.line(format_args!(
+                    "Selected {commits} commits, {branches} {}, {tags} tags.",
+                    self.branch_kind
+                ))?;
+            }
+            ProgressEvent::Objects {
+                processed,
+                total,
+                copied,
+                reused,
+            } => {
+                if processed == total {
+                    self.stats.copied += copied;
+                    self.stats.reused += reused;
+                }
+                if self.tick("Copying Git objects", processed == total) {
+                    self.line(format_args!(
+                        "  Copying Git objects: {processed}/{total}, {copied} copied, {reused} \
+                         reused."
+                    ))?;
+                }
+            }
+            ProgressEvent::References {
+                created,
+                updated,
+                deleted,
+            } => {
+                self.stats.created += created;
+                self.stats.updated += updated;
+                self.stats.deleted += deleted;
+                self.line(format_args!(
+                    "References published: {created} created, {updated} updated, {deleted} \
+                     deleted."
+                ))?;
+            }
+            ProgressEvent::Waiting(resource) => {
+                if self.tick("waiting", false) {
+                    self.line(format_args!("Waiting for {resource}..."))?;
+                }
+            }
+            ProgressEvent::Retry(reason) => {
+                self.stats.retries += 1;
+                if self.tick("retry", false) {
+                    self.line(format_args!(
+                        "Retrying synchronization (attempt {}): {reason}.",
+                        self.stats.retries + 1
+                    ))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<(), CommandError> {
+        let stats = &self.stats;
+        self.line(format_args!(
+            "Finished {}: {} commits selected; {} objects copied, {} reused; refs: {} created, {} \
+             updated, {} deleted; {} retries.",
+            self.direction,
+            stats.commits,
+            stats.copied,
+            stats.reused,
+            stats.created,
+            stats.updated,
+            stats.deleted,
+            stats.retries
+        ))
+        .map_err(user_error)
+    }
+}
+
+fn selection(commits: usize, refs: &References) -> ProgressEvent {
+    ProgressEvent::Selected {
+        commits,
+        branches: refs
+            .keys()
+            .filter(|name| name.starts_with("refs/heads/"))
+            .count(),
+        tags: refs
+            .keys()
+            .filter(|name| name.starts_with("refs/tags/"))
+            .count(),
+    }
+}
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct Common {
@@ -150,12 +316,36 @@ pub async fn to_git(
         args.delete_bookmarks,
         args.revision.is_some(),
     )?;
+    let mut feedback = Feedback::new(ui, "kk -> Git", "bookmarks");
+    feedback
+        .report(ProgressEvent::Stage("Starting kk -> Git synchronization"))
+        .map_err(user_error)?;
+    export_git(ui, command, args, policy, &mut |event| {
+        feedback.report(event)
+    })
+    .await?;
+    feedback.finish()
+}
+
+async fn export_git(
+    ui: &Ui,
+    command: &CommandHelper,
+    args: &ToArgs,
+    policy: Policy,
+    progress: &mut Progress<'_>,
+) -> Result<(), CommandError> {
+    progress(ProgressEvent::Stage("Loading kk repository")).map_err(user_error)?;
     let helper = command.workspace_helper_no_snapshot(ui).await?;
     let repo = helper.repo();
     let path = helper.workspace_root().join(".git");
     let destination = gix::open(&path).map_err(user_error)?;
-    let _index_lock = git_sync::GitLock::acquire(path.join("index.lock")).map_err(user_error)?;
-    git_sync::check_index(&path).map_err(user_error)?;
+    let _index_lock =
+        git_sync::GitLock::acquire(path.join("index.lock"), progress).map_err(user_error)?;
+    git_sync::check_index(&path, progress).map_err(user_error)?;
+    progress(ProgressEvent::Stage(
+        "Resolving kk revisions and references",
+    ))
+    .map_err(user_error)?;
     let refs = kk_refs(repo.as_ref(), policy)?;
     let mut ids = std::collections::BTreeSet::new();
     if let Some(revision) = &args.revision {
@@ -183,28 +373,38 @@ pub async fn to_git(
         );
     }
     ids.remove(repo.store().root_commit_id());
-    for id in &ids {
+    progress(selection(ids.len(), &refs)).map_err(user_error)?;
+    progress(ProgressEvent::Stage("Validating kk commits")).map_err(user_error)?;
+    for (index, id) in ids.iter().enumerate() {
         if repo.store().get_commit(id)?.has_conflict() {
             return Err(user_error(format!(
                 "Cannot synchronize conflicted commit {}",
                 id.hex()
             )));
         }
+        progress(ProgressEvent::Progress {
+            phase: "Validating kk commits",
+            completed: index + 1,
+            total: Some(ids.len()),
+        })
+        .map_err(user_error)?;
     }
     let source = jj_lib::git::get_git_repo(repo.store())?;
     git_sync::copy_objects(
         &source,
         &destination,
         &ids.iter().map(|id| id.hex()).collect::<Vec<_>>(),
+        progress,
     )
     .map_err(user_error)?;
     git_sync::update_boundaries(
         &path,
         &destination,
         &ids.iter().map(|id| id.hex()).collect::<Vec<_>>(),
+        progress,
     )
     .map_err(user_error)?;
-    git_sync::publish_references(&path, &refs, policy).map_err(user_error)?;
+    git_sync::publish_references(&path, &refs, policy, progress).map_err(user_error)?;
     let heads = jj_lib::revset::RevsetExpression::commits(ids.into_iter().collect())
         .heads()
         .evaluate(repo.as_ref())?
@@ -229,25 +429,40 @@ pub async fn from_git(
         args.delete_branches,
         args.revision.is_some(),
     )?;
+    let mut feedback = Feedback::new(ui, "Git -> kk", "branches");
+    feedback
+        .report(ProgressEvent::Stage("Starting Git -> kk synchronization"))
+        .map_err(user_error)?;
     loop {
-        if import_git_attempt(ui, command, args, policy).await? {
-            return Ok(());
+        if import_git_attempt(ui, command, args, policy, &mut |event| {
+            feedback.report(event)
+        })
+        .await?
+        {
+            return feedback.finish();
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        feedback
+            .report(ProgressEvent::Retry(
+                "References changed; re-reading source and destination",
+            ))
+            .map_err(user_error)?;
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
 async fn import_git_attempt(
-    ui: &mut Ui,
+    ui: &Ui,
     command: &CommandHelper,
     args: &FromArgs,
     policy: Policy,
+    progress: &mut Progress<'_>,
 ) -> Result<bool, CommandError> {
     if command.global_args().at_operation.is_some() {
         return Err(user_error(
             "Git synchronization requires the current operation",
         ));
     }
+    progress(ProgressEvent::Stage("Checking pending import recovery")).map_err(user_error)?;
     let workspace = command.load_workspace()?;
     if jj_lib::bundle::snapshot::recover_boundaries(workspace.repo_path(), workspace.repo_loader())
         .map_err(user_error)?
@@ -266,25 +481,31 @@ async fn import_git_attempt(
             "Git and kk use different object hash algorithms",
         ));
     }
-    let _index_lock = git_sync::GitLock::acquire(path.join("index.lock")).map_err(user_error)?;
-    git_sync::check_index(&path).map_err(user_error)?;
-    let refs = git_sync::references(&path, policy.branches, policy.tags).map_err(user_error)?;
+    let _index_lock =
+        git_sync::GitLock::acquire(path.join("index.lock"), progress).map_err(user_error)?;
+    git_sync::check_index(&path, progress).map_err(user_error)?;
+    let refs =
+        git_sync::references(&path, policy.branches, policy.tags, progress).map_err(user_error)?;
     let targets = kk_refs(helper.repo().as_ref(), policy)?;
+    progress(ProgressEvent::Stage("Resolving Git revisions")).map_err(user_error)?;
     let mut ids = std::collections::BTreeSet::new();
     for expression in args.revision.iter().chain(refs.values()) {
         let output = git_sync::git(
             &path,
             &["rev-list", "--end-of-options", expression, "--"],
             b"",
+            progress,
         )
         .map_err(user_error)?;
         ids.extend(String::from_utf8_lossy(&output).lines().map(str::to_owned));
     }
     let selected = ids.into_iter().collect::<Vec<_>>();
+    progress(selection(selected.len(), &refs)).map_err(user_error)?;
     if !selected.is_empty() {
-        jj_lib::bundle::snapshot::stage_local_git(helper.repo(), &source, &selected)
+        jj_lib::bundle::snapshot::stage_local_git(helper.repo(), &source, &selected, progress)
             .await
             .map_err(user_error)?;
+        progress(ProgressEvent::Stage("Rebuilding kk commit index")).map_err(user_error)?;
         jj_lib::bundle::snapshot::recover_boundaries(
             helper.workspace().repo_path(),
             helper.workspace().repo_loader(),
@@ -292,6 +513,7 @@ async fn import_git_attempt(
         .map_err(user_error)?;
         let workspace = command.load_workspace()?;
         let repo = workspace.repo_loader().load_at_head(None).await?;
+        progress(ProgressEvent::Stage("Publishing imported commits")).map_err(user_error)?;
         jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo)
             .await
             .map_err(user_error)?;
@@ -303,7 +525,8 @@ async fn import_git_attempt(
         return Ok(false);
     }
     let mut ancestors = std::collections::BTreeMap::new();
-    for (name, new) in &refs {
+    progress(ProgressEvent::Stage("Checking reference ancestry")).map_err(user_error)?;
+    for (index, (name, new)) in refs.iter().enumerate() {
         if let Some(old) = current.get(name) {
             let result = helper
                 .repo()
@@ -315,17 +538,34 @@ async fn import_git_attempt(
                 .await?;
             ancestors.insert((old.clone(), new.clone()), result);
         }
+        progress(ProgressEvent::Progress {
+            phase: "Checking reference ancestry",
+            completed: index + 1,
+            total: Some(refs.len()),
+        })
+        .map_err(user_error)?;
     }
-    let updates = git_sync::updates(&refs, &current, policy, |old, new| {
-        Ok(*ancestors
-            .get(&(old.to_owned(), new.to_owned()))
-            .unwrap_or(&false))
-    })
+    let updates = git_sync::updates(
+        &refs,
+        &current,
+        policy,
+        |old, new, _progress| {
+            Ok(*ancestors
+                .get(&(old.to_owned(), new.to_owned()))
+                .unwrap_or(&false))
+        },
+        progress,
+    )
     .map_err(user_error)?;
-    git_sync::check_index(&path).map_err(user_error)?;
-    if refs != git_sync::references(&path, policy.branches, policy.tags).map_err(user_error)? {
+    git_sync::check_index(&path, progress).map_err(user_error)?;
+    if refs
+        != git_sync::references(&path, policy.branches, policy.tags, progress)
+            .map_err(user_error)?
+    {
         return Ok(false);
     }
+    let changes = git_sync::reference_progress(&updates, &current);
+    progress(ProgressEvent::Stage("Publishing kk bookmarks and tags")).map_err(user_error)?;
     let mut tx = helper.repo().start_transaction();
     for (name, value) in updates {
         let target = match value {
@@ -343,5 +583,6 @@ async fn import_git_attempt(
     if tx.repo().has_changes() {
         tx.commit("synchronize local Git references").await?;
     }
+    progress(changes).map_err(user_error)?;
     Ok(true)
 }

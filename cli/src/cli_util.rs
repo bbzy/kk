@@ -421,7 +421,14 @@ impl CommandHelper {
                         Some("rbuild" | "sync-from-git")
                     ) =>
                 {
-                    eprintln!("Waiting for repository maintenance lock: {}", path.display());
+                    if self.data.matches.subcommand_name() == Some("rbuild")
+                        || !self.data.settings.get::<bool>("ui.quiet")?
+                    {
+                        eprintln!(
+                            "Waiting for repository maintenance lock: {}",
+                            path.display()
+                        );
+                    }
                     lock.lock().map_err(std::fs::TryLockError::Error)
                 }
                 result => result,

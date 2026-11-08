@@ -1890,6 +1890,15 @@ pub fn tree_objects(
     git_repo: &gix::Repository,
     roots: impl IntoIterator<Item = gix::ObjectId>,
 ) -> BackendResult<std::collections::BTreeSet<gix::ObjectId>> {
+    tree_objects_with_progress(git_repo, roots, &mut |_| Ok(()))
+}
+
+/// Collects snapshot objects, reporting the number discovered after each object.
+pub fn tree_objects_with_progress(
+    git_repo: &gix::Repository,
+    roots: impl IntoIterator<Item = gix::ObjectId>,
+    progress: &mut dyn FnMut(usize) -> BackendResult<()>,
+) -> BackendResult<std::collections::BTreeSet<gix::ObjectId>> {
     fn invalid(message: impl Into<String>) -> BackendError {
         BackendError::Other(message.into().into())
     }
@@ -1913,6 +1922,7 @@ pub fn tree_objects(
             return Err(invalid(format!("Unexpected object type for {id}")));
         }
         objects.insert(id, kind);
+        progress(objects.len())?;
         if kind != gix::objs::Kind::Tree {
             continue;
         }

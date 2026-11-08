@@ -16,8 +16,65 @@ use crate::backend::CommitId;
 /// Local reference names and peeled commit targets.
 pub type References = BTreeMap<String, String>;
 
+/// Events emitted by offline Git synchronization; presentation belongs to the caller.
+#[derive(Debug)]
+pub enum ProgressEvent {
+    /// A new synchronization phase has started.
+    Stage(&'static str),
+    /// Work completed within a phase.
+    Progress {
+        /// Human-readable name of this phase.
+        phase: &'static str,
+        /// Number processed so far.
+        completed: usize,
+        /// Total, if known.
+        total: Option<usize>,
+    },
+    /// Unique commits and source references selected for this attempt.
+    Selected {
+        /// Number of selected commits.
+        commits: usize,
+        /// Number of selected branches or bookmarks.
+        branches: usize,
+        /// Number of selected tags.
+        tags: usize,
+    },
+    /// Object transfer progress, including reuse at the destination.
+    Objects {
+        /// Number examined so far.
+        processed: usize,
+        /// Total number of selected objects.
+        total: usize,
+        /// Objects newly copied.
+        copied: usize,
+        /// Objects already present.
+        reused: usize,
+    },
+    /// References successfully published.
+    References {
+        /// New references.
+        created: usize,
+        /// Existing references moved.
+        updated: usize,
+        /// References removed.
+        deleted: usize,
+    },
+    /// A Git lock or operation is busy.
+    Waiting(String),
+    /// Concurrent changes require another attempt.
+    Retry(&'static str),
+}
+
+/// Fallible observer used by the CLI to report status without mixing it with data.
+pub type Progress<'a> = dyn FnMut(ProgressEvent) -> Result<(), String> + 'a;
+
 /// Executes Git without inherited repository overrides, hooks or network access.
-pub fn git(path: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+pub fn git(
+    path: &Path,
+    args: &[&str],
+    input: &[u8],
+    progress: &mut Progress<'_>,
+) -> Result<Vec<u8>, String> {
     loop {
         let mut command = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -56,6 +113,10 @@ pub fn git(path: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> 
         }
         let message = String::from_utf8_lossy(&output.stderr).into_owned();
         if message.contains(".lock") && message.contains("File exists") {
+            progress(ProgressEvent::Waiting(format!(
+                "Git operation in {}",
+                path.display()
+            )))?;
             std::thread::sleep(std::time::Duration::from_millis(100));
             continue;
         }
@@ -64,8 +125,14 @@ pub fn git(path: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> 
 }
 
 /// Reads local branches and tags, treating annotated tags as lightweight tags.
-pub fn references(path: &Path, branches: bool, tags: bool) -> Result<References, String> {
-    wait_for_references(path)?;
+pub fn references(
+    path: &Path,
+    branches: bool,
+    tags: bool,
+    progress: &mut Progress<'_>,
+) -> Result<References, String> {
+    progress(ProgressEvent::Stage("Reading Git references"))?;
+    wait_for_references(path, progress)?;
     let output = git(
         path,
         &[
@@ -75,32 +142,39 @@ pub fn references(path: &Path, branches: bool, tags: bool) -> Result<References,
             "refs/tags/",
         ],
         b"",
+        progress,
     )?;
     let mut refs = References::new();
-    for line in String::from_utf8_lossy(&output).lines() {
+    let listing = String::from_utf8_lossy(&output);
+    let total = listing.lines().count();
+    for (index, line) in listing.lines().enumerate() {
         let (id, name) = line
             .split_once(' ')
             .ok_or_else(|| "Invalid Git reference listing".to_owned())?;
-        if !(branches && name.starts_with("refs/heads/") || tags && name.starts_with("refs/tags/"))
-        {
-            continue;
+        if branches && name.starts_with("refs/heads/") || tags && name.starts_with("refs/tags/") {
+            let value = git(
+                path,
+                &["rev-parse", "--verify", &format!("{id}^{{commit}}")],
+                b"",
+                progress,
+            )?;
+            refs.insert(
+                name.to_owned(),
+                String::from_utf8_lossy(&value).trim().to_owned(),
+            );
         }
-        let value = git(
-            path,
-            &["rev-parse", "--verify", &format!("{id}^{{commit}}")],
-            b"",
-        )?;
-        refs.insert(
-            name.to_owned(),
-            String::from_utf8_lossy(&value).trim().to_owned(),
-        );
+        progress(ProgressEvent::Progress {
+            phase: "Reading Git references",
+            completed: index + 1,
+            total: Some(total),
+        })?;
     }
     Ok(refs)
 }
 
 /// Refuses unresolved index entries without touching the index or worktree.
-pub fn check_index(path: &Path) -> Result<(), String> {
-    if !git(path, &["ls-files", "--unmerged"], b"")?.is_empty() {
+pub fn check_index(path: &Path, progress: &mut Progress<'_>) -> Result<(), String> {
+    if !git(path, &["ls-files", "--unmerged"], b"", progress)?.is_empty() {
         return Err("Git index contains unresolved conflicts".to_owned());
     }
     Ok(())
@@ -111,6 +185,7 @@ pub fn copy_objects(
     source: &gix::Repository,
     destination: &gix::Repository,
     ids: &[String],
+    progress: &mut Progress<'_>,
 ) -> Result<(), String> {
     use gix::objs::Write as _;
     if source.object_hash() != destination.object_hash() {
@@ -118,30 +193,76 @@ pub fn copy_objects(
     }
     let mut objects = BTreeSet::new();
     let mut roots = Vec::new();
-    for hex in ids {
+    progress(ProgressEvent::Stage("Resolving snapshot trees"))?;
+    for (index, hex) in ids.iter().enumerate() {
         let id = gix::ObjectId::from_hex(hex.as_bytes()).map_err(|err| err.to_string())?;
         let commit = source.find_commit(id).map_err(|err| err.to_string())?;
         let tree = commit.tree_id().map_err(|err| err.to_string())?.detach();
         roots.push(tree);
         objects.insert(id);
+        progress(ProgressEvent::Progress {
+            phase: "Resolving snapshot trees",
+            completed: index + 1,
+            total: Some(ids.len()),
+        })?;
     }
-    objects.extend(crate::bundle::tree_objects(source, roots).map_err(|err| err.to_string())?);
-    // Validate the complete selection before writing objects.
-    for id in objects {
+    objects.extend(snapshot_objects(source, roots, progress)?);
+    progress(ProgressEvent::Stage("Copying Git objects"))?;
+    let total = objects.len();
+    let mut copied = 0;
+    let mut reused = 0;
+    progress(ProgressEvent::Objects {
+        processed: 0,
+        total,
+        copied,
+        reused,
+    })?;
+    for (index, id) in objects.into_iter().enumerate() {
         if destination
             .try_find_object(id)
             .map_err(|err| err.to_string())?
             .is_some()
         {
-            continue;
+            reused += 1;
+        } else {
+            let object = source.find_object(id).map_err(|err| err.to_string())?;
+            destination
+                .objects
+                .write_buf(object.kind, &object.data)
+                .map_err(|err| err.to_string())?;
+            copied += 1;
         }
-        let object = source.find_object(id).map_err(|err| err.to_string())?;
-        destination
-            .objects
-            .write_buf(object.kind, &object.data)
-            .map_err(|err| err.to_string())?;
+        progress(ProgressEvent::Objects {
+            processed: index + 1,
+            total,
+            copied,
+            reused,
+        })?;
     }
     Ok(())
+}
+
+fn snapshot_objects(
+    source: &gix::Repository,
+    roots: Vec<gix::ObjectId>,
+    progress: &mut Progress<'_>,
+) -> Result<BTreeSet<gix::ObjectId>, String> {
+    progress(ProgressEvent::Stage("Scanning snapshot objects"))?;
+    let objects = crate::git_backend::tree_objects_with_progress(source, roots, &mut |completed| {
+        progress(ProgressEvent::Progress {
+            phase: "Scanning snapshot objects",
+            completed,
+            total: None,
+        })
+        .map_err(|message| crate::backend::BackendError::Other(message.into()))
+    })
+    .map_err(|err| err.to_string())?;
+    progress(ProgressEvent::Progress {
+        phase: "Scanning snapshot objects",
+        completed: objects.len(),
+        total: Some(objects.len()),
+    })?;
+    Ok(objects)
 }
 
 /// Options governing reference publication.
@@ -166,29 +287,43 @@ pub fn updates(
     source: &References,
     target: &References,
     policy: Policy,
-    mut ancestor: impl FnMut(&str, &str) -> Result<bool, String>,
+    mut ancestor: impl FnMut(&str, &str, &mut Progress<'_>) -> Result<bool, String>,
+    progress: &mut Progress<'_>,
 ) -> Result<BTreeMap<String, Option<String>>, String> {
+    progress(ProgressEvent::Stage("Checking reference updates"))?;
     let mut updates = BTreeMap::new();
+    let total = source.len() + target.len();
+    let mut completed = 0;
     for (name, new) in source {
-        if let Some(old) = target.get(name) {
-            if old == new {
-                continue;
+        if target.get(name) != Some(new) {
+            if let Some(old) = target.get(name) {
+                let allowed = if name.starts_with("refs/tags/") {
+                    policy.force_tags
+                } else {
+                    policy.force_branches || ancestor(old, new, progress)?
+                };
+                if !allowed {
+                    return Err(format!(
+                        "Refusing to overwrite {name}; enable the corresponding force option"
+                    ));
+                }
             }
-            let tag = name.starts_with("refs/tags/");
-            let allowed = if tag {
-                policy.force_tags
-            } else {
-                policy.force_branches || ancestor(old, new)?
-            };
-            if !allowed {
-                return Err(format!(
-                    "Refusing to overwrite {name}; enable the corresponding force option"
-                ));
-            }
+            updates.insert(name.clone(), Some(new.clone()));
         }
-        updates.insert(name.clone(), Some(new.clone()));
+        completed += 1;
+        progress(ProgressEvent::Progress {
+            phase: "Checking reference updates",
+            completed,
+            total: Some(total),
+        })?;
     }
     for name in target.keys() {
+        completed += 1;
+        progress(ProgressEvent::Progress {
+            phase: "Checking reference updates",
+            completed,
+            total: Some(total),
+        })?;
         let delete = if name.starts_with("refs/tags/") {
             policy.delete_tags
         } else {
@@ -213,7 +348,7 @@ pub struct GitLock {
 
 impl GitLock {
     /// Waits for an existing Git operation, then reserves the protected file.
-    pub fn acquire(path: std::path::PathBuf) -> Result<Self, String> {
+    pub fn acquire(path: std::path::PathBuf, progress: &mut Progress<'_>) -> Result<Self, String> {
         loop {
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -222,6 +357,7 @@ impl GitLock {
             {
                 Ok(_) => return Ok(Self { path }),
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    progress(ProgressEvent::Waiting(path.display().to_string()))?;
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
                 Err(err) => return Err(err.to_string()),
@@ -241,8 +377,10 @@ pub fn update_boundaries(
     path: &Path,
     repository: &gix::Repository,
     ids: &[String],
+    progress: &mut Progress<'_>,
 ) -> Result<(), String> {
-    let _lock = GitLock::acquire(path.join("shallow.lock"))?;
+    progress(ProgressEvent::Stage("Updating shallow boundaries"))?;
+    let _lock = GitLock::acquire(path.join("shallow.lock"), progress)?;
     let mut candidates = BTreeSet::new();
     match std::fs::read_to_string(path.join("shallow")) {
         Ok(value) => candidates.extend(value.lines().map(str::to_owned)),
@@ -267,13 +405,18 @@ pub fn update_boundaries(
 }
 
 /// Publishes all selected Git references in one compare-and-swap transaction.
-pub fn publish_references(path: &Path, source: &References, policy: Policy) -> Result<(), String> {
+pub fn publish_references(
+    path: &Path,
+    source: &References,
+    policy: Policy,
+    progress: &mut Progress<'_>,
+) -> Result<(), String> {
     for (name, id) in source {
         gix::refs::FullName::try_from(name.as_str()).map_err(|err| err.to_string())?;
         gix::ObjectId::from_hex(id.as_bytes()).map_err(|err| err.to_string())?;
     }
     loop {
-        wait_for_references(path)?;
+        wait_for_references(path, progress)?;
         let raw = git(
             path,
             &[
@@ -283,23 +426,37 @@ pub fn publish_references(path: &Path, source: &References, policy: Policy) -> R
                 "refs/tags/",
             ],
             b"",
+            progress,
         )?;
         let old = String::from_utf8_lossy(&raw)
             .lines()
             .filter_map(|line| line.split_once(' '))
             .map(|(name, id)| (name.to_owned(), id.to_owned()))
             .collect::<References>();
-        let target = references(path, policy.branches, policy.tags)?;
-        let updates = updates(source, &target, policy, |old, new| {
-            Ok(git(path, &["merge-base", "--is-ancestor", old, new], b"").is_ok())
-        })?;
-        let format = git(path, &["rev-parse", "--show-object-format"], b"")?;
+        let target = references(path, policy.branches, policy.tags, progress)?;
+        let updates = updates(
+            source,
+            &target,
+            policy,
+            |old, new, progress| {
+                Ok(git(
+                    path,
+                    &["merge-base", "--is-ancestor", old, new],
+                    b"",
+                    progress,
+                )
+                .is_ok())
+            },
+            progress,
+        )?;
+        let format = git(path, &["rev-parse", "--show-object-format"], b"", progress)?;
         let zero = "0".repeat(if format.starts_with(b"sha256") {
             64
         } else {
             40
         });
         let mut batch = String::from("start\n");
+        let changes = reference_progress(&updates, &target);
         for (name, value) in updates {
             let expected = old.get(&name).unwrap_or(&zero);
             match value {
@@ -311,14 +468,21 @@ pub fn publish_references(path: &Path, source: &References, policy: Policy) -> R
             }
         }
         batch.push_str("prepare\ncommit\n");
-        check_index(path)?;
-        match git(path, &["update-ref", "--stdin"], batch.as_bytes()) {
-            Ok(_) => return Ok(()),
+        progress(ProgressEvent::Stage("Publishing Git references"))?;
+        check_index(path, progress)?;
+        match git(path, &["update-ref", "--stdin"], batch.as_bytes(), progress) {
+            Ok(_) => {
+                progress(changes)?;
+                return Ok(());
+            }
             Err(message)
                 if message.contains("but expected")
                     || message.contains("reference already exists")
                     || message.contains("unable to resolve reference") =>
             {
+                progress(ProgressEvent::Retry(
+                    "Git references changed; re-reading before publication",
+                ))?;
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             Err(message) => return Err(message),
@@ -326,7 +490,7 @@ pub fn publish_references(path: &Path, source: &References, policy: Policy) -> R
     }
 }
 
-fn wait_for_references(path: &Path) -> Result<(), String> {
+fn wait_for_references(path: &Path, progress: &mut Progress<'_>) -> Result<(), String> {
     loop {
         let mut locked = ["packed-refs.lock", "shallow.lock", "HEAD.lock"]
             .iter()
@@ -354,6 +518,32 @@ fn wait_for_references(path: &Path) -> Result<(), String> {
         if !locked {
             return Ok(());
         }
+        progress(ProgressEvent::Waiting(format!(
+            "Git reference locks in {}",
+            path.display()
+        )))?;
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Describes a validated reference batch; report it only after publication succeeds.
+pub fn reference_progress(
+    updates: &BTreeMap<String, Option<String>>,
+    previous: &References,
+) -> ProgressEvent {
+    let mut created = 0;
+    let mut updated = 0;
+    let mut deleted = 0;
+    for (name, value) in updates {
+        match value {
+            None => deleted += 1,
+            Some(_) if previous.contains_key(name) => updated += 1,
+            Some(_) => created += 1,
+        }
+    }
+    ProgressEvent::References {
+        created,
+        updated,
+        deleted,
     }
 }

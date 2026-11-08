@@ -574,6 +574,7 @@ pub async fn stage_local_git(
     repo: &ReadonlyRepo,
     staged: &gix::Repository,
     commits: &[String],
+    progress: &mut crate::git_sync::Progress<'_>,
 ) -> Result<()> {
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
     let repo_path = backend.git_repo_path().parent().unwrap().parent().unwrap();
@@ -586,8 +587,12 @@ pub async fn stage_local_git(
         .collect::<Result<BTreeSet<_>>>()?;
     let mut selected = BTreeSet::new();
     let mut metadata = Vec::new();
-    let mut objects = BTreeSet::new();
-    for oid in targets {
+    progress(crate::git_sync::ProgressEvent::Stage(
+        "Validating Git commits",
+    ))
+    .map_err(invalid)?;
+    let total = targets.len();
+    for (index, oid) in targets.into_iter().enumerate() {
         if !selected.insert(CommitId::from_bytes(oid.as_bytes())) {
             continue;
         }
@@ -596,38 +601,33 @@ pub async fn stage_local_git(
         if !commit.root_tree.is_resolved() {
             return Err(invalid("Cannot synchronize a conflicted Git commit"));
         }
-        let roots = commit
-            .root_tree
-            .iter()
-            .map(|id| parse_oid(&id.hex(), repo.store().commit_id_length()))
-            .collect::<Result<Vec<_>>>()?;
-        objects.extend(tree_objects(staged, roots)?);
-        objects.insert(oid);
         metadata.push((id, commit));
+        progress(crate::git_sync::ProgressEvent::Progress {
+            phase: "Validating Git commits",
+            completed: index + 1,
+            total: Some(total),
+        })
+        .map_err(invalid)?;
     }
-    // Validate all snapshots before installing the exact local selection.
     let live = backend.git_repo();
-    for oid in objects {
-        if live
-            .try_find_object(oid)
-            .map_err(|err| invalid(err.to_string()))?
-            .is_some()
-        {
-            continue;
-        }
-        let object = staged
-            .find_object(oid)
-            .map_err(|err| invalid(err.to_string()))?;
-        use gix::objs::Write as _;
-        live.objects
-            .write_buf(object.kind, &object.data)
-            .map_err(|err| invalid(err.to_string()))?;
-    }
+    crate::git_sync::copy_objects(staged, &live, commits, progress).map_err(invalid)?;
+    progress(crate::git_sync::ProgressEvent::Stage(
+        "Importing commit metadata",
+    ))
+    .map_err(invalid)?;
     backend.import_bundle_metadata(&metadata)?;
+    progress(crate::git_sync::ProgressEvent::Stage(
+        "Updating kk shallow history",
+    ))
+    .map_err(invalid)?;
     let mut state = ShallowState::load(repo_path)?;
     state.discarded.retain(|id| !selected.contains(id));
     let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
     retained.extend(selected.iter().cloned());
+    progress(crate::git_sync::ProgressEvent::Stage(
+        "Verifying imported snapshots",
+    ))
+    .map_err(invalid)?;
     backend.validate_snapshots(&selected)?;
     state.set_retained(&live, &retained)?;
     let boundaries = state
@@ -638,6 +638,10 @@ pub async fn stage_local_git(
         .keys()
         .cloned()
         .collect();
+    progress(crate::git_sync::ProgressEvent::Stage(
+        "Writing import recovery journal",
+    ))
+    .map_err(invalid)?;
     shallow::atomic_write(
         &repo_path.join(JOURNAL),
         &serde_json::to_vec(&Journal {

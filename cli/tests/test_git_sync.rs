@@ -233,6 +233,7 @@ fn index_conflicts_reject_both_directions() {
         let output = dir.run_jj(args);
         assert!(!output.status.success());
         assert!(output.stderr.raw().contains("unresolved conflicts"));
+        assert!(!output.stderr.raw().contains("Finished"));
     }
     assert_eq!(
         std::fs::read(dir.root().join(".git/index")).unwrap(),
@@ -253,7 +254,10 @@ fn synchronization_waits_for_index_lock() {
         std::fs::remove_file(lock).unwrap();
     });
     let start = std::time::Instant::now();
-    dir.run_jj(["sync-to-git", "--bookmarks"]).success();
+    let output = dir.run_jj(["sync-to-git", "--bookmarks"]).success();
+    assert!(output.stderr.raw().contains("Waiting for"));
+    assert!(output.stderr.raw().contains("index.lock"));
+    assert!(output.stderr.raw().contains("Finished kk -> Git"));
     assert!(start.elapsed() >= std::time::Duration::from_millis(350));
     thread.join().unwrap();
     assert!(!dir.root().join(".git/index.lock").exists());
@@ -428,4 +432,118 @@ fn reference_change_while_waiting_is_revalidated() {
     assert!(!output.status.success());
     assert!(output.stderr.raw().contains("Refusing to overwrite"));
     assert_eq!(git(dir.root(), &["rev-parse", "feature"]), concurrent);
+}
+
+#[test]
+fn synchronization_reports_phases_and_keeps_stdout_machine_readable() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    git(dir.root(), &["init"]);
+    dir.write_file("file", "content");
+    dir.run_jj(["commit", "-m", "first"]).success();
+    dir.run_jj(["bookmark", "create", "feature", "-r", "@-"])
+        .success();
+    let exported = dir.run_jj(["sync-to-git", "--bookmarks"]).success();
+    for phase in [
+        "Starting kk -> Git",
+        "Resolving kk revisions",
+        "Validating kk commits",
+        "Scanning snapshot objects",
+        "Copying Git objects",
+        "Updating shallow boundaries",
+        "Publishing Git references",
+        "Finished kk -> Git",
+    ] {
+        assert!(
+            exported.stderr.raw().contains(phase),
+            "missing phase {phase}: {exported}"
+        );
+    }
+    assert!(
+        exported
+            .stderr
+            .raw()
+            .contains("refs: 1 created, 0 updated, 0 deleted")
+    );
+    assert!(!exported.stdout.raw().trim().is_empty());
+    assert!(
+        exported
+            .stdout
+            .raw()
+            .lines()
+            .all(|line| line.len() == 40 && line.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    );
+    let quiet = dir
+        .run_jj(["--quiet", "sync-to-git", "--bookmarks"])
+        .success();
+    assert!(quiet.stderr.raw().is_empty(), "{quiet}");
+    assert_eq!(quiet.stdout.raw(), exported.stdout.raw());
+    let imported = dir.run_jj(["sync-from-git", "--branches"]).success();
+    for phase in [
+        "Starting Git -> kk",
+        "Resolving Git revisions",
+        "Validating Git commits",
+        "Scanning snapshot objects",
+        "Copying Git objects",
+        "Importing commit metadata",
+        "Rebuilding kk commit index",
+        "Publishing imported commits",
+        "Publishing kk bookmarks and tags",
+        "Finished Git -> kk",
+    ] {
+        assert!(
+            imported.stderr.raw().contains(phase),
+            "missing phase {phase}: {imported}"
+        );
+    }
+    assert!(imported.stdout.raw().is_empty());
+    assert!(imported.stderr.raw().contains("0 objects copied"));
+    let quiet = dir
+        .run_jj(["--quiet", "sync-from-git", "--branches"])
+        .success();
+    assert!(quiet.stderr.raw().is_empty(), "{quiet}");
+    assert!(quiet.stdout.raw().is_empty());
+}
+
+#[test]
+fn quiet_suppresses_git_lock_wait_status() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    git(dir.root(), &["init"]);
+    let lock = dir.root().join(".git/index.lock");
+    std::fs::write(&lock, b"existing git operation").unwrap();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::fs::remove_file(lock).unwrap();
+    });
+    let output = dir
+        .run_jj(["--quiet", "sync-to-git", "--bookmarks"])
+        .success();
+    thread.join().unwrap();
+    assert!(output.stderr.raw().is_empty(), "{output}");
+}
+
+#[test]
+fn quiet_suppresses_repository_lock_wait_status() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    git(dir.root(), &["init"]);
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.root().join(".kk/repo/maintenance.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        lock.unlock().unwrap();
+    });
+    let output = dir
+        .run_jj(["--quiet", "sync-from-git", "--branches"])
+        .success();
+    thread.join().unwrap();
+    assert!(output.stderr.raw().is_empty(), "{output}");
 }
