@@ -46,7 +46,9 @@ Installation is atomic per executable, but not a transaction across all hosts;
 
 The executable is `kk`. Git data is stored internally in a bare repository at
 `.kk/repo/store/git`; colocation and external backing repositories are
-unsupported. Only `.kk` metadata is opened; `.jj` is foreign VCS metadata and
+unsupported. An independent `.git` repository may coexist with `.kk`; use
+`kk sync-from-git` and `kk sync-to-git` for explicit offline exchange.
+Only `.kk` metadata is opened; `.jj` is foreign VCS metadata and
 remains protected against tracking and overwriting. Use `kk clone` to copy Git
 history into a separate workspace. Environment variables use `KK_*`, including
 `KK_CONFIG` and `KK_EDITOR`; editor comments use the `KK:` prefix. Internal package
@@ -83,7 +85,7 @@ repository and its registered workspaces in place.
 - [Terminal UI](docs/tui.md)
 - [Command reference](docs/cli-reference.md)
 - [Git compatibility and migration](docs/git-compatibility.md)
-- [Virtual Git metadata for build tools](docs/virtual-git.md)
+- [Offline Git synchronization](docs/git-sync.md)
 - [Shallow history](docs/shallow.md)
 - [Commit bundles and SSH synchronization](docs/bundle.md)
 - [Remote builds and shared repository pools](docs/remote-build.md)

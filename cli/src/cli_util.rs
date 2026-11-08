@@ -367,7 +367,10 @@ impl CommandHelper {
                         Some("apply" | "sync-receive" | "sync-from")
                     )
                 })
-                || self.data.matches.subcommand_name() == Some("rbuild")
+                || matches!(
+                    self.data.matches.subcommand_name(),
+                    Some("rbuild" | "sync-from-git")
+                )
                 || self
                     .data
                     .matches
@@ -413,7 +416,10 @@ impl CommandHelper {
             };
             let result = match result {
                 Err(std::fs::TryLockError::WouldBlock)
-                    if self.data.matches.subcommand_name() == Some("rbuild") =>
+                    if matches!(
+                        self.data.matches.subcommand_name(),
+                        Some("rbuild" | "sync-from-git")
+                    ) =>
                 {
                     eprintln!("Waiting for repository maintenance lock: {}", path.display());
                     lock.lock().map_err(std::fs::TryLockError::Error)

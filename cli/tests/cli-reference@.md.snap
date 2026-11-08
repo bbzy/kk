@@ -126,6 +126,8 @@ This document contains the help content for the `kk` command-line program.
 * [`kk submodule load`↴](#kk-submodule-load)
 * [`kk submodule list`↴](#kk-submodule-list)
 * [`kk submodule remove`↴](#kk-submodule-remove)
+* [`kk sync-from-git`↴](#kk-sync-from-git)
+* [`kk sync-to-git`↴](#kk-sync-to-git)
 * [`kk tag`↴](#kk-tag)
 * [`kk tag delete`↴](#kk-tag-delete)
 * [`kk tag list`↴](#kk-tag-list)
@@ -146,9 +148,6 @@ This document contains the help content for the `kk` command-line program.
 * [`kk util markdown-help`↴](#kk-util-markdown-help)
 * [`kk util snapshot`↴](#kk-util-snapshot)
 * [`kk version`↴](#kk-version)
-* [`kk virtual-git`↴](#kk-virtual-git)
-* [`kk virtual-git generate`↴](#kk-virtual-git-generate)
-* [`kk virtual-git clean`↴](#kk-virtual-git-clean)
 * [`kk workspace`↴](#kk-workspace)
 * [`kk workspace add`↴](#kk-workspace-add)
 * [`kk workspace forget`↴](#kk-workspace-forget)
@@ -228,12 +227,13 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `squash-range` — Move files or selected lines from a linear range into an existing commit
 * `status` — Show high-level repo status [default alias: st]
 * `submodule` — Manage Git-compatible submodules using kk child repositories
+* `sync-from-git` — Import local Git commits and explicitly selected references, without checkout
+* `sync-to-git` — Export local commits and explicitly selected references to Git, without checkout
 * `tag` — Manage tags
 * `undo` — Undo the last operation
 * `unsign` — Drop a cryptographic signature
 * `util` — Infrequently used commands such as for generating shell completions
 * `version` — Display version information
-* `virtual-git` — Export a one-way Git view for build tools
 * `workspace` — Commands for working with workspaces
 
 ###### **Options:**
@@ -1979,7 +1979,7 @@ Create a new repository with internal bare Git storage
 
 * `<DESTINATION>` — The destination directory where the kk repository will be created. If the directory does not exist, it will be created. If no directory is given, the current directory is used.
 
-   Git data is stored in `$destination/.kk/repo/store/git`. The destination must not contain a `.git` file or a `.git` directory with `HEAD`.
+   Git data is stored in `$destination/.kk/repo/store/git`. An independent Git repository may coexist in the destination.
 
   Default value: `.`
 
@@ -3921,6 +3921,52 @@ Remove declarations and clean, published working copies, retaining shared reposi
 
 
 
+## `kk sync-from-git`
+
+Import local Git commits and explicitly selected references, without checkout
+
+**Usage:** `kk sync-from-git [OPTIONS] [REVISIONS]`
+
+###### **Arguments:**
+
+* `<REVISIONS>` — Git revision or revision range
+
+###### **Options:**
+
+* `--branches` — Synchronize local Git branches as bookmarks
+* `--force-branches` — Allow overwriting selected branches
+* `--delete-branches` — Delete kk bookmarks absent from Git
+* `--tags` — Synchronize local tags
+* `--force` — Allow overwriting selected references
+* `--force-tags` — Allow overwriting selected tags
+* `--delete` — Delete destination-only references of selected types
+* `--delete-tags` — Delete destination-only tags
+
+
+
+## `kk sync-to-git`
+
+Export local commits and explicitly selected references to Git, without checkout
+
+**Usage:** `kk sync-to-git [OPTIONS] [REVSET]`
+
+###### **Arguments:**
+
+* `<REVSET>` — Exact kk commit selection
+
+###### **Options:**
+
+* `--bookmarks` — Synchronize local bookmarks as Git branches
+* `--force-bookmarks` — Allow overwriting selected bookmarks
+* `--delete-bookmarks` — Delete Git branches absent from kk
+* `--tags` — Synchronize local tags
+* `--force` — Allow overwriting selected references
+* `--force-tags` — Allow overwriting selected tags
+* `--delete` — Delete destination-only references of selected types
+* `--delete-tags` — Delete destination-only tags
+
+
+
 ## `kk tag`
 
 Manage tags
@@ -4406,45 +4452,6 @@ suitable for checks such as these.
 Display version information
 
 **Usage:** `kk version`
-
-
-
-## `kk virtual-git`
-
-Export a one-way Git view for build tools
-
-**Usage:** `kk virtual-git <COMMAND>`
-
-###### **Subcommands:**
-
-* `generate` — Generate or incrementally refresh Git metadata from kk
-* `clean` — Recursively remove only KK-generated Git metadata
-
-
-
-## `kk virtual-git generate`
-
-Generate or incrementally refresh Git metadata from kk.
-
-HEAD represents @-. Use --trees for directory structure, or --blobs for file contents and an index. Saved parameters in .git/kk-virtual.toml are reused and only expanded. Git writes are never imported into kk.
-
-**Usage:** `kk virtual-git generate [OPTIONS]`
-
-###### **Options:**
-
-* `--recursive` — Include local nested workspaces and loaded submodules
-* `--unshallow` — Export all locally available ancestor history
-* `--depth <DEPTH>` — Export this many commit layers (default: 1)
-* `--trees` — Include directory trees without file contents
-* `--blobs` — Include file contents and an index; implies --trees
-
-
-
-## `kk virtual-git clean`
-
-Recursively remove only KK-generated Git metadata
-
-**Usage:** `kk virtual-git clean`
 
 
 

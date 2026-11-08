@@ -309,7 +309,8 @@ pub fn child_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleE
             Err(err) => return Err(err.into()),
         }
     }
-    if fs::symlink_metadata(disk.join(".git")).is_ok() && !crate::workspace::has_virtual_git(&disk)
+    if fs::symlink_metadata(disk.join(".git")).is_ok()
+        && !crate::workspace::has_workspace_metadata(&disk)
     {
         return Err(SubmoduleError(format!(
             "Ordinary Git submodule at {} is unsupported; migrate it to kk separately",
@@ -1578,7 +1579,8 @@ mod tests {
     fn modules_validate_component_prefixes_in_declaration_order() {
         for (first, second) in [("a", "a/b"), ("a/b", "a"), ("a/b", "a/b")] {
             let text = format!(
-                "[submodule \"first\"]\npath={first}\nurl=x\n[submodule \"second\"]\npath={second}\nurl=y\n"
+                "[submodule \"first\"]\npath={first}\nurl=x\n[submodule \
+                 \"second\"]\npath={second}\nurl=y\n"
             );
             let error = ModulesFile::parse(text.as_bytes()).err().unwrap();
             assert_eq!(

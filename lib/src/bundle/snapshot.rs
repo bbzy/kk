@@ -428,8 +428,8 @@ pub async fn stage_fetch(
     options: GitSubprocessOptions,
     request: serde_json::Value,
 ) -> Result<()> {
-    use crate::git_subprocess::output;
     use crate::git_subprocess::GitSubprocessContext;
+    use crate::git_subprocess::output;
 
     crate::git::validate_remote_name(remote).map_err(|err| invalid(err.to_string()))?;
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
@@ -564,6 +564,90 @@ pub async fn stage_fetch(
             state: Some(state),
             remote_ref,
             fetch_request: Some(request),
+        })?,
+    )?;
+    Ok(())
+}
+
+/// Stages exact local Git snapshots without fetching or following parent edges.
+pub async fn stage_local_git(
+    repo: &ReadonlyRepo,
+    staged: &gix::Repository,
+    commits: &[String],
+) -> Result<()> {
+    let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
+    let repo_path = backend.git_repo_path().parent().unwrap().parent().unwrap();
+    if staged.object_hash() != backend.git_repo().object_hash() {
+        return Err(invalid("Git and kk use different object hash algorithms"));
+    }
+    let targets = commits
+        .iter()
+        .map(|id| parse_oid(id, repo.store().commit_id_length()))
+        .collect::<Result<BTreeSet<_>>>()?;
+    let mut selected = BTreeSet::new();
+    let mut metadata = Vec::new();
+    let mut objects = BTreeSet::new();
+    for oid in targets {
+        if !selected.insert(CommitId::from_bytes(oid.as_bytes())) {
+            continue;
+        }
+        let id = CommitId::from_bytes(oid.as_bytes());
+        let commit = read_bundle_commit(staged, &id)?;
+        if !commit.root_tree.is_resolved() {
+            return Err(invalid("Cannot synchronize a conflicted Git commit"));
+        }
+        let roots = commit
+            .root_tree
+            .iter()
+            .map(|id| parse_oid(&id.hex(), repo.store().commit_id_length()))
+            .collect::<Result<Vec<_>>>()?;
+        objects.extend(tree_objects(staged, roots)?);
+        objects.insert(oid);
+        metadata.push((id, commit));
+    }
+    // Validate all snapshots before installing the exact local selection.
+    let live = backend.git_repo();
+    for oid in objects {
+        if live
+            .try_find_object(oid)
+            .map_err(|err| invalid(err.to_string()))?
+            .is_some()
+        {
+            continue;
+        }
+        let object = staged
+            .find_object(oid)
+            .map_err(|err| invalid(err.to_string()))?;
+        use gix::objs::Write as _;
+        live.objects
+            .write_buf(object.kind, &object.data)
+            .map_err(|err| invalid(err.to_string()))?;
+    }
+    backend.import_bundle_metadata(&metadata)?;
+    let mut state = ShallowState::load(repo_path)?;
+    state.discarded.retain(|id| !selected.contains(id));
+    let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
+    retained.extend(selected.iter().cloned());
+    backend.validate_snapshots(&selected)?;
+    state.set_retained(&live, &retained)?;
+    let boundaries = state
+        .graph
+        .as_ref()
+        .expect("calculated graph")
+        .missing
+        .keys()
+        .cloned()
+        .collect();
+    shallow::atomic_write(
+        &repo_path.join(JOURNAL),
+        &serde_json::to_vec(&Journal {
+            commits: selected.iter().map(|id| id.hex()).collect(),
+            boundaries,
+            payloads: 0,
+            reindex: true,
+            state: Some(state),
+            remote_ref: None,
+            fetch_request: None,
         })?,
     )?;
     Ok(())

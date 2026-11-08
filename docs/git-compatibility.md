@@ -326,9 +326,9 @@ or gitlink conflicts with existing kk revision and restore commands.
 
 Use `kk init <name>`. Git data is stored in `.kk/repo/store/git`; the
 workspace normally has no top-level `.git` directory.
-[`kk virtual-git generate`](virtual-git.md) can create a marked, one-way Git
-view for build tools; ordinary Git metadata remains unsupported. Initialization
-refuses a destination containing a `.git` directory or worktree file.
+An independent ordinary `.git` repository may coexist with `.kk`. Use
+[`kk sync-from-git` and `kk sync-to-git`](git-sync.md) for explicit offline
+exchange; initialization does not automatically import Git history.
 
 ## Using an existing Git repository
 
@@ -461,7 +461,8 @@ using the earlier integer-array encoding remain recoverable.
 External backing, Git-only worktrees, locked Git worktrees, Git submodule
 storage, per-worktree Git configuration, explicit `core.worktree`, and
 conditional Git configuration includes are unsupported by migration. Regular
-KK commands continue rejecting colocated and external-backed layouts. Use Git or Jujutsu
+KK commands continue rejecting shared or external Git backing stores. An
+independent `.git` beside internal `.kk` storage is supported. Use Git or Jujutsu
 to access unsupported repositories or clone their Git history into a new KK
 workspace; cloning does not retain Jujutsu's full operation or workspace state.
 

@@ -576,6 +576,9 @@ $ kk clone path/to/my-git-repo path/to/my-kk-workspace
 ```
 
 kk stores Git data internally under `.kk/` and does not support colocated
-workspaces. The original Git checkout remains separate. See
+workspaces that share a Git backing store. Alternatively, initialize independent
+Git and kk repositories in the same directory and use
+[explicit offline synchronization](git-sync.md). The original checkout in the
+example above remains separate. See
 [repository layout](git-compatibility.md) for more details, including
 `kk migrate` for converting an existing Git or colocated Jujutsu repository.

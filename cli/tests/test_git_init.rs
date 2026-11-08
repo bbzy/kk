@@ -77,7 +77,7 @@ fn test_git_init_ignores_stale_colocation_setting(value: &str) {
 
 #[test_case(false; "directory")]
 #[test_case(true; "worktree file")]
-fn test_git_init_refuses_git_entry(is_file: bool) {
+fn test_git_init_preserves_git_entry(is_file: bool) {
     let test_env = TestEnvironment::default();
     let work_dir = test_env.work_dir("repo");
     fs::create_dir_all(work_dir.root()).unwrap();
@@ -90,15 +90,15 @@ fn test_git_init_refuses_git_entry(is_file: bool) {
 
     work_dir.write_file("file", "keep this file");
     let before = read_state(work_dir.root());
-    let output = work_dir.run_jj(["init"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        output
-            .stderr
-            .raw()
-            .contains("Cannot initialize kk in a directory containing .git.")
+    work_dir.run_jj(["init"]).success();
+    let after = read_state(work_dir.root());
+    for (path, value) in before {
+        assert_eq!(after.get(&path), Some(&value));
+    }
+    assert_eq!(
+        fs::read_to_string(work_dir.root().join("file")).unwrap(),
+        "keep this file"
     );
-    assert_eq!(read_state(work_dir.root()), before);
 }
 
 #[test]

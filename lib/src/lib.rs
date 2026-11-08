@@ -61,6 +61,8 @@ pub use jj_git_backend::git_backend;
 #[cfg(feature = "git")]
 #[cfg(feature = "git")]
 mod git_subprocess;
+#[cfg(feature = "git")]
+pub mod git_sync;
 pub use jj_working_copy::gitignore;
 pub mod gpg_signing;
 pub use jj_core::graph;

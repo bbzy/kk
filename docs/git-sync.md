@@ -1,0 +1,36 @@
+# Offline Git synchronization
+
+An ordinary Git repository and kk can share a working directory while keeping
+independent object stores. Initialize each explicitly with the same object hash
+algorithm. No network operations,
+checkout, index refresh, HEAD assignment or submodule pin updates occur.
+
+```
+kk sync-to-git [REVSET] [--bookmarks] [--tags]
+kk sync-from-git [REVISIONS] [--branches] [--tags]
+```
+
+The optional expression selects commits using kk revsets or Git revisions.
+Selected references additionally include their locally available history.
+Expressions and reference selections combine by union. At least one selection
+is required. Objects without Git references are not guaranteed retention by GC;
+the export prints their commit IDs and creates no hidden refs.
+
+By default existing branches only fast-forward and existing tags cannot move.
+Use `--force-bookmarks` (to Git), `--force-branches` (from Git), or
+`--force-tags` to authorize overwrites. `--force` authorizes both selected types.
+Use `--delete-bookmarks`, `--delete-branches`, or `--delete-tags` to delete
+corresponding destination-only names. `--delete` applies to both selected types.
+Deletion is mirroring: destination-only names are deleted even if independently
+created there. These options require explicit selection of the affected types.
+
+Annotated and signed tags become lightweight tags; annotations and signatures
+are not preserved. Remote-tracking references and remote configuration are not
+synchronized. Unresolved index conflicts and selected kk conflicts are rejected.
+Missing parents remain shallow; missing required snapshot objects are errors.
+Git locks are waited for and reference publication checks previous values.
+
+The currently checked-out Git branch may be moved or deleted. Git HEAD may then
+resolve differently or become unborn, while the index and working files remain
+unchanged. The user is responsible for subsequent Git working-directory state.
+Old virtual-git views must be removed manually before using this workflow.
