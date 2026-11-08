@@ -3946,7 +3946,9 @@ Import local Git commits and explicitly selected references, without checkout
 
 ## `kk sync-to-git`
 
-Export local commits and explicitly selected references to Git, without checkout
+Export local commits and explicitly selected references to Git, without checkout.
+
+If .git is absent, initialize an ordinary Git repository with kk's object hash algorithm. Existing Git metadata, HEAD and index are not reinitialized.
 
 **Usage:** `kk sync-to-git [OPTIONS] [REVSET]`
 

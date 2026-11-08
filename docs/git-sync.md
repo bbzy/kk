@@ -1,8 +1,12 @@
 # Offline Git synchronization
 
 An ordinary Git repository and kk can share a working directory while keeping
-independent object stores. Initialize each explicitly with the same object hash
-algorithm. No network operations,
+independent object stores. If `.git` is absent, `kk sync-to-git` initializes an
+ordinary non-bare Git repository using kk's object hash algorithm. Its initial
+HEAD follows Git's initialization defaults, and no index is generated. Local
+Git excludes protect `.kk` and `.jj` metadata. Existing Git metadata is preserved
+without reinitialization; both repositories must use the same object hash
+algorithm. `kk sync-from-git` requires an existing `.git`. No network operations,
 checkout, index refresh, HEAD assignment or submodule pin updates occur.
 
 ```

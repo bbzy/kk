@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
@@ -75,6 +76,20 @@ pub fn git(
     input: &[u8],
     progress: &mut Progress<'_>,
 ) -> Result<Vec<u8>, String> {
+    git_os(
+        path,
+        &args.iter().map(OsStr::new).collect::<Vec<_>>(),
+        input,
+        progress,
+    )
+}
+
+fn git_os(
+    path: &Path,
+    args: &[&OsStr],
+    input: &[u8],
+    progress: &mut Progress<'_>,
+) -> Result<Vec<u8>, String> {
     loop {
         let mut command = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -122,6 +137,47 @@ pub fn git(
         }
         return Err(message);
     }
+}
+
+/// Opens existing metadata unchanged, or initializes an independent non-bare Git repository.
+pub fn open_or_init(
+    root: &Path,
+    hash: gix::hash::Kind,
+    progress: &mut Progress<'_>,
+) -> Result<gix::Repository, String> {
+    let path = root.join(".git");
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => return gix::open(&path).map_err(|err| err.to_string()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.to_string()),
+    }
+    progress(ProgressEvent::Stage("Initializing ordinary Git repository"))?;
+    match std::fs::create_dir(&path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            return gix::open(&path).map_err(|err| err.to_string());
+        }
+        Err(err) => return Err(err.to_string()),
+    }
+    let format = format!("--object-format={hash}");
+    git_os(
+        &path,
+        &[
+            OsStr::new("--work-tree"),
+            root.as_os_str(),
+            OsStr::new("-c"),
+            OsStr::new("core.bare=false"),
+            OsStr::new("init"),
+            OsStr::new("--quiet"),
+            OsStr::new("--template="),
+            OsStr::new(&format),
+        ],
+        b"",
+        progress,
+    )?;
+    std::fs::create_dir_all(path.join("info")).map_err(|err| err.to_string())?;
+    std::fs::write(path.join("info/exclude"), b"/.kk/\n/.jj/\n").map_err(|err| err.to_string())?;
+    gix::open(&path).map_err(|err| err.to_string())
 }
 
 /// Reads local branches and tags, treating annotated tags as lightweight tags.

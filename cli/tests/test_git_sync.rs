@@ -547,3 +547,83 @@ fn quiet_suppresses_repository_lock_wait_status() {
     thread.join().unwrap();
     assert!(output.stderr.raw().is_empty(), "{output}");
 }
+
+#[test_case("sha1")]
+#[test_case("sha256")]
+fn export_initializes_an_ordinary_git_worktree(format: &str) {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "--object-hash", format, "repo"])
+        .success();
+    let dir = env.work_dir("repo");
+    dir.write_file("file", "keep working contents");
+    dir.run_jj(["commit", "-m", "first"]).success();
+    assert!(!dir.root().join(".git").exists());
+    let output = dir.run_jj(["sync-to-git", "@-"]).success();
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Initializing ordinary Git repository")
+    );
+    assert_eq!(
+        git(dir.root(), &["rev-parse", "--is-bare-repository"]),
+        "false"
+    );
+    assert_eq!(
+        git(dir.root(), &["rev-parse", "--is-inside-work-tree"]),
+        "true"
+    );
+    assert_eq!(
+        git(dir.root(), &["rev-parse", "--show-object-format"]),
+        format
+    );
+    assert_eq!(
+        Path::new(&git(dir.root(), &["rev-parse", "--show-toplevel"]))
+            .canonicalize()
+            .unwrap(),
+        dir.root().canonicalize().unwrap()
+    );
+    let head = std::fs::read_to_string(dir.root().join(".git/HEAD")).unwrap();
+    assert!(head.starts_with("ref: refs/heads/"));
+    assert!(!dir.root().join(".git/index").exists());
+    let exclude = std::fs::read_to_string(dir.root().join(".git/info/exclude")).unwrap();
+    assert!(exclude.contains("/.kk/"));
+    assert!(exclude.contains("/.jj/"));
+    let status = git(dir.root(), &["status", "--porcelain"]);
+    assert!(status.contains("file"));
+    assert!(!status.contains(".kk/"));
+    assert_eq!(
+        std::fs::read_to_string(dir.root().join("file")).unwrap(),
+        "keep working contents"
+    );
+}
+
+#[test]
+fn export_preserves_existing_bare_configuration() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    git(dir.root(), &["init", "--bare", ".git"]);
+    let config = std::fs::read(dir.root().join(".git/config")).unwrap();
+    let head = std::fs::read(dir.root().join(".git/HEAD")).unwrap();
+    dir.run_jj(["sync-to-git", "@"]).success();
+    assert_eq!(
+        std::fs::read(dir.root().join(".git/config")).unwrap(),
+        config
+    );
+    assert_eq!(std::fs::read(dir.root().join(".git/HEAD")).unwrap(), head);
+    assert_eq!(
+        git(dir.root(), &["rev-parse", "--is-bare-repository"]),
+        "true"
+    );
+}
+
+#[test]
+fn import_does_not_initialize_a_missing_git_repository() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    let output = dir.run_jj(["sync-from-git", "--branches"]);
+    assert!(!output.status.success());
+    assert!(!dir.root().join(".git").exists());
+}

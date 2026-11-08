@@ -204,6 +204,9 @@ pub struct Common {
 }
 
 /// Export local commits and explicitly selected references to Git, without checkout.
+///
+/// If .git is absent, initialize an ordinary Git repository with kk's object
+/// hash algorithm. Existing Git metadata, HEAD and index are not reinitialized.
 #[derive(clap::Args, Clone, Debug)]
 pub struct ToArgs {
     /// Exact kk commit selection.
@@ -338,7 +341,10 @@ async fn export_git(
     let helper = command.workspace_helper_no_snapshot(ui).await?;
     let repo = helper.repo();
     let path = helper.workspace_root().join(".git");
-    let destination = gix::open(&path).map_err(user_error)?;
+    let source = jj_lib::git::get_git_repo(repo.store())?;
+    let destination =
+        git_sync::open_or_init(helper.workspace_root(), source.object_hash(), progress)
+            .map_err(user_error)?;
     let _index_lock =
         git_sync::GitLock::acquire(path.join("index.lock"), progress).map_err(user_error)?;
     git_sync::check_index(&path, progress).map_err(user_error)?;
@@ -389,7 +395,6 @@ async fn export_git(
         })
         .map_err(user_error)?;
     }
-    let source = jj_lib::git::get_git_repo(repo.store())?;
     git_sync::copy_objects(
         &source,
         &destination,
