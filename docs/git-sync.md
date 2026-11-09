@@ -37,7 +37,9 @@ Git locks are waited for and reference publication checks previous values.
 The currently checked-out Git branch may be moved or deleted. Git HEAD may then
 resolve differently or become unborn, while the index and working files remain
 unchanged. The user is responsible for subsequent Git working-directory state.
-Old virtual-git views must be removed manually before using this workflow.
+Virtual Git views cannot be synchronized. Run `kk virtual-git clean` before
+using this workflow; see [Virtual Git metadata](virtual-git.md) for the
+lightweight, one-way alternative.
 
 Synchronization reports its stages, selection counts, object-copy/reuse progress,
 lock waits, concurrent-change retries, reference changes and a completion summary

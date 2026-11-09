@@ -341,6 +341,11 @@ async fn export_git(
     let helper = command.workspace_helper_no_snapshot(ui).await?;
     let repo = helper.repo();
     let path = helper.workspace_root().join(".git");
+    if jj_lib::workspace::has_virtual_git(helper.workspace_root()) {
+        return Err(user_error(
+            "Remove the virtual Git view with `kk virtual-git clean` before Git synchronization",
+        ));
+    }
     let source = jj_lib::git::get_git_repo(repo.store())?;
     let destination =
         git_sync::open_or_init(helper.workspace_root(), source.object_hash(), progress)
@@ -480,6 +485,11 @@ async fn import_git_attempt(
     }
     let helper = command.workspace_helper_no_snapshot(ui).await?;
     let path = helper.workspace_root().join(".git");
+    if jj_lib::workspace::has_virtual_git(helper.workspace_root()) {
+        return Err(user_error(
+            "Remove the virtual Git view with `kk virtual-git clean` before Git synchronization",
+        ));
+    }
     let source = gix::open(&path).map_err(user_error)?;
     if source.object_hash() != jj_lib::git::get_git_repo(helper.repo().store())?.object_hash() {
         return Err(user_error(
