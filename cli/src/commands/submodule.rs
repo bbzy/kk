@@ -57,6 +57,9 @@ use crate::git_util::load_git_import_options;
 use crate::progress::ProgressWriter;
 use crate::ui::Ui;
 
+mod managed_commands;
+pub(crate) use managed_commands::modules_in_commit;
+mod managed_snapshot;
 #[cfg(feature = "watchman")]
 pub(crate) mod snapshot;
 
@@ -136,6 +139,46 @@ pub(crate) async fn cmd_submodule(
     args: &SubmoduleCommand,
 ) -> Result<(), CommandError> {
     let mut parent = command.workspace_helper(ui).await?;
+    if owner_scope(&parent)?.is_some() {
+        if let SubmoduleCommand::Add(args) = args {
+            return managed_commands::add(ui, &mut parent, args).await;
+        }
+        if let SubmoduleCommand::Remove(args) = args {
+            return managed_commands::remove(ui, &mut parent, &args.paths).await;
+        }
+        if let SubmoduleCommand::List(args) = args {
+            return managed_commands::list(ui, &parent, args).await;
+        }
+        if let SubmoduleCommand::Unload(args) = args {
+            return managed_commands::unload(ui, &parent, &args.paths).await;
+        }
+        if let SubmoduleCommand::Load(args) = args
+            && let Some(revision) = &args.revision
+        {
+            return managed_commands::load_revision(
+                ui,
+                &mut parent,
+                &args.paths.paths,
+                revision,
+                args.paths.recursive,
+            )
+            .await;
+        }
+        if let SubmoduleCommand::Load(args) = args
+            && args.revision.is_none()
+        {
+            if args.paths.recursive
+                || !managed_commands::restore_cached(&parent, &args.paths.paths).await?
+            {
+                managed_commands::load(ui, &parent, &args.paths.paths, args.paths.recursive)
+                    .await?;
+            }
+            return Ok(());
+        }
+        return Err(user_error(
+            "This submodule operation is not supported by the owner-managed repository format yet",
+        ));
+    }
     if !matches!(args, SubmoduleCommand::List(_)) {
         parent.check_working_copy_writable()?;
         submodule::ensure_storage(parent.workspace_root())?;
@@ -201,6 +244,30 @@ pub(crate) async fn shallow_submodules(
     let parent = command
         .workspace_helper_readonly_from(ui, workspace)
         .await?;
+    if parent.repo().loader().owner_metadata().is_some() {
+        let cutoff = args
+            .before
+            .as_deref()
+            .map(|value| crate::time_util::parse_date_argument(value, command.settings()))
+            .transpose()?;
+        let (modules, commits) = submodule::managed_shallow::collect(
+            parent.repo(),
+            parent.repo_path(),
+            command.settings(),
+            cutoff,
+            args.dry_run,
+        )?;
+        writeln!(
+            ui.status(),
+            "{} {commits} commits in {modules} managed submodules.",
+            if args.dry_run {
+                "Would remove"
+            } else {
+                "Removed"
+            }
+        )?;
+        return Ok(());
+    }
     let modules = select(&parent, &[])?;
     let mut pending = vec![(parent, modules, String::new())];
     let mut targets = BTreeMap::<PathBuf, ShallowTarget>::new();
@@ -329,10 +396,46 @@ fn select(
         .collect())
 }
 
+pub(crate) async fn load_managed_paths(
+    ui: &Ui,
+    parent: &WorkspaceCommandHelper,
+    paths: &std::collections::BTreeSet<RepoPathBuf>,
+) -> Result<(), CommandError> {
+    managed_commands::load_selected(ui, parent, paths).await
+}
+
+pub(crate) fn owner_scope(
+    parent: &WorkspaceCommandHelper,
+) -> Result<Option<jj_lib::metadata::MetadataScope>, CommandError> {
+    use jj_lib::metadata::ROOT;
+    let Some(owner) = parent.workspace().repo_loader().owner_metadata() else {
+        return Ok(None);
+    };
+    let names = jj_lib::managed_workspace_store::ManagedWorkspaceStore::new(
+        parent.repo_path().to_owned(),
+        owner.scope(ROOT, ROOT),
+    );
+    let id = names
+        .workspace_id(parent.working_copy().workspace_name())?
+        .ok_or_else(|| user_error("Owner workspace identity is missing"))?;
+    Ok(Some(owner.scope(ROOT, id)))
+}
+
+fn load_states(parent: &WorkspaceCommandHelper) -> Result<SubmoduleStates, CommandError> {
+    match owner_scope(parent)? {
+        Some(scope) => Ok(SubmoduleStates::load_managed(&scope)?),
+        None => Ok(SubmoduleStates::load(parent.workspace_root())?),
+    }
+}
+
 pub(super) async fn save_states(
     parent: &mut WorkspaceCommandHelper,
     states: &SubmoduleStates,
 ) -> Result<(), CommandError> {
+    if let Some(scope) = owner_scope(parent)? {
+        states.save_managed(&scope)?;
+        return Ok(());
+    }
     let root = parent.workspace_root().to_owned();
     let operation = parent.repo().op_id().clone();
     let (locked, _) = parent.start_working_copy_mutation().await?;
@@ -657,8 +760,8 @@ async fn switch_loaded_revision(
         submodule::check_files(child.workspace_root(), &old).await?;
         submodule::retain_commit(child.repo().as_ref(), old.id())?;
     }
-    let descendants = prepare_checkout(ui, child, Some(&old), &target, true).await?;
-    unload_before_checkout(child, &descendants)?;
+    let mut descendants = prepare_checkout(ui, child, Some(&old), &target, true, false).await?;
+    unload_before_checkout(child, &mut descendants).await?;
     if old.id() != id {
         child.check_out_submodule(&target).await?;
     }
@@ -687,6 +790,7 @@ async fn rewrite_pin(
     tree.set_or_remove(path.clone(), Some(TreeValue::GitSubmodule(target.clone())));
     let tree = tree.write_tree().await?;
     let mut tx = parent.start_transaction();
+    tx.mark_gitlink_only_update();
     tx.repo_mut()
         .rewrite_commit(&commit).await
         .set_tree(tree)
@@ -859,7 +963,7 @@ async fn load(
             };
 
             submodule::restore_working_copy(parent.workspace_root(), &module.path)?;
-            let mut states = SubmoduleStates::load(parent.workspace_root())?;
+            let mut states = load_states(parent)?;
             if !initialized
                 || !states
                     .modules
@@ -905,7 +1009,7 @@ async fn load(
                 id,
             )?;
             rewrite_pin(ui, parent, &module.path, id).await?;
-            let mut states = SubmoduleStates::load(parent.workspace_root())?;
+            let mut states = load_states(parent)?;
             let commit = child.repo().store().get_commit_async(id).await?;
             states.modules.insert(
                 module.path.as_internal_file_string().to_owned(),
@@ -924,7 +1028,7 @@ async fn load(
                 id.hex()
             )?;
         }
-        let mut states = SubmoduleStates::load(parent.workspace_root())?;
+        let mut states = load_states(parent)?;
         if !states
             .modules
             .contains_key(module.path.as_internal_file_string())
@@ -969,6 +1073,16 @@ async fn rewrite_modules(
     file: &ModulesFile,
     changes: Vec<(RepoPathBuf, Option<CommitId>)>,
 ) -> Result<(), CommandError> {
+    rewrite_modules_with_moves(ui, parent, file, changes, Vec::new()).await
+}
+
+async fn rewrite_modules_with_moves(
+    ui: &Ui,
+    parent: &mut WorkspaceCommandHelper,
+    file: &ModulesFile,
+    changes: Vec<(RepoPathBuf, Option<CommitId>)>,
+    moves: Vec<(PathBuf, PathBuf)>,
+) -> Result<(), CommandError> {
     parent.check_working_copy_writable()?;
     let id = parent
         .get_wc_commit_id()
@@ -1000,6 +1114,9 @@ async fn rewrite_modules(
     }
     let tree = tree.write_tree().await?;
     let mut tx = parent.start_transaction();
+    for (source, destination) in moves {
+        tx.add_owner_module_move(source, destination);
+    }
     tx.repo_mut()
         .rewrite_commit(&commit)
         .await
@@ -1092,7 +1209,7 @@ async fn add(
             submodule::restore_working_copy(parent.workspace_root(), &path)?;
         }
         rewrite_modules(ui, parent, &file, vec![(path.clone(), Some(id.clone()))]).await?;
-        let mut states = SubmoduleStates::load(parent.workspace_root())?;
+        let mut states = load_states(parent)?;
         states.modules.insert(
             path.as_internal_file_string().to_owned(),
             SubmoduleState {
@@ -1140,7 +1257,7 @@ async fn list(
     recursive: bool,
     prefix: &str,
 ) -> Result<(), CommandError> {
-    let states = SubmoduleStates::load(parent.workspace_root())?;
+    let states = load_states(parent)?;
     for module in modules {
         let display = format!("{prefix}{}", module.path.as_internal_file_string());
         let target = submodule::gitlink(
@@ -1329,7 +1446,7 @@ async fn remove(
     parent.check_working_copy_writable()?;
     let modules = select(parent, paths)?;
     let mut file = ModulesFile::load(parent.workspace_root())?;
-    let mut states = SubmoduleStates::load(parent.workspace_root())?;
+    let mut states = load_states(parent)?;
     let mut lifecycle_locks = Vec::new();
     let mut lock_order = modules.iter().collect::<Vec<_>>();
     lock_order.sort_by(|left, right| left.name.cmp(&right.name));
@@ -1479,10 +1596,25 @@ pub(crate) struct SubmoduleObservation {
 }
 
 pub(crate) struct SubmoduleCheckout {
+    owner: Option<managed_commands::ManagedCheckout>,
     states: SubmoduleStates,
     loaded: Vec<LoadedSubmoduleCheckout>,
     unload: Vec<RepoPathBuf>,
     states_changed: bool,
+}
+
+impl SubmoduleCheckout {
+    pub(crate) fn extend_owner_updates(
+        &mut self,
+        moves: Vec<(PathBuf, PathBuf)>,
+        targets: Vec<(jj_lib::metadata::Identity, CommitId)>,
+    ) {
+        let owner = self
+            .owner
+            .get_or_insert_with(managed_commands::ManagedCheckout::default);
+        owner.moves.extend(moves);
+        owner.targets.extend(targets);
+    }
 }
 
 struct LoadedSubmoduleCheckout {
@@ -1523,16 +1655,33 @@ pub(crate) fn prepare_checkout<'a>(
     old: Option<&'a Commit>,
     new: &'a Commit,
     force: bool,
+    restore_cached: bool,
 ) -> futures::future::LocalBoxFuture<'a, Result<SubmoduleCheckout, CommandError>> {
     Box::pin(async move {
-        if !SubmoduleStates::load(parent.workspace_root())?
-            .modules
-            .is_empty()
+        if owner_scope(parent)?.is_some()
+            && !force
+            && old.is_some_and(|old| {
+                old.tree().tree_ids_and_labels() == new.tree().tree_ids_and_labels()
+            })
         {
+            return Ok(SubmoduleCheckout {
+                owner: None,
+                states: load_states(parent)?,
+                loaded: Vec::new(),
+                unload: Vec::new(),
+                states_changed: false,
+            });
+        }
+        if owner_scope(parent)?.is_some() {
+            return managed_commands::prepare_checkout(ui, parent, old, new, force, restore_cached)
+                .await;
+        }
+        if !load_states(parent)?.modules.is_empty() {
             submodule::ensure_storage(parent.workspace_root())?;
         }
         let mut checkout = SubmoduleCheckout {
-            states: SubmoduleStates::load(parent.workspace_root())?,
+            owner: None,
+            states: load_states(parent)?,
             loaded: Vec::new(),
             unload: Vec::new(),
             states_changed: false,
@@ -1663,7 +1812,9 @@ pub(crate) fn prepare_checkout<'a>(
                 submodule::retain_commit(child.repo().as_ref(), old_child.id())?;
             }
 
-            let descendants = prepare_checkout(ui, &child, Some(&old_child), &target, true).await?;
+            let descendants =
+                prepare_checkout(ui, &child, Some(&old_child), &target, true, restore_cached)
+                    .await?;
             state.checkout = Some(target.id().hex());
             state.recorded = Some(target.id().hex());
             state.observed_change = Some(target.change_id().reverse_hex());
@@ -1679,10 +1830,18 @@ pub(crate) fn prepare_checkout<'a>(
 }
 
 /// Caches loaded children whose paths disappear or become ordinary files.
-pub(crate) fn unload_before_checkout(
+pub(crate) async fn unload_before_checkout(
     parent: &WorkspaceCommandHelper,
-    checkout: &SubmoduleCheckout,
+    checkout: &mut SubmoduleCheckout,
 ) -> Result<(), CommandError> {
+    if let Some(owner) = &mut checkout.owner {
+        if checkout.states_changed {
+            checkout
+                .states
+                .save_managed(&owner_scope(parent)?.unwrap())?;
+        }
+        owner.prepare(parent).await?;
+    }
     for path in &checkout.unload {
         submodule::unload_working_copy(parent.workspace_root(), path)?;
     }
@@ -1699,7 +1858,7 @@ pub(crate) fn finish_checkout<'a>(
         let changed =
             checkout.states_changed || !checkout.loaded.is_empty() || !checkout.unload.is_empty();
         for mut loaded in checkout.loaded {
-            unload_before_checkout(&loaded.child, &loaded.descendants)?;
+            unload_before_checkout(&loaded.child, &mut loaded.descendants).await?;
             if loaded.child.get_wc_commit_id() != Some(loaded.target.id()) {
                 loaded.child.check_out_submodule(&loaded.target).await?;
                 submodule::retain_commit(loaded.child.repo().as_ref(), loaded.target.id())?;
@@ -1713,8 +1872,11 @@ pub(crate) fn finish_checkout<'a>(
 
             finish_checkout(ui, &mut loaded.child, loaded.descendants).await?;
         }
-        if changed {
+        if changed && checkout.owner.is_none() {
             save_states(parent, &checkout.states).await?;
+        }
+        if let Some(owner) = checkout.owner {
+            owner.finish(parent.settings()).await?;
         }
         parent.clear_snapshotted_submodules();
         Ok(())
@@ -1725,6 +1887,7 @@ pub(crate) fn finish_checkout<'a>(
 pub(crate) struct SubmoduleObservationTask {
     states: SubmoduleStates,
     candidates: Vec<(Submodule, PathBuf, CommitId)>,
+    managed: Option<submodule::managed::ManagedModules>,
 }
 
 #[cfg(feature = "watchman")]
@@ -1738,10 +1901,24 @@ impl SubmoduleObservationTask {
 pub(crate) async fn prepare_submodule_observation(
     parent: &WorkspaceCommandHelper,
 ) -> Result<SubmoduleObservationTask, CommandError> {
-    let states = SubmoduleStates::load(parent.workspace_root())?;
+    let states = load_states(parent)?;
+    let managed = match owner_scope(parent)? {
+        Some(scope) => Some(submodule::managed::ManagedModules::new(
+            parent.repo_path().to_owned(),
+            scope.workspace_id(),
+            parent
+                .workspace()
+                .repo_loader()
+                .owner_metadata()
+                .unwrap()
+                .clone(),
+        )),
+        None => None,
+    };
     let mut task = SubmoduleObservationTask {
         states,
         candidates: Vec::new(),
+        managed,
     };
     if task.states.modules.is_empty()
         || parent.get_wc_commit_id().is_none()
@@ -1771,7 +1948,19 @@ pub(crate) async fn prepare_submodule_observation(
     }
 
     let sparse = PrefixMatcher::new(parent.working_copy().sparse_patterns()?);
-    let bindings = submodule::SubmoduleBindings::load(parent.workspace_root(), &task.states)?;
+    let bindings = task
+        .managed
+        .is_none()
+        .then(|| submodule::SubmoduleBindings::load(parent.workspace_root(), &task.states))
+        .transpose()?;
+    let placements = task
+        .managed
+        .as_ref()
+        .map(|modules| modules.placements(jj_lib::metadata::ROOT))
+        .transpose()?
+        .unwrap_or_default()
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
     let mut resolved_urls = BTreeMap::new();
     for module in ModulesFile::load(parent.workspace_root())?.modules()? {
         let Some(state) = task
@@ -1788,7 +1977,25 @@ pub(crate) async fn prepare_submodule_observation(
         let disk = parent
             .workspace_root()
             .join(module.path.as_internal_file_string());
-        if !workspace_metadata_dir(&disk).is_dir() {
+        if let Some(registry) = &task.managed {
+            let Some(id) = placements.get(&module.path) else {
+                continue;
+            };
+            if !disk.is_dir()
+                || submodule::managed_working_copy::ManagedModuleWorkingCopy::loaded_commit(
+                    &registry.scope(*id),
+                )
+                .map_err(|err| {
+                    crate::command_error::user_error_with_message(
+                        "Failed to read managed module",
+                        err,
+                    )
+                })?
+                .is_none()
+            {
+                continue;
+            }
+        } else if !workspace_metadata_dir(&disk).is_dir() {
             continue;
         }
         let url = match resolved_urls.entry(module.url.clone()) {
@@ -1799,11 +2006,20 @@ pub(crate) async fn prepare_submodule_observation(
                 &module.url,
             )?),
         };
-        if !bindings.matches_declaration(&module, url)? {
-            continue;
-        }
         let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
-        bindings.validated_repository(&module.path, &disk)?;
+        if let Some(registry) = &task.managed {
+            let Some(identity) = registry.find(jj_lib::metadata::ROOT, &module.name, url)? else {
+                continue;
+            };
+            if placements.get(&module.path) != Some(&identity.id) {
+                continue;
+            }
+        } else if let Some(bindings) = &bindings {
+            if !bindings.matches_declaration(&module, url)? {
+                continue;
+            }
+            bindings.validated_repository(&module.path, &disk)?;
+        }
         let Ok(value) = commit.tree().path_value(&module.path).await else {
             continue;
         };
@@ -1828,6 +2044,11 @@ pub(crate) fn finish_submodule_observation<'a>(
     Result<(Vec<SubmoduleObservation>, SubmoduleStates), CommandError>,
 > {
     Box::pin(async move {
+        if let Some(registry) = task.managed {
+            let observations =
+                managed_snapshot::observe_all(parent, ui, &registry, task.candidates).await?;
+            return Ok((observations, task.states));
+        }
         #[cfg(feature = "watchman")]
         let observations = snapshot::observe_all(parent, ui, task.candidates).await?;
         #[cfg(not(feature = "watchman"))]

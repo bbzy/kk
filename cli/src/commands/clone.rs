@@ -33,7 +33,6 @@ use jj_lib::ref_name::RemoteNameBuf;
 use jj_lib::ref_name::WorkspaceName;
 use jj_lib::repo::Repo as _;
 use jj_lib::str_util::StringExpression;
-use jj_lib::workspace::Workspace;
 
 use crate::cli_util::CommandHelper;
 use crate::cli_util::WorkspaceCommandHelper;
@@ -332,8 +331,9 @@ async fn init_workspace(
     object_hash: gix::hash::Kind,
 ) -> Result<(WorkspaceCommandHelper, ConfigEnv), CommandError> {
     let (settings, config_env) = command.settings_for_new_workspace(ui, wc_path)?;
-    let (workspace, repo) =
-        Workspace::init_internal_git(&settings, wc_path, workspace_name, object_hash).await?;
+    let (workspace, repo) = command
+        .init_owner_workspace(&settings, wc_path, workspace_name, object_hash)
+        .await?;
     let workspace_command = command.for_workable_repo(ui, workspace, repo)?;
     Ok((workspace_command, config_env))
 }

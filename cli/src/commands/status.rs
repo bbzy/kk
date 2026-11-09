@@ -20,7 +20,6 @@ use itertools::Itertools as _;
 use jj_lib::commit::Commit;
 use jj_lib::copies::CopyRecords;
 use jj_lib::matchers::Matcher;
-use jj_lib::merge::Diff;
 use jj_lib::merged_tree::MergedTree;
 use jj_lib::repo::Repo;
 use jj_lib::repo_path::RepoPath;
@@ -36,8 +35,8 @@ use crate::cli_util::print_conflicted_paths;
 use crate::cli_util::print_snapshot_stats;
 use crate::cli_util::print_unmatched_explicit_paths;
 use crate::command_error::CommandError;
-use crate::diff_util::DiffFormat;
 use crate::diff_util::get_copy_records;
+use crate::diff_util::show_diff_summary;
 use crate::formatter::FormatterExt as _;
 use crate::ui::Ui;
 
@@ -100,19 +99,20 @@ pub(crate) async fn cmd_status(
                             .await?;
                     copy_records.add_records(records);
                 }
-                let diff_renderer = workspace_command.diff_renderer(vec![DiffFormat::Summary]);
-                let width = ui.term_width();
                 let mut diff_output = vec![];
-                diff_renderer
-                    .show_diff(
-                        ui,
-                        ui.new_formatter(&mut diff_output).as_mut(),
-                        Diff::new(&status.parent_tree, &status.tree),
-                        &matcher,
-                        &copy_records,
-                        width,
+                {
+                    let mut diff_formatter = ui.new_formatter(&mut diff_output);
+                    let mut diff_formatter = diff_formatter.labeled("diff");
+                    show_diff_summary(
+                        *diff_formatter.labeled("summary"),
+                        status
+                            .parent_tree
+                            .diff_with_copies(&status.tree, &matcher, &copy_records),
+                        workspace_command.path_converter(),
                     )
                     .await?;
+                }
+
                 if !diff_output.is_empty() {
                     writeln!(formatter, "Working copy changes:")?;
                     formatter.raw()?.write_all(&diff_output)?;

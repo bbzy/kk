@@ -20,8 +20,26 @@ use std::collections::HashSet;
 use std::collections::hash_map::Entry;
 use std::fmt::Debug;
 use std::fmt::Formatter;
+use std::fs;
+use std::path::Path;
+use jj_core::backend::Backend;
+use jj_core::backend::BackendInitError;
+use jj_core::backend::BackendLoadError;
+use jj_core::op_store::RootOperationData;
+use jj_local_util::file_util::IoResultExt as _;
+use crate::store_factories::StoreFactories;
+use crate::store_factories::StoreInitializers;
+use crate::store_factories::StoreLoadError;
+use crate::store_factories::RepoInitError;
+use crate::store_factories::read_store_type;
+use crate::signing_factory::signer_from_settings;
 use std::slice;
 use std::sync::Arc;
+use std::sync::Mutex;
+
+use jj_local_util::metadata::MetadataError;
+use jj_local_util::metadata::MetadataSession;
+use jj_local_util::metadata::MetadataStore;
 
 use async_trait::async_trait;
 use futures::StreamExt as _;
@@ -169,6 +187,56 @@ impl Debug for ReadonlyRepo {
 }
 
 impl ReadonlyRepo {
+    /// Initializes an owner-managed Git repository without child KK stores.
+    #[cfg(feature = "git")]
+    pub async fn init_owned_git(
+        settings: &UserSettings,
+        repository: &Path,
+        hash: gix::hash::Kind,
+        factories: &StoreFactories,
+    ) -> Result<Arc<Self>, RepoInitError> {
+        use crate::managed_op_store::{ManagedOpHeadsStore, ManagedOpStore};
+        use crate::managed_workspace_store::ManagedWorkspaceStore;
+        use jj_local_util::metadata::ROOT;
+
+        let path = repository.join("metadata.db");
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .context(&path)?,
+        );
+        let metadata = MetadataStore::initialize(&path).map_err(BackendInitError::new)?;
+        let mut session = metadata.session().map_err(BackendInitError::new)?;
+        session
+            .enable_lazy_preparation()
+            .map_err(BackendInitError::new)?;
+        session
+            .enable_scoped_concurrency()
+            .map_err(BackendInitError::new)?;
+        let owner = Arc::new(session);
+        factories
+            .adopt_owner_session(repository, owner.clone())
+            .map_err(BackendInitError::new)?;
+        let scope = owner.scope(ROOT, ROOT);
+        let mut repo = StoreInitializers {
+            backend: &crate::default_backend_factories::git_backend_initializer(|settings, path| crate::git_backend::GitBackend::init_managed(settings, path, hash, scope.clone())),
+            workspace_store: &|_, _| Ok(Box::new(ManagedWorkspaceStore::new(repository.to_owned(), scope.clone()))),
+            op_store: &|_, _, root| Ok(Box::new(ManagedOpStore::new(scope.clone(), root))),
+            op_heads_store: &|_, _, _| Ok(Box::new(ManagedOpHeadsStore::new(scope.clone()))),
+            index_store: crate::default_backend_factories::default_index_store_initializer(),
+        }.init_repo(settings, repository, signer_from_settings(settings).map_err(BackendInitError::new)?)
+        .await?;
+        // init() returns a freshly constructed repository that has not escaped.
+        Arc::get_mut(&mut repo)
+            .expect("fresh repository must be uniquely owned")
+            .loader
+            .owner_metadata = Some(owner);
+        Ok(repo)
+    }
+
+
     /// Returns the [`RepoLoader`] this repo was loaded with.
     pub fn loader(&self) -> &RepoLoader {
         &self.loader
@@ -311,9 +379,86 @@ pub struct RepoLoader {
     op_store: Arc<dyn OpStore>,
     op_heads_store: Arc<dyn OpHeadsStore>,
     index_store: Arc<dyn IndexStore>,
+    owner_metadata: Option<Arc<MetadataSession>>,
 }
 
 impl RepoLoader {
+    #[cfg(feature = "git")]
+    pub(crate) fn load_managed(
+        settings: &UserSettings,
+        repository: &Path,
+        factories: &StoreFactories,
+    ) -> Result<Self, StoreLoadError> {
+        use crate::managed_op_store::ManagedOpHeadsStore;
+        use crate::managed_op_store::ManagedOpStore;
+        use crate::managed_workspace_store::ManagedWorkspaceStore;
+        use jj_local_util::metadata::ROOT;
+
+        for (store, expected) in [
+            ("op_store", ManagedOpStore::NAME),
+            ("op_heads", ManagedOpHeadsStore::NAME),
+            ("workspace_store", ManagedWorkspaceStore::NAME),
+        ] {
+            let actual = read_store_type(store, repository.join(store).join("type"))?;
+            if actual != expected {
+                return Err(StoreLoadError::UnsupportedType {
+                    store,
+                    store_type: actual,
+                });
+            }
+        }
+        let owner = factories
+            .owner_session(repository)
+            .map_err(BackendLoadError::new)?;
+        let scope = owner.scope(ROOT, ROOT);
+        let backend = crate::git_backend::GitBackend::load_managed(
+            &crate::default_backend_factories::git_backend_settings(settings)
+                .map_err(BackendLoadError::new)?,
+            &repository.join("store"),
+            scope.clone(),
+        )
+        .map_err(BackendLoadError::from)?;
+        #[cfg(not(feature = "testing"))]
+        let backend: Box<dyn Backend> = Box::new(backend);
+        #[cfg(feature = "testing")]
+        let backend: Box<dyn Backend> = if read_store_type("commit", repository.join("store/type"))?
+            == crate::secret_backend::SecretBackend::MANAGED_NAME
+        {
+            // ACL fixtures replace only the commit reader; owner publication
+            // must continue to use the same metadata session and stores.
+            Box::new(crate::secret_backend::SecretBackend::from_backend(backend))
+        } else {
+            Box::new(backend)
+        };
+        let store = Store::new(
+            backend,
+            signer_from_settings(settings)?,
+            settings.merge_options().map_err(BackendLoadError::new)?,
+        );
+        let root_data = RootOperationData {
+            root_commit_id: store.root_commit_id().clone(),
+        };
+        let mut loader = Self::new(
+            settings.clone(),
+            store,
+            Arc::new(ManagedWorkspaceStore::new(
+                repository.to_owned(),
+                scope.clone(),
+            )),
+            Arc::new(ManagedOpStore::new(scope.clone(), root_data)),
+            Arc::new(ManagedOpHeadsStore::new(scope)),
+            Arc::from(factories.load_index_store(settings, &repository.join("index"))?),
+        );
+        loader.owner_metadata = Some(owner);
+        Ok(loader)
+    }
+
+    /// The root transaction coordinator, absent for legacy or custom stores.
+    pub fn owner_metadata(&self) -> Option<&Arc<MetadataSession>> {
+        self.owner_metadata.as_ref()
+    }
+
+
     /// Creates a `RepoLoader` from already-loaded stores.
     pub fn new(
         settings: UserSettings,
@@ -330,6 +475,7 @@ impl RepoLoader {
             op_store,
             op_heads_store,
             index_store,
+            owner_metadata: None,
         }
     }
 

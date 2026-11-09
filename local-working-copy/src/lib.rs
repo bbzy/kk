@@ -25,3 +25,28 @@ mod lfs_manifest;
 pub mod fsmonitor;
 pub mod local_working_copy;
 pub mod protos;
+
+#[cfg(all(test, feature = "git"))]
+mod tests {
+    use jj_git_backend::git_backend::{GitBackend, GitBackendSettings};
+
+    pub(super) fn git_settings() -> GitBackendSettings {
+        GitBackendSettings {
+            git_executable: "git".into(),
+            write_change_id_header: false,
+            user_name: "Test".into(),
+            user_email: "test@example.invalid".into(),
+        }
+    }
+
+    pub(super) fn managed_store(
+        directory: &std::path::Path,
+        scope: jj_local_util::metadata::MetadataScope,
+        settings: &jj_config::settings::UserSettings,
+    ) -> testutils::TestResult<std::sync::Arc<jj_core::store::Store>> {
+        let path = directory.join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_managed(&git_settings(), &path, gix::hash::Kind::Sha1, scope)?;
+        Ok(jj_core::store::Store::new(Box::new(backend), jj_core::signing::Signer::new(None, vec![]), settings.merge_options()?))
+    }
+}

@@ -50,6 +50,8 @@ use crate::command_error::RemoteBuildExit;
 use crate::command_error::user_error;
 use crate::ui::Ui;
 
+mod managed;
+
 pub(crate) fn cmd_remote_build(
     ui: &Ui,
     command: &CommandHelper,
@@ -298,7 +300,7 @@ impl KkSource<'_> {
         root: &Path,
         store: &Path,
         repo: Arc<ReadonlyRepo>,
-        descriptor: Repository,
+        mut descriptor: Repository,
         entries: &[(PathBuf, TreeValue)],
         sources: &mut Vec<Source>,
     ) -> Result<()> {
@@ -317,6 +319,16 @@ impl KkSource<'_> {
         } else {
             Vec::new()
         };
+        if repo.loader().owner_metadata().is_some() {
+            let workspace = self.workspace(root).await?;
+            descriptor.managed_modules = Some(self.managed_paths(&workspace).await?);
+            sources.push(Source {
+                repository: descriptor,
+                store: store.to_path_buf(),
+                root: root.to_path_buf(),
+            });
+            return Ok(());
+        }
         sources.push(Source {
             repository: descriptor.clone(),
             store: store.to_path_buf(),
@@ -370,6 +382,7 @@ impl KkSource<'_> {
                 parent: Some(descriptor.path.clone()),
                 url: Some(url),
                 submodule_name: Some(module.name.clone()),
+                managed_modules: None,
             };
             let child_entries = tree_entries(&child_commit).with_context(|| {
                 format!("capture submodule repository {}", child_root.display())
@@ -409,6 +422,24 @@ impl KkSource<'_> {
         for repo in repositories {
             relative(&repo.path)?;
             ensure!(paths.insert(repo.path.clone()), "duplicate repository path");
+            if let Some(modules) = &repo.managed_modules {
+                ensure!(
+                    repo.parent.is_none(),
+                    "managed modules require an owner repository"
+                );
+                let mut selected = BTreeSet::new();
+                for path in modules {
+                    relative(path)?;
+                    ensure!(
+                        !path.as_os_str().is_empty()
+                            && path
+                                .components()
+                                .all(|part| matches!(part, Component::Normal(_))),
+                        "invalid managed module path"
+                    );
+                    ensure!(selected.insert(path), "duplicate managed module path");
+                }
+            }
             ensure!(
                 !repo.name.is_empty()
                     && repo.name != "."
@@ -539,6 +570,9 @@ impl KkSource<'_> {
         descriptor: &Repository,
         repositories: &[Repository],
     ) -> Result<()> {
+        if let Some(selected) = &descriptor.managed_modules {
+            return self.prune_managed(workspace, selected).await;
+        }
         for path in SubmoduleStates::load(workspace.workspace_root())?
             .modules
             .keys()
@@ -660,6 +694,7 @@ impl SourceBackend for KkSource<'_> {
                         parent: None,
                         url: None,
                         submodule_name: None,
+                        managed_modules: None,
                     };
                     self.capture(
                         path,
@@ -872,6 +907,9 @@ impl SourceBackend for KkSource<'_> {
                         .context("invalid input commit")?;
                     let input = workspace.repo().store().get_commit_async(&id).await?;
                     workspace.maybe_snapshot(self.ui).await.map_err(failure)?;
+                    if let Some(selected) = &descriptor.managed_modules {
+                        self.reconcile_managed(&workspace, &input, selected).await?;
+                    }
                     if let Some(parent_path) = &descriptor.parent {
                         workspace
                             .check_out_submodule(&input)
@@ -919,6 +957,10 @@ impl SourceBackend for KkSource<'_> {
                             stats.skipped_files == 0,
                             "build checkout blocked by existing files"
                         );
+                    }
+                    if let Some(selected) = &descriptor.managed_modules {
+                        self.checkout_managed(&workspace, selected, &mut warnings)
+                            .await?;
                     }
                     let cache =
                         lfs::Cache::from_backend(git::get_git_backend(workspace.repo().store())?)?;
@@ -972,6 +1014,14 @@ impl SourceBackend for KkSource<'_> {
                                 .filter(|(_, value)| !matches!(value, TreeValue::GitSubmodule(_)))
                                 .map(|(path, _)| entry.path().join(path)),
                         );
+                        if workspace
+                            .workspace()
+                            .repo_loader()
+                            .owner_metadata()
+                            .is_some()
+                        {
+                            files.extend(self.protected_managed_files(&workspace).await?);
+                        }
                         Ok::<_, anyhow::Error>(())
                     }
                     .await

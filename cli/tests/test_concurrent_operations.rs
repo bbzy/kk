@@ -157,12 +157,6 @@ fn test_concurrent_snapshot_wc_reloadable() -> TestResult {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let op_heads_dir = work_dir
-        .root()
-        .join(".kk")
-        .join("repo")
-        .join("op_heads")
-        .join("heads");
 
     work_dir.write_file("base", "");
     work_dir.run_jj(["commit", "-m", "initial"]).success();
@@ -202,10 +196,31 @@ fn test_concurrent_snapshot_wc_reloadable() -> TestResult {
     // Simulate a concurrent operation that began from the "initial" operation
     // (before the "child1" snapshot) but finished after the "child1"
     // snapshot and commit.
-    std::fs::rename(
-        op_heads_dir.join(op_id_after_snapshot),
-        op_heads_dir.join(op_id_before_snapshot),
-    )?;
+    {
+        use jj_lib::metadata::{MetadataStore, ROOT};
+        use jj_lib::object_id::ObjectId as _;
+        use jj_lib::op_store::OperationId;
+
+        let metadata = MetadataStore::load(&work_dir.root().join(".kk/repo/metadata.db"), true)?;
+        let owner = metadata.session()?;
+        owner.begin()?;
+        let scope = owner.scope(ROOT, ROOT);
+        scope.set_record(
+            "op-heads",
+            OperationId::try_from_hex(op_id_after_snapshot)
+                .unwrap()
+                .as_bytes(),
+            None,
+        )?;
+        scope.set_record(
+            "op-heads",
+            OperationId::try_from_hex(op_id_before_snapshot)
+                .unwrap()
+                .as_bytes(),
+            Some(Vec::new()),
+        )?;
+        owner.commit()?;
+    }
     work_dir.write_file("child2", "");
     let output = work_dir.run_jj(["describe", "-m", "new child2"]);
     insta::assert_snapshot!(output, @"
@@ -306,7 +321,7 @@ fn test_concurrent_snapshot_and_navigation() -> TestResult {
                 let output = cmd.output().expect("Failed to spawn kk");
                 assert!(
                     output.status.success(),
-                    "kk debug snapshot failed: {}",
+                    "kk util snapshot failed: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
             }
@@ -363,7 +378,7 @@ fn test_concurrent_snapshot_and_navigation() -> TestResult {
         &git_repo,
         gix::ObjectId::from_hex(initial_commit.as_bytes()).unwrap(),
     );
-    work_dir.run_jj(["debug", "snapshot"]).success();
+    work_dir.run_jj(["util", "snapshot"]).success();
     assert_eq!(work_dir.current_operation_id(), operation);
     assert_eq!(work_dir.run_jj(history_args).success().stdout, history);
     assert!(!work_dir.root().join(".git").exists());

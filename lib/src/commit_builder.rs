@@ -216,7 +216,16 @@ impl DetachedCommitBuilder {
         parents: Vec<CommitId>,
         tree: MergedTree,
     ) -> Self {
-        let store = repo.store().clone();
+        Self::for_new_commit_in_store(repo.store().clone(), settings, parents, tree)
+    }
+
+    /// Builds a module commit without creating an independent KK repo or index.
+    pub(crate) fn for_new_commit_in_store(
+        store: Arc<Store>,
+        settings: &UserSettings,
+        parents: Vec<CommitId>,
+        tree: MergedTree,
+    ) -> Self {
         let signature = settings.signature();
         assert!(!parents.is_empty());
         let rng = settings.get_rng();
@@ -256,7 +265,17 @@ impl DetachedCommitBuilder {
         settings: &UserSettings,
         predecessor: &Commit,
     ) -> Self {
-        let store = repo.store().clone();
+        let discardable = predecessor.is_discardable(repo.index()).await.unwrap_or_default();
+        Self::for_rewrite_in_store(repo.store().clone(), settings, predecessor, || discardable)
+    }
+
+    /// Uses the same rewrite/signing policy for an owner-managed module.
+    pub(crate) fn for_rewrite_in_store(
+        store: Arc<Store>,
+        settings: &UserSettings,
+        predecessor: &Commit,
+        discardable: impl FnOnce() -> bool,
+    ) -> Self {
         let mut commit = backend::Commit::clone(predecessor.store_commit());
         commit.predecessors = vec![];
         commit.committer = settings.signature();
@@ -274,10 +293,7 @@ impl DetachedCommitBuilder {
         // with no description in our repo, we'd like to be extra safe.
         if commit.author.name == commit.committer.name
             && commit.author.email == commit.committer.email
-            && predecessor
-                .is_discardable(repo.index())
-                .await
-                .unwrap_or_default()
+            && discardable()
         {
             commit.author.timestamp = commit.committer.timestamp;
         }

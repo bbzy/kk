@@ -65,6 +65,14 @@ impl SecretBackend {
     /// "secret"
     pub const NAME: &str = "secret";
 
+    /// Test-only wrapper retaining the owner's metadata layout.
+    pub const MANAGED_NAME: &str = "secret_owner_v1";
+
+    /// Wraps an already attached backend without opening a second metadata store.
+    pub fn from_backend(inner: GitBackend) -> Self {
+        Self { inner }
+    }
+
     /// Loads the backend from the given path.
     pub fn load(
         settings: &GitBackendSettings,
@@ -77,15 +85,18 @@ impl SecretBackend {
     /// Convert a git repo to using `SecretBackend`
     // TODO: Avoid this hack
     pub fn adopt_git_repo(workspace_path: &Path) {
-        std::fs::write(
-            workspace_path
-                .join(".kk")
-                .join("repo")
-                .join("store")
-                .join("type"),
-            Self::NAME,
-        )
-        .unwrap();
+        let marker = workspace_path
+            .join(".kk")
+            .join("repo")
+            .join("store")
+            .join("type");
+        let previous = std::fs::read_to_string(&marker).unwrap();
+        let name = if previous == GitBackend::MANAGED_NAME {
+            Self::MANAGED_NAME
+        } else {
+            Self::NAME
+        };
+        std::fs::write(marker, name).unwrap();
     }
 }
 

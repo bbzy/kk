@@ -179,7 +179,7 @@ pub(crate) async fn cmd_bisect_run(
                 let EvaluationOutcome {
                     evaluation: actual,
                     exit_code,
-                } = evaluate_commit(ui, &mut workspace_command, cmd, &commit).await?;
+                } = evaluate_commit(ui, command, &mut workspace_command, cmd, &commit).await?;
 
                 if actual != expected {
                     let mut formatter = ui.stdout_formatter();
@@ -220,7 +220,7 @@ pub(crate) async fn cmd_bisect_run(
 
                 let cmd = get_command(args);
                 let EvaluationOutcome { evaluation, .. } =
-                    evaluate_commit(ui, &mut workspace_command, cmd, &commit).await?;
+                    evaluate_commit(ui, command, &mut workspace_command, cmd, &commit).await?;
 
                 {
                     let mut formatter = ui.stdout_formatter();
@@ -242,9 +242,6 @@ pub(crate) async fn cmd_bisect_run(
                 // If we're looking for the first good revision,
                 // invert the evaluation result.
                 bisector.mark(commit.id().clone(), evaluation.invert_if(args.find_good));
-
-                // Reload the workspace because the evaluation command may run `kk` commands.
-                workspace_command = command.workspace_helper(ui).await?;
             }
             jj_lib::bisect::NextStep::Done(bisection_result) => {
                 break bisection_result;
@@ -335,6 +332,7 @@ struct EvaluationOutcome {
 
 async fn evaluate_commit(
     ui: &mut Ui,
+    command: &CommandHelper,
     workspace_command: &mut WorkspaceCommandHelper,
     mut cmd: std::process::Command,
     commit: &Commit,
@@ -352,11 +350,15 @@ async fn evaluate_commit(
         internal_error_with_message("Could not get path for the kk executable", err)
     })?;
     tracing::info!(?cmd, "running bisection evaluation command");
+    command.finish_repository_phase()?;
     let status = cmd
         .env("KK_EXECUTABLE_PATH", jj_executable_path)
         .env("KK_BISECT_TARGET", &commit_id_hex)
         .status()
         .map_err(|err| user_error_with_message("Failed to run evaluation command", err))?;
+    // The evaluator may have run KK commands, including during endpoint checks.
+    // Reacquire locks and reload the published owner state before the next step.
+    *workspace_command = command.workspace_helper(ui).await?;
     let evaluation = if status.success() {
         Evaluation::Good
     } else {

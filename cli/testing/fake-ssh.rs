@@ -42,9 +42,10 @@ fn main() -> std::io::Result<()> {
         }
 
         if command == ["rbuild", "--internal-rpc"]
-            && std::env::var_os("KK_TEST_RBUILD_OLD_PROTOCOL").is_some()
+            && let Ok(version) = std::env::var("KK_TEST_RBUILD_OLD_PROTOCOL")
         {
-            println!(r#"{{"result":"hello","version":7,"platform":"linux"}}"#);
+            let version: u32 = version.parse().expect("test protocol version");
+            println!(r#"{{"result":"hello","version":{version},"platform":"linux"}}"#);
             return Ok(());
         }
 

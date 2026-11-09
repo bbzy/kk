@@ -51,6 +51,97 @@ fn test_init_local() -> TestResult {
     Ok(())
 }
 
+#[test_case(false; "normal")]
+#[test_case(true; "resume_after_publication")]
+fn test_owner_migration_preserves_checkout_and_history(interrupted: bool) -> TestResult {
+    let fixture = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let settings = fixture.repo.settings();
+    let root = fixture.workspace.workspace_root();
+    let repository = fixture.repo_path();
+    let operation = fixture.repo.op_id().clone();
+    let commit = fixture
+        .repo
+        .view()
+        .get_wc_commit_id(WorkspaceName::DEFAULT)
+        .unwrap()
+        .clone();
+    std::fs::write(root.join("dirty"), "unrecorded work")?;
+    let marker = root.join(".kk/working_copy/owner");
+    if interrupted {
+        std::fs::create_dir(&marker)?;
+    }
+    let result = jj_lib::migration::owner::migrate(settings, repository).block_on();
+    if interrupted {
+        assert!(result.is_err());
+        assert!(jj_lib::migration::owner::pending(repository));
+        std::fs::remove_dir(&marker)?;
+        assert!(jj_lib::migration::owner::migrate(settings, repository).block_on()?);
+    } else {
+        assert!(result?);
+    }
+    assert!(!jj_lib::migration::owner::pending(repository));
+    assert!(!jj_lib::migration::owner::migrate(settings, repository).block_on()?);
+    let workspace = fixture.env.load_workspace(settings, root)?;
+    let repo = workspace.load_at_head().block_on()?;
+    assert!(repo.loader().owner_metadata().is_some());
+    assert_eq!(repo.op_id(), &operation);
+    assert_eq!(
+        repo.view().get_wc_commit_id(WorkspaceName::DEFAULT),
+        Some(&commit)
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("dirty"))?,
+        "unrecorded work"
+    );
+    Ok(())
+}
+
+#[test_case(gix::hash::Kind::Sha1 ; "sha1")]
+#[test_case(gix::hash::Kind::Sha256; "sha256")]
+fn test_owner_migration_preserves_multiple_workspaces(object_hash: gix::hash::Kind) -> TestResult {
+    let settings = testutils::user_settings();
+    let directory = testutils::new_temp_dir();
+    let root = directory.path().join("root");
+    let linked_root = directory.path().join("linked");
+    std::fs::create_dir(&root)?;
+    std::fs::create_dir(&linked_root)?;
+    let (workspace, repo) =
+        Workspace::init_internal_git(&settings, &root, WorkspaceName::DEFAULT, object_hash)
+            .block_on()?;
+    let (linked, repo) = Workspace::init_workspace_with_existing_repo(
+        &linked_root,
+        workspace.repo_path(),
+        &repo,
+        &*jj_lib::default_backend_factories::default_working_copy_factory(),
+        "linked".into(),
+        None,
+    )
+    .block_on()?;
+    let operation = repo.op_id().clone();
+    std::fs::write(root.join("dirty"), "root work")?;
+    std::fs::write(linked_root.join("dirty"), "linked work")?;
+    assert!(jj_lib::migration::owner::migrate(&settings, workspace.repo_path()).block_on()?);
+    for old in [&workspace, &linked] {
+        assert_eq!(
+            std::fs::read_to_string(old.metadata_dir().join("working_copy/type"))?,
+            jj_lib::local_working_copy::LocalWorkingCopy::MANAGED_NAME
+        );
+    }
+    let env = testutils::TestEnvironment::init();
+    for path in [&root, &linked_root] {
+        let migrated = env.load_workspace(&settings, path)?;
+        let repo = migrated.load_at_head().block_on()?;
+        assert_eq!(repo.op_id(), &operation);
+        assert!(repo.loader().owner_metadata().is_some());
+    }
+    assert_eq!(std::fs::read_to_string(root.join("dirty"))?, "root work");
+    assert_eq!(
+        std::fs::read_to_string(linked_root.join("dirty"))?,
+        "linked work"
+    );
+    Ok(())
+}
+
 #[test_case(gix::hash::Kind::Sha1 ; "sha1")]
 #[test_case(gix::hash::Kind::Sha256; "sha256")]
 fn test_init_internal_git(object_hash: gix::hash::Kind) -> TestResult {

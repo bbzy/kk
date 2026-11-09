@@ -79,7 +79,16 @@ fn get_git_backend(store: &jj_core::store::Store) -> io::Result<&GitBackend> {
 impl State {
     fn load(backend: &GitBackend) -> io::Result<Self> {
         let git = backend.git_repo_path();
-        let store = DerivedDataStore::new_lfs(git.parent().unwrap().parent().unwrap().to_owned());
+        let repository = git.parent().unwrap().parent().unwrap().to_owned();
+        let store = match (backend.owner_lfs_cache.as_ref(), backend.owner_metadata()) {
+            (Some(cache), _) => DerivedDataStore::with_lfs_cache(repository, cache.clone()),
+            (None, Some(scope)) => DerivedDataStore::new_lfs_shared(
+                repository,
+                scope.database_path().map_err(io::Error::other)?,
+                &jj_core::hex_util::encode_hex(&scope.module_id()),
+            ),
+            (None, None) => DerivedDataStore::new_lfs(repository),
+        };
         let mut context = match std::fs::read(git.join("shallow")) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),

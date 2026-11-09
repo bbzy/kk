@@ -2538,7 +2538,7 @@ version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
@@ -2972,6 +2972,7 @@ dependencies = [
  "jj-cli",
  "jj-frontend",
  "jj-lib",
+ "jj-local-working-copy",
  "jsonschema",
  "kk-remote-build",
  "libc",
@@ -2989,6 +2990,7 @@ dependencies = [
  "regex",
  "regex-automata",
  "rpassword",
+ "rusqlite",
  "sapling-renderdag",
  "sapling-streampager",
  "scm-record",
@@ -3061,7 +3063,7 @@ dependencies = [
  "jj-core-proc-macros",
  "maplit",
  "pollster",
- "rand 0.10.3",
+ "rand 0.10.4",
  "ref-cast",
  "regex",
  "rusqlite",
@@ -3209,9 +3211,9 @@ dependencies = [
  "rayon",
  "ref-cast",
  "regex",
+ "rusqlite",
  "rustix",
  "rustversion",
- "rusqlite",
  "serde",
  "serde_json",
  "smallvec",
@@ -3237,6 +3239,7 @@ dependencies = [
  "num_cpus",
  "pollster",
  "rand 0.10.4",
+ "rusqlite",
  "rustix",
  "same-file",
  "tempfile",
@@ -3277,6 +3280,7 @@ dependencies = [
  "serde",
  "tempfile",
  "test-case",
+ "testutils",
  "thiserror 2.0.21",
  "tokio",
  "toml_edit",
@@ -4773,6 +4777,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustc-hash"
+version = "2.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5511,6 +5521,7 @@ dependencies = [
  "jj-working-copy",
  "pollster",
  "rand 0.10.4",
+ "serde",
  "tempfile",
  "tokio",
  "toml_edit",

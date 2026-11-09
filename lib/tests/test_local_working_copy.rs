@@ -383,6 +383,776 @@ fn test_root() -> TestResult {
 
 #[cfg(unix)]
 #[test]
+fn test_managed_working_copy_publishes_only_with_owner() -> TestResult {
+    use jj_local_util::metadata::MetadataStore;
+    use jj_local_util::metadata::ROOT;
+
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &workspace.repo;
+    let root = workspace.workspace.workspace_root().to_owned();
+    let cache = workspace.env.root().join("owner-working-copy-cache");
+    std::fs::create_dir(&cache)?;
+    let file = tempfile::NamedTempFile::new_in(workspace.env.root())?;
+    let metadata = MetadataStore::initialize(file.path())?;
+    let owner = metadata.session()?;
+    let scope = owner.scope(ROOT, [1; 16]);
+    owner.begin()?;
+    let wc = LocalWorkingCopy::init_managed(
+        repo.store().clone(),
+        root.clone(),
+        cache.clone(),
+        repo.op_id().clone(),
+        WorkspaceName::DEFAULT.to_owned(),
+        repo.settings(),
+        scope.clone(),
+    )?;
+    owner.commit()?;
+    assert!(!cache.join("checkout").exists());
+    assert!(!cache.join("tree_state").exists());
+    std::fs::write(root.join("file"), "managed content")?;
+    for index in 0..1100 {
+        std::fs::write(root.join(format!("cached-{index:04}")), "content")?;
+    }
+    owner.begin()?;
+    let mut locked = wc.start_mutation().block_on()?;
+    let (pending_tree, _) = locked.snapshot(&empty_snapshot_options()).block_on()?;
+    let provisional = locked.finish(repo.op_id().clone()).block_on()?;
+    let aborted_token = scope.record("file-cache-token", b"")?;
+    assert!(cache.join("tree_state.cache").is_file());
+    assert!(
+        metadata
+            .snapshot()?
+            .record(ROOT, [1; 16], "file-states", b"file")?
+            .is_none()
+    );
+    owner.abort();
+    drop(provisional);
+    let restored = LocalWorkingCopy::load_managed(
+        repo.store().clone(),
+        root.clone(),
+        cache.clone(),
+        repo.settings(),
+        scope.clone(),
+    )?;
+    assert_ne!(restored.tree()?.tree_ids(), pending_tree.tree_ids());
+    owner.begin()?;
+    let mut locked = restored.start_mutation().block_on()?;
+    let (retry_tree, _) = locked.snapshot(&empty_snapshot_options()).block_on()?;
+    locked.finish(repo.op_id().clone()).block_on()?;
+    owner.commit()?;
+    assert_ne!(scope.record("file-cache-token", b"")?, aborted_token);
+    let committed = LocalWorkingCopy::load_managed(
+        repo.store().clone(),
+        root,
+        cache.clone(),
+        repo.settings(),
+        scope,
+    )?;
+    assert_tree_eq!(committed.tree()?.clone(), retry_tree);
+    assert!(!cache.join("checkout").exists());
+    assert!(!cache.join("tree_state").exists());
+    Ok(())
+}
+
+#[test]
+fn test_managed_working_copy_owner_bootstrap_and_snapshot_publication() -> TestResult {
+    use jj_lib::default_backend_factories::default_backend_factories;
+    use jj_lib::default_backend_factories::default_working_copy_factories;
+    use jj_lib::metadata::ROOT;
+    use jj_lib::workspace::DefaultWorkspaceLoaderFactory;
+    use jj_lib::workspace::Workspace;
+    use jj_lib::workspace::WorkspaceLoaderFactory as _;
+
+    let template = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = template.env.root().join("managed-owner");
+    std::fs::create_dir(&root)?;
+    let factories = default_backend_factories();
+    let (workspace, repo) = Workspace::init_owned_internal_git(
+        template.repo.settings(),
+        &root,
+        WorkspaceName::DEFAULT,
+        gix::hash::Kind::Sha1,
+        &factories,
+    )
+    .block_on()?;
+    let owner = repo.loader().owner_metadata().unwrap();
+    assert!(Arc::ptr_eq(
+        owner,
+        &factories.owner_session(workspace.repo_path())?
+    ));
+    let scope = owner.scope(ROOT, ROOT);
+    let database = scope.database_path()?;
+    let metadata = jj_lib::metadata::MetadataStore::load(&database, false)?;
+    assert_eq!(metadata.snapshot()?.generation(), 1);
+    std::fs::write(root.join("file"), "owner contents")?;
+    let mut locked = workspace.working_copy().start_mutation().block_on()?;
+    let (tree, _) = locked.snapshot(&empty_snapshot_options()).block_on()?;
+    let old = repo.store().get_commit(
+        repo.view()
+            .get_wc_commit_id(WorkspaceName::DEFAULT)
+            .unwrap(),
+    )?;
+    let mut transaction = repo.start_transaction();
+    let commit = transaction
+        .repo_mut()
+        .rewrite_commit(&old).block_on()
+        .set_tree(tree.clone())
+        .write()
+        .block_on()?;
+    transaction
+        .repo_mut()
+        .set_wc_commit(WorkspaceName::DEFAULT.to_owned(), commit.id().clone())?;
+    transaction.repo_mut().rebase_descendants().block_on()?;
+    let updated = transaction.commit("snapshot owner").block_on()?;
+    locked.finish(updated.op_id().clone()).block_on()?;
+    let workspace_id = jj_lib::managed_workspace_store::ManagedWorkspaceStore::new(
+        workspace.repo_path().to_owned(),
+        scope,
+    )
+    .workspace_id(WorkspaceName::DEFAULT)?
+    .unwrap();
+    assert!(
+        metadata
+            .snapshot()?
+            .record(ROOT, workspace_id, "file-states", b"file")?
+            .is_none()
+    );
+    assert_eq!(metadata.snapshot()?.generation(), 1);
+    factories.finish_owner_metadata(true)?;
+    assert_eq!(metadata.snapshot()?.generation(), 2);
+
+    let fresh_factories = default_backend_factories();
+    let loaded = DefaultWorkspaceLoaderFactory.create(&root)?.load(
+        template.repo.settings(),
+        &fresh_factories,
+        &default_working_copy_factories(),
+    )?;
+    assert_eq!(loaded.working_copy().operation_id(), updated.op_id());
+    assert_tree_eq!(loaded.working_copy().tree()?.clone(), tree);
+    for relative in [
+        "working_copy/checkout",
+        "working_copy/tree_state",
+        "repo/store/extra",
+    ] {
+        assert!(!root.join(".kk").join(relative).exists());
+    }
+    Ok(())
+}
+
+#[test_case::test_case(false, false; "loaded")]
+#[test_case::test_case(true, false; "cached")]
+#[test_case::test_case(false, true; "loaded under cached ancestor")]
+#[test_case::test_case(true, true; "cached under cached ancestor")]
+fn test_managed_module_update_recovers_without_replaying_files(
+    cached_update: bool,
+    cached_ancestor: bool,
+) -> TestResult {
+    use jj_lib::backend::ChangeId;
+    use jj_lib::metadata::MetadataStore;
+    use jj_lib::metadata::ROOT;
+    use jj_lib::submodule::managed::ManagedModules;
+    use jj_lib::submodule::managed_update::ManagedModuleUpdate;
+    use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
+
+    let fixture = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = fixture.env.root().join("owner");
+    std::fs::create_dir(&root)?;
+    std::fs::File::create(root.join("metadata.db"))?;
+    let database = MetadataStore::initialize(&root.join("metadata.db"))?;
+    let owner = Arc::new(database.session()?);
+    owner.begin()?;
+    let registry = ManagedModules::new(root.clone(), [1; 16], owner.clone());
+    let settings = TreeStateSettings::try_from_user_settings(fixture.repo.settings())?;
+    let (ancestor, directory) = if cached_ancestor {
+        let ancestor = registry.register(ROOT, "outer", "outer-source")?.id;
+        registry.place(ROOT, repo_path("outer"), ancestor)?;
+        let store =
+            registry.initialize_store(ancestor, fixture.repo.settings(), gix::hash::Kind::Sha1)?;
+        let directory = root.join("outer");
+        let derived = root
+            .join(".kk/managed-cache")
+            .join(jj_lib::hex_util::encode_hex(&ancestor));
+        std::fs::create_dir(&directory)?;
+        std::fs::create_dir_all(&derived)?;
+        let (module, _) = ManagedModuleWorkingCopy::initialize(
+            store.clone(),
+            directory.clone(),
+            derived,
+            &settings,
+            registry.scope(ancestor),
+            store.root_commit_id(),
+        )
+        .block_on()?;
+        drop(module);
+        ManagedModuleWorkingCopy::set_loaded(&registry.scope(ancestor), false)?;
+        let cached = root
+            .join(".kk/managed-cache/unloaded")
+            .join(jj_lib::hex_util::encode_hex(&ancestor));
+        std::fs::create_dir_all(cached.parent().unwrap())?;
+        std::fs::rename(directory, &cached)?;
+        (ancestor, cached)
+    } else {
+        (ROOT, root.clone())
+    };
+    let id = registry.register(ancestor, "child", "source")?.id;
+    registry.place(ancestor, repo_path("child"), id)?;
+    let store = registry.initialize_store(id, fixture.repo.settings(), gix::hash::Kind::Sha1)?;
+    let original_disk = directory.join("child");
+    let mut disk = original_disk.clone();
+    let cache = root
+        .join(".kk/managed-cache")
+        .join(jj_lib::hex_util::encode_hex(&id));
+    std::fs::create_dir(&disk)?;
+    std::fs::create_dir_all(&cache)?;
+    let (mut module, _) = ManagedModuleWorkingCopy::initialize(
+        store.clone(),
+        disk.clone(),
+        cache,
+        &settings,
+        registry.scope(id),
+        store.root_commit_id(),
+    )
+    .block_on()?;
+    std::fs::write(disk.join("file"), "initial contents")?;
+    std::fs::write(disk.join("untouched"), "stable contents")?;
+    let unchanged_identity =
+        file_util::FileIdentity::from_symlink_path(disk.join("untouched"))?.persistent_id()?;
+    let (first, _) = module
+        .snapshot(
+            &ChangeId::new(vec![1; store.change_id_length()]),
+            fixture.repo.settings(),
+            &empty_snapshot_options(),
+        )
+        .block_on()?;
+    owner.commit()?;
+    drop(module);
+    let cached_relative =
+        PathBuf::from(".kk/managed-cache/unloaded").join(jj_lib::hex_util::encode_hex(&id));
+    let cached = root.join(&cached_relative);
+    std::fs::create_dir_all(cached.parent().unwrap())?;
+    if cached_update {
+        owner.begin()?;
+        ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)?;
+        owner.commit()?;
+        std::fs::rename(&disk, &cached)?;
+        disk = cached.clone();
+    }
+    owner.begin()?;
+    let mut builder = testutils::TestTreeBuilder::new(store.clone());
+    builder.file(repo_path("file"), "target contents");
+    builder.file(repo_path("untouched"), "stable contents");
+    let mut target = first.store_commit().as_ref().clone();
+    target.root_tree = builder.write_merged_tree().into_tree_ids_and_labels().0;
+    target.parents = vec![first.id().clone()];
+    let target = store.write_commit(target, None).block_on()?;
+    ManagedModuleWorkingCopy::prepare_pin(&registry.scope(id), target.id())?;
+    let before = database.snapshot()?.generation();
+    let mut update = ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], owner.clone())?;
+    update
+        .prepare(&[(id, target.id().clone())], fixture.repo.settings())
+        .block_on()?;
+    assert_eq!(database.snapshot()?.generation(), before);
+    update.apply(fixture.repo.settings()).block_on()?;
+    assert_eq!(
+        std::fs::read_to_string(disk.join("file"))?,
+        "target contents"
+    );
+    assert_eq!(
+        file_util::FileIdentity::from_symlink_path(disk.join("untouched"))?.persistent_id()?,
+        unchanged_identity
+    );
+    assert_eq!(update.publish()?, before + 1);
+    assert_eq!(
+        ManagedModuleWorkingCopy::checkout_state(&registry.scope(id))?,
+        Some((target.id().clone(), !cached_update))
+    );
+
+    owner.begin()?;
+    ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)?;
+    owner.commit()?;
+    if !cached_update {
+        std::fs::rename(&disk, &cached)?;
+    }
+    disk = original_disk.clone();
+    owner.begin()?;
+    ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), true)?;
+    let before_restore = database.snapshot()?.generation();
+    let mut restore = ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], owner.clone())?;
+    restore.stage_moves(&[(
+        cached_relative,
+        original_disk.strip_prefix(&root)?.to_owned(),
+    )])?;
+    restore
+        .prepare(&[(id, first.id().clone())], fixture.repo.settings())
+        .block_on()?;
+    restore.apply(fixture.repo.settings()).block_on()?;
+    assert_eq!(
+        std::fs::read_to_string(disk.join("file"))?,
+        "initial contents"
+    );
+    assert_eq!(
+        file_util::FileIdentity::from_symlink_path(disk.join("untouched"))?.persistent_id()?,
+        unchanged_identity
+    );
+    assert_eq!(database.snapshot()?.generation(), before_restore);
+    assert_eq!(restore.publish()?, before_restore + 1);
+    if cached_update {
+        owner.begin()?;
+        ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)?;
+        owner.commit()?;
+        std::fs::rename(&disk, &cached)?;
+        disk = cached;
+    }
+    let before_recovery = database.snapshot()?.generation();
+    owner.begin()?;
+    owner.scope(ROOT, [1; 16]).set_record(
+        "test-owner-checkout",
+        b"",
+        Some(b"intended root operation".to_vec()),
+    )?;
+    let mut interrupted = ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], owner.clone())?;
+    interrupted
+        .prepare(&[(id, target.id().clone())], fixture.repo.settings())
+        .block_on()?;
+    std::fs::write(disk.join("file"), "user edit after interrupted update")?;
+    owner.abort();
+    drop(interrupted);
+    let resumed_owner = Arc::new(database.session()?);
+    let mut resumed =
+        ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], resumed_owner.clone())?;
+    assert!(resumed.resume()?);
+    resumed.recover(fixture.repo.settings()).block_on()?;
+    assert_eq!(
+        std::fs::read_to_string(disk.join("file"))?,
+        "user edit after interrupted update"
+    );
+    assert_eq!(database.snapshot()?.generation(), before_recovery);
+    assert_eq!(resumed.publish()?, before_recovery + 1);
+    let registry = ManagedModules::new(root.clone(), [1; 16], resumed_owner.clone());
+    assert_eq!(
+        ManagedModuleWorkingCopy::checkout_state(&registry.scope(id))?,
+        Some((target.id().clone(), !cached_update))
+    );
+    assert_eq!(
+        database
+            .snapshot()?
+            .record(ROOT, [1; 16], "test-owner-checkout", b"")?,
+        Some(b"intended root operation".to_vec())
+    );
+    assert!(resumed_owner.pending_preparation()?.is_none());
+
+    resumed_owner.begin()?;
+    let mut interrupted =
+        ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], resumed_owner.clone())?;
+    interrupted
+        .prepare(&[(id, first.id().clone())], fixture.repo.settings())
+        .block_on()?;
+    std::fs::rename(&disk, root.join("saved-child"))?;
+    std::fs::create_dir(&disk)?;
+    std::fs::write(disk.join("local"), "replacement directory contents")?;
+    resumed_owner.abort();
+    drop(interrupted);
+    let final_owner = Arc::new(database.session()?);
+    let mut resumed = ManagedModuleUpdate::lock(&root, root.clone(), [1; 16], final_owner.clone())?;
+    assert!(resumed.resume()?);
+    assert!(resumed.recover(fixture.repo.settings()).block_on().is_err());
+    assert!(resumed.publish().is_err());
+    assert_eq!(
+        std::fs::read_to_string(disk.join("local"))?,
+        "replacement directory contents"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("saved-child/file"))?,
+        "user edit after interrupted update"
+    );
+    assert_eq!(database.snapshot()?.generation(), before_recovery + 1);
+    assert!(final_owner.pending_preparation()?.is_some());
+    Ok(())
+}
+
+#[test_case::test_case(true, false; "legacy loaded")]
+#[test_case::test_case(false, false; "legacy cached")]
+#[test_case::test_case(true, true; "managed loaded")]
+#[test_case::test_case(false, true; "managed cached")]
+fn test_managed_module_import_preserves_dirty_files(loaded: bool, managed: bool) -> TestResult {
+    use jj_lib::backend::ChangeId;
+    use jj_lib::submodule::managed::ManagedModules;
+    use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
+    use jj_local_util::metadata::MetadataStore;
+    use jj_local_util::metadata::ROOT;
+
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let settings = workspace.repo.settings();
+    let root = workspace.env.root().join("imported-module");
+    let legacy = workspace.env.root().join("legacy-tree-state");
+    let cache = workspace.env.root().join("imported-tree-cache");
+    for path in [&root, &legacy, &cache] {
+        std::fs::create_dir(path)?;
+    }
+    let file = tempfile::NamedTempFile::new_in(workspace.env.root())?;
+    let metadata = MetadataStore::initialize(file.path())?;
+    let owner = Arc::new(metadata.session()?);
+    let modules = ManagedModules::new(workspace.env.root().to_owned(), [1; 16], owner.clone());
+    owner.begin()?;
+    let identity = modules.register(ROOT, "module", "source")?.id;
+    let scope = modules.scope(identity);
+    let store = modules.initialize_store(identity, settings, gix::hash::Kind::Sha1)?;
+    let tree_settings = TreeStateSettings::try_from_user_settings(settings)?;
+    let source_scope = owner.scope(ROOT, [2; 16]);
+    let mut tree = if managed {
+        TreeState::init_managed(
+            store.clone(),
+            root.clone(),
+            legacy.clone(),
+            &tree_settings,
+            source_scope.clone(),
+        )?
+    } else {
+        TreeState::init(store.clone(), root.clone(), legacy.clone(), &tree_settings)?
+    };
+    std::fs::write(root.join("file"), "recorded content")?;
+    tree.snapshot(&empty_snapshot_options()).block_on()?;
+    let root_commit = store.get_commit(store.root_commit_id())?;
+    let mut data = root_commit.store_commit().as_ref().clone();
+    data.parents = vec![root_commit.id().clone()];
+    data.change_id = ChangeId::new(vec![2; store.change_id_length()]);
+    data.root_tree = tree.current_tree().clone().into_tree_ids_and_labels().0;
+    let original = store.write_commit(data, None).block_on()?;
+    tree.save()?;
+    drop(tree);
+    owner.commit()?;
+    let source = if managed {
+        owner.begin()?;
+        source_scope.set_record("future-workspace-state", b"opaque", Some(vec![0, 255]))?;
+        owner.commit()?;
+        None
+    } else {
+        Some(std::fs::read(legacy.join("tree_state"))?)
+    };
+    let source_records: Vec<_> = metadata
+        .snapshot()?
+        .export()?
+        .records
+        .into_iter()
+        .filter(|record| record.module == ROOT && record.workspace == [2; 16])
+        .collect();
+    std::fs::write(root.join("file"), "unrecorded dirty content")?;
+    let change = ChangeId::new(vec![3; store.change_id_length()]);
+
+    for publish in [false, true] {
+        owner.begin()?;
+        if managed {
+            assert!(
+                ManagedModuleWorkingCopy::stage_managed(
+                    &store,
+                    &scope,
+                    original.id(),
+                    Some(&change),
+                    loaded,
+                )
+                .block_on()
+                .is_err()
+            );
+            assert!(scope.record("module-checkout", b"")?.is_none());
+        }
+        if managed {
+            for record in &source_records {
+                scope.set_record(&record.kind, &record.key, Some(record.value.clone()))?;
+            }
+        }
+        for _ in 0..2 {
+            if managed {
+                ManagedModuleWorkingCopy::stage_managed(
+                    &store,
+                    &scope,
+                    original.id(),
+                    Some(&change),
+                    loaded,
+                )
+                .block_on()?;
+            } else {
+                ManagedModuleWorkingCopy::stage_legacy(
+                    &store,
+                    &legacy,
+                    &scope,
+                    original.id(),
+                    Some(&change),
+                    loaded,
+                )
+                .block_on()?;
+            }
+        }
+        if managed {
+            let checkout = scope.record("module-checkout", b"")?;
+            assert!(
+                ManagedModuleWorkingCopy::stage_managed(
+                    &store,
+                    &scope,
+                    original.id(),
+                    Some(&change),
+                    !loaded,
+                )
+                .block_on()
+                .is_err()
+            );
+            assert_eq!(scope.record("module-checkout", b"")?, checkout);
+        }
+        assert!(
+            metadata
+                .snapshot()?
+                .record(identity, [1; 16], "module-checkout", b"")?
+                .is_none()
+        );
+        if let Some(source) = &source {
+            assert_eq!(&std::fs::read(legacy.join("tree_state"))?, source);
+        } else {
+            let unchanged: Vec<_> = metadata
+                .snapshot()?
+                .export()?
+                .records
+                .into_iter()
+                .filter(|record| record.module == ROOT && record.workspace == [2; 16])
+                .collect();
+            assert_eq!(unchanged, source_records);
+            assert_eq!(
+                scope.record("future-workspace-state", b"opaque")?,
+                Some(vec![0, 255])
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("file"))?,
+            "unrecorded dirty content"
+        );
+        if publish {
+            owner.commit()?;
+        } else {
+            owner.abort();
+            assert!(scope.record("module-checkout", b"")?.is_none());
+        }
+    }
+    assert_eq!(
+        ManagedModuleWorkingCopy::loaded_commit(&scope)?,
+        loaded.then(|| original.id().clone())
+    );
+    let mut imported = ManagedModuleWorkingCopy::load(
+        store.clone(),
+        root.clone(),
+        cache,
+        &tree_settings,
+        scope.clone(),
+    )?;
+    assert_eq!(imported.commit_id(), *original.id());
+    owner.begin()?;
+    if loaded {
+        let (updated, _) = imported
+            .snapshot(&change, settings, &empty_snapshot_options())
+            .block_on()?;
+        assert_ne!(updated.id(), original.id());
+        assert_eq!(updated.change_id(), original.change_id());
+        assert_eq!(updated.parent_ids(), original.parent_ids());
+    } else {
+        assert!(
+            imported
+                .snapshot(&change, settings, &empty_snapshot_options())
+                .block_on()
+                .is_err()
+        );
+    }
+    owner.abort();
+    assert!(!root.join(".kk").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("file"))?,
+        "unrecorded dirty content"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_managed_module_snapshot_has_no_independent_repository() -> TestResult {
+    use jj_lib::backend::ChangeId;
+    use jj_lib::submodule::managed::ManagedModules;
+    use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
+    use jj_local_util::metadata::MetadataStore;
+    use jj_local_util::metadata::ROOT;
+
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &workspace.repo;
+    let root = workspace.env.root().join("managed-module");
+    let cache = workspace.env.root().join("module-cache");
+    for path in [&root, &cache] {
+        std::fs::create_dir(path)?;
+    }
+    let file = tempfile::NamedTempFile::new_in(workspace.env.root())?;
+    let metadata = MetadataStore::initialize(file.path())?;
+    let owner = Arc::new(metadata.session()?);
+    let modules = ManagedModules::new(workspace.env.root().to_owned(), [1; 16], owner.clone());
+    owner.begin()?;
+    let identity = modules.register(ROOT, "module", "source")?.id;
+    let scope = modules.scope(identity);
+    let git_store = modules.git_store_path(identity)?;
+    let store = modules.initialize_store(identity, repo.settings(), gix::hash::Kind::Sha1)?;
+    let initial = store.root_commit_id().clone();
+    let settings = TreeStateSettings::try_from_user_settings(repo.settings())?;
+    let (mut module, _) = ManagedModuleWorkingCopy::initialize(
+        store.clone(),
+        root.clone(),
+        cache.clone(),
+        &settings,
+        scope.clone(),
+        &initial,
+    )
+    .block_on()?;
+    owner.commit()?;
+    let first_change = ChangeId::new(vec![1; store.change_id_length()]);
+    let second_change = ChangeId::new(vec![2; store.change_id_length()]);
+    std::fs::write(root.join("file"), "first edit")?;
+    owner.begin()?;
+    let (first, _) = module
+        .snapshot(&first_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(first.parent_ids(), &[initial.clone()]);
+    assert!(
+        metadata
+            .snapshot()?
+            .record(identity, [1; 16], "file-states", b"file")?
+            .is_none()
+    );
+    owner.commit()?;
+    std::fs::write(root.join("file"), "second edit in same owner change")?;
+    owner.begin()?;
+    let (rewritten, _) = module
+        .snapshot(&first_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_ne!(rewritten.id(), first.id());
+    assert_eq!(rewritten.change_id(), first.change_id());
+    assert_eq!(rewritten.parent_ids(), first.parent_ids());
+    owner.commit()?;
+
+    owner.begin()?;
+    ManagedModuleWorkingCopy::prepare_pin(&scope, first.id())?;
+    module.check_out(first.id()).block_on()?;
+    owner.commit()?;
+    assert_eq!(std::fs::read_to_string(root.join("file"))?, "first edit");
+    std::fs::write(root.join("file"), "edit after historical checkout")?;
+    owner.begin()?;
+    let (rewritten, _) = module
+        .snapshot(&first_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(rewritten.change_id(), first.change_id());
+    assert_eq!(rewritten.parent_ids(), first.parent_ids());
+    owner.commit()?;
+
+    owner.begin()?;
+    let (unchanged, _) = module
+        .snapshot(&second_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(unchanged.id(), rewritten.id());
+    owner.commit()?;
+    std::fs::write(root.join("file"), "edit after owner new")?;
+    owner.begin()?;
+    let (next, _) = module
+        .snapshot(&second_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_ne!(next.change_id(), rewritten.change_id());
+    assert_eq!(next.parent_ids(), &[rewritten.id().clone()]);
+    owner.abort();
+    drop(module);
+    drop(store);
+    let store = modules.load_store(identity, repo.settings())?;
+    let module = ManagedModuleWorkingCopy::load(
+        store.clone(),
+        root.clone(),
+        cache.clone(),
+        &settings,
+        scope.clone(),
+    )?;
+    assert_eq!(module.commit_id(), rewritten.id().clone());
+    drop(module);
+
+    owner.begin()?;
+    let mut proto = working_copy_proto::TreeState::decode(
+        scope.record("tree-metadata", b"")?.unwrap().as_slice(),
+    )?;
+    proto.watchman_clock = Some(working_copy_proto::WatchmanClock {
+        watchman_clock: Some(
+            working_copy_proto::watchman_clock::WatchmanClock::StringClock("c:stale".into()),
+        ),
+    });
+    scope.set_record("tree-metadata", b"", Some(proto.encode_to_vec()))?;
+    scope.set_record("snapshot-proof", b"", Some(b"stale proof".to_vec()))?;
+    let mut module = ManagedModuleWorkingCopy::load(
+        store.clone(),
+        root.clone(),
+        cache.clone(),
+        &settings,
+        scope.clone(),
+    )?;
+    module.recover(first.id()).block_on()?;
+    assert_eq!(
+        std::fs::read_to_string(root.join("file"))?,
+        "edit after owner new"
+    );
+    let recovered = working_copy_proto::TreeState::decode(
+        scope.record("tree-metadata", b"")?.unwrap().as_slice(),
+    )?;
+    assert_eq!(recovered.watchman_clock, None);
+    assert!(scope.record("snapshot-proof", b"")?.is_none());
+    owner.commit()?;
+    owner.begin()?;
+    let (captured, _) = module
+        .snapshot(&second_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(captured.parent_ids(), &[first.id().clone()]);
+    let value = captured.tree().path_value(repo_path("file")).block_on()?;
+    let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+        panic!("missing recovered local file")
+    };
+    assert_eq!(
+        testutils::read_file(&store, repo_path("file"), id),
+        b"edit after owner new"
+    );
+    owner.commit()?;
+    owner.begin()?;
+    ManagedModuleWorkingCopy::set_loaded(&scope, false)?;
+    let rebuilt = workspace.env.root().join("rebuilt-module");
+    std::fs::create_dir(&rebuilt)?;
+    let (mut recreated, _) = ManagedModuleWorkingCopy::recreate_missing(
+        store.clone(),
+        rebuilt.clone(),
+        cache.clone(),
+        &settings,
+        scope.clone(),
+        captured.id(),
+    )
+    .block_on()?;
+    assert_eq!(
+        std::fs::read_to_string(rebuilt.join("file"))?,
+        "edit after owner new"
+    );
+    std::fs::write(rebuilt.join("file"), "edit after cache recreation")?;
+    let (edited, _) = recreated
+        .snapshot(&second_change, repo.settings(), &empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(edited.change_id(), captured.change_id());
+    assert_eq!(edited.parent_ids(), captured.parent_ids());
+    assert_eq!(
+        std::fs::read_to_string(root.join("file"))?,
+        "edit after owner new"
+    );
+    owner.commit()?;
+    for path in [
+        root.join(".kk"),
+        cache.join("checkout"),
+        cache.join("tree_state"),
+        git_store.join("extra"),
+    ] {
+        assert!(!path.exists(), "Unexpected independent metadata: {path:?}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn test_file_state_cache_snapshot_changes_and_recovery() -> TestResult {
     let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
     let root = workspace.workspace.workspace_root().to_owned();

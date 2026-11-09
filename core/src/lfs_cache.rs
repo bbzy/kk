@@ -79,7 +79,9 @@ struct Database {
 #[derive(Debug)]
 pub struct LfsCache {
     repo_path: PathBuf,
-    database: Mutex<Database>,
+    owner_database: Option<PathBuf>,
+    namespace_prefix: String,
+    database: std::sync::Arc<Mutex<Database>>,
 }
 
 fn error(error: impl std::fmt::Display) -> io::Error {
@@ -118,21 +120,92 @@ impl LfsCache {
     pub fn new(repo_path: PathBuf) -> Self {
         Self {
             repo_path,
-            database: Mutex::new(Database::default()),
+            owner_database: None,
+            namespace_prefix: String::new(),
+            database: std::sync::Arc::new(Mutex::new(Database::default())),
+        }
+    }
+
+    /// Attaches disposable LFS tables to an existing owner database. This handle
+    /// never creates, replaces, or recovers the authoritative database itself.
+    pub fn new_shared(repo_path: PathBuf, database: PathBuf, module: &str) -> Self {
+        Self {
+            repo_path,
+            owner_database: Some(database),
+            namespace_prefix: format!("{module}:"),
+            database: std::sync::Arc::new(Mutex::new(Database::default())),
+        }
+    }
+
+    /// Reuses one command's cache connection while keeping module keys isolated.
+    pub fn for_module(
+        &self,
+        repo_path: PathBuf,
+        database: &Path,
+        module: &str,
+    ) -> io::Result<Self> {
+        if self.owner_database.as_deref() != Some(database) {
+            return Err(io::Error::other(
+                "LFS cache belongs to another owner database",
+            ));
+        }
+        Ok(Self {
+            repo_path,
+            owner_database: self.owner_database.clone(),
+            namespace_prefix: format!("{module}:"),
+            database: self.database.clone(),
+        })
+    }
+
+    fn namespace<'a>(&self, namespace: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.namespace_prefix.is_empty() {
+            namespace.into()
+        } else {
+            format!("{}{namespace}", self.namespace_prefix).into()
         }
     }
 
     fn open_database(&self) -> rusqlite::Result<Connection> {
-        let connection = Connection::open(self.repo_path.join("lfs-cache.sqlite"))?;
+        let connection = match &self.owner_database {
+            Some(path) => {
+                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+            }
+            None => Connection::open(self.repo_path.join("lfs-cache.sqlite"))?,
+        };
         connection.busy_timeout(Duration::from_millis(50))?;
-        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let version: i64 = if self.owner_database.is_some() {
+            let owner_version: i64 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            let _: i64 = connection.query_row(
+                "SELECT generation FROM metadata_owner WHERE id=1",
+                [],
+                |row| row.get(0),
+            )?;
+            let mode: String =
+                connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+            if mode != "wal" || !matches!(owner_version, 1 | 2) {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            // Cache commits retain NORMAL durability, as before. Every connection
+            // capable of checkpointing the shared WAL must preserve FULL hardware
+            // synchronization for previously committed authoritative transactions.
+            connection.execute_batch(
+                "PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;
+                PRAGMA wal_autocheckpoint=0;",
+            )?;
+            1
+        } else {
+            connection.query_row("PRAGMA user_version", [], |row| row.get(0))?
+        };
         if version > 1 {
             return Err(rusqlite::Error::InvalidQuery);
         }
+        if self.owner_database.is_none() {
+            connection.execute_batch("PRAGMA journal_mode=WAL;")?;
+        }
 
         connection.execute_batch(
-                    "PRAGMA journal_mode=WAL;
-                     PRAGMA synchronous=NORMAL;
+                    "PRAGMA synchronous=NORMAL;
                      PRAGMA foreign_keys=ON;
                      CREATE TABLE IF NOT EXISTS metadata(
                        namespace TEXT NOT NULL, context TEXT NOT NULL, key BLOB NOT NULL,
@@ -145,7 +218,7 @@ impl LfsCache {
                        PRIMARY KEY(namespace, context)) WITHOUT ROWID;"
                 )?;
         crate::lfs_directory::schema(&connection)?;
-        if version == 0 {
+        if version == 0 && self.owner_database.is_none() {
             connection.pragma_update(None, "user_version", 1)?;
         }
         Ok(connection)
@@ -161,6 +234,16 @@ impl LfsCache {
             // Do not recreate a removed repository or any repository ancestors.
             if !self.repo_path.is_dir() {
                 return Err(io::Error::other("LFS cache repository no longer exists"));
+            }
+            if self.owner_database.is_some() {
+                match self.open_database() {
+                    Ok(connection) => database.connection = Some(connection),
+                    Err(err) => {
+                        database.unavailable = true;
+                        return Err(error(err));
+                    }
+                }
+                return Ok(database.connection.as_mut().unwrap());
             }
             let lifecycle = fs::OpenOptions::new()
                 .create(true)
@@ -236,6 +319,8 @@ impl LfsCache {
 
     /// Reads a verified record. All cache failures are misses.
     pub fn get(&self, namespace: &str, context: &str, key: &[u8]) -> Option<Vec<u8>> {
+        let namespace = self.namespace(namespace);
+        let namespace = namespace.as_ref();
         let mut database = self.database.lock().unwrap();
         if !database.records.is_empty() {
             let owned = (namespace.to_owned(), context.to_owned(), key.to_vec());
@@ -286,6 +371,8 @@ impl LfsCache {
 
     /// Drops a namespace's empty-read snapshot after waiting for another producer.
     pub fn refresh_namespace(&self, namespace: &str, context: &str) {
+        let namespace = self.namespace(namespace);
+        let namespace = namespace.as_ref();
         if let Some(contexts) = self.database.lock().unwrap().populated.get_mut(namespace) {
             contexts.remove(context);
         }
@@ -315,7 +402,10 @@ impl LfsCache {
     }
 
     /// Publishes a complete batch; failed persistence retains the results in memory.
-    pub fn publish(&self, batch: Batch) -> io::Result<()> {
+    pub fn publish(&self, mut batch: Batch) -> io::Result<()> {
+        for ((namespace, _, _), _) in &mut batch.records {
+            *namespace = self.namespace(namespace).into_owned();
+        }
         let mut database = self.database.lock().unwrap();
         for ((namespace, context, _), _) in &batch.records {
             database
@@ -395,6 +485,8 @@ impl LfsCache {
     where
         V: serde::de::DeserializeOwned + serde::Serialize + crate::content_hash::ContentHash,
     {
+        let namespace = self.namespace(namespace);
+        let namespace = namespace.as_ref();
         let mut database = self.database.lock().unwrap();
         let connection = self.connect(&mut database)?;
         let done: bool = connection
@@ -486,7 +578,95 @@ impl LfsCache {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
+
+    #[test_case(1, false; "owner_format_one")]
+    #[test_case(2, false; "owner_format_two")]
+    #[test_case(1, true; "owner_format_one_reused_connection")]
+    #[test_case(2, true; "owner_format_two_reused_connection")]
+    fn shared_cache_isolates_modules_and_preserves_owner_data(
+        version: i64,
+        reuse: bool,
+    ) -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("metadata.db");
+        let owner = Connection::open(&path).map_err(error)?;
+        owner
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+            PRAGMA fullfsync=ON;
+            CREATE TABLE metadata_owner(id INTEGER PRIMARY KEY,generation INTEGER);
+            INSERT INTO metadata_owner VALUES(1,42);",
+            )
+            .map_err(error)?;
+        owner
+            .pragma_update(None, "user_version", version)
+            .map_err(error)?;
+        let first = LfsCache::new_shared(temp.path().to_owned(), path.clone(), "first");
+        let second = if reuse {
+            first.for_module(temp.path().to_owned(), &path, "second")?
+        } else {
+            LfsCache::new_shared(temp.path().to_owned(), path.clone(), "second")
+        };
+        let mut batch = Batch::default();
+        batch.put("objects", "v1", b"key", b"first value".to_vec());
+        first.publish(batch)?;
+        let mut batch = Batch::default();
+        batch.put("objects", "v1", b"key", b"second value".to_vec());
+        second.publish(batch)?;
+        assert_eq!(
+            first.get("objects", "v1", b"key"),
+            Some(b"first value".to_vec())
+        );
+        assert_eq!(
+            second.get("objects", "v1", b"key"),
+            Some(b"second value".to_vec())
+        );
+        assert_eq!(
+            owner
+                .query_row(
+                    "SELECT generation FROM metadata_owner WHERE id=1",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .map_err(error)?,
+            42
+        );
+        let reopened = LfsCache::new_shared(temp.path().to_owned(), path, "first");
+        assert_eq!(
+            reopened.get("objects", "v1", b"key"),
+            Some(b"first value".to_vec())
+        );
+        assert_eq!(
+            owner
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .map_err(error)?,
+            version
+        );
+        assert!(!temp.path().join("lfs-cache.sqlite").exists());
+        assert!(!temp.path().join("lfs-cache.sqlite.lock").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn shared_cache_never_recreates_a_missing_or_corrupt_owner_database() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("metadata.db");
+        let missing = LfsCache::new_shared(temp.path().to_owned(), path.clone(), "module");
+        assert!(missing.get("objects", "v1", b"key").is_none());
+        assert!(!path.exists());
+        fs::write(&path, b"corrupt authoritative data")?;
+        let corrupt = LfsCache::new_shared(temp.path().to_owned(), path.clone(), "module");
+        assert!(corrupt.get("objects", "v1", b"key").is_none());
+        let mut batch = Batch::default();
+        batch.put("objects", "v1", b"key", b"value".to_vec());
+        assert!(corrupt.publish(batch).is_err());
+        assert_eq!(fs::read(&path)?, b"corrupt authoritative data");
+        assert_eq!(fs::read_dir(temp.path())?.count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn empty_namespace_snapshot_refreshes_and_local_publication_is_visible() -> io::Result<()> {

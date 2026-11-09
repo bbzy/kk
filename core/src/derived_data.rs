@@ -118,6 +118,26 @@ impl DerivedDataStore {
         }
     }
 
+    /// Uses the owner's database for LFS tables while isolating module namespaces.
+    pub fn new_lfs_shared(repo_path: PathBuf, database: PathBuf, module: &str) -> Self {
+        Self {
+            sqlite: Some(Arc::new(crate::lfs_cache::LfsCache::new_shared(
+                repo_path.clone(),
+                database,
+                module,
+            ))),
+            repo_path,
+        }
+    }
+
+    /// Attaches a module handle from its command's owner cache pool.
+    pub fn with_lfs_cache(repo_path: PathBuf, cache: Arc<crate::lfs_cache::LfsCache>) -> Self {
+        Self {
+            repo_path,
+            sqlite: Some(cache),
+        }
+    }
+
     /// Returns the LFS database handle for directory indexes.
     pub fn lfs_cache(&self) -> Option<&Arc<crate::lfs_cache::LfsCache>> {
         self.sqlite.as_ref()

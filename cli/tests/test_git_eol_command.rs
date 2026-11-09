@@ -104,11 +104,28 @@ fn metadata_state(
             (std::time::SystemTime, Option<Vec<u8>>),
         >,
     ) {
+        use crate::common::owner_metadata::{database_for_file, database_state};
+        if let Some(database) = database_for_file(path) {
+            if path == database {
+                out.insert(
+                    path.strip_prefix(root).unwrap().to_owned(),
+                    (std::time::UNIX_EPOCH, Some(database_state(path))),
+                );
+            }
+            return;
+        }
         let metadata = fs::metadata(path).unwrap();
         let bytes = metadata.is_file().then(|| fs::read(path).unwrap());
+        // SQLite may create/remove coordination files in this directory on read.
+        let modified =
+            if metadata.is_dir() && database_for_file(&path.join("metadata.db")).is_some() {
+                std::time::UNIX_EPOCH
+            } else {
+                metadata.modified().unwrap()
+            };
         out.insert(
             path.strip_prefix(root).unwrap().to_owned(),
-            (metadata.modified().unwrap(), bytes),
+            (modified, bytes),
         );
         if metadata.is_dir() {
             for entry in fs::read_dir(path).unwrap() {
@@ -167,6 +184,34 @@ fn test_eol_inspection_dirty_files_rules_and_config_sources() {
     let output = work.run_jj(["file", "list", "--eol", "--template", "path"]);
     assert!(!output.status.success());
     assert!(output.stderr.raw().contains("cannot be used with"));
+}
+
+#[test]
+fn test_eol_inspection_does_not_upgrade_owner_metadata() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    let database = work.root().join(".kk/repo/metadata.db");
+    {
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE metadata_records DROP COLUMN generation;
+             DROP TABLE metadata_record_deletions; PRAGMA user_version=1;",
+            )
+            .unwrap();
+    }
+    let before = fs::read(&database).unwrap();
+    let output = work.run_jj(["file", "list", "--eol"]);
+    assert!(!output.status.success(), "{output}");
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Cannot open read-only owner metadata"),
+        "{output}"
+    );
+    assert_eq!(fs::read(&database).unwrap(), before);
 }
 
 #[test]
@@ -347,8 +392,12 @@ fn test_eol_inspection_does_not_rebuild_missing_index() -> TestResult {
     fs::create_dir(work.root().join(".kk/repo/index"))?;
     fs::write(work.root().join(".kk/repo/index/type"), "default")?;
     let before = metadata_state(&work.root().join(".kk"));
-    let output = work.run_jj(["file", "list", "--eol"]);
-    assert!(!output.status.success());
+    // A missing index may be rebuilt in memory, but must never be written back.
+    let output = work.run_jj(["file", "list", "--eol"]).success();
+    assert!(
+        output.stdout.raw().contains("recorded/crlf working/crlf"),
+        "{output}"
+    );
     assert_eq!(metadata_state(&work.root().join(".kk")), before);
     Ok(())
 }

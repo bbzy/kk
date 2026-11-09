@@ -79,6 +79,7 @@ use jj_local_util::file_util::BadPathEncoding;
 use jj_local_util::file_util::IoResultExt as _;
 use jj_local_util::file_util::PathError;
 use jj_local_util::lock::FileLock;
+use jj_local_util::metadata::MetadataScope;
 use jj_local_util::stacked_table::MutableTable;
 use jj_local_util::stacked_table::ReadonlyTable;
 use jj_local_util::stacked_table::TableSegment as _;
@@ -185,6 +186,8 @@ pub struct GitBackend {
     history_state: OnceLock<crate::history::ShallowState>,
     history_view: OnceLock<crate::history::HistoryView>,
     extra_metadata_store: TableStore,
+    owner_metadata: Option<MetadataScope>,
+    pub(crate) owner_lfs_cache: Option<Arc<jj_core::lfs_cache::LfsCache>>,
     cached_extra_metadata: Mutex<Option<Arc<ReadonlyTable>>>,
     pub(crate) lfs_state: once_cell::sync::OnceCell<Mutex<crate::lfs_state::State>>,
     git_executable: PathBuf,
@@ -199,7 +202,6 @@ impl GitBackend {
     ) -> BackendResult<()> {
         let git = self.git_repo();
         let mut roots = Vec::new();
-        let extras = self.cached_extra_metadata_table()?;
         for id in retained {
             let commit = git
                 .find_commit(validate_git_object_id(&git, id)?)
@@ -212,8 +214,8 @@ impl GitBackend {
             );
             // Legacy conflict trees can live only in the extras table.
             let mut metadata = read_bundle_commit(&git, id)?;
-            if let Some(bytes) = extras.get_value(id.as_bytes()) {
-                deserialize_extras(&mut metadata, bytes);
+            if let Some(bytes) = self.extra_metadata(id.as_bytes())? {
+                deserialize_extras(&mut metadata, &bytes);
             }
             roots.extend(
                 metadata
@@ -238,7 +240,17 @@ impl GitBackend {
             .all_heads_for_gc()
             .map_err(|err| BackendError::Other(err.into()))?
             .collect_vec();
-        self.gc(&heads, SystemTime::now()).await?;
+        self.gc_snapshots_after_shallow(&heads, discarded).await
+    }
+
+    /// Collects a native module without requiring an independent KK index.
+    /// The caller must checkpoint history state and hold its owner's maintenance lock.
+    pub async fn gc_snapshots_after_shallow(
+        &self,
+        retained: &[CommitId],
+        discarded: &std::collections::BTreeSet<CommitId>,
+    ) -> BackendResult<()> {
+        self.gc(retained, SystemTime::now()).await?;
         let repo =
             gix::open(self.git_repo_path()).map_err(|err| BackendError::Other(err.into()))?;
         for id in discarded {
@@ -260,13 +272,16 @@ impl GitBackend {
     }
 
     pub const NAME: &str = "git";
+    /// Root-owned KK metadata with an internal bare Git object store.
+    pub const MANAGED_NAME: &str = "git_owner_v1";
 
     fn new(
         base_repo: gix::ThreadSafeRepository,
         extra_metadata_store: TableStore,
         settings: &GitBackendSettings,
     ) -> Self {
-        let repo = base_repo.to_thread_local();
+        let mut repo = base_repo.to_thread_local();
+        crate::tree_cache::configure(&mut repo);
         let root_commit_id = CommitId::from_bytes(repo.object_hash().null_ref().as_bytes());
         let root_change_id = ChangeId::from_bytes(&[0; CHANGE_ID_LENGTH]);
         let empty_tree_id =
@@ -281,6 +296,8 @@ impl GitBackend {
             history_state: OnceLock::new(),
             history_view: OnceLock::new(),
             extra_metadata_store,
+            owner_metadata: None,
+            owner_lfs_cache: None,
             cached_extra_metadata: Mutex::new(None),
             lfs_state: once_cell::sync::OnceCell::new(),
             git_executable: settings.git_executable.clone(),
@@ -366,6 +383,79 @@ impl GitBackend {
         Ok(Self::new(repo, extra_metadata_store, settings))
     }
 
+    /// Loads Git objects while resolving extra metadata through the owner session.
+    pub fn load_managed(
+        settings: &GitBackendSettings,
+        store_path: &Path,
+        scope: MetadataScope,
+    ) -> Result<Self, Box<GitBackendLoadError>> {
+        let mut backend = Self::load(settings, store_path)?;
+        backend.owner_metadata = Some(scope);
+        Ok(backend)
+    }
+
+    /// Checks that a module consumer shares this backend's publication owner.
+    pub fn is_managed_by(&self, scope: &MetadataScope) -> bool {
+        self.owner_metadata.as_ref().is_some_and(|owner| {
+            owner.module_id() == scope.module_id() && owner.shares_owner_with(scope)
+        })
+    }
+
+    /// Shares only the disposable cache connection, preserving FULL owner writes.
+    pub fn use_owner_lfs_cache(
+        &mut self,
+        cache: &jj_core::lfs_cache::LfsCache,
+    ) -> std::io::Result<()> {
+        let scope = self.owner_metadata.as_ref().ok_or_else(|| {
+            std::io::Error::other("A shared LFS cache requires an owner-managed backend")
+        })?;
+        let repository = self
+            .git_repo_path()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_owned();
+        let cache = cache.for_module(
+            repository,
+            &scope.database_path().map_err(std::io::Error::other)?,
+            &jj_core::hex_util::encode_hex(&scope.module_id()),
+        )?;
+        if self.lfs_state.get().is_some() {
+            return Err(std::io::Error::other("LFS cache is already in use"));
+        }
+        self.owner_lfs_cache = Some(Arc::new(cache));
+        Ok(())
+    }
+
+    /// Creates only a Git object store; KK metadata is owned by the supplied session.
+    pub fn init_managed(
+        settings: &GitBackendSettings,
+        store_path: &Path,
+        object_hash: gix::hash::Kind,
+        scope: MetadataScope,
+    ) -> Result<Self, Box<GitBackendInitError>> {
+        let repo = gix::ThreadSafeRepository::init_opts(
+            store_path.join("git"),
+            gix::create::Kind::Bare,
+            gix::create::Options {
+                object_hash: Some(object_hash),
+                ..Default::default()
+            },
+            gix_open_opts_from_settings(settings),
+        )
+        .map_err(GitBackendInitError::InitRepository)?;
+        let target_path = store_path.join("git_target");
+        fs::write(&target_path, b"git")
+            .context(&target_path)
+            .map_err(GitBackendInitError::Path)?;
+        // This legacy handle is never used in managed mode and creates no files.
+        let table = TableStore::load(store_path.join("extra"), object_hash.len_in_bytes());
+        let mut backend = Self::new(repo, table, settings);
+        backend.owner_metadata = Some(scope);
+        Ok(backend)
+    }
+
     fn lock_git_repo(&self) -> MutexGuard<'_, gix::Repository> {
         self.repo.lock().unwrap()
     }
@@ -383,13 +473,38 @@ impl GitBackend {
 
     /// Records validated bundle metadata without walking ancestors or importing refs.
     pub fn import_bundle_metadata(&self, commits: &[(CommitId, Commit)]) -> BackendResult<()> {
+        self.import_bundle_metadata_inner(commits, true)
+    }
+
+    /// Stages owner metadata before a durable import checkpoint, without live refs.
+    pub fn stage_bundle_metadata(&self, commits: &[(CommitId, Commit)]) -> BackendResult<()> {
+        if self.owner_metadata.is_none() {
+            return Err(BackendError::Other(
+                "Staged bundle metadata requires an owner".into(),
+            ));
+        }
+        self.import_bundle_metadata_inner(commits, false)
+    }
+
+    /// Retains journaled snapshots after installing their native shallow boundaries.
+    pub fn retain_bundle_commits(&self, commits: &[CommitId]) -> BackendResult<()> {
+        self.lock_git_repo()
+            .edit_references(commits.iter().map(to_no_gc_ref_update))
+            .map_err(|err| BackendError::Other(err.into()))?;
+        Ok(())
+    }
+
+    fn import_bundle_metadata_inner(
+        &self,
+        commits: &[(CommitId, Commit)],
+        retain: bool,
+    ) -> BackendResult<()> {
         let git_repo = self.lock_git_repo();
-        let (table, table_lock) = self.read_extra_metadata_table_locked()?;
-        let mut mut_table = table.start_mutation();
+        let mut mut_table = self.extra_metadata_mutation()?;
         for (id, commit) in commits {
-            if let Some(bytes) = table.get_value(id.as_bytes()) {
+            if let Some(bytes) = mut_table.get(id.as_bytes())? {
                 let mut existing = read_bundle_commit(&git_repo, id)?;
-                deserialize_extras(&mut existing, bytes);
+                deserialize_extras(&mut existing, &bytes);
                 if existing.change_id != commit.change_id || existing.root_tree != commit.root_tree
                 {
                     return Err(BackendError::Other(
@@ -407,12 +522,14 @@ impl GitBackend {
             if !commit.root_tree.is_resolved() {
                 proto.root_tree = commit.root_tree.iter().map(ObjectId::to_bytes).collect();
             }
-            mut_table.add_entry(id.to_bytes(), proto.encode_to_vec());
+            mut_table.insert(id.to_bytes(), proto.encode_to_vec())?;
         }
-        git_repo
-            .edit_references(commits.iter().map(|(id, _)| to_no_gc_ref_update(id)))
-            .map_err(|err| BackendError::Other(err.into()))?;
-        self.save_extra_metadata_table(mut_table, &table_lock)
+        if retain {
+            git_repo
+                .edit_references(commits.iter().map(|(id, _)| to_no_gc_ref_update(id)))
+                .map_err(|err| BackendError::Other(err.into()))?;
+        }
+        mut_table.finish(self)
     }
 
     pub fn shallow_boundary_ids(&self) -> BackendResult<Vec<CommitId>> {
@@ -434,23 +551,68 @@ impl GitBackend {
         Ok(self.history_view()?.graph.as_ref())
     }
 
+    /// Prepares history completeness in the owner transaction, retaining the
+    /// native Git shallow file as a separate Git compatibility projection.
+    pub fn save_history_state(&self, state: &crate::history::ShallowState) -> BackendResult<()> {
+        if let Some(scope) = &self.owner_metadata {
+            if let Some(graph) = &state.graph {
+                graph
+                    .validate()
+                    .map_err(|err| BackendError::Other(err.into()))?;
+                scope
+                    .set_record("history", b"required", Some(Vec::new()))
+                    .map_err(|err| BackendError::Other(err.into()))?;
+            }
+            let bytes = serde_json::to_vec(state).map_err(|err| BackendError::Other(err.into()))?;
+            scope
+                .set_record("history", b"state", Some(bytes))
+                .map_err(|err| BackendError::Other(err.into()))
+        } else {
+            let repository = self.git_repo_path().parent().unwrap().parent().unwrap();
+            state
+                .save(repository)
+                .map_err(|err| BackendError::Other(err.into()))
+        }
+    }
+
     fn history_view(&self) -> BackendResult<&crate::history::HistoryView> {
         self.history_view.get_or_try_init(|| {
-            let path = self.git_repo_path().parent().unwrap().parent().unwrap();
-            let state = crate::history::HistoryView::load(path)
-                .map_err(|err| BackendError::Other(err.into()))?;
-            if state.graph.is_none()
-                && fs::read(path.join("store/type")).ok().as_deref()
-                    == Some(crate::history::HistoryGraph::STORE_TYPE.as_bytes())
-                && !path.join("shallow-journal").exists()
-                && !path.join("bundle-import-journal").exists()
-            {
-                return Err(BackendError::Other(
-                    "Partial history state is missing".into(),
-                ));
+            if let Some(scope) = &self.owner_metadata {
+                let source = scope
+                    .record("history", b"state")
+                    .map_err(|err| BackendError::Other(err.into()))?;
+                if source.is_none()
+                    && scope
+                        .record("history", b"required")
+                        .map_err(|err| BackendError::Other(err.into()))?
+                        .is_some()
+                {
+                    return Err(BackendError::Other(
+                        "Partial history state is missing".into(),
+                    ));
+                }
+                return crate::history::HistoryView::from_source(source)
+                    .map_err(|err| BackendError::Other(err.into()));
             }
-            Ok(state)
+            self.load_legacy_history_view()
         })
+    }
+
+    fn load_legacy_history_view(&self) -> BackendResult<crate::history::HistoryView> {
+        let path = self.git_repo_path().parent().unwrap().parent().unwrap();
+        let state = crate::history::HistoryView::load(path)
+            .map_err(|err| BackendError::Other(err.into()))?;
+        if state.graph.is_none()
+            && fs::read(path.join("store/type")).ok().as_deref()
+                == Some(crate::history::HistoryGraph::STORE_TYPE.as_bytes())
+            && !path.join("shallow-journal").exists()
+            && !path.join("bundle-import-journal").exists()
+        {
+            return Err(BackendError::Other(
+                "Partial history state is missing".into(),
+            ));
+        }
+        Ok(state)
     }
 
     /// Original Git parents, unaffected by the local graph projection.
@@ -527,6 +689,68 @@ impl GitBackend {
             .map(AsRef::as_ref)
     }
 
+    fn extra_metadata(&self, key: &[u8]) -> BackendResult<Option<Vec<u8>>> {
+        if let Some(scope) = &self.owner_metadata {
+            return scope
+                .object("git-extra", key)
+                .map_err(|err| BackendError::Other(err.into()));
+        }
+        Ok(self
+            .cached_extra_metadata_table()?
+            .get_value(key)
+            .map(<[u8]>::to_vec))
+    }
+
+    pub(crate) fn owner_metadata(&self) -> Option<&MetadataScope> {
+        self.owner_metadata.as_ref()
+    }
+
+    /// Reads imported module IDs without loading native trees or independent indexes.
+    pub async fn managed_commit_change_ids(&self) -> BackendResult<Vec<(CommitId, ChangeId)>> {
+        let scope = self
+            .owner_metadata
+            .as_ref()
+            .ok_or_else(|| BackendError::Other("Expected an owner-managed Git backend".into()))?;
+        let entries = scope
+            .objects("git-extra", b"")
+            .map_err(|error| BackendError::Other(error.into()))?;
+        let mut ids = Vec::with_capacity(entries.len());
+        for (key, bytes) in entries {
+            if key.len() != self.commit_id_length() {
+                return Err(BackendError::Other("Invalid imported commit ID".into()));
+            }
+            let commit = CommitId::new(key);
+            let extra = crate::protos::git_store::Commit::decode(bytes.as_slice())
+                .map_err(|error| BackendError::Other(error.into()))?;
+            let change = if extra.change_id.is_empty() {
+                match self.read_commit(&commit).await {
+                    Ok(commit) => commit.change_id,
+                    // Legacy extras outlive unreachable native objects after GC.
+                    Err(BackendError::ObjectNotFound { .. }) => continue,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                if extra.change_id.len() != CHANGE_ID_LENGTH {
+                    return Err(BackendError::Other("Invalid imported change ID".into()));
+                }
+                ChangeId::new(extra.change_id)
+            };
+            ids.push((commit, change));
+        }
+        Ok(ids)
+    }
+
+    fn extra_metadata_mutation(&self) -> BackendResult<ExtraMetadataMutation<'_>> {
+        if let Some(scope) = &self.owner_metadata {
+            return Ok(ExtraMetadataMutation::Managed(scope));
+        }
+        let (table, lock) = self.read_extra_metadata_table_locked()?;
+        Ok(ExtraMetadataMutation::Legacy {
+            table: table.start_mutation(),
+            lock,
+        })
+    }
+
     fn cached_extra_metadata_table(&self) -> BackendResult<Arc<ReadonlyTable>> {
         let mut locked_head = self.cached_extra_metadata.lock().unwrap();
         match locked_head.as_ref() {
@@ -548,6 +772,131 @@ impl GitBackend {
             .get_head_locked()
             .map_err(GitBackendError::ReadMetadata)?;
         Ok(table)
+    }
+
+    /// Stages legacy commit extras and history completeness in an owner's scope.
+    ///
+    /// The migration coordinator must open this backend under its maintenance
+    /// lock, retain the returned extras lock through format publication, and
+    /// discard the destination session on error. The destination is a fresh
+    /// scope or an exact retry. Native Git objects and format markers are not
+    /// changed. Reading the locked legacy table may consolidate its heads.
+    pub fn stage_legacy_metadata(&self, scope: &MetadataScope) -> BackendResult<FileLock> {
+        if self.owner_metadata.is_some() {
+            return Err(BackendError::Other("Expected a legacy Git backend".into()));
+        }
+        let (table, lock) = self.read_extra_metadata_table_locked()?;
+        let mut seen = HashSet::new();
+        for segment in table.ancestor_segments() {
+            for (key, value) in segment.segment_entries() {
+                if seen.insert(key) {
+                    // Reject malformed wire data before a managed reader can
+                    // reach the legacy infallible extras decoder. Keep the raw
+                    // bytes, including fields this executable does not know.
+                    crate::protos::git_store::Commit::decode(value)
+                        .map_err(|err| BackendError::Other(err.into()))?;
+                    scope
+                        .insert_object("git-extra", key, value.to_vec())
+                        .map_err(|err| BackendError::Other(err.into()))?;
+                }
+            }
+        }
+        // Prior writes on this backend can leave the query cache describing an
+        // older graph. Migration must read the current authority under the lock.
+        let state = self
+            .load_legacy_history_view()?
+            .full_state()
+            .map_err(|err| BackendError::Other(err.into()))?;
+        let bytes = serde_json::to_vec(&state).map_err(|err| BackendError::Other(err.into()))?;
+        if state.graph.is_some() {
+            scope
+                .set_record("history", b"required", Some(Vec::new()))
+                .map_err(|err| BackendError::Other(err.into()))?;
+        }
+        scope
+            .set_record("history", b"state", Some(bytes))
+            .map_err(|err| BackendError::Other(err.into()))?;
+        Ok(lock)
+    }
+
+    /// Commit roots preserved for imported operation archives. These are native
+    /// retention roots, not unconditional pins against explicit shallow pruning.
+    pub fn legacy_history_roots(&self) -> BackendResult<std::collections::BTreeSet<CommitId>> {
+        let Some(scope) = &self.owner_metadata else {
+            return Ok(Default::default());
+        };
+        scope
+            .record_keys("legacy-history-roots-v1", b"")
+            .map_err(|err| BackendError::Other(err.into()))?
+            .into_iter()
+            .map(|key| {
+                if key.len() != self.root_commit_id.as_bytes().len()
+                    || key == self.root_commit_id.as_bytes()
+                {
+                    return Err(BackendError::Other("Invalid legacy history root".into()));
+                }
+                Ok(CommitId::new(key))
+            })
+            .collect()
+    }
+
+    /// Retains imported view roots and their predecessor metadata. The owner
+    /// aborts the whole import if any unexpected object is missing. Deliberately
+    /// discarded missing commits are not resurrected as GC roots.
+    pub fn retain_legacy_history_roots(
+        &self,
+        roots: &std::collections::BTreeSet<CommitId>,
+    ) -> BackendResult<()> {
+        let scope = self.owner_metadata.as_ref().ok_or_else(|| {
+            BackendError::Other("History import requires an owner backend".into())
+        })?;
+        let git = self.git_repo();
+        let discarded = &self.history_state()?.discarded;
+        let mut pending = roots
+            .iter()
+            .cloned()
+            .map(|id| (id, true))
+            .collect::<Vec<_>>();
+        let mut seen = HashSet::new();
+        while let Some((id, required)) = pending.pop() {
+            if id == self.root_commit_id || seen.contains(&id) {
+                continue;
+            }
+            let oid = validate_git_object_id(&git, &id)?;
+            let present = git
+                .try_find_object(oid)
+                .map_err(|err| to_read_object_err(err, &id))?;
+            // Rewritten commits can mention predecessors never transferred to
+            // this repository. Preserve those that exist without requiring an
+            // otherwise valid clone to manufacture unavailable objects.
+            if present.is_none() && (!required || discarded.contains(&id)) {
+                continue;
+            }
+            let commit = self.read_commit_impl(&id)?;
+            seen.insert(id.clone());
+            pending.extend(commit.predecessors.into_iter().map(|id| (id, false)));
+            scope
+                .set_record("legacy-history-roots-v1", id.as_bytes(), Some(Vec::new()))
+                .map_err(|err| BackendError::Other(err.into()))?;
+        }
+        Ok(())
+    }
+
+    /// Removes explicitly pruned archive roots in the same owner preparation as
+    /// the new shallow graph, so later GC never attempts to retain deleted IDs.
+    pub fn discard_legacy_history_roots(
+        &self,
+        discarded: &std::collections::BTreeSet<CommitId>,
+    ) -> BackendResult<()> {
+        let Some(scope) = &self.owner_metadata else {
+            return Ok(());
+        };
+        for id in self.legacy_history_roots()?.intersection(discarded) {
+            scope
+                .set_record("legacy-history-roots-v1", id.as_bytes(), None)
+                .map_err(|err| BackendError::Other(err.into()))?;
+        }
+        Ok(())
     }
 
     fn save_extra_metadata_table(
@@ -595,17 +944,15 @@ impl GitBackend {
             heads_count = head_ids.len(),
             "import extra metadata entries"
         );
-        let (table, table_lock) = self.read_extra_metadata_table_locked()?;
-        let mut mut_table = table.start_mutation();
+        let mut mut_table = self.extra_metadata_mutation()?;
         import_extra_metadata_entries_from_heads(
             &locked_repo,
             &mut mut_table,
-            &table_lock,
             &head_ids,
             self.shallow_root_ids(&locked_repo)?,
             self.history_graph()?,
         )?;
-        self.save_extra_metadata_table(mut_table, &table_lock)
+        mut_table.finish(self)
     }
 
     fn read_file_sync(&self, id: &FileId) -> BackendResult<Vec<u8>> {
@@ -648,14 +995,10 @@ impl GitBackend {
         ))
     }
 
-    fn read_tree_for_commit<'repo>(
-        &self,
+    fn read_tree_object<'repo>(
         repo: &'repo gix::Repository,
-        id: &CommitId,
+        tree_id: &TreeId,
     ) -> BackendResult<gix::Tree<'repo>> {
-        let tree = self.read_commit_impl(id)?.root_tree;
-        // TODO(kfm): probably want to do something here if it is a merge
-        let tree_id = tree.first();
         let gix_id = validate_git_object_id(repo, tree_id)?;
         repo.try_find_object(gix_id)
             .map_err(|err| to_read_object_err(err, tree_id))?
@@ -789,9 +1132,8 @@ impl GitBackend {
             commit.parents.push(self.root_commit_id.clone());
         }
 
-        let table = self.cached_extra_metadata_table()?;
-        if let Some(extras) = table.get_value(id.as_bytes()) {
-            deserialize_extras(&mut commit, extras);
+        if let Some(extras) = self.extra_metadata(id.as_bytes())? {
+            deserialize_extras(&mut commit, &extras);
         } else {
             // TODO: Remove this hack and map to ObjectNotFound error if we're sure that
             // there are no reachable ancestor commits without extras metadata. Git commits
@@ -799,9 +1141,10 @@ impl GitBackend {
             // https://github.com/jj-vcs/jj/issues/2343
             tracing::info!("unimported Git commit found");
             self.import_head_commits([id])?;
-            let table = self.cached_extra_metadata_table()?;
-            let extras = table.get_value(id.as_bytes()).unwrap();
-            deserialize_extras(&mut commit, extras);
+            let extras = self
+                .extra_metadata(id.as_bytes())?
+                .ok_or_else(|| not_found_err(id))?;
+            deserialize_extras(&mut commit, &extras);
         }
         Ok(commit)
     }
@@ -1256,19 +1599,54 @@ fn to_invalid_utf8_err(source: Utf8Error, id: &impl ObjectId) -> BackendError {
     }
 }
 
+enum ExtraMetadataMutation<'scope> {
+    Legacy { table: MutableTable, lock: FileLock },
+    Managed(&'scope MetadataScope),
+}
+
+impl ExtraMetadataMutation<'_> {
+    fn get(&self, key: &[u8]) -> BackendResult<Option<Vec<u8>>> {
+        match self {
+            Self::Legacy { table, .. } => Ok(table.get_value(key).map(<[u8]>::to_vec)),
+            Self::Managed(scope) => scope
+                .object("git-extra", key)
+                .map_err(|err| BackendError::Other(err.into())),
+        }
+    }
+
+    fn insert(&mut self, key: Vec<u8>, value: Vec<u8>) -> BackendResult<()> {
+        match self {
+            Self::Legacy { table, .. } => {
+                table.add_entry(key, value);
+                Ok(())
+            }
+            Self::Managed(scope) => scope
+                .insert_object("git-extra", &key, value)
+                .map_err(|err| BackendError::Other(err.into())),
+        }
+    }
+
+    fn finish(self, backend: &GitBackend) -> BackendResult<()> {
+        match self {
+            Self::Legacy { table, lock } => backend.save_extra_metadata_table(table, &lock),
+            Self::Managed(_) => Ok(()),
+        }
+    }
+}
+
 fn import_extra_metadata_entries_from_heads(
     git_repo: &gix::Repository,
-    mut_table: &mut MutableTable,
-    _table_lock: &FileLock,
+    mut_table: &mut ExtraMetadataMutation<'_>,
     head_ids: &HashSet<&CommitId>,
     shallow_roots: &[CommitId],
     graph: Option<&crate::history::HistoryGraph>,
 ) -> BackendResult<()> {
-    let mut work_ids = head_ids
-        .iter()
-        .filter(|&id| mut_table.get_value(id.as_bytes()).is_none())
-        .map(|&id| id.clone())
-        .collect_vec();
+    let mut work_ids = Vec::new();
+    for &id in head_ids {
+        if mut_table.get(id.as_bytes())?.is_none() {
+            work_ids.push(id.clone());
+        }
+    }
     while let Some(id) = work_ids.pop() {
         let git_object = git_repo
             .try_find_object(validate_git_object_id(git_repo, &id)?)
@@ -1284,13 +1662,12 @@ fn import_extra_metadata_entries_from_heads(
                 .parents
                 .retain(|parent| !missing.contains(&parent.hex()));
         }
-        mut_table.add_entry(id.to_bytes(), serialize_extras(&commit));
-        work_ids.extend(
-            commit
-                .parents
-                .into_iter()
-                .filter(|id| mut_table.get_value(id.as_bytes()).is_none()),
-        );
+        mut_table.insert(id.to_bytes(), serialize_extras(&commit))?;
+        for id in commit.parents {
+            if mut_table.get(id.as_bytes())?.is_none() {
+                work_ids.push(id);
+            }
+        }
     }
     Ok(())
 }
@@ -1306,7 +1683,11 @@ impl Debug for GitBackend {
 #[async_trait]
 impl Backend for GitBackend {
     fn name(&self) -> &str {
-        Self::NAME
+        if self.owner_metadata.is_some() {
+            Self::MANAGED_NAME
+        } else {
+            Self::NAME
+        }
     }
 
     fn merge_cache_context(&self) -> BackendResult<Option<jj_core::backend::MergeCacheContext>> {
@@ -1604,7 +1985,7 @@ impl Backend for GitBackend {
         // To prevent such race condition locally, we extend the scope covered by the
         // table lock. This is still racy if multiple machines are involved and the
         // repository is rsync-ed.
-        let (table, table_lock) = self.read_extra_metadata_table_locked()?;
+        let mut metadata = self.extra_metadata_mutation()?;
         let id = loop {
             let mut commit = gix::objs::Commit {
                 message: message.to_owned().into(),
@@ -1640,7 +2021,7 @@ impl Backend for GitBackend {
                         source: Box::new(err),
                     })?;
 
-            match table.get_value(git_id.as_bytes()) {
+            match metadata.get(git_id.as_bytes())? {
                 Some(existing_extras) if existing_extras != extras => {
                     // It's possible a commit already exists with the same
                     // commit id but different change id. Adjust the timestamp
@@ -1670,9 +2051,8 @@ impl Backend for GitBackend {
         // Update the signature to match the one that was actually written to the object
         // store
         contents.committer.timestamp.timestamp = MillisSinceEpoch(committer.time.seconds * 1000);
-        let mut mut_table = table.start_mutation();
-        mut_table.add_entry(id.to_bytes(), extras);
-        self.save_extra_metadata_table(mut_table, &table_lock)?;
+        metadata.insert(id.to_bytes(), extras)?;
+        metadata.finish(self)?;
         drop(locked_repo);
         crate::lfs_state::record_commit(self, id.as_bytes(), &contents);
         Ok((id, contents))
@@ -1684,9 +2064,22 @@ impl Backend for GitBackend {
         root_id: &CommitId,
         head_id: &CommitId,
     ) -> BackendResult<BoxStream<'_, BackendResult<CopyRecord>>> {
-        let repo = self.git_repo();
-        let root_tree = self.read_tree_for_commit(&repo, root_id)?;
-        let head_tree = self.read_tree_for_commit(&repo, head_id)?;
+        // Commit reads take the same repository lock, so resolve them first.
+        let root_tree_id = self
+            .read_commit_impl(root_id)?
+            .root_tree
+            .first()
+            .clone();
+        let head_tree_id = self
+            .read_commit_impl(head_id)?
+            .root_tree
+            .first()
+            .clone();
+        // Reuse decoded trees from snapshot/diff instead of opening an uncached
+        // handle and decompressing the same objects again.
+        let repo = self.lock_git_repo();
+        let root_tree = Self::read_tree_object(&repo, &root_tree_id)?;
+        let head_tree = Self::read_tree_object(&repo, &head_tree_id)?;
 
         let change_to_copy_record =
             |change: gix::object::tree::diff::Change| -> BackendResult<Option<CopyRecord>> {
@@ -1772,6 +2165,7 @@ impl Backend for GitBackend {
             .filter(|id| *id != &self.root_commit_id)
             .cloned()
             .collect_vec();
+        retained_roots.extend(self.legacy_history_roots()?);
         if let Some(graph) = self.history_graph()? {
             for (child, missing) in &graph.missing {
                 let id = CommitId::try_from_hex(child).expect("validated graph ID");
@@ -1792,13 +2186,15 @@ impl Backend for GitBackend {
             .map_err(|err| BackendError::Other(err.into()))?;
 
         // No locking is needed since we aren't going to add new "commits".
-        let table = self.cached_extra_metadata_table()?;
         // TODO: remove unreachable entries from extras table if segment file
         // mtime <= keep_newer? (it won't be consistent with no-gc refs
         // preserved by the keep_newer timestamp though)
-        self.extra_metadata_store
-            .gc(&table, keep_newer)
-            .map_err(|err| BackendError::Other(err.into()))?;
+        if self.owner_metadata.is_none() {
+            let table = self.cached_extra_metadata_table()?;
+            self.extra_metadata_store
+                .gc(&table, keep_newer)
+                .map_err(|err| BackendError::Other(err.into()))?;
+        }
 
         run_git_gc(
             self.git_executable.as_ref(),
@@ -1969,6 +2365,319 @@ mod tests {
 
     const GIT_USER: &str = "Someone";
     const GIT_EMAIL: &str = "someone@example.com";
+
+    #[test_case(gix::hash::Kind::Sha1; "sha1")]
+    #[test_case(gix::hash::Kind::Sha256; "sha256")]
+    fn legacy_metadata_import_preserves_identity_and_wire_bytes(
+        object_hash: gix::hash::Kind,
+    ) -> TestResult {
+        use jj_local_util::metadata::MetadataStore;
+        use jj_local_util::metadata::ROOT;
+
+        let directory = new_temp_dir();
+        let database = tempfile::NamedTempFile::new_in(directory.path())?;
+        let metadata = MetadataStore::initialize(database.path())?;
+        let owner = metadata.session()?;
+        let store_path = directory.path().join("store");
+        fs::create_dir(&store_path)?;
+        let mut settings = backend_settings();
+        settings.write_change_id_header = false;
+        let legacy = GitBackend::init_internal(&settings, &store_path, object_hash)?;
+        let mut contents = make_root_commit(
+            ChangeId::from_bytes(&[42; 16]),
+            legacy.empty_tree_id.clone(),
+        );
+        contents.parents.push(legacy.root_commit_id.clone());
+        contents.author.name = GIT_USER.to_owned();
+        contents.author.email = GIT_EMAIL.to_owned();
+        contents.committer = contents.author.clone();
+        contents.description = "legacy identity".to_owned();
+        contents.predecessors = vec![CommitId::from_bytes(&vec![6; object_hash.len_in_bytes()])];
+        let (id, written) = legacy.write_commit(contents, None).block_on()?;
+        let mut original = serialize_extras(&written);
+        original.extend_from_slice(&[0xc0, 0x3e, 0x01]);
+        {
+            let (table, lock) = legacy.read_extra_metadata_table_locked()?;
+            let mut update = table.start_mutation();
+            update.add_entry(id.to_bytes(), original.clone());
+            legacy.save_extra_metadata_table(update, &lock)?;
+        }
+        let state = crate::history::ShallowState {
+            discarded: [CommitId::from_bytes(&vec![3; object_hash.len_in_bytes()])]
+                .into_iter()
+                .collect(),
+            graph: Some(crate::history::HistoryGraph {
+                version: 2,
+                generation: 7,
+                missing: Default::default(),
+            }),
+        };
+        legacy.save_history_state(&state)?;
+        let marker = fs::read(store_path.join("type"))?;
+        owner.begin()?;
+        let scope = owner.scope([1; 16], ROOT);
+        let lock = legacy.stage_legacy_metadata(&scope)?;
+        assert_eq!(
+            scope.object("git-extra", id.as_bytes())?,
+            Some(original.clone())
+        );
+        assert!(
+            metadata
+                .snapshot()?
+                .object([1; 16], "git-extra", id.as_bytes())?
+                .is_none()
+        );
+        owner.abort();
+        drop(lock);
+        assert!(
+            metadata
+                .snapshot()?
+                .object([1; 16], "git-extra", id.as_bytes())?
+                .is_none()
+        );
+        owner.begin()?;
+        let lock = legacy.stage_legacy_metadata(&scope)?;
+        owner.commit()?;
+        drop(lock);
+
+        let managed = GitBackend::load_managed(&settings, &store_path, scope.clone())?;
+        assert_eq!(managed.read_commit(&id).block_on()?, written);
+        assert_eq!(scope.object("git-extra", id.as_bytes())?, Some(original));
+        assert_eq!(managed.history_state()?.discarded, state.discarded);
+        assert_eq!(
+            managed.history_state()?.graph.as_ref().unwrap().generation,
+            7
+        );
+        assert_eq!(fs::read(store_path.join("type"))?, marker);
+        assert!(managed.stage_legacy_metadata(&scope).is_err());
+
+        owner.begin()?;
+        let mut roots = state.discarded.clone();
+        roots.insert(id.clone());
+        roots.insert(managed.root_commit_id.clone());
+        managed.retain_legacy_history_roots(&roots)?;
+        owner.commit()?;
+        assert_eq!(
+            managed.legacy_history_roots()?,
+            [id.clone()].into_iter().collect()
+        );
+        owner.begin()?;
+        let missing = CommitId::from_bytes(&vec![4; object_hash.len_in_bytes()]);
+        assert!(
+            managed
+                .retain_legacy_history_roots(&[missing].into_iter().collect())
+                .is_err()
+        );
+        owner.abort();
+        assert_eq!(
+            managed.legacy_history_roots()?,
+            [id.clone()].into_iter().collect()
+        );
+        owner.begin()?;
+        managed.discard_legacy_history_roots(&[id.clone()].into_iter().collect())?;
+        owner.commit()?;
+        assert!(managed.legacy_history_roots()?.is_empty());
+
+        // A malformed legacy value must fail before the infallible reader sees it.
+        {
+            let (table, lock) = legacy.read_extra_metadata_table_locked()?;
+            let mut update = table.start_mutation();
+            update.add_entry(id.to_bytes(), vec![0xff]);
+            legacy.save_extra_metadata_table(update, &lock)?;
+        }
+        owner.begin()?;
+        assert!(
+            legacy
+                .stage_legacy_metadata(&owner.scope([2; 16], ROOT))
+                .is_err()
+        );
+        owner.abort();
+        assert!(
+            metadata
+                .snapshot()?
+                .object([2; 16], "git-extra", id.as_bytes())?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn managed_git_extras_share_publication_and_preserve_module_identity() -> TestResult {
+        use jj_local_util::metadata::MetadataStore;
+        use jj_local_util::metadata::ROOT;
+
+        let directory = new_temp_dir();
+        let database = tempfile::NamedTempFile::new_in(directory.path())?;
+        let metadata = MetadataStore::initialize(database.path())?;
+        let owner = metadata.session()?;
+        let mut settings = backend_settings();
+        settings.write_change_id_header = false;
+        let first_path = directory.path().join("first");
+        let second_path = directory.path().join("second");
+        fs::create_dir(&first_path)?;
+        fs::create_dir(&second_path)?;
+        let first = GitBackend::init_managed(
+            &settings,
+            &first_path,
+            gix::hash::Kind::Sha1,
+            owner.scope([1; 16], ROOT),
+        )?;
+        let second = GitBackend::init_managed(
+            &settings,
+            &second_path,
+            gix::hash::Kind::Sha1,
+            owner.scope([2; 16], ROOT),
+        )?;
+        let contents = |backend: &GitBackend, change| {
+            let mut commit = make_root_commit(
+                ChangeId::from_bytes(&[change; 16]),
+                backend.empty_tree_id.clone(),
+            );
+            commit.parents.push(backend.root_commit_id.clone());
+            commit.author.name = GIT_USER.to_owned();
+            commit.author.email = GIT_EMAIL.to_owned();
+            commit.committer = commit.author.clone();
+            commit.description = "managed commit".to_owned();
+            commit
+        };
+        owner.begin()?;
+        let (first_id, first_commit) = first.write_commit(contents(&first, 1), None).block_on()?;
+        let (second_id, second_commit) =
+            second.write_commit(contents(&second, 2), None).block_on()?;
+        assert_eq!(first_id, second_id);
+        assert_ne!(first_commit.change_id, second_commit.change_id);
+        let (collision_id, collision_commit) =
+            first.write_commit(contents(&first, 3), None).block_on()?;
+        assert_ne!(collision_id, first_id);
+        assert_eq!(first.read_commit(&first_id).block_on()?, first_commit);
+        assert_eq!(
+            first.read_commit(&collision_id).block_on()?,
+            collision_commit
+        );
+        assert_eq!(
+            metadata
+                .snapshot()?
+                .object([1; 16], "git-extra", first_id.as_bytes())?,
+            None
+        );
+        assert_eq!(owner.commit()?, 1);
+        assert!(!first_path.join("extra").exists());
+        assert!(!second_path.join("extra").exists());
+        let reopened =
+            GitBackend::load_managed(&settings, &second_path, owner.scope([2; 16], ROOT))?;
+        assert_eq!(reopened.read_commit(&second_id).block_on()?, second_commit);
+        assert_eq!(
+            first.read_commit(&collision_id).block_on()?,
+            collision_commit
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn managed_history_is_published_and_rolled_back_with_owner() -> TestResult {
+        use jj_local_util::metadata::MetadataStore;
+        use jj_local_util::metadata::ROOT;
+
+        let directory = new_temp_dir();
+        let database = tempfile::NamedTempFile::new_in(directory.path())?;
+        let metadata = MetadataStore::initialize(database.path())?;
+        let owner = metadata.session()?;
+        let path = directory.path().join("module");
+        fs::create_dir(&path)?;
+        let backend = GitBackend::init_managed(
+            &backend_settings(),
+            &path,
+            gix::hash::Kind::Sha1,
+            owner.scope([1; 16], ROOT),
+        )?;
+        let state = crate::history::ShallowState {
+            discarded: [CommitId::from_bytes(&[3; 20])].into_iter().collect(),
+            graph: Some(crate::history::HistoryGraph {
+                version: 2,
+                generation: 1,
+                missing: Default::default(),
+            }),
+        };
+        owner.begin()?;
+        backend.save_history_state(&state)?;
+        let staged =
+            GitBackend::load_managed(&backend_settings(), &path, owner.scope([1; 16], ROOT))?;
+        assert_eq!(staged.history_state()?.discarded, state.discarded);
+        assert!(
+            metadata
+                .snapshot()?
+                .record([1; 16], ROOT, "history", b"state")?
+                .is_none()
+        );
+        owner.abort();
+        let aborted =
+            GitBackend::load_managed(&backend_settings(), &path, owner.scope([1; 16], ROOT))?;
+        assert!(aborted.history_state()?.discarded.is_empty());
+        owner.begin()?;
+        backend.save_history_state(&state)?;
+        owner.commit()?;
+        let committed =
+            GitBackend::load_managed(&backend_settings(), &path, owner.scope([1; 16], ROOT))?;
+        assert_eq!(committed.history_state()?.discarded, state.discarded);
+        assert!(!path.join("shallow-state").exists());
+        assert!(!directory.path().join("shallow-state").exists());
+        owner.begin()?;
+        owner
+            .scope([1; 16], ROOT)
+            .set_record("history", b"state", None)?;
+        owner.commit()?;
+        let damaged =
+            GitBackend::load_managed(&backend_settings(), &path, owner.scope([1; 16], ROOT))?;
+        assert!(
+            damaged
+                .history_state()
+                .unwrap_err()
+                .to_string()
+                .contains("Partial history state is missing")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn managed_prefix_ids_skip_collected_legacy_empty_extras() -> TestResult {
+        use jj_local_util::metadata::{MetadataStore, ROOT};
+
+        let directory = new_temp_dir();
+        let database = tempfile::NamedTempFile::new_in(directory.path())?;
+        let metadata = MetadataStore::initialize(database.path())?;
+        let owner = metadata.session()?;
+        let path = directory.path().join("module");
+        fs::create_dir(&path)?;
+        let settings = backend_settings();
+        let scope = owner.scope([1; 16], ROOT);
+        let backend = GitBackend::init_managed(&settings, &path, gix::hash::Kind::Sha1, scope.clone())?;
+        let mut contents = make_root_commit(ChangeId::from_bytes(&[1; 16]), backend.empty_tree_id.clone());
+        contents.parents.push(backend.root_commit_id.clone());
+        contents.author.name = GIT_USER.to_owned();
+        contents.author.email = GIT_EMAIL.to_owned();
+        contents.committer = contents.author.clone();
+        contents.description = "Unreachable legacy commit".to_owned();
+        owner.begin()?;
+        let (id, _) = backend.write_commit(contents, None).block_on()?;
+        owner.commit()?;
+        owner.begin()?;
+        scope.remove_object("git-extra", id.as_bytes())?;
+        owner.commit()?;
+        owner.begin()?;
+        scope.insert_object("git-extra", id.as_bytes(), Vec::new())?;
+        owner.commit()?;
+        assert_eq!(backend.managed_commit_change_ids().block_on()?.len(), 1);
+        backend.gc(&[], SystemTime::now() + std::time::Duration::from_secs(1)).block_on()?;
+        let reopened = GitBackend::load_managed(&settings, &path, scope.clone())?;
+        assert!(matches!(reopened.read_commit(&id).block_on(), Err(BackendError::ObjectNotFound { .. })));
+        assert_eq!(scope.object("git-extra", id.as_bytes())?, Some(Vec::new()));
+        assert!(reopened.managed_commit_change_ids().block_on()?.is_empty());
+        owner.begin()?;
+        scope.insert_object("git-extra", &[2; 20], vec![255])?;
+        owner.commit()?;
+        assert!(reopened.managed_commit_change_ids().block_on().is_err());
+        Ok(())
+    }
 
     #[test_case(gix::hash::Kind::Sha1 ; "sha1")]
     #[test_case(gix::hash::Kind::Sha256; "sha256")]

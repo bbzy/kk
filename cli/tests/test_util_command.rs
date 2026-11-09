@@ -135,12 +135,10 @@ fn test_gc_operation_log() {
 
     // Now this doesn't work.
     let output = work_dir.run_jj(["debug", "object", "operation", &op_to_remove]);
-    insta::assert_snapshot!(output.strip_stderr_last_line(), @"
+    insta::assert_snapshot!(output, @"
     ------- stderr -------
     Internal error: Failed to load an operation
-    Caused by:
-    1: Object bf5ae4a02ebc6d6c10931568f80889b63652eef03d857a5c8c258eaf0e53796597a321d20ec074c3657d22eefce529aa6cedf8218d4b7bb6f76d02fac76530f4 of type operation not found
-    2: Cannot access $TEST_ENV/repo/.kk/repo/op_store/operations/bf5ae4a02ebc6d6c10931568f80889b63652eef03d857a5c8c258eaf0e53796597a321d20ec074c3657d22eefce529aa6cedf8218d4b7bb6f76d02fac76530f4
+    Caused by: Object bf5ae4a02ebc6d6c10931568f80889b63652eef03d857a5c8c258eaf0e53796597a321d20ec074c3657d22eefce529aa6cedf8218d4b7bb6f76d02fac76530f4 of type operation not found
     [EOF]
     [exit status: 255]
     ");
@@ -324,7 +322,7 @@ fn test_util_diff() {
 #[test]
 fn test_util_exec() {
     let test_env = TestEnvironment::default();
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     let output = test_env.run_jj_in(
         ".",
         [
@@ -343,7 +341,7 @@ fn test_util_exec() {
 #[test]
 fn test_util_exec_fail() {
     let test_env = TestEnvironment::default();
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     let output = test_env.run_jj_in(
         ".",
         [
@@ -384,7 +382,7 @@ fn test_util_exec_not_found() {
 #[test]
 fn test_util_exec_crash() {
     let test_env = TestEnvironment::default();
-    let formatter_path = assert_cmd::cargo::cargo_bin!("fake-formatter");
+    let formatter_path = crate::common::test_binary!("fake-formatter");
     let output = test_env.run_jj_in(
         ".",
         [

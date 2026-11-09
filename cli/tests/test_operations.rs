@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::path::Path;
-use std::path::PathBuf;
 
 use itertools::Itertools as _;
 use regex::Regex;
@@ -492,7 +491,7 @@ fn test_op_log_word_wrap() {
 
     // ui.log-word-wrap option works
     insta::assert_snapshot!(render(&["op", "log"], 40, false), @"
-    @  9f793904665f test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
+    @  2083d47e3741 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  snapshot working copy
     │  args: kk util snapshot
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
@@ -501,7 +500,7 @@ fn test_op_log_word_wrap() {
     [EOF]
     ");
     insta::assert_snapshot!(render(&["op", "log"], 40, true), @"
-    @  9f793904665f
+    @  2083d47e3741
     │  test-username@host.example.com
     │  default@ 2001-02-03 04:05:08.000
     │  +07:00 - 2001-02-03 04:05:08.000
@@ -519,7 +518,7 @@ fn test_op_log_word_wrap() {
 
     // Nested graph should be wrapped
     insta::assert_snapshot!(render(&["op", "log", "--op-diff"], 40, true), @"
-    @  9f793904665f
+    @  2083d47e3741
     │  test-username@host.example.com
     │  default@ 2001-02-03 04:05:08.000
     │  +07:00 - 2001-02-03 04:05:08.000
@@ -558,7 +557,7 @@ fn test_op_log_word_wrap() {
 
     // Nested diff stat shouldn't exceed the terminal width
     insta::assert_snapshot!(render(&["op", "log", "-n1", "--stat"], 40, true), @"
-    @  9f793904665f
+    @  2083d47e3741
     │  test-username@host.example.com
     │  default@ 2001-02-03 04:05:08.000
     │  +07:00 - 2001-02-03 04:05:08.000
@@ -582,7 +581,7 @@ fn test_op_log_word_wrap() {
     [EOF]
     ");
     insta::assert_snapshot!(render(&["op", "log", "-n1", "--no-graph", "--stat"], 40, true), @"
-    9f793904665f
+    2083d47e3741
     test-username@host.example.com default@
     2001-02-03 04:05:08.000 +07:00 -
     2001-02-03 04:05:08.000 +07:00
@@ -1133,18 +1132,11 @@ fn test_op_corrupted_operation_file() -> TestResult {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
-    let op_store_path = work_dir
-        .root()
-        .join(PathBuf::from_iter([".kk", "repo", "op_store"]));
-
     let op_id = work_dir.current_operation_id();
     insta::assert_snapshot!(op_id, @"f63ee16f95539ec5bda4a7178aa3ace2bf594719aa2cc3410cfc4d070cb31ae31225bef146eb2428baf760180976c936cd60891e7a9087e6836d3a315fe81030");
 
-    let op_file_path = op_store_path.join("operations").join(&op_id);
-    assert!(op_file_path.exists());
-
     // truncated
-    std::fs::write(&op_file_path, b"")?;
+    crate::common::owner_metadata::corrupt_operation(work_dir.root(), &op_id, b"");
     let output = work_dir.run_jj(["op", "log"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -1157,7 +1149,7 @@ fn test_op_corrupted_operation_file() -> TestResult {
     ");
 
     // undecodable
-    std::fs::write(&op_file_path, b"\0")?;
+    crate::common::owner_metadata::corrupt_operation(work_dir.root(), &op_id, b"\0");
     let output = work_dir.run_jj(["op", "log"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -1245,7 +1237,7 @@ fn test_op_summary_diff_template() {
 #[test]
 fn test_op_diff_isolated_node_color() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
     // The initial commit is isolated in the operation diff, but its node
     // should still receive a line color.
@@ -2429,8 +2421,8 @@ fn test_op_diff_word_wrap() {
 
     // ui.log-word-wrap option works, and diff stat respects content width
     insta::assert_snapshot!(render(&["op", "diff", "--from=@---", "--stat"], 40, true), @"
-    From operation: 267d2e28edfc (2001-02-03 08:05:07) add git remote origin
-      To operation: 76c742945b37 (2001-02-03 08:05:08) snapshot working copy
+    From operation: 3ee1528ffafd (2001-02-03 08:05:07) add git remote origin
+      To operation: b8b323ea3a6b (2001-02-03 08:05:08) snapshot working copy
 
     Changed commits:
     ○  + sqpuoqvx f6f32c19 (no description
@@ -2497,8 +2489,8 @@ fn test_op_diff_word_wrap() {
     let config = r#"templates.commit_summary='"0 1 2 3 4 5 6 7 8 9"'"#;
     insta::assert_snapshot!(
         render(&["op", "diff", "--from=@---", "--config", config], 10, true), @"
-    From operation: 267d2e28edfc (2001-02-03 08:05:07) add git remote origin
-      To operation: 76c742945b37 (2001-02-03 08:05:08) snapshot working copy
+    From operation: 3ee1528ffafd (2001-02-03 08:05:07) add git remote origin
+      To operation: b8b323ea3a6b (2001-02-03 08:05:08) snapshot working copy
 
     Changed
     commits:

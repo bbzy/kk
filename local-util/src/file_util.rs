@@ -372,6 +372,12 @@ pub fn persist_content_addressed_temp_file<P: AsRef<Path>>(
 pub struct FileIdentity(platform::FileIdentity);
 
 impl FileIdentity {
+    /// Encodes the filesystem identity for crash recovery across process restarts.
+    /// This identity survives a rename, but is not portable between filesystems.
+    pub fn persistent_id(&self) -> io::Result<[u8; 16]> {
+        platform::persistent_identity(&self.0)
+    }
+
     /// Queries file identity without following symlinks.
     pub fn from_symlink_path(path: impl AsRef<Path>) -> io::Result<Self> {
         platform::file_identity_from_symlink_path(path.as_ref()).map(Self)
@@ -493,6 +499,13 @@ mod platform {
         }
     }
 
+    pub fn persistent_identity(identity: &FileIdentity) -> io::Result<[u8; 16]> {
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&identity.dev.to_le_bytes());
+        bytes[8..].copy_from_slice(&identity.ino.to_le_bytes());
+        Ok(bytes)
+    }
+
     pub fn file_identity_from_symlink_path(path: &Path) -> io::Result<FileIdentity> {
         path.symlink_metadata().map(FileIdentity::from_metadata)
     }
@@ -534,6 +547,27 @@ mod platform {
     }
 
     pub type FileIdentity = same_file::Handle;
+
+    #[allow(unsafe_code)]
+    pub fn persistent_identity(identity: &FileIdentity) -> io::Result<[u8; 16]> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
+        use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the borrowed File owns a live handle and info is writable for
+        // the duration of this call. The API does not retain either pointer.
+        if unsafe { GetFileInformationByHandle(identity.as_file().as_raw_handle(), &mut info) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut bytes = [0; 16];
+        bytes[..4].copy_from_slice(b"WIN1");
+        bytes[4..8].copy_from_slice(&info.dwVolumeSerialNumber.to_le_bytes());
+        bytes[8..12].copy_from_slice(&info.nFileIndexHigh.to_le_bytes());
+        bytes[12..].copy_from_slice(&info.nFileIndexLow.to_le_bytes());
+        Ok(bytes)
+    }
 
     pub fn file_identity_from_symlink_path(path: &Path) -> io::Result<FileIdentity> {
         // `same_file::Handle::from_path()` follows symlinks, because it opens

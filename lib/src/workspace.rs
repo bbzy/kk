@@ -231,20 +231,96 @@ async fn init_working_copy(
         .commit(format!("add workspace '{}'", workspace_name.as_symbol()))
         .await?;
 
-    let working_copy = working_copy_factory.init_working_copy(
-        repo.store().clone(),
-        workspace_root.to_path_buf(),
-        working_copy_state_path.clone(),
-        repo.op_id().clone(),
-        workspace_name,
-        repo.settings(),
-    )?;
+    let working_copy: Box<dyn WorkingCopy> = if let Some(owner) = repo.loader().owner_metadata() {
+        use jj_local_util::metadata::ROOT;
+        let scope = owner.scope(ROOT, ROOT);
+        let database = scope.database_path().map_err(|err| WorkingCopyStateError {
+            message: "Failed to locate owner metadata".to_owned(),
+            err: err.into(),
+        })?;
+        let names = crate::managed_workspace_store::ManagedWorkspaceStore::new(
+            database.parent().expect("database has a parent").to_owned(),
+            scope,
+        );
+        let id = names.ensure_workspace_id(&workspace_name, None)?;
+        let working_copy = crate::local_working_copy::LocalWorkingCopy::init_managed(
+            repo.store().clone(),
+            workspace_root.to_owned(),
+            working_copy_state_path.clone(),
+            repo.op_id().clone(),
+            workspace_name,
+            repo.settings(),
+            owner.scope(ROOT, id),
+        )?;
+        let locator = working_copy_state_path.join("owner");
+        fs::write(&locator, id).context(&locator)?;
+        Box::new(working_copy)
+    } else {
+        working_copy_factory.init_working_copy(
+            repo.store().clone(),
+            workspace_root.to_path_buf(),
+            working_copy_state_path.clone(),
+            repo.op_id().clone(),
+            workspace_name,
+            repo.settings(),
+        )?
+    };
     let working_copy_type_path = working_copy_state_path.join("type");
     fs::write(&working_copy_type_path, working_copy.name()).context(&working_copy_type_path)?;
     Ok((working_copy, repo))
 }
 
 impl Workspace {
+    /// Bootstraps the complete owner format in one metadata publication. This
+    /// explicit entry point is used before switching the default CLI format.
+    #[cfg(feature = "git")]
+    pub async fn init_owned_internal_git(
+        settings: &UserSettings,
+        workspace_root: &Path,
+        workspace_name: &WorkspaceName,
+        hash: gix::hash::Kind,
+        factories: &StoreFactories,
+    ) -> Result<(Self, Arc<ReadonlyRepo>), WorkspaceInitError> {
+        let metadata_dir = create_metadata_dir(workspace_root)?;
+        async {
+            let repository = metadata_dir.join("repo");
+            fs::create_dir(&repository).context(&repository)?;
+            let repo = ReadonlyRepo::init_owned_git(settings, &repository, hash, factories)
+                .await
+                .map_err(|err| match err {
+                    RepoInitError::Backend(err) => WorkspaceInitError::Backend(err),
+                    RepoInitError::OpHeadsStore(err) => WorkspaceInitError::OpHeadsStore(err),
+                    RepoInitError::Path(err) => WorkspaceInitError::Path(err),
+                })?;
+            let (working_copy, repo) = init_working_copy(
+                &repo,
+                workspace_root,
+                &metadata_dir,
+                default_working_copy_factory().as_ref(),
+                workspace_name.to_owned(),
+                None,
+            )
+            .await?;
+            let workspace = Self::new(
+                workspace_root,
+                metadata_dir.clone(),
+                repository,
+                working_copy,
+                repo.loader().clone(),
+            )?;
+            repo.loader()
+                .workspace_store()
+                .add(workspace_name, workspace.workspace_root())?;
+            let owner = repo.loader().owner_metadata().expect("owner initializer");
+            owner.commit().map_err(BackendInitError::new)?;
+            Ok((workspace, repo))
+        }
+        .await
+        .inspect_err(|_| {
+            fs::remove_dir_all(&metadata_dir).ok();
+        })
+    }
+
     /// Creates a workspace from its parts, canonicalizing `workspace_root`.
     pub fn new(
         workspace_root: &Path,
@@ -703,12 +779,27 @@ pub fn get_working_copy_factory<'a>(
 ) -> Result<&'a dyn WorkingCopyFactory, StoreLoadError> {
     let working_copy_type = workspace_loader.get_working_copy_type()?;
 
-    if let Some(factory) = working_copy_factories.get(&working_copy_type) {
+    // Owner-managed workspace initialization binds the local implementation to
+    // its owner scope in init_working_copy(). Existing copies load separately.
+    let factory_type =
+        if working_copy_type == crate::local_working_copy::LocalWorkingCopy::MANAGED_NAME {
+            crate::local_working_copy::LocalWorkingCopy::NAME
+        } else {
+            &working_copy_type
+        };
+    get_working_copy_factory_by_type(factory_type, working_copy_factories)
+}
+
+fn get_working_copy_factory_by_type<'a>(
+    working_copy_type: &str,
+    working_copy_factories: &'a WorkingCopyFactories,
+) -> Result<&'a dyn WorkingCopyFactory, StoreLoadError> {
+    if let Some(factory) = working_copy_factories.get(working_copy_type) {
         Ok(factory.as_ref())
     } else {
         Err(StoreLoadError::UnsupportedType {
             store: "working copy",
-            store_type: working_copy_type.clone(),
+            store_type: working_copy_type.to_owned(),
         })
     }
 }
@@ -733,6 +824,29 @@ pub trait WorkspaceLoader {
         store_factories: &StoreFactories,
         working_copy_factories: &WorkingCopyFactories,
     ) -> Result<Workspace, WorkspaceLoadError>;
+
+    /// Allows owner snapshot recovery while loading a receiver.
+    /// The caller must hold the repository's exclusive maintenance lock.
+    fn load_for_snapshot_import(
+        &self,
+        user_settings: &UserSettings,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+    ) -> Result<Workspace, WorkspaceLoadError> {
+        self.load(user_settings, store_factories, working_copy_factories)
+    }
+
+    /// Allows an explicit shallow retry to restore its staged owner metadata.
+    /// The caller must hold the exclusive maintenance lock. Preview must pass false.
+    fn load_for_shallow(
+        &self,
+        user_settings: &UserSettings,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+        _resume: bool,
+    ) -> Result<Workspace, WorkspaceLoadError> {
+        self.load(user_settings, store_factories, working_copy_factories)
+    }
 
     /// Returns the type identifier of the [`WorkingCopy`] in this workspace.
     fn get_working_copy_type(&self) -> Result<String, StoreLoadError>;
@@ -791,26 +905,14 @@ impl DefaultWorkspaceLoader {
             working_copy_state_path,
         })
     }
-}
 
-impl WorkspaceLoader for DefaultWorkspaceLoader {
-    fn workspace_root(&self) -> &Path {
-        &self.workspace_root
-    }
-
-    fn metadata_dir(&self) -> &Path {
-        &self.metadata_dir
-    }
-
-    fn repo_path(&self) -> &Path {
-        &self.repo_path
-    }
-
-    fn load(
+    fn load_impl(
         &self,
         user_settings: &UserSettings,
         store_factories: &StoreFactories,
         working_copy_factories: &WorkingCopyFactories,
+        _allow_snapshot_recovery: bool,
+        _shallow_recovery: Option<bool>,
     ) -> Result<Workspace, WorkspaceLoadError> {
         #[cfg(feature = "git")]
         if crate::migration::is_incomplete(&self.repo_path) {
@@ -834,13 +936,185 @@ impl WorkspaceLoader for DefaultWorkspaceLoader {
         {
             return Err(WorkspaceLoadError::GitWorkingDirectory);
         }
-        let working_copy_factory = get_working_copy_factory(self, working_copy_factories)?;
-        let working_copy = working_copy_factory.load_working_copy(
-            repo_loader.store().clone(),
-            self.workspace_root.clone(),
-            self.working_copy_state_path.clone(),
-            user_settings,
-        )?;
+        #[cfg(feature = "git")]
+        if let Some(owner) = repo_loader.owner_metadata() {
+            let recovery_error =
+                |err: Box<dyn std::error::Error + Send + Sync>| WorkingCopyStateError {
+                    message: "Failed to recover owner filesystem operation".to_owned(),
+                    err,
+                };
+            let pending = owner
+                .pending_preparation()
+                .map_err(|err| recovery_error(err.into()))?;
+            let snapshot_import = pending.is_some()
+                && crate::bundle::snapshot::is_owner_import_pending(owner)
+                    .map_err(|err| recovery_error(err.into()))?;
+            let module_shallow = pending.is_some()
+                && crate::submodule::managed_shallow::is_pending(owner)
+                    .map_err(|err| recovery_error(err.into()))?;
+            let shallow = module_shallow
+                || (pending.is_some()
+                    && crate::shallow::owner_journal(owner)
+                        .map_err(|err| recovery_error(err.into()))?
+                        .is_some());
+            if shallow && _shallow_recovery != Some(true) {
+                let message = if _shallow_recovery == Some(false) {
+                    "Cannot preview interrupted shallow maintenance; run `kk shallow` to resume"
+                } else {
+                    "Interrupted shallow maintenance; run `kk shallow` to resume"
+                };
+                return Err(recovery_error(std::io::Error::other(message).into()).into());
+            }
+            if shallow && !owner.has_pending_changes() {
+                if module_shallow {
+                    crate::submodule::managed_shallow::resume(owner)
+                        .map_err(|err| recovery_error(err.into()))?;
+                } else {
+                    crate::shallow::resume_owner_shallow(&self.repo_path, owner)
+                        .map_err(|err| recovery_error(err.into()))?;
+                }
+            }
+            if snapshot_import && !_allow_snapshot_recovery {
+                return Err(recovery_error(
+                    std::io::Error::other(
+                        "Interrupted snapshot import; retry bundle apply or bundle sync to resume",
+                    )
+                    .into(),
+                )
+                .into());
+            }
+            if pending.is_some() && !shallow && !(snapshot_import && owner.has_pending_changes()) {
+                if snapshot_import {
+                    pollster::block_on(crate::bundle::snapshot::recover_owner_import(
+                        &self.repo_path,
+                        &repo_loader,
+                        user_settings,
+                        store_factories,
+                    ))
+                    .map_err(|err| recovery_error(err.into()))?;
+                } else if crate::submodule::managed_adoption::transfer::NativeTransfer::is_pending(
+                    owner,
+                )
+                .map_err(|err| recovery_error(err.into()))?
+                {
+                    if let Some(transfer) =
+                        crate::submodule::managed_adoption::transfer::NativeTransfer::resume(
+                            owner.clone(),
+                        )
+                        .map_err(|err| recovery_error(err.into()))?
+                    {
+                        pollster::block_on(transfer.finish(user_settings, &repo_loader))
+                            .map_err(|err| recovery_error(err.into()))?;
+                    }
+                } else if crate::submodule::managed_update::ManagedModuleUpdate::is_pending(owner)
+                    .map_err(|err| recovery_error(err.into()))?
+                {
+                    let locator = std::fs::read(self.workspace_root.join(".kk/working_copy/owner"))
+                        .map_err(|err| recovery_error(err.into()))?;
+                    let workspace_id = locator.as_slice().try_into().map_err(|_| {
+                        recovery_error(
+                            std::io::Error::other("Invalid owner workspace identity").into(),
+                        )
+                    })?;
+                    let mut operation =
+                        crate::submodule::managed_update::ManagedModuleUpdate::lock(
+                            &self.workspace_root,
+                            self.repo_path.clone(),
+                            workspace_id,
+                            owner.clone(),
+                        )
+                        .map_err(|err| recovery_error(err.into()))?;
+                    if operation
+                        .resume()
+                        .map_err(|err| recovery_error(err.into()))?
+                    {
+                        pollster::block_on(operation.recover_owner(user_settings, &repo_loader))
+                            .map_err(|err| recovery_error(err.into()))?;
+                        operation
+                            .publish()
+                            .map_err(|err| recovery_error(err.into()))?;
+                    }
+                } else {
+                    let root = if crate::submodule::managed_filesystem::ManagedFilesystem::is_store_retirement_pending(owner)
+                        .map_err(|err| recovery_error(err.into()))?
+                    {
+                        &self.repo_path
+                    } else {
+                        &self.workspace_root
+                    };
+                    let mut operation =
+                        crate::submodule::managed_filesystem::ManagedFilesystem::lock(
+                            root,
+                            owner.clone(),
+                        )
+                        .map_err(|err| recovery_error(err.into()))?;
+                    if operation
+                        .resume()
+                        .map_err(|err| recovery_error(err.into()))?
+                    {
+                        operation
+                            .apply()
+                            .map_err(|err| recovery_error(err.into()))?;
+                        operation
+                            .publish()
+                            .map_err(|err| recovery_error(err.into()))?;
+                    }
+                }
+                owner
+                    .refresh_read_view()
+                    .map_err(|err| recovery_error(err.into()))?;
+            }
+        }
+        let working_copy_type = self.get_working_copy_type()?;
+        let working_copy: Box<dyn WorkingCopy> = if working_copy_type
+            == crate::local_working_copy::LocalWorkingCopy::MANAGED_NAME
+        {
+            use crate::local_working_copy::LocalWorkingCopy;
+            use crate::managed_workspace_store::ManagedWorkspaceStore;
+            use jj_local_util::metadata::Identity;
+            use jj_local_util::metadata::ROOT;
+
+            let invalid = |message: &str| WorkingCopyStateError {
+                message: "Failed to load owner working copy".to_owned(),
+                err: std::io::Error::new(std::io::ErrorKind::InvalidData, message).into(),
+            };
+            let owner = repo_loader
+                .owner_metadata()
+                .ok_or_else(|| invalid("Owner repository metadata is missing"))?;
+            let locator = self.working_copy_state_path.join("owner");
+            let bytes = fs::read(&locator).context(&locator)?;
+            let id: Identity = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid("Invalid owner workspace locator"))?;
+            let names = ManagedWorkspaceStore::new(self.repo_path.clone(), owner.scope(ROOT, ROOT));
+            let name = names
+                .workspace_name(id)
+                .map_err(|err| WorkingCopyStateError {
+                    message: "Failed to resolve owner workspace".to_owned(),
+                    err: err.into(),
+                })?;
+            let working_copy = LocalWorkingCopy::load_managed(
+                repo_loader.store().clone(),
+                self.workspace_root.clone(),
+                self.working_copy_state_path.clone(),
+                user_settings,
+                owner.scope(ROOT, id),
+            )?;
+            if working_copy.workspace_name() != name {
+                return Err(invalid("Owner checkout and workspace registry disagree").into());
+            }
+            Box::new(working_copy)
+        } else {
+            let working_copy_factory =
+                get_working_copy_factory_by_type(&working_copy_type, working_copy_factories)?;
+            working_copy_factory.load_working_copy(
+                repo_loader.store().clone(),
+                self.workspace_root.clone(),
+                self.working_copy_state_path.clone(),
+                user_settings,
+            )?
+        };
         let workspace = Workspace::new(
             &self.workspace_root,
             self.metadata_dir.clone(),
@@ -849,6 +1123,66 @@ impl WorkspaceLoader for DefaultWorkspaceLoader {
             repo_loader,
         )?;
         Ok(workspace)
+    }
+}
+
+impl WorkspaceLoader for DefaultWorkspaceLoader {
+    fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+
+    fn metadata_dir(&self) -> &Path {
+        &self.metadata_dir
+    }
+
+    fn repo_path(&self) -> &Path {
+        &self.repo_path
+    }
+
+    fn load(
+        &self,
+        user_settings: &UserSettings,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+    ) -> Result<Workspace, WorkspaceLoadError> {
+        self.load_impl(
+            user_settings,
+            store_factories,
+            working_copy_factories,
+            false,
+            None,
+        )
+    }
+
+    fn load_for_snapshot_import(
+        &self,
+        user_settings: &UserSettings,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+    ) -> Result<Workspace, WorkspaceLoadError> {
+        self.load_impl(
+            user_settings,
+            store_factories,
+            working_copy_factories,
+            true,
+            None,
+        )
+    }
+
+    fn load_for_shallow(
+        &self,
+        user_settings: &UserSettings,
+        store_factories: &StoreFactories,
+        working_copy_factories: &WorkingCopyFactories,
+        resume: bool,
+    ) -> Result<Workspace, WorkspaceLoadError> {
+        self.load_impl(
+            user_settings,
+            store_factories,
+            working_copy_factories,
+            false,
+            Some(resume),
+        )
     }
 
     fn get_working_copy_type(&self) -> Result<String, StoreLoadError> {

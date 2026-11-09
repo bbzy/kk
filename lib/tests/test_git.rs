@@ -133,6 +133,120 @@ impl GitSubprocessCallback for NullCallback {
     }
 }
 
+#[test]
+fn test_managed_module_remote_fetch_uses_owner_metadata() -> TestResult {
+    use jj_lib::metadata::MetadataStore;
+    use jj_lib::metadata::ROOT;
+    use jj_lib::submodule::managed::ManagedModules;
+    use jj_lib::submodule::managed_remote::ManagedModuleRemote;
+
+    let workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let settings = workspace.repo.settings();
+    let source = testutils::git::init_bare(workspace.env.root().join("source.git"));
+    let first = testutils::git::add_commit(
+        &source,
+        "refs/heads/main",
+        "file",
+        b"contents",
+        "initial",
+        &[],
+    )
+    .commit_id;
+    testutils::git::set_symbolic_reference(&source, "HEAD", "refs/heads/main");
+    source.reference(
+        "refs/tags/main",
+        first,
+        gix::refs::transaction::PreviousValue::Any,
+        "tag fixture",
+    )?;
+    let file = tempfile::NamedTempFile::new_in(workspace.env.root())?;
+    let metadata = MetadataStore::initialize(file.path())?;
+    let owner = Arc::new(metadata.session()?);
+    let registry = ManagedModules::new(workspace.env.root().to_owned(), [1; 16], owner.clone());
+    owner.begin()?;
+    let url = source.path().to_str().unwrap();
+    let id = registry.register(ROOT, "module", url)?.id;
+    let store = registry.initialize_store(id, settings, source.object_hash())?;
+    let options = git::GitSubprocessOptions::from_settings(settings)?;
+    let remote = ManagedModuleRemote::new(
+        store.clone(),
+        registry.repository_scope(id),
+        options.clone(),
+    );
+    remote.configure_origin(url)?;
+    let first_id = CommitId::from_bytes(first.as_bytes());
+    assert_eq!(
+        remote.fetch(&mut NullCallback).block_on()?,
+        Some(first_id.clone())
+    );
+    assert!(
+        metadata
+            .snapshot()?
+            .record(id, ROOT, "remote-heads", b"refs/heads/main")?
+            .is_none()
+    );
+    assert!(
+        remote
+            .resolve_revision("main", &mut NullCallback)
+            .block_on()
+            .is_err()
+    );
+    assert_eq!(
+        remote
+            .resolve_revision("refs/heads/main", &mut NullCallback)
+            .block_on()?,
+        first_id
+    );
+    assert_eq!(
+        remote
+            .resolve_revision("refs/tags/main", &mut NullCallback)
+            .block_on()?,
+        first_id
+    );
+    assert!(remote.is_published(&first_id).block_on()?);
+    let mut local = store.get_commit(&first_id)?.store_commit().as_ref().clone();
+    local.parents = vec![first_id.clone()];
+    local.description = "unpublished module work".to_owned();
+    local.change_id = ChangeId::from_bytes(&[9; 16]);
+    let (local_id, _) = store.backend().write_commit(local, None).block_on()?;
+    assert!(!remote.is_published(&local_id).block_on()?);
+    owner.commit()?;
+    assert_eq!(
+        metadata
+            .snapshot()?
+            .record(id, ROOT, "remote-heads", b"refs/heads/main")?,
+        Some(first_id.to_bytes())
+    );
+    owner.begin()?;
+    source.find_reference("refs/tags/main")?.delete()?;
+    remote.fetch(&mut NullCallback).block_on()?;
+    assert!(
+        registry
+            .repository_scope(id)
+            .record("remote-heads", b"refs/tags/main")?
+            .is_none()
+    );
+    assert!(
+        metadata
+            .snapshot()?
+            .record(id, ROOT, "remote-heads", b"refs/tags/main")?
+            .is_some()
+    );
+    owner.commit()?;
+    assert!(
+        metadata
+            .snapshot()?
+            .record(id, ROOT, "remote-heads", b"refs/tags/main")?
+            .is_none()
+    );
+    let foreign = ManagedModuleRemote::new(store, registry.scope(id), options);
+    assert!(foreign.configure_origin(url).is_err());
+    let path = registry.git_store_path(id)?;
+    assert!(!path.join("extra").exists());
+    assert!(!path.parent().unwrap().join("op_store").exists());
+    Ok(())
+}
+
 fn empty_git_commit(
     git_repo: &gix::Repository,
     ref_name: &str,

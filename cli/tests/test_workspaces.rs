@@ -13,6 +13,8 @@
 // limitations under the License.
 
 use indoc::indoc;
+use jj_lib::object_id::ObjectId as _;
+use pollster::FutureExt as _;
 use test_case::test_case;
 use testutils::TestResult;
 
@@ -1562,8 +1564,8 @@ fn test_workspaces_unpublished_operation_same_tree() {
     main_dir.run_jj(["new", "-m=B"]).success();
     let b_op_id = main_dir.current_operation_id();
     // Make the repo forget about the B operation
-    main_dir.remove_file(format!(".kk/repo/op_heads/heads/{b_op_id}"));
-    main_dir.write_file(format!(".kk/repo/op_heads/heads/{a_op_id}"), "");
+    crate::common::owner_metadata::replace_operation_head(main_dir.root(), &b_op_id, &a_op_id)
+        .unwrap();
     main_dir
         .run_jj(["new", "-m=C", "--ignore-working-copy"])
         .success();
@@ -1724,10 +1726,8 @@ fn test_workspaces_forget() {
 #[test]
 fn test_workspaces_forget_from_before_workspace_store() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
-
-    main_dir.remove_dir_all(".kk/repo/workspace_store");
+    init_legacy_workspace_without_paths(&main_dir);
 
     let output = main_dir.run_jj(["workspace", "forget"]);
     insta::assert_snapshot!(output, @"
@@ -2676,34 +2676,58 @@ fn test_workspaces_rename_workspace() {
 #[test]
 fn test_workspaces_rename_workspace_from_before_workspace_store() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
-
-    main_dir.remove_dir_all(".kk/repo/workspace_store");
+    let commit = init_legacy_workspace_without_paths(&main_dir);
 
     let output = main_dir.run_jj(["workspace", "rename", "third"]);
     insta::assert_snapshot!(output, @"");
 
-    let output = main_dir.run_jj(["workspace", "list"]);
+    let output = main_dir.run_jj(["workspace", "list", "-T", r#"name ++ "\n""#]);
     insta::assert_snapshot!(output, @"
-    third (current): qpvuntsm e8849ae1 (empty) (no description set)
+    third
     [EOF]
     ");
+    assert_eq!(
+        main_dir
+            .run_jj(["log", "-r", "@", "--no-graph", "-T", "commit_id"])
+            .success()
+            .stdout
+            .raw(),
+        commit
+    );
 
-    // The workspace root is not in the store
+    // Conversion reconstructs the root from the legacy checkout location.
     let output = main_dir.run_jj(["workspace", "root", "--name", "third"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: Workspace has no recorded path: third
-    [EOF]
-    [exit status: 1]
-    ");
+    assert_eq!(
+        std::path::Path::new(output.success().stdout.raw().trim()),
+        main_dir.root()
+    );
 
     let output = main_dir.run_jj(["workspace", "list", "-T", r#"name ++ ": " ++ root ++ "\n""#]);
-    insta::assert_snapshot!(output, @"
-    third: 
-    [EOF]
-    ");
+    assert_eq!(
+        output.success().stdout.raw(),
+        format!("third: {}\n", main_dir.root().display())
+    );
+}
+
+fn init_legacy_workspace_without_paths(directory: &TestWorkDir) -> String {
+    std::fs::create_dir_all(directory.root()).unwrap();
+    let (workspace, repo) = jj_lib::workspace::Workspace::init_internal_git(
+        &testutils::user_settings(),
+        directory.root(),
+        jj_lib::ref_name::WorkspaceName::DEFAULT,
+        gix::hash::Kind::Sha1,
+    )
+    .block_on()
+    .unwrap();
+    let commit = repo
+        .view()
+        .get_wc_commit_id(workspace.workspace_name())
+        .unwrap()
+        .hex();
+    drop((workspace, repo));
+    directory.remove_dir_all(".kk/repo/workspace_store");
+    commit
 }
 
 #[must_use]

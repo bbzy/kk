@@ -16,7 +16,9 @@ use crate::artifacts::Artifact;
 use crate::source::Repository;
 use crate::source::RepositoryTarget;
 
-pub const VERSION: u32 = 9;
+// Version 10 requires materializing the owner's exact managed-module selection.
+// Older peers ignore that descriptor field and can build with missing sources.
+pub const VERSION: u32 = 10;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Task {

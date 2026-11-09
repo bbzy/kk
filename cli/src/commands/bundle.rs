@@ -103,9 +103,15 @@ pub(crate) async fn cmd_bundle(
             }
             let repo = raw.repo_loader().load_at_head(None).await?;
             let options = GitSettings::from_settings(raw.settings())?.to_subprocess_options();
-            bundle::snapshot::stage(&repo, &args.file, options, None)
-                .await
-                .map_err(user_error)?;
+            bundle::snapshot::stage_in_workspace(
+                &repo,
+                &args.file,
+                options,
+                None,
+                raw.workspace_root(),
+            )
+            .await
+            .map_err(user_error)?;
             bundle::snapshot::recover_boundaries(raw.repo_path(), raw.repo_loader())
                 .map_err(user_error)?;
             drop(repo);
@@ -152,10 +158,17 @@ pub(crate) async fn cmd_bundle(
             } else {
                 None
             };
+            let root = workspace.workspace_root().to_owned();
             let mut tx = workspace.start_transaction();
-            let result = bundle::apply(tx.repo_mut(), &args.file, onto.as_ref(), options)
-                .await
-                .map_err(user_error)?;
+            let result = bundle::apply_in_workspace(
+                tx.repo_mut(),
+                &args.file,
+                onto.as_ref(),
+                options,
+                &root,
+            )
+            .await
+            .map_err(user_error)?;
             tx.finish(ui, "apply bundle").await?;
             report_apply(ui, result)?;
         }

@@ -30,6 +30,13 @@ fn read_state(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
             if entry.file_type().unwrap().is_dir() {
                 state.insert(relative, None);
                 visit(root, &path, state);
+            } else if let Some(database) = crate::common::owner_metadata::database_for_file(&path) {
+                if path == database {
+                    state.insert(
+                        relative,
+                        Some(crate::common::owner_metadata::database_state(&database)),
+                    );
+                }
             } else {
                 state.insert(relative, Some(fs::read(path).unwrap()));
             }

@@ -20,11 +20,9 @@ use super::read;
 use super::wrap;
 use crate::backend::CommitId;
 use crate::object_id::ObjectId as _;
-use crate::op_store::OpStore as _;
 use crate::op_store::OperationId;
 use crate::ref_name::RemoteName;
 use crate::settings::UserSettings;
-use crate::simple_op_store::SimpleOpStore;
 
 fn is_shared_index(name: &str) -> bool {
     name.strip_prefix("sharedindex.").is_some_and(|hash| {
@@ -131,7 +129,7 @@ struct RetainedHistory {
 }
 
 async fn retained_history(
-    store: &SimpleOpStore,
+    store: &dyn crate::op_store::OpStore,
     operation: &OperationId,
 ) -> Result<RetainedHistory> {
     let mut retained = RetainedHistory {
@@ -307,7 +305,7 @@ pub(super) async fn collect(
     settings: &UserSettings,
     git: &gix::Repository,
     destination: &Path,
-    store: &SimpleOpStore,
+    store: &dyn crate::op_store::OpStore,
     operation: &OperationId,
 ) -> Result<Vec<FileChange>> {
     let retained = retained_history(store, operation).await?;

@@ -12,11 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::path::PathBuf;
-
 use testutils::TestResult;
 
 use crate::common::TestEnvironment;
+use crate::common::owner_metadata;
 
 /// Integrating an already integrated operation is a no-op
 #[test]
@@ -47,16 +46,10 @@ fn test_integrate_sibling_operation() -> TestResult {
     let unintegrated_id = work_dir.current_operation_id();
     assert_ne!(unintegrated_id, base_op_id);
     // Manually remove the last operation from the operation log
-    let heads_dir = work_dir
-        .root()
-        .join(PathBuf::from_iter([".kk", "repo", "op_heads", "heads"]));
-    std::fs::rename(
-        heads_dir.join(&unintegrated_id),
-        heads_dir.join(&base_op_id),
-    )?;
+    owner_metadata::replace_operation_head(work_dir.root(), &unintegrated_id, &base_op_id)?;
     // We use --ignore-working-copy to prevent the automatic reloading of the repo
     // at the unintegrated operation that's mentioned in
-    // `.kk/working_copy/checkout`.
+    // the owner checkout record.
     let output = work_dir.run_jj(["new", "-m=second", "--ignore-working-copy"]);
     insta::assert_snapshot!(output, @"");
 
@@ -110,17 +103,11 @@ fn test_integrate_rebase_descendants() -> TestResult {
     let unintegrated_id = work_dir.current_operation_id();
     assert_ne!(unintegrated_id, base_op_id);
     // Manually remove the last operation from the operation log
-    let heads_dir = work_dir
-        .root()
-        .join(PathBuf::from_iter([".kk", "repo", "op_heads", "heads"]));
-    std::fs::rename(
-        heads_dir.join(&unintegrated_id),
-        heads_dir.join(&base_op_id),
-    )?;
+    owner_metadata::replace_operation_head(work_dir.root(), &unintegrated_id, &base_op_id)?;
 
     // We use --ignore-working-copy to prevent the automatic reloading of the repo
     // at the unintegrated operation that's mentioned in
-    // `.kk/working_copy/checkout`.
+    // the owner checkout record.
     let output = work_dir.run_jj(["describe", "-m=parent", "--ignore-working-copy"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
@@ -192,17 +179,11 @@ fn test_integrate_concurrent_operations() -> TestResult {
     let unintegrated_id = work_dir.current_operation_id();
     assert_ne!(unintegrated_id, base_op_id);
     // Manually remove the last operation from the operation log
-    let heads_dir = work_dir
-        .root()
-        .join(PathBuf::from_iter([".kk", "repo", "op_heads", "heads"]));
-    std::fs::rename(
-        heads_dir.join(&unintegrated_id),
-        heads_dir.join(&base_op_id),
-    )?;
+    owner_metadata::replace_operation_head(work_dir.root(), &unintegrated_id, &base_op_id)?;
 
     // We use --ignore-working-copy to prevent the automatic reloading of the repo
     // at the unintegrated operation that's mentioned in
-    // `.kk/working_copy/checkout`.
+    // the owner checkout record.
     let output = work_dir.run_jj(["describe", "-m=right", "--ignore-working-copy"]);
     insta::assert_snapshot!(output, @"");
 

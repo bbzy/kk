@@ -58,6 +58,16 @@ impl std::fmt::Debug for CachedFileStates {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Signature([u8; 56]);
 
+impl Signature {
+    pub(super) fn managed(collection: [u8; 16], token: [u8; 16]) -> Self {
+        let mut bytes = [0; 56];
+        bytes[..8].copy_from_slice(b"KKOWN001");
+        bytes[8..24].copy_from_slice(&collection);
+        bytes[24..40].copy_from_slice(&token);
+        Self(bytes)
+    }
+}
+
 struct Delta {
     metadata: proto::TreeState,
     changes: BTreeMap<usize, [u8; 32]>,
@@ -98,6 +108,44 @@ pub(super) fn source_signature(path: &Path) -> Option<Signature> {
         Some(Signature(hash[..56].try_into().unwrap()))
     } else {
         Some(source)
+    }
+}
+
+// The boundary is derived from a completed scan of these exact file-state rows.
+// Losing it only makes the next scan recheck files with racy timestamps.
+pub(super) fn snapshot_mtime(
+    directory: &Path,
+    source: Signature,
+) -> Option<super::MillisSinceEpoch> {
+    let mut bytes = [0; 76];
+    let mut file = File::open(directory.join("tree_state.timestamp")).ok()?;
+    if file.metadata().ok()?.len() != bytes.len() as u64 {
+        return None;
+    }
+    file.read_exact(&mut bytes).ok()?;
+    if &bytes[..8] != b"KKTIME01"
+        || bytes[8..64] != source.0
+        || crc32fast::hash(&bytes[..72]) != u32_at(&bytes, 72)
+    {
+        return None;
+    }
+    let mtime = i64::from_le_bytes(bytes[64..72].try_into().unwrap());
+    (mtime > 0).then_some(super::MillisSinceEpoch(mtime))
+}
+
+pub(super) fn save_snapshot_mtime(
+    directory: &Path,
+    source: Signature,
+    mtime: super::MillisSinceEpoch,
+) {
+    let mut bytes = [0; 76];
+    bytes[..8].copy_from_slice(b"KKTIME01");
+    bytes[8..64].copy_from_slice(&source.0);
+    bytes[64..72].copy_from_slice(&mtime.0.to_le_bytes());
+    let crc = crc32fast::hash(&bytes[..72]);
+    bytes[72..].copy_from_slice(&crc.to_le_bytes());
+    if let Err(err) = write_named_cache(directory, "tree_state.timestamp", &bytes) {
+        tracing::debug!(%err, "could not cache file-state snapshot timestamp");
     }
 }
 
@@ -721,6 +769,35 @@ mod tests {
     use super::*;
     use jj_core::repo_path::RepoPath;
     use jj_core::repo_path::RepoPathBuf;
+
+    #[test]
+    fn snapshot_timestamp_requires_matching_intact_source() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = Signature::managed([1; 16], [2; 16]);
+        let time = super::super::MillisSinceEpoch(123);
+        assert_eq!(snapshot_mtime(directory.path(), source), None);
+        save_snapshot_mtime(directory.path(), source, time);
+        assert_eq!(snapshot_mtime(directory.path(), source), Some(time));
+        assert_eq!(
+            snapshot_mtime(directory.path(), Signature::managed([1; 16], [3; 16])),
+            None
+        );
+        assert_eq!(
+            snapshot_mtime(directory.path(), Signature::managed([4; 16], [2; 16])),
+            None
+        );
+        let path = directory.path().join("tree_state.timestamp");
+        let original = fs::read(&path)?;
+        let mut damaged = original.clone();
+        damaged[64] ^= 1;
+        fs::write(&path, &damaged)?;
+        assert_eq!(snapshot_mtime(directory.path(), source), None);
+        fs::write(&path, &original[..75])?;
+        assert_eq!(snapshot_mtime(directory.path(), source), None);
+        save_snapshot_mtime(directory.path(), source, super::super::MillisSinceEpoch(0));
+        assert_eq!(snapshot_mtime(directory.path(), source), None);
+        Ok(())
+    }
 
     fn fixtures(count: usize) -> FileStatesMap {
         let entries = (0..count)

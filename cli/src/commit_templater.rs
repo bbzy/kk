@@ -1782,6 +1782,13 @@ where
             let repo = language.repo;
             let index = match language.id_prefix_context.populate(repo).block_on() {
                 Ok(index) => index,
+                Err(err @ jj_lib::id_prefix::IdPrefixIndexLoadError::Imported(_)) => {
+                    return Err(TemplateParseError::expression(
+                        "Failed to load module short-prefixes index",
+                        function.name_span,
+                    )
+                    .with_source(err));
+                }
                 Err(err) => {
                     // Not an error because we can still produce somewhat
                     // reasonable output.
@@ -2726,6 +2733,38 @@ mod tests {
         template_aliases_map: TemplateAliasesMap,
         immutable_expression: Arc<UserRevsetExpression>,
         extra_functions: HashMap<&'static str, BuildFunctionFn>,
+    }
+
+    #[test]
+    fn imported_prefix_history_is_loaded_only_for_shortest_and_errors_propagate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut env = CommitTemplateTestEnv::init();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let observed = loads.clone();
+        env.id_prefix_context = IdPrefixContext::from_commit_change_ids_loader(move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        });
+        assert!(
+            env.parse::<Commit>("commit_id.short(8) ++ change_id.short(8)")
+                .is_ok()
+        );
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+        assert!(
+            env.parse::<Commit>("commit_id.shortest(8) ++ change_id.shortest(8)")
+                .is_ok()
+        );
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert!(env.parse::<Commit>("commit_id.shortest(8)").is_ok());
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        env.id_prefix_context = IdPrefixContext::from_commit_change_ids_loader(|| {
+            Err(jj_lib::backend::BackendError::Other(
+                "damaged module metadata".into(),
+            ))
+        });
+        assert!(env.parse::<Commit>("commit_id.short(8)").is_ok());
+        assert!(env.parse::<Commit>("commit_id.shortest(8)").is_err());
     }
 
     impl CommitTemplateTestEnv {

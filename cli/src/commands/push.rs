@@ -608,6 +608,7 @@ pub async fn cmd_push(
             // Commit the current transaction as a sign-only transaction,
             // then open a new transaction for the push itself.
             tx.finish(ui, "sign commits before push").await?;
+            command.publish_repository_metadata()?;
             tx = workspace_command.start_transaction();
             for (name, target) in created_bookmark_targets {
                 tx.repo_mut().set_local_bookmark_target(&name, target);
@@ -762,6 +763,9 @@ pub async fn cmd_push(
         };
 
         tx.finish(ui, description).await?;
+        // Successful remote updates cannot be rolled back by the error below.
+        // Publish their local tracking state even when another update failed.
+        command.publish_repository_metadata()?;
     }
 
     if all_ok {

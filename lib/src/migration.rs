@@ -16,6 +16,9 @@
 
 mod git_cleanup;
 mod journal_bytes;
+#[cfg(feature = "git")]
+pub mod owner;
+pub mod owner_history;
 mod plain_git;
 
 use std::collections::BTreeMap;
@@ -24,6 +27,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use prost::Message as _;
 use serde::Deserialize;
@@ -38,8 +42,8 @@ use crate::file_util::path_to_bytes;
 use crate::file_util::persist_temp_file;
 use crate::file_util::relative_path;
 use crate::lock::FileLock;
+use crate::metadata::{MetadataSession, MetadataStore, ROOT};
 use crate::object_id::ObjectId as _;
-use crate::op_store::OpStore as _;
 use crate::op_store::Operation;
 use crate::op_store::OperationId;
 use crate::op_store::RootOperationData;
@@ -110,7 +114,8 @@ struct Inspection {
     workspaces: BTreeMap<WorkspaceNameBuf, PathBuf>,
     old_operation: OperationId,
     view: View,
-    op_store: SimpleOpStore,
+    op_store: Box<dyn crate::op_store::OpStore>,
+    owner_metadata: Option<Arc<MetadataSession>>,
     files: Vec<FileChange>,
     metadata_roots: Vec<PathBuf>,
     pointers: Vec<FileChange>,
@@ -242,6 +247,7 @@ fn add_workspace(
     root: &Path,
     repo: &Path,
     expected_name: Option<&WorkspaceNameBuf>,
+    owner: Option<&Arc<MetadataSession>>,
 ) -> Result<()> {
     let root = canonical(root)?;
     if workspace_repo(&root)? != repo {
@@ -252,9 +258,42 @@ fn add_workspace(
     }
 
     let metadata = metadata_dir(&root)?;
-    require_type(&metadata, "working_copy", "local")?;
-    let checkout = Checkout::decode(read(&metadata.join("working_copy/checkout"))?.as_slice())
-        .map_err(wrap)?;
+    let checkout = if let Some(owner) = owner {
+        require_type(
+            &metadata,
+            "working_copy",
+            crate::local_working_copy::LocalWorkingCopy::MANAGED_NAME,
+        )?;
+        let id = read(&metadata.join("working_copy/owner"))?
+            .try_into()
+            .map_err(|_| wrap("Invalid owner workspace locator"))?;
+        let registry = crate::managed_workspace_store::ManagedWorkspaceStore::new(
+            repo.to_owned(),
+            owner.scope(ROOT, ROOT),
+        );
+        let name = registry.workspace_name(id).map_err(wrap)?;
+        let scope = owner.scope(ROOT, id);
+        let bytes = scope
+            .record("checkout", b"")
+            .map_err(wrap)?
+            .ok_or_else(|| wrap("Missing owner checkout metadata"))?;
+        let checkout = Checkout::decode(bytes.as_slice()).map_err(wrap)?;
+        if checkout.workspace_name != name.as_str() {
+            return fail("Owner checkout and workspace identity disagree.");
+        }
+        crate::local_working_copy::validate_managed_tree_state(&scope).map_err(wrap)?;
+        checkout
+    } else {
+        require_type(&metadata, "working_copy", "local")?;
+        let tree_state_path = metadata.join("working_copy/tree_state");
+        crate::local_working_copy::validate_tree_state(&tree_state_path).map_err(|error| {
+            wrap(format!(
+                "Cannot decode {}: {error}",
+                tree_state_path.display()
+            ))
+        })?;
+        Checkout::decode(read(&metadata.join("working_copy/checkout"))?.as_slice()).map_err(wrap)?
+    };
     if checkout.operation_id.len() != 64 {
         return fail(format!(
             "Invalid working-copy operation ID in {}",
@@ -262,13 +301,6 @@ fn add_workspace(
         ));
     }
 
-    let tree_state_path = metadata.join("working_copy/tree_state");
-    crate::local_working_copy::validate_tree_state(&tree_state_path).map_err(|error| {
-        wrap(format!(
-            "Cannot decode {}: {error}",
-            tree_state_path.display()
-        ))
-    })?;
     let name: WorkspaceNameBuf = checkout.workspace_name.into();
     if expected_name.is_some_and(|expected| expected != &name) {
         return fail(format!(
@@ -431,12 +463,65 @@ fn collect_registration_files(
     Ok(())
 }
 
+fn load_owner_metadata(repo: &Path, writable: bool) -> Result<Option<Arc<MetadataSession>>> {
+    if read(&repo.join("store/type"))? != crate::git_backend::GitBackend::MANAGED_NAME.as_bytes() {
+        return Ok(None);
+    }
+    require_type(
+        repo,
+        "op_store",
+        crate::managed_op_store::ManagedOpStore::NAME,
+    )?;
+    require_type(
+        repo,
+        "op_heads",
+        crate::managed_op_store::ManagedOpHeadsStore::NAME,
+    )?;
+    require_type(
+        repo,
+        "workspace_store",
+        crate::managed_workspace_store::ManagedWorkspaceStore::NAME,
+    )?;
+    let metadata = MetadataStore::load(&repo.join("metadata.db"), writable).map_err(wrap)?;
+    let owner = metadata.session().map_err(wrap)?;
+    if owner.pending_preparation().map_err(wrap)?.is_some() {
+        return fail("Interrupted owner metadata operation; resume it before running kk migrate.");
+    }
+    Ok(Some(Arc::new(owner)))
+}
+
+fn operation_heads(
+    repo: &Path,
+    owner: Option<&Arc<MetadataSession>>,
+) -> Box<dyn crate::op_heads_store::OpHeadsStore> {
+    if let Some(owner) = owner {
+        Box::new(crate::managed_op_store::ManagedOpHeadsStore::new(
+            owner.scope(ROOT, ROOT),
+        ))
+    } else {
+        Box::new(SimpleOpHeadsStore::load(&repo.join("op_heads")))
+    }
+}
+
 async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Result<Inspection> {
-    require_type(repo, "store", "git")?;
-    require_type(repo, "op_store", SimpleOpStore::NAME)?;
-    require_type(repo, "op_heads", SimpleOpHeadsStore::NAME)?;
+    inspect_with_access(settings, repo, selected, false).await
+}
+
+async fn inspect_with_access(
+    settings: &UserSettings,
+    repo: &Path,
+    selected: &Path,
+    writable: bool,
+) -> Result<Inspection> {
+    let owner_metadata = load_owner_metadata(repo, writable)?;
+    if owner_metadata.is_none() {
+        require_type(repo, "store", "git")?;
+        require_type(repo, "op_store", SimpleOpStore::NAME)?;
+        require_type(repo, "op_heads", SimpleOpHeadsStore::NAME)?;
+    }
     require_type(repo, "index", crate::default_index::DefaultIndexStore::NAME)?;
-    if let Some(kind) = optional_read(&repo.join("workspace_store/type"))?
+    if owner_metadata.is_none()
+        && let Some(kind) = optional_read(&repo.join("workspace_store/type"))?
         && kind != crate::simple_workspace_store::SimpleWorkspaceStore::NAME.as_bytes()
     {
         return fail("Unsupported workspace-store metadata; use a compatible Jujutsu version.");
@@ -445,8 +530,8 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| wrap("Cannot determine the repository owner workspace"))?;
-    let owner_metadata = metadata_dir(owner)?;
-    if canonical(&owner_metadata.join("repo"))? != repo || owner_metadata.join("repo").is_file() {
+    let owner_directory = metadata_dir(owner)?;
+    if canonical(&owner_directory.join("repo"))? != repo || owner_directory.join("repo").is_file() {
         return fail("Unsupported repository owner layout.");
     }
 
@@ -533,9 +618,15 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
     let root_data = RootOperationData {
         root_commit_id: CommitId::from_bytes(git.object_hash().null_ref().as_bytes()),
     };
-    let op_store = SimpleOpStore::load(&repo.join("op_store"), root_data);
-    use crate::op_heads_store::OpHeadsStore as _;
-    let heads = SimpleOpHeadsStore::load(&repo.join("op_heads"))
+    let op_store: Box<dyn crate::op_store::OpStore> = if let Some(owner) = &owner_metadata {
+        Box::new(crate::managed_op_store::ManagedOpStore::new(
+            owner.scope(ROOT, ROOT),
+            root_data,
+        ))
+    } else {
+        Box::new(SimpleOpStore::load(&repo.join("op_store"), root_data))
+    };
+    let heads = operation_heads(repo, owner_metadata.as_ref())
         .get_op_heads()
         .await
         .map_err(wrap)?;
@@ -550,20 +641,43 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
         .map_err(wrap)?;
     let view = op_store.read_view(&operation.view_id).await.map_err(wrap)?;
     let mut workspaces = BTreeMap::new();
-    add_workspace(&mut workspaces, owner, repo, None)?;
-    add_workspace(&mut workspaces, selected, repo, None)?;
+    add_workspace(&mut workspaces, owner, repo, None, owner_metadata.as_ref())?;
+    add_workspace(
+        &mut workspaces,
+        selected,
+        repo,
+        None,
+        owner_metadata.as_ref(),
+    )?;
     let worktrees = collect_worktrees(&source)?;
     for root in worktrees.keys() {
-        add_workspace(&mut workspaces, root, repo, None)?;
+        add_workspace(&mut workspaces, root, repo, None, owner_metadata.as_ref())?;
     }
 
-    if let Some(bytes) = optional_read(&repo.join("workspace_store/index"))? {
+    if let Some(owner) = &owner_metadata {
+        use crate::workspace_store::WorkspaceStore as _;
+        let registry = crate::managed_workspace_store::ManagedWorkspaceStore::new(
+            repo.to_owned(),
+            owner.scope(ROOT, ROOT),
+        );
+        for (name, path) in registry.workspace_paths().map_err(wrap)? {
+            if view.wc_commit_ids.contains_key(&name) {
+                add_workspace(&mut workspaces, &path, repo, Some(&name), Some(owner))?;
+            }
+        }
+    } else if let Some(bytes) = optional_read(&repo.join("workspace_store/index"))? {
         let entries = Workspaces::decode(bytes.as_slice()).map_err(wrap)?;
         for entry in entries.workspaces {
             let name: WorkspaceNameBuf = entry.name.into();
             if view.wc_commit_ids.contains_key(&name) {
                 let path = path_from_bytes(&entry.path).map_err(wrap)?;
-                add_workspace(&mut workspaces, &repo.join(path), repo, Some(&name))?;
+                add_workspace(
+                    &mut workspaces,
+                    &repo.join(path),
+                    repo,
+                    Some(&name),
+                    owner_metadata.as_ref(),
+                )?;
             }
         }
     }
@@ -695,7 +809,14 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
         )?;
     }
     files.extend(
-        git_cleanup::collect(settings, &git, &destination, &op_store, &old_operation).await?,
+        git_cleanup::collect(
+            settings,
+            &git,
+            &destination,
+            op_store.as_ref(),
+            &old_operation,
+        )
+        .await?,
     );
     let before_config = read(&source.join("config"))?;
     if colocated {
@@ -729,6 +850,7 @@ async fn inspect(settings: &UserSettings, repo: &Path, selected: &Path) -> Resul
         old_operation,
         view,
         op_store,
+        owner_metadata,
         files,
         metadata_roots,
         pointers,
@@ -889,9 +1011,14 @@ fn remove_empty_directories(directory: &Path) -> Result<()> {
 }
 
 fn lock_paths(repo: &Path, workspaces: impl Iterator<Item = PathBuf>) -> Result<Vec<FileLock>> {
-    let mut paths = BTreeSet::from([repo.join("op_heads/heads/lock")]);
-    if repo.join("workspace_store").is_dir() {
-        paths.insert(repo.join("workspace_store/index.lock"));
+    // The exclusive maintenance lock already excludes owner writers. Owner
+    // metadata has no per-store lock files or legacy heads directory.
+    let mut paths = BTreeSet::new();
+    if read(&repo.join("store/type"))? != crate::git_backend::GitBackend::MANAGED_NAME.as_bytes() {
+        paths.insert(repo.join("op_heads/heads/lock"));
+        if repo.join("workspace_store").is_dir() {
+            paths.insert(repo.join("workspace_store/index.lock"));
+        }
     }
 
     for root in workspaces {
@@ -923,7 +1050,7 @@ async fn recover(repo: &Path) -> Result<()> {
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| wrap("Invalid repository path"))?;
-    if !matches!(journal.version, 2..=4)
+    if !matches!(journal.version, 2..=5)
         || journal.metadata_path(&journal.repository)? != repo
         || journal.destination != journal.repository.join("store/git")
         || (journal.source != journal.destination && journal.source != owner.join(".git"))
@@ -968,8 +1095,11 @@ async fn recover(repo: &Path) -> Result<()> {
     }
 
     let _locks = lock_paths(repo, journal.workspaces.iter().cloned())?;
-    use crate::op_heads_store::OpHeadsStore as _;
-    let heads_store = SimpleOpHeadsStore::load(&repo.join("op_heads"));
+    let owner = load_owner_metadata(repo, true)?;
+    if (journal.version == 5) != owner.is_some() {
+        return fail("Migration journal and operation storage format disagree.");
+    }
+    let heads_store = operation_heads(repo, owner.as_ref());
     let heads = heads_store.get_op_heads().await.map_err(wrap)?;
     let old = operation_id(&journal.old_operation)?;
     let new = operation_id(&journal.new_operation)?;
@@ -991,6 +1121,8 @@ async fn recover(repo: &Path) -> Result<()> {
         }
 
         drop(_locks);
+        drop(heads_store);
+        drop(owner);
         return finish_metadata(&journal, &mut |_| Ok(()));
     }
 
@@ -1028,10 +1160,16 @@ async fn recover(repo: &Path) -> Result<()> {
         )?;
     }
 
+    if let Some(owner) = &owner {
+        owner.begin().map_err(wrap)?;
+    }
     heads_store
         .update_op_heads(&heads, &old)
         .await
         .map_err(wrap)?;
+    if let Some(owner) = &owner {
+        owner.commit().map_err(wrap)?;
+    }
     finish_journal(repo)
 }
 
@@ -1152,7 +1290,7 @@ async fn migrate_with_hook(
     }
     recover(&repo).await?;
     let repo = workspace_repo(selected)?;
-    let inspection = inspect(settings, &repo, selected).await?;
+    let inspection = inspect_with_access(settings, &repo, selected, true).await?;
     let _locks = lock_paths(&repo, inspection.workspaces.values().cloned())?;
     let current = inspect(settings, &repo, selected).await?;
     if inspection.old_operation != current.old_operation
@@ -1176,6 +1314,9 @@ async fn migrate_with_hook(
         });
     }
 
+    if let Some(owner) = &inspection.owner_metadata {
+        owner.begin().map_err(wrap)?;
+    }
     let mut view = inspection.view;
     sanitize_view(&mut view);
     let view_id = inspection.op_store.write_view(&view).await.map_err(wrap)?;
@@ -1194,10 +1335,20 @@ async fn migrate_with_hook(
         .write_operation(&operation)
         .await
         .map_err(wrap)?;
-    sync_directory(&repo.join("op_store/views"))?;
-    sync_directory(&repo.join("op_store/operations"))?;
+    if let Some(owner) = &inspection.owner_metadata {
+        // Make the immutable operation available before the filesystem journal
+        // can publish its head. A crash here leaves only an unreachable object.
+        owner.commit().map_err(wrap)?;
+    } else {
+        sync_directory(&repo.join("op_store/views"))?;
+        sync_directory(&repo.join("op_store/operations"))?;
+    }
     let mut journal = Journal {
-        version: 4,
+        version: if inspection.owner_metadata.is_some() {
+            5
+        } else {
+            4
+        },
         repository: repo.clone(),
         source: inspection.source,
         destination: inspection.destination,
@@ -1218,6 +1369,10 @@ async fn migrate_with_hook(
     .await;
     if let Err(error) = result {
         drop(_locks);
+        // A journal replacement can succeed before its directory sync fails.
+        // Recovery may therefore finish a committed metadata rename here too.
+        drop(inspection.op_store);
+        drop(inspection.owner_metadata);
         return match recover(&repo).await {
             Ok(()) => Err(wrap(format!(
                 "Migration failed and was rolled back: {error}"
@@ -1232,6 +1387,9 @@ async fn migrate_with_hook(
     // FileLock removes its path on drop. Release these before moving metadata;
     // the persistent maintenance lock and journal continue to exclude kk writers.
     drop(_locks);
+    // Close SQLite handles before a colocated metadata directory is renamed.
+    drop(inspection.op_store);
+    drop(inspection.owner_metadata);
     finish_metadata(&journal, &mut hook)?;
     Ok(MigrationSummary {
         changed: true,
@@ -1284,17 +1442,24 @@ async fn apply(
 
     hook(Step::UpdatedFiles)?;
 
-    use crate::op_heads_store::OpHeadsStore as _;
     // The operation-head lock is already held. Do not use Transaction::publish,
     // which would try to acquire that lock again.
-    SimpleOpHeadsStore::load(&repo.join("op_heads"))
+    let owner = load_owner_metadata(repo, true)?;
+    if let Some(owner) = &owner {
+        owner.begin().map_err(wrap)?;
+    }
+    operation_heads(repo, owner.as_ref())
         .update_op_heads(
             &[operation_id(&journal.old_operation)?],
             &operation_id(&journal.new_operation)?,
         )
         .await
         .map_err(wrap)?;
-    sync_directory(&repo.join("op_heads/heads"))?;
+    if let Some(owner) = &owner {
+        owner.commit().map_err(wrap)?;
+    } else {
+        sync_directory(&repo.join("op_heads/heads"))?;
+    }
     hook(Step::Published)
 }
 
@@ -1310,6 +1475,7 @@ mod tests {
     use crate::default_backend_factories::default_backend_factories;
     use crate::default_backend_factories::default_working_copy_factories;
     use crate::op_heads_store::OpHeadsStore as _;
+    use crate::op_store::OpStore as _;
     use crate::op_store::RefTarget;
     use crate::op_store::RemoteRef;
     use crate::op_store::RemoteRefState;
@@ -1331,26 +1497,42 @@ mod tests {
         }
 
         fn with_hash(object_hash: gix::hash::Kind) -> Self {
+            Self::with_storage(object_hash, false)
+        }
+
+        fn with_storage(object_hash: gix::hash::Kind, managed: bool) -> Self {
             let parent = std::env::var_os("TEMP_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir);
             let directory = tempfile::Builder::new()
                 .prefix("kk-migration-")
-                .tempdir_in(parent)
+                .tempdir_in(canonical(&parent).unwrap())
                 .unwrap();
             let owner = directory.path().join("owner");
             fs::create_dir(&owner).unwrap();
             let settings =
                 UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)
                     .unwrap();
-            let (workspace, repo) = Workspace::init_internal_git(
-                &settings,
-                &owner,
-                crate::ref_name::WorkspaceName::DEFAULT,
-                object_hash,
-            )
-            .block_on()
-            .unwrap();
+            let (workspace, repo) = if managed {
+                Workspace::init_owned_internal_git(
+                    &settings,
+                    &owner,
+                    crate::ref_name::WorkspaceName::DEFAULT,
+                    object_hash,
+                    &default_backend_factories(),
+                )
+                .block_on()
+                .unwrap()
+            } else {
+                Workspace::init_internal_git(
+                    &settings,
+                    &owner,
+                    crate::ref_name::WorkspaceName::DEFAULT,
+                    object_hash,
+                )
+                .block_on()
+                .unwrap()
+            };
             let repo_path = workspace.repo_path().to_owned();
             fs::write(repo_path.join("maintenance.lock"), "").unwrap();
             drop(repo);
@@ -2821,6 +3003,133 @@ mod tests {
             "{error}"
         );
         assert_eq!(state(fixture._directory.path()), before);
+    }
+
+    #[test]
+    fn owner_preflight_does_not_upgrade_metadata() {
+        let fixture = Fixture::with_storage(gix::hash::Kind::Sha1, true);
+        let database = fixture.repo.join("metadata.db");
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE metadata_records DROP COLUMN generation;
+             DROP TABLE metadata_record_deletions; PRAGMA user_version=1;",
+            )
+            .unwrap();
+        drop(connection);
+        let before = fs::read(&database).unwrap();
+        assert!(
+            migrate(&fixture.settings, &fixture.owner)
+                .block_on()
+                .is_err()
+        );
+        assert_eq!(fs::read(&database).unwrap(), before);
+        assert!(!is_incomplete(&fixture.repo));
+    }
+
+    #[test]
+    fn owner_committed_cleanup_recovers_metadata_rename() {
+        let mut fixture = Fixture::with_storage(gix::hash::Kind::Sha1, true);
+        fixture.colocate();
+        fixture.use_legacy_metadata();
+        let locator = fs::read(fixture.owner.join(".jj/working_copy/owner")).unwrap();
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            migrate_with_hook(&fixture.settings, &fixture.owner, |step| {
+                assert_ne!(step, Step::Committed, "injected interruption");
+                Ok(())
+            })
+            .block_on()
+        }));
+        assert!(result.is_err());
+        assert!(is_incomplete(&fixture.repo));
+        migrate(&fixture.settings, &fixture.owner)
+            .block_on()
+            .unwrap();
+        fixture.repo = fixture.owner.join(".kk/repo");
+        assert!(!fixture.owner.join(".jj").exists());
+        assert!(!is_incomplete(&fixture.repo));
+        assert_eq!(
+            fs::read(fixture.owner.join(".kk/working_copy/owner")).unwrap(),
+            locator
+        );
+        fixture.load(&fixture.owner);
+    }
+
+    #[test_case(Step::Prepared, false)]
+    #[test_case(Step::UpdatedFiles, false)]
+    #[test_case(Step::Published, false)]
+    #[test_case(Step::Committed, false)]
+    #[test_case(Step::Prepared, true)]
+    #[test_case(Step::UpdatedFiles, true)]
+    #[test_case(Step::Published, true)]
+    #[test_case(Step::Committed, true)]
+    fn owner_cleanup_recovers_without_changing_workspace_metadata(step: Step, fresh: bool) {
+        for hash in [gix::hash::Kind::Sha1, gix::hash::Kind::Sha256] {
+            let fixture = Fixture::with_storage(hash, fresh);
+            fs::write(
+                fixture.repo.join("store/git/COMMIT_EDITMSG"),
+                "old message\n",
+            )
+            .unwrap();
+            if fresh {
+                assert!(!fixture.repo.join("op_heads/heads").exists());
+            } else {
+                owner::migrate(&fixture.settings, &fixture.repo)
+                    .block_on()
+                    .unwrap();
+            }
+            let operation = || {
+                let owner = load_owner_metadata(&fixture.repo, false).unwrap();
+                operation_heads(&fixture.repo, owner.as_ref())
+                    .get_op_heads()
+                    .block_on()
+                    .unwrap()[0]
+                    .clone()
+            };
+            let old = operation();
+            let workspace = || {
+                let owner = load_owner_metadata(&fixture.repo, false).unwrap().unwrap();
+                let id = fs::read(fixture.owner.join(".kk/working_copy/owner"))
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+                let scope = owner.scope(ROOT, id);
+                ["checkout", "tree-metadata", "file-states"]
+                    .map(|kind| scope.records(kind, b"").unwrap())
+            };
+            let before = workspace();
+            fs::write(fixture.owner.join("pending"), b"unsnapshotted\r\n").unwrap();
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                migrate_with_hook(&fixture.settings, &fixture.owner, |current| {
+                    assert_ne!(current, step, "injected interruption");
+                    Ok(())
+                })
+                .block_on()
+            }));
+            assert!(result.is_err());
+            assert!(is_incomplete(&fixture.repo));
+            migrate(&fixture.settings, &fixture.owner)
+                .block_on()
+                .unwrap();
+            assert!(!is_incomplete(&fixture.repo));
+            assert_ne!(operation(), old);
+            assert_eq!(workspace(), before);
+            assert_eq!(
+                fs::read(fixture.owner.join("pending")).unwrap(),
+                b"unsnapshotted\r\n"
+            );
+            let inspection = inspect(&fixture.settings, &fixture.repo, &fixture.owner)
+                .block_on()
+                .unwrap();
+            assert!(!inspection.changed());
+            assert!(inspection.op_store.read_operation(&old).block_on().is_ok());
+            assert!(
+                !migrate(&fixture.settings, &fixture.owner)
+                    .block_on()
+                    .unwrap()
+                    .changed
+            );
+        }
     }
 
     #[test_case(Step::Prepared)]

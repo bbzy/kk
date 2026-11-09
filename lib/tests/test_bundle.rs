@@ -78,6 +78,63 @@ fn transfer_snapshots(
 }
 
 #[test]
+fn test_snapshot_fetch_request_preserves_legacy_owner_schema() -> TestResult {
+    use jj_lib::metadata::{MetadataStore, ROOT};
+
+    for prepared in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("metadata.db");
+        fs::File::create(&path)?;
+        let metadata = MetadataStore::initialize(&path)?;
+        let original = serde_json::json!({"selection": "original"});
+        if prepared {
+            let owner = metadata.session()?;
+            owner.begin()?;
+            owner
+                .scope(ROOT, ROOT)
+                .set_record("state", b"", Some(vec![1]))?;
+            owner.prepare_filesystem(&serde_json::to_vec(&serde_json::json!({
+                "kind": "snapshot-import", "version": 1,
+                "journal": {"commits": [], "boundaries": [], "payloads": 0,
+                    "reindex": false, "fetch_request": original}
+            }))?)?;
+            owner.abort();
+        }
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.execute_batch(
+            "ALTER TABLE metadata_records DROP COLUMN generation;
+            DROP TABLE metadata_record_deletions; PRAGMA user_version=1;",
+        )?;
+        let generation = metadata.snapshot()?.generation();
+        let pending = metadata.pending_preparation()?;
+        assert!(matches!(
+            MetadataStore::load(&path, false),
+            Err(jj_lib::metadata::MetadataError::Version(1))
+        ));
+        let other = serde_json::json!({"selection": "different"});
+        let result = bundle::snapshot::verify_fetch_request(directory.path(), &other);
+        if prepared {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Interrupted history import")
+            );
+            bundle::snapshot::verify_fetch_request(directory.path(), &original)?;
+        } else {
+            result?;
+        }
+        assert_eq!(metadata.snapshot()?.generation(), generation);
+        assert_eq!(metadata.pending_preparation()?, pending);
+        assert_eq!(
+            connection.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_snapshot_seed_append_and_deepen_preserve_original_ids() -> TestResult {
     let source = TestRepo::init_with_backend(TestRepoBackend::Git);
     let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
@@ -1024,11 +1081,13 @@ fn test_bundle_sync_rejects_requests_outside_offer() -> TestResult {
     for missing in [
         bundle::sync::Missing {
             commits: vec!["f".repeat(40)],
+            modules: vec![],
             lfs: vec![],
             objects: vec![],
         },
         bundle::sync::Missing {
             commits: vec![],
+            modules: vec![],
             lfs: vec!["f".repeat(64)],
             objects: vec![],
         },

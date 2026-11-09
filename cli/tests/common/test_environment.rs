@@ -133,7 +133,9 @@ impl TestEnvironment {
     /// Use `run_jj_with()` to run command within customized environment.
     #[must_use]
     pub fn new_jj_cmd(&self) -> assert_cmd::Command {
-        let jj_path = assert_cmd::cargo::cargo_bin!("kk");
+        // Cross-built runners can use a collected native executable instead of
+        // the build host's compile-time path. Cargo's usual path remains default.
+        let jj_path = crate::common::test_binary!("kk");
         let mut cmd = assert_cmd::Command::new(jj_path);
         cmd.current_dir(&self.env_root);
         cmd.env_clear();
@@ -258,7 +260,7 @@ impl TestEnvironment {
     ///
     /// Windows machines may not have the echo executable installed.
     pub fn set_up_fake_echo_merge_tool(&self) {
-        let echo_path = assert_cmd::cargo::cargo_bin!("fake-echo");
+        let echo_path = crate::common::test_binary!("fake-echo");
         assert!(echo_path.is_file());
         let echo_path = to_toml_value(echo_path.to_str().unwrap());
         self.add_config(formatdoc!("merge-tools.fake-echo.program = {echo_path}"));
@@ -366,9 +368,66 @@ impl TestWorkDir<'_> {
                 .join("store/git")
         } else if pointer.is_dir() {
             pointer.join("store/git")
+        } else if self.root.join(".git").exists() {
+            self.root.join(".git")
+        } else if let Some((registry, module)) = self.managed_module() {
+            registry.git_store_path(module).unwrap().join("git")
         } else {
             self.root.join(".git")
         }
+    }
+
+    /// Resolves a loaded module through its owner's placement registry. This
+    /// inspects metadata only; it neither runs a child CLI nor snapshots files.
+    pub fn managed_module(
+        &self,
+    ) -> Option<(
+        jj_lib::submodule::managed::ManagedModules,
+        jj_lib::metadata::Identity,
+    )> {
+        use jj_lib::metadata::{MetadataStore, ROOT};
+        use jj_lib::submodule::managed::ManagedModules;
+
+        if self.root.join(".kk").is_dir() {
+            return None;
+        }
+        let owner_root = self
+            .root
+            .ancestors()
+            .skip(1)
+            .find(|path| path.join(".kk").is_dir())?;
+        let metadata = owner_root.join(".kk");
+        let locator = metadata.join("working_copy/owner");
+        if !locator.is_file() {
+            return None;
+        }
+        let workspace = std::fs::read(locator).unwrap().try_into().unwrap();
+        let mut repository = metadata.join("repo");
+        if repository.is_file() {
+            let bytes = std::fs::read(&repository).unwrap();
+            repository = metadata.join(jj_lib::file_util::path_from_bytes(&bytes).unwrap());
+        }
+        let store = MetadataStore::load(&repository.join("metadata.db"), false).unwrap();
+        let registry = ManagedModules::new(
+            repository,
+            workspace,
+            std::sync::Arc::new(store.session().unwrap()),
+        );
+        let mut directory = owner_root.to_owned();
+        let mut module = ROOT;
+        while directory != self.root {
+            let next = registry
+                .placements(module)
+                .unwrap()
+                .into_iter()
+                .find(|(path, _)| {
+                    self.root
+                        .starts_with(directory.join(path.as_internal_file_string()))
+                })?;
+            directory.push(next.0.as_internal_file_string());
+            module = next.1;
+        }
+        Some((registry, module))
     }
 
     /// Loads a fixture using the same resolved configuration and deterministic
@@ -425,6 +484,11 @@ impl TestWorkDir<'_> {
         if tx.repo().has_changes() {
             tx.commit("import fixture Git refs").block_on().unwrap();
         }
+        if let Some(owner) = workspace.repo_loader().owner_metadata()
+            && owner.has_pending_changes()
+        {
+            owner.commit().unwrap();
+        }
 
         stats
     }
@@ -478,6 +542,11 @@ impl TestWorkDir<'_> {
 
         tx.repo_mut().add_heads(&commits).block_on().unwrap();
         tx.commit("seed fixture Git refs").block_on().unwrap();
+        if let Some(owner) = workspace.repo_loader().owner_metadata()
+            && owner.has_pending_changes()
+        {
+            owner.commit().unwrap();
+        }
     }
 
     /// Imports an existing disposable Git fixture into internal bare storage.
@@ -610,9 +679,29 @@ impl TestWorkDir<'_> {
     /// snapshotting. `TestWorkDir` must be at the workspace root.
     #[track_caller]
     pub fn current_operation_id(&self) -> String {
-        let heads_dir = self
-            .root()
-            .join(PathBuf::from_iter([".kk", "repo", "op_heads", "heads"]));
+        let metadata_dir = self.root().join(".kk");
+        let mut repository = metadata_dir.join("repo");
+        if repository.is_file() {
+            let bytes = std::fs::read(&repository).unwrap();
+            repository = metadata_dir.join(jj_lib::file_util::path_from_bytes(&bytes).unwrap());
+        }
+        if repository.join("metadata.db").is_file() {
+            use jj_lib::metadata::{MetadataStore, ROOT};
+
+            let store = MetadataStore::load(&repository.join("metadata.db"), false).unwrap();
+            let keys = store
+                .snapshot()
+                .unwrap()
+                .record_keys(ROOT, ROOT, "op-heads", b"")
+                .unwrap();
+            return jj_lib::hex_util::encode_hex(
+                &keys
+                    .into_iter()
+                    .exactly_one()
+                    .expect("divergence not supported"),
+            );
+        }
+        let heads_dir = repository.join("op_heads/heads");
         let head_entry = heads_dir
             .read_dir()
             .expect("TestWorkDir must point to the workspace root")

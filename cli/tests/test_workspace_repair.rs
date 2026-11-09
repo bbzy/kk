@@ -3,15 +3,14 @@
 
 use std::fs;
 
-use jj_lib::simple_workspace_store::SimpleWorkspaceStore;
-use jj_lib::workspace_store::WorkspaceStore as _;
+use crate::common::owner_metadata::{self, OwnerWorkspaceStore};
 use test_case::test_case;
 
 use crate::common::TestEnvironment;
 use crate::common::TestWorkDir;
 
-fn workspace_store(main: &TestWorkDir) -> SimpleWorkspaceStore {
-    SimpleWorkspaceStore::load(&main.root().join(".kk/repo/workspace_store")).unwrap()
+fn workspace_store(main: &TestWorkDir) -> OwnerWorkspaceStore {
+    OwnerWorkspaceStore::new(main.root())
 }
 
 fn operation(work: &TestWorkDir) -> String {
@@ -71,7 +70,7 @@ fn test_workspace_repair_forgotten_main_preserves_work(empty: bool) {
     let original = commit(&main, "@");
     let other = env.work_dir("other");
     let store = workspace_store(&main);
-    let namespace = store.submodule_namespace("default".as_ref(), None).unwrap();
+    let namespace = store.namespace("default".as_ref()).unwrap();
     main.create_dir_all(format!(".kk/repo/submodules/{namespace}"));
     main.write_file(
         format!(".kk/repo/submodules/{namespace}/payload"),
@@ -86,8 +85,8 @@ fn test_workspace_repair_forgotten_main_preserves_work(empty: bool) {
     main.write_file("tracked", "unsnapshotted edit");
     main.write_file("untracked", "new file");
     main.write_file("ignored", "ignored file");
-    let tree = fs::read(main.root().join(".kk/working_copy/tree_state")).unwrap();
-    let other_checkout = fs::read(other.root().join(".kk/working_copy/checkout")).unwrap();
+    let tree = owner_metadata::working_copy_tree_state(main.root());
+    let other_checkout = owner_metadata::working_copy_record(other.root(), "checkout");
     let output = main.run_jj(["workspace", "repair"]).success();
     assert!(
         output
@@ -110,18 +109,12 @@ fn test_workspace_repair_forgotten_main_preserves_work(empty: bool) {
         "ignored file"
     );
     assert!(!main.root().join("excluded").exists());
+    assert_eq!(owner_metadata::working_copy_tree_state(main.root()), tree);
     assert_eq!(
-        fs::read(main.root().join(".kk/working_copy/tree_state")).unwrap(),
-        tree
-    );
-    assert_eq!(
-        fs::read(other.root().join(".kk/working_copy/checkout")).unwrap(),
+        owner_metadata::working_copy_record(other.root(), "checkout"),
         other_checkout
     );
-    assert_eq!(
-        store.submodule_namespace("default".as_ref(), None).unwrap(),
-        namespace
-    );
+    assert_eq!(store.namespace("default".as_ref()).unwrap(), namespace);
     assert_eq!(
         fs::read_to_string(
             main.root()
@@ -135,7 +128,7 @@ fn test_workspace_repair_forgotten_main_preserves_work(empty: bool) {
         "lfs work"
     );
     let after = operation(&main);
-    let checkout = fs::read(main.root().join(".kk/working_copy/checkout")).unwrap();
+    let checkout = owner_metadata::working_copy_record(main.root(), "checkout");
     assert!(
         main.run_jj(["workspace", "repair"])
             .success()
@@ -145,7 +138,7 @@ fn test_workspace_repair_forgotten_main_preserves_work(empty: bool) {
     );
     assert_eq!(operation(&main), after);
     assert_eq!(
-        fs::read(main.root().join(".kk/working_copy/checkout")).unwrap(),
+        owner_metadata::working_copy_record(main.root(), "checkout"),
         checkout
     );
     // The first ordinary snapshot must still observe the unsaved edits.
@@ -217,7 +210,7 @@ fn test_workspace_repair_paths_without_snapshot_or_operation(wrong_path: &str) {
     store.forget_paths(&["linked".as_ref()]).unwrap();
     main.write_file("file", "do not snapshot");
     let before = operation(&main);
-    let checkout = fs::read(main.root().join(".kk/working_copy/checkout")).unwrap();
+    let checkout = owner_metadata::working_copy_record(main.root(), "checkout");
     main.run_jj([
         "--ignore-working-copy",
         "workspace",
@@ -243,9 +236,93 @@ fn test_workspace_repair_paths_without_snapshot_or_operation(wrong_path: &str) {
     );
     assert_eq!(operation(&main), before);
     assert_eq!(
-        fs::read(main.root().join(".kk/working_copy/checkout")).unwrap(),
+        owner_metadata::working_copy_record(main.root(), "checkout"),
         checkout
     );
+}
+
+#[test]
+fn test_workspace_repair_known_locator_with_foreign_pointer_is_protected() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "main"]).success();
+    env.run_jj_in(".", ["init", "foreign"]).success();
+    let main = env.work_dir("main");
+    let foreign = env.work_dir("foreign");
+    // Model another copy of this workspace whose repository pointer is wrong.
+    // Its stable locator still identifies live work in the selected owner.
+    fs::copy(
+        main.root().join(".kk/working_copy/owner"),
+        foreign.root().join(".kk/working_copy/owner"),
+    )
+    .unwrap();
+    let store = workspace_store(&main);
+    store.add("default".as_ref(), foreign.root()).unwrap();
+    let before = operation(&main);
+    let paths = store.path_records();
+    main.write_file("pending", "preserve these bytes");
+    let output = main.run_jj(["workspace", "repair", "."]);
+    assert_eq!(output.status.code(), Some(1), "{output}");
+    assert!(output.stderr.raw().contains("already present"), "{output}");
+    assert_eq!(operation(&main), before);
+    assert_eq!(store.path_records(), paths);
+    assert_eq!(
+        fs::read_to_string(main.root().join("pending")).unwrap(),
+        "preserve these bytes"
+    );
+}
+
+#[test]
+fn test_workspace_repair_path_to_foreign_legacy_workspace() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "main"]).success();
+    let main = env.work_dir("main");
+    let foreign = env.work_dir("foreign");
+    fs::create_dir_all(foreign.root()).unwrap();
+    pollster::block_on(jj_lib::workspace::Workspace::init_internal_git(
+        &testutils::user_settings(),
+        foreign.root(),
+        jj_lib::ref_name::WorkspaceName::DEFAULT,
+        gix::hash::Kind::Sha1,
+    ))
+    .unwrap();
+    let store = workspace_store(&main);
+    store.add("default".as_ref(), foreign.root()).unwrap();
+    let before = operation(&main);
+    main.run_jj(["workspace", "repair", "."]).success();
+    assert_eq!(operation(&main), before);
+    assert_eq!(
+        store
+            .get_workspace_path("default".as_ref())
+            .unwrap()
+            .unwrap(),
+        main.root()
+    );
+    assert!(!foreign.root().join(".kk/repo/metadata.db").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn test_workspace_repair_recorded_metadata_symlink_is_rejected() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "main"]).success();
+    env.run_jj_in(".", ["init", "foreign"]).success();
+    let main = env.work_dir("main");
+    let recorded = env.env_root().join("recorded");
+    fs::create_dir(&recorded).unwrap();
+    std::os::unix::fs::symlink(
+        env.work_dir("foreign").root().join(".kk"),
+        recorded.join(".kk"),
+    )
+    .unwrap();
+    let store = workspace_store(&main);
+    store.add("default".as_ref(), &recorded).unwrap();
+    let before = operation(&main);
+    let paths = store.path_records();
+    let output = main.run_jj(["workspace", "repair", "."]);
+    assert_eq!(output.status.code(), Some(1), "{output}");
+    assert!(output.stderr.raw().contains("not a directory"), "{output}");
+    assert_eq!(operation(&main), before);
+    assert_eq!(store.path_records(), paths);
 }
 
 #[test_case(false; "wrong_pointer")]
@@ -333,7 +410,7 @@ fn test_workspace_repair_stale_workspace(forgotten: bool) {
         main.run_jj(["workspace", "forget", "linked"]).success();
     }
     linked.write_file("tracked", "local edits");
-    let checkout = fs::read(linked.root().join(".kk/working_copy/checkout")).unwrap();
+    let checkout = owner_metadata::working_copy_record(linked.root(), "checkout");
     let before = operation(&main);
     workspace_store(&main)
         .forget_paths(&["linked".as_ref()])
@@ -350,7 +427,7 @@ fn test_workspace_repair_stale_workspace(forgotten: bool) {
         assert_eq!(commit(&linked, "@"), newer);
         assert_eq!(operation(&main), before);
         assert_eq!(
-            fs::read(linked.root().join(".kk/working_copy/checkout")).unwrap(),
+            owner_metadata::working_copy_record(linked.root(), "checkout"),
             checkout
         );
         let output = linked.run_jj(["--config", "snapshot.auto-update-stale=false", "status"]);
@@ -368,14 +445,11 @@ fn test_workspace_repair_preflight_rejects_foreign_target() {
     main.run_jj(["workspace", "forget", "aaa"]).success();
     fs::write(env.env_root().join("aaa/.kk/repo"), "wrong").unwrap();
     let before = operation(&main);
-    let index = fs::read(main.root().join(".kk/repo/workspace_store/index")).unwrap();
+    let index = workspace_store(&main).path_records();
     let output = main.run_jj(["workspace", "repair", "../aaa", "../foreign"]);
     assert_eq!(output.status.code(), Some(1), "{output}");
     assert_eq!(operation(&main), before);
-    assert_eq!(
-        fs::read(main.root().join(".kk/repo/workspace_store/index")).unwrap(),
-        index
-    );
+    assert_eq!(workspace_store(&main).path_records(), index);
     assert_eq!(
         fs::read_to_string(env.env_root().join("aaa/.kk/repo")).unwrap(),
         "wrong"
@@ -420,16 +494,11 @@ fn test_workspace_repair_missing_operation_and_invalid_metadata() {
     let local_op = operation(&linked);
     main.run_jj(["workspace", "forget", "linked"]).success();
     let before = operation(&main);
-    fs::remove_file(
-        main.root()
-            .join(".kk/repo/op_store/operations")
-            .join(local_op),
-    )
-    .unwrap();
+    owner_metadata::remove_operation(main.root(), &local_op);
     let output = linked.run_jj(["workspace", "repair"]);
     assert_eq!(output.status.code(), Some(1), "{output}");
     assert_eq!(operation(&main), before);
-    fs::write(linked.root().join(".kk/working_copy/checkout"), "invalid").unwrap();
+    owner_metadata::set_working_copy_record(linked.root(), "checkout", b"invalid".to_vec());
     let output = main.run_jj(["workspace", "repair", "../linked"]);
     assert_eq!(output.status.code(), Some(1), "{output}");
     assert_eq!(operation(&main), before);
@@ -510,7 +579,7 @@ fn test_workspace_repair_all_from_linked_discovers_main() {
     linked.write_file("unsaved", "linked edit");
     let main_commit = commit(&main, "@");
     let linked_commit = commit(&linked, "@");
-    let tree = fs::read(main.root().join(".kk/working_copy/tree_state")).unwrap();
+    let tree = owner_metadata::working_copy_tree_state(main.root());
 
     linked.run_jj(["workspace", "repair", "--all"]).success();
     assert_eq!(
@@ -522,10 +591,7 @@ fn test_workspace_repair_all_from_linked_discovers_main() {
     );
     assert_eq!(commit(&main, "@"), main_commit);
     assert_eq!(commit(&linked, "@"), linked_commit);
-    assert_eq!(
-        fs::read(main.root().join(".kk/working_copy/tree_state")).unwrap(),
-        tree
-    );
+    assert_eq!(owner_metadata::working_copy_tree_state(main.root()), tree);
     assert_eq!(
         fs::read_to_string(main.root().join("unsaved")).unwrap(),
         "main edit"
@@ -565,15 +631,12 @@ fn test_workspace_repair_all_preflight(missing_directory: bool) {
     }
 
     let before = operation(&main);
-    let index = fs::read(main.root().join(".kk/repo/workspace_store/index")).unwrap();
+    let index = workspace_store(&main).path_records();
     let output = main.run_jj(["workspace", "repair", "--all"]);
     assert_eq!(output.status.code(), Some(1), "{output}");
     assert!(output.stderr.raw().contains("linked"), "{output}");
     assert_eq!(operation(&main), before);
-    assert_eq!(
-        fs::read(main.root().join(".kk/repo/workspace_store/index")).unwrap(),
-        index
-    );
+    assert_eq!(workspace_store(&main).path_records(), index);
     let output = main.run_jj(["workspace", "repair", "--all", "."]);
     assert_eq!(output.status.code(), Some(2), "{output}");
 }

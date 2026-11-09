@@ -23,6 +23,7 @@ pub mod lfs;
 mod protos;
 #[cfg(feature = "testing")]
 pub mod secret_backend;
+mod tree_cache;
 
 #[cfg(test)]
 mod tests {

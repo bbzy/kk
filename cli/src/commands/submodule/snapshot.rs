@@ -51,6 +51,7 @@ pub(crate) struct SharedQuery {
     key: Vec<u8>,
     parent_files: Option<String>,
     parent_clock: Option<String>,
+    owner_managed: bool,
     parent_snapshotted: std::sync::atomic::AtomicBool,
 }
 
@@ -111,11 +112,12 @@ impl SharedQuery {
             key,
             parent_files,
             parent_clock,
+            owner_managed: parent.repo().loader().owner_metadata().is_some(),
             parent_snapshotted: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
-    fn scope_result(
+    pub(super) fn scope_result(
         &self,
         root: &std::path::Path,
         config: &WatchmanConfig,
@@ -148,6 +150,23 @@ impl SharedQuery {
             None
         };
         Some((self.result.0.clone(), paths))
+    }
+
+    pub(super) fn previous_clock(&self) -> Option<&str> {
+        self.previous_clock.as_deref()
+    }
+
+    pub(super) fn is_globally_empty(&self) -> bool {
+        self.result.1.as_ref().is_some_and(Vec::is_empty)
+    }
+
+    pub(super) fn coverage_clock(&self) -> &str {
+        // An empty query extends the existing proof without invalidating it.
+        // Keep querying from that anchor until visible paths actually change.
+        if self.owner_managed && self.is_globally_empty() {
+            return self.previous_clock.as_deref().unwrap_or(&self.clock);
+        }
+        &self.clock
     }
 
     pub(crate) fn prepare(&self, parent: &WorkspaceCommandHelper) {
@@ -243,9 +262,16 @@ impl SharedQuery {
             tracing::debug!("Shared Watchman cursor not cached: snapshot sources changed");
             return;
         }
+        let clock = self.coverage_clock();
+        if Some(clock) == self.previous_clock.as_deref()
+            && Some(&files) == self.parent_files.as_ref()
+            && Some(&state_clock) == self.parent_clock.as_ref()
+        {
+            return;
+        }
         if let Err(err) = self
             .cache
-            .put(&self.key, vec![self.clock.clone(), files, state_clock])
+            .put(&self.key, vec![clock.to_owned(), files, state_clock])
         {
             tracing::debug!(?err, "Could not publish shared Watchman cursor");
         }
@@ -282,6 +308,13 @@ fn file_fingerprint(
         .get_or_init(|| configuration_fingerprint(workspace))
         .as_ref()?;
     let mut inputs = vec![configuration.to_vec()];
+    if workspace.repo_loader().owner_metadata().is_some() {
+        let scope = workspace_owner_scope(workspace)?;
+        inputs.push(scope.workspace_id().to_vec());
+        for kind in ["file-collection", "file-cache-token"] {
+            inputs.push(scope.record(kind, b"").ok()??);
+        }
+    }
     // Includes external ignore contents, not just the path naming that file.
     let ignores = format!(
         "{:?}",
@@ -345,12 +378,30 @@ async fn metadata_fingerprint(workspace: &Workspace) -> Option<String> {
     if heads.len() != 1 || &heads[0] != workspace.working_copy().operation_id() {
         return None;
     }
-    let checkout =
+    let checkout = if workspace.repo_loader().owner_metadata().is_some() {
+        workspace_owner_scope(workspace)?
+            .record("checkout", b"")
+            .ok()??
+    } else {
         submodule::observation_file_state(&workspace.metadata_dir().join("working_copy/checkout"))
-            .ok()?;
+            .ok()?
+    };
     Some(jj_lib::hex_util::encode_hex(
         &jj_lib::content_hash::blake2b_hash(&(heads[0].to_bytes(), checkout)),
     ))
+}
+
+fn workspace_owner_scope(workspace: &Workspace) -> Option<jj_lib::metadata::MetadataScope> {
+    use jj_lib::metadata::ROOT;
+    let owner = workspace.repo_loader().owner_metadata()?;
+    let names = jj_lib::managed_workspace_store::ManagedWorkspaceStore::new(
+        workspace.repo_path().to_owned(),
+        owner.scope(ROOT, ROOT),
+    );
+    let id = names
+        .workspace_id(workspace.working_copy().workspace_name())
+        .ok()??;
+    Some(owner.scope(ROOT, id))
 }
 
 #[derive(Clone)]

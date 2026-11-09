@@ -56,6 +56,57 @@ impl LfsObject {
     }
 }
 
+/// Immutable module identity, including metadata omitted by native Git headers.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleCommit {
+    /// Native commit identity in the module store.
+    pub id: String,
+    /// SHA-256 of the canonical snapshot metadata.
+    pub metadata: String,
+}
+
+/// A logical placement and its canonical native snapshot inventory.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleInventory {
+    /// Earlier logical parent binding, or the main repository.
+    pub parent: Option<usize>,
+    /// Declaration identity within its parent.
+    pub name: String,
+    /// Path relative to the logical parent directory.
+    pub path: String,
+    /// Literal declaration URL, resolved by the receiving workspace.
+    pub url: String,
+    /// Earlier canonical source when this binding shares native data.
+    pub data_source: Option<usize>,
+    /// Selected snapshots; aliases carry no data lists.
+    pub commits: Vec<ModuleCommit>,
+    /// Native commit, tree, and blob closure without following gitlinks.
+    pub objects: Vec<String>,
+    /// Available contents referenced by the selected LFS pointers.
+    pub lfs: Vec<LfsObject>,
+}
+
+/// Missing data for one canonical source, unioned across its receiving stores.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleMissing {
+    /// Selected commits with missing or different immutable metadata.
+    pub commits: Vec<String>,
+    /// Native objects absent from at least one receiving store.
+    pub objects: Vec<String>,
+    /// LFS contents absent from at least one receiving cache.
+    pub lfs: Vec<String>,
+}
+
+impl ModuleMissing {
+    /// Whether this canonical source needs no transfer.
+    pub fn is_empty(&self) -> bool {
+        self.commits.is_empty() && self.objects.is_empty() && self.lfs.is_empty()
+    }
+}
+
 /// Identities offered by the sender. Transport sends the lists in bounded chunks.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +119,9 @@ pub struct Inventory {
     pub objects: Vec<String>,
     /// Unique LFS payloads required by the selected snapshots.
     pub lfs: Vec<LfsObject>,
+    /// Logical module bindings and their canonical inventories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<ModuleInventory>,
 }
 
 /// Missing graph entries and immutable content are negotiated independently.
@@ -80,17 +134,49 @@ pub struct Missing {
     pub objects: Vec<String>,
     /// LFS object IDs not cached by the receiver.
     pub lfs: Vec<String>,
+    /// Missing data indexed by the offered module bindings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<ModuleMissing>,
 }
 
 impl Missing {
+    /// Requested commit, native object, and LFS counts, including canonical modules.
+    pub fn counts(&self) -> (usize, usize, usize) {
+        self.modules.iter().fold(
+            (self.commits.len(), self.objects.len(), self.lfs.len()),
+            |(commits, objects, lfs), module| {
+                (
+                    commits + module.commits.len(),
+                    objects + module.objects.len(),
+                    lfs + module.lfs.len(),
+                )
+            },
+        )
+    }
+
     /// Whether importing a bundle can be skipped.
     pub fn is_empty(&self) -> bool {
-        self.commits.is_empty() && self.objects.is_empty() && self.lfs.is_empty()
+        self.commits.is_empty()
+            && self.objects.is_empty()
+            && self.lfs.is_empty()
+            && self.modules.iter().all(ModuleMissing::is_empty)
     }
 }
 
 /// Determines missing identities without snapshots or repository mutations.
 pub async fn missing(repo: &dyn Repo, inventory: &Inventory) -> Result<Missing> {
+    if !inventory.modules.is_empty() {
+        return Err(invalid("Module sync requires the receiving workspace path"));
+    }
+    missing_in_workspace(repo, inventory, Path::new("")).await
+}
+
+/// Determines missing data using the receiver's logical module locations.
+pub async fn missing_in_workspace(
+    repo: &dyn Repo,
+    inventory: &Inventory,
+    workspace: &Path,
+) -> Result<Missing> {
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
     let git = backend.git_repo();
     if inventory.object_format != git.object_hash().to_string() {
@@ -141,6 +227,7 @@ pub async fn missing(repo: &dyn Repo, inventory: &Inventory) -> Result<Missing> 
             result.lfs.push(object.oid.clone());
         }
     }
+    result.modules = super::modules::missing(repo, &inventory.modules, workspace).await?;
     Ok(result)
 }
 
@@ -149,6 +236,8 @@ pub struct SyncPlan {
     manifest: Manifest,
     objects: BTreeSet<gix::ObjectId>,
     pointers: BTreeMap<String, PayloadSource>,
+    modules: super::modules::Exports,
+    module_inventory: Vec<ModuleInventory>,
 }
 
 impl SyncPlan {
@@ -195,6 +284,7 @@ impl SyncPlan {
             object_format: git.object_hash().to_string(),
             commits: records,
             payloads: Vec::new(),
+            modules: Vec::new(),
         };
         manifest.validate(repo.store().commit_id_length())?;
         let mut objects = tree_objects(&git, roots)?;
@@ -207,10 +297,23 @@ impl SyncPlan {
             manifest.commits.iter().map(|c| &c.tree),
         )
         .await?;
+        let modules = super::modules::Exports::prepare(
+            repo,
+            &manifest
+                .commits
+                .iter()
+                .map(|record| record.tree.clone())
+                .collect::<Vec<_>>(),
+            workspace_root,
+        )
+        .await?;
+        let module_inventory = modules.inventory()?;
         Ok(Self {
             manifest,
             objects,
             pointers,
+            modules,
+            module_inventory,
         })
     }
 
@@ -228,6 +331,8 @@ impl SyncPlan {
         for oid in unavailable {
             self.pointers.remove(&oid);
         }
+        self.modules.retain_available_lfs()?;
+        self.module_inventory = self.modules.inventory()?;
         Ok(())
     }
 
@@ -245,6 +350,7 @@ impl SyncPlan {
                     size: source.pointer.size,
                 })
                 .collect(),
+            modules: self.module_inventory.clone(),
         }
     }
 
@@ -302,6 +408,11 @@ impl SyncPlan {
                 },
             );
         }
+        let modules = self.modules.pack_missing(&missing.modules)?;
+        manifest.modules = modules
+            .as_ref()
+            .map(|modules| modules.manifests.clone())
+            .unwrap_or_default();
         write_bundle(
             backend,
             &manifest,
@@ -310,6 +421,7 @@ impl SyncPlan {
             output,
             options,
             snapshot::MAGIC,
+            modules.as_ref(),
         )
     }
 }

@@ -50,6 +50,30 @@ fn stable_settings() -> UserSettings {
 }
 
 #[test]
+fn test_imported_ids_disambiguate_outside_owner_history() -> TestResult {
+    let test_repo = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let repo = test_repo.repo.as_ref();
+    let first = CommitId::from_hex("a123000000000000000000000000000000000000");
+    let second = CommitId::from_hex("a124000000000000000000000000000000000000");
+    let first_change = ChangeId::from_hex("b4560000000000000000000000000000");
+    let second_change = ChangeId::from_hex("b4570000000000000000000000000000");
+    assert!(!repo.index().has_id(&first).block_on()?);
+    assert!(!repo.index().has_id(&second).block_on()?);
+    let context = IdPrefixContext::from_commit_change_ids(vec![
+        (first.clone(), first_change.clone()),
+        (second.clone(), second_change.clone()),
+    ]);
+    let index = context.populate(repo).block_on()?;
+    for id in [&first, &second] {
+        assert_eq!(index.shortest_commit_prefix_len(repo, id).block_on()?, 4);
+    }
+    for id in [&first_change, &second_change] {
+        assert_eq!(index.shortest_change_prefix_len(repo, id).block_on()?, 4);
+    }
+    Ok(())
+}
+
+#[test]
 fn test_id_prefix() -> TestResult {
     let test_repo = TestRepo::init_with_backend(TestRepoBackend::GitSha1);
     let repo = &test_repo.repo;

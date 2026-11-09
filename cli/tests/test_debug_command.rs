@@ -259,14 +259,21 @@ fn test_debug_stacked_table() {
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work_dir = test_env.work_dir("repo");
 
-    work_dir.run_jj(["new"]).success();
-    work_dir.run_jj(["new"]).success();
-    work_dir.run_jj(["new"]).success();
+    // Exercise the generic stacked-table inspector with an actual table fixture.
+    // Owner metadata no longer stores commit extras in this file format.
+    let directory = work_dir.create_dir("table-fixture");
+    let table = jj_lib::stacked_table::TableStore::init(directory.root().to_owned(), 20);
+    let mut head = table.get_head().unwrap();
+    for key in 0..4 {
+        let mut next = head.start_mutation();
+        next.add_entry(vec![key; 20], vec![key]);
+        head = table.save_table(next).unwrap();
+    }
 
     let output = work_dir.run_jj([
         "debug",
         "stacked-table",
-        ".kk/repo/store/extra",
+        "table-fixture",
         "--key-size=20", // HASH_LENGTH
     ]);
     assert_snapshot!(filter_index_stats(output), @"

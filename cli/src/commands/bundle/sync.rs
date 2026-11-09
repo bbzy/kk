@@ -15,6 +15,8 @@ use jj_lib::bundle;
 use jj_lib::bundle::sync::Inventory;
 use jj_lib::bundle::sync::LfsObject;
 use jj_lib::bundle::sync::Missing;
+use jj_lib::bundle::sync::ModuleInventory;
+use jj_lib::bundle::sync::ModuleMissing;
 use jj_lib::bundle::sync::SyncPlan;
 use jj_lib::git::GitSettings;
 use jj_lib::local_working_copy::LockedLocalWorkingCopy;
@@ -41,6 +43,7 @@ use crate::complete;
 use crate::ui::Ui;
 
 const PROTOCOL_VERSION: u32 = 2;
+const MODULE_PROTOCOL_VERSION: u32 = 3;
 const MAX_FRAME_SIZE: u64 = 64 * 1024 * 1024;
 const IDENTITIES_PER_FRAME: usize = 4096;
 
@@ -124,6 +127,10 @@ enum Reply {
         object_format: String,
         edit: Option<String>,
     },
+    ModuleOffer {
+        object_format: String,
+        edit: Option<String>,
+    },
     Finished,
     Need,
     Done {
@@ -203,6 +210,70 @@ async fn read_reply(reader: &mut (impl AsyncRead + Unpin)) -> Result<Reply, Comm
         Reply::Error { message } => Err(user_error(message)),
         reply => Ok(reply),
     }
+}
+
+async fn write_modules(
+    writer: &mut (impl AsyncWrite + Unpin),
+    modules: &[ModuleInventory],
+) -> Result<(), CommandError> {
+    let headers: Vec<_> = modules
+        .iter()
+        .map(|module| ModuleInventory {
+            parent: module.parent,
+            name: module.name.clone(),
+            path: module.path.clone(),
+            url: module.url.clone(),
+            data_source: module.data_source,
+            commits: Vec::new(),
+            objects: Vec::new(),
+            lfs: Vec::new(),
+        })
+        .collect();
+    write_list(writer, &headers).await?;
+    for module in modules {
+        write_list(writer, &module.commits).await?;
+        write_list(writer, &module.objects).await?;
+        write_list(writer, &module.lfs).await?;
+    }
+
+    Ok(())
+}
+
+async fn read_modules(
+    reader: &mut (impl AsyncRead + Unpin),
+) -> Result<Vec<ModuleInventory>, CommandError> {
+    let mut modules: Vec<ModuleInventory> = read_list(reader).await?;
+    if modules.is_empty() {
+        return Err(user_error("Module protocol requires module bindings"));
+    }
+
+    for module in &mut modules {
+        if !module.commits.is_empty() || !module.objects.is_empty() || !module.lfs.is_empty() {
+            return Err(user_error("Module headers cannot embed data inventories"));
+        }
+
+        module.commits = read_list(reader).await?;
+        module.objects = read_list(reader).await?;
+        module.lfs = read_list(reader).await?;
+    }
+
+    Ok(modules)
+}
+
+async fn read_module_missing(
+    reader: &mut (impl AsyncRead + Unpin),
+    count: usize,
+) -> Result<Vec<ModuleMissing>, CommandError> {
+    let mut missing = Vec::new();
+    for _ in 0..count {
+        missing.push(ModuleMissing {
+            commits: read_list(reader).await?,
+            objects: read_list(reader).await?,
+            lfs: read_list(reader).await?,
+        });
+    }
+
+    Ok(missing)
 }
 
 fn temporary_directory() -> Result<TempDir, CommandError> {
@@ -348,7 +419,11 @@ pub(crate) async fn send_plan(
     let (host, path) = parse_destination(destination)?;
     let inventory = plan.inventory();
     let request = Request {
-        version: PROTOCOL_VERSION,
+        version: if inventory.modules.is_empty() {
+            PROTOCOL_VERSION
+        } else {
+            MODULE_PROTOCOL_VERSION
+        },
         path: path.to_owned(),
         object_format: inventory.object_format.clone(),
         edit,
@@ -434,16 +509,23 @@ pub(super) async fn pull(
         let mut output = child.stdin.take().expect("piped SSH stdin");
         expect_hello(&mut input).await?;
         write_frame(&mut output, &request).await?;
-        let Reply::Offer {
-            object_format,
-            edit,
-        } = read_reply(&mut input)
+        let (object_format, edit, modules) = match read_reply(&mut input)
             .await
             .map_err(|err| err.hinted("The remote kk must support bundle sync-from."))?
-        else {
-            return Err(user_error(
-                "Expected remote sync offer; check the remote kk version",
-            ));
+        {
+            Reply::Offer {
+                object_format,
+                edit,
+            } => (object_format, edit, false),
+            Reply::ModuleOffer {
+                object_format,
+                edit,
+            } => (object_format, edit, true),
+            _ => {
+                return Err(user_error(
+                    "Expected remote sync offer; check the remote kk version",
+                ));
+            }
         };
         if args.no_edit != edit.is_none() {
             return Err(user_error(
@@ -456,6 +538,11 @@ pub(super) async fn pull(
             commits: read_list(&mut input).await?,
             objects: read_list(&mut input).await?,
             lfs: read_list(&mut input).await?,
+            modules: if modules {
+                read_modules(&mut input).await?
+            } else {
+                Vec::new()
+            },
         };
         let done = receive_transfer(
             ui,
@@ -559,14 +646,19 @@ async fn serve_pull(
     let (plan, edit) =
         prepare_selection(ui, &workspace, revisions.as_ref(), request.no_edit).await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
-    write_frame(
-        output,
-        &Reply::Offer {
-            object_format: plan.inventory().object_format,
+    let inventory = plan.inventory();
+    let offer = if inventory.modules.is_empty() {
+        Reply::Offer {
+            object_format: inventory.object_format,
             edit: edit.clone(),
-        },
-    )
-    .await?;
+        }
+    } else {
+        Reply::ModuleOffer {
+            object_format: inventory.object_format,
+            edit: edit.clone(),
+        }
+    };
+    write_frame(output, &offer).await?;
     send_transfer(
         ui,
         workspace.repo().as_ref(),
@@ -593,6 +685,9 @@ async fn send_transfer(
     write_list(output, &inventory.commits).await?;
     write_list(output, &inventory.objects).await?;
     write_list(output, &inventory.lfs).await?;
+    if !inventory.modules.is_empty() {
+        write_modules(output, &inventory.modules).await?;
+    }
     let Reply::Need = read_reply(input).await? else {
         return Err(user_error("Expected remote sync inventory"));
     };
@@ -600,13 +695,15 @@ async fn send_transfer(
         commits: read_list(input).await?,
         objects: read_list(input).await?,
         lfs: read_list(input).await?,
+        modules: read_module_missing(input, inventory.modules.len()).await?,
     };
+    let (expected_commits, expected_objects, expected_lfs) = missing.counts();
     writeln!(
         ui.status(),
         "Receiver needs {} commits, {} Git objects and {} LFS objects.",
-        missing.commits.len(),
-        missing.objects.len(),
-        missing.lfs.len()
+        expected_commits,
+        expected_objects,
+        expected_lfs
     )?;
     let temporary = temporary_directory()?;
     let file = temporary.path().join("sync.kkbundle");
@@ -632,9 +729,9 @@ async fn send_transfer(
     else {
         return Err(user_error("Expected remote sync completion"));
     };
-    if commits != missing.commits.len()
-        || objects != missing.objects.len()
-        || lfs != missing.lfs.len()
+    if commits != expected_commits
+        || objects != expected_objects
+        || lfs != expected_lfs
         || edited.as_ref() != edit
     {
         return Err(user_error(
@@ -665,6 +762,7 @@ async fn open_destination(
     command: &CommandHelper,
     path: &Path,
     hash: &str,
+    modules: bool,
 ) -> Result<WorkspaceCommandHelper, CommandError> {
     let kind = match hash {
         "sha1" => gix::hash::Kind::Sha1,
@@ -680,13 +778,24 @@ async fn open_destination(
         fs::create_dir_all(path)?;
         let root = dunce::canonicalize(path)?;
         let (settings, _) = command.settings_for_new_workspace(ui, &root)?;
-        Workspace::init_internal_git(
-            &settings,
-            &root,
-            jj_lib::ref_name::WorkspaceName::DEFAULT,
-            kind,
-        )
-        .await?;
+        if modules {
+            Workspace::init_owned_internal_git(
+                &settings,
+                &root,
+                jj_lib::ref_name::WorkspaceName::DEFAULT,
+                kind,
+                &jj_lib::default_backend_factories::default_backend_factories(),
+            )
+            .await?;
+        } else {
+            Workspace::init_internal_git(
+                &settings,
+                &root,
+                jj_lib::ref_name::WorkspaceName::DEFAULT,
+                kind,
+            )
+            .await?;
+        }
         writeln!(
             ui.status(),
             "Initialized kk workspace at {}.",
@@ -765,7 +874,7 @@ async fn receive_inner(
             return serve_pull(ui, command, request, input, output).await;
         }
     };
-    if request.version != PROTOCOL_VERSION {
+    if request.version != PROTOCOL_VERSION && request.version != MODULE_PROTOCOL_VERSION {
         return Err(user_error("Incompatible kk sync protocol"));
     }
     let inventory = Inventory {
@@ -773,6 +882,11 @@ async fn receive_inner(
         commits: read_list(input).await?,
         objects: read_list(input).await?,
         lfs: read_list::<LfsObject>(input).await?,
+        modules: if request.version == MODULE_PROTOCOL_VERSION {
+            read_modules(input).await?
+        } else {
+            Vec::new()
+        },
     };
     let path = destination_path(command, &request.path)?;
     receive_transfer(
@@ -805,19 +919,29 @@ async fn receive_transfer(
             "Sync edit target is outside the offered history",
         ));
     }
-    let workspace = open_destination(ui, command, path, &inventory.object_format).await?;
-    let missing = bundle::sync::missing(workspace.repo().as_ref(), &inventory)
+    let workspace = open_destination(
+        ui,
+        command,
+        path,
+        &inventory.object_format,
+        !inventory.modules.is_empty(),
+    )
+    .await?;
+    let missing = bundle::sync::missing_in_workspace(workspace.repo().as_ref(), &inventory, path)
         .await
         .map_err(user_error)?;
-    let expected_commits = missing.commits.len();
-    let expected_lfs = missing.lfs.len();
-    let expected_objects = missing.objects.len();
+    let (expected_commits, expected_objects, expected_lfs) = missing.counts();
     let expected_bundle = !missing.is_empty();
     let requested_commits: BTreeSet<_> = missing.commits.iter().cloned().collect();
     write_frame(output, &Reply::Need).await?;
     write_list(output, &missing.commits).await?;
     write_list(output, &missing.objects).await?;
     write_list(output, &missing.lfs).await?;
+    for module in &missing.modules {
+        write_list(output, &module.commits).await?;
+        write_list(output, &module.objects).await?;
+        write_list(output, &module.lfs).await?;
+    }
     drop(workspace);
     let transfer: Transfer = read_frame(input).await?;
     if (transfer.bytes != 0) != expected_bundle {
@@ -836,30 +960,46 @@ async fn receive_transfer(
         staged.sync_all().await?;
     }
     // Reload after negotiation so concurrent receiver operations are not overwritten.
-    let mut workspace = open_destination(ui, command, path, &inventory.object_format).await?;
+    let mut workspace = open_destination(
+        ui,
+        command,
+        path,
+        &inventory.object_format,
+        !inventory.modules.is_empty(),
+    )
+    .await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
     if edit.is_some() {
         workspace.maybe_snapshot(ui).await?;
     }
     if transfer.bytes != 0 {
-        bundle::snapshot::stage(
+        bundle::snapshot::stage_in_workspace(
             workspace.repo(),
             &file,
             options,
             Some((&inventory, &missing)),
+            path,
         )
         .await
         .map_err(user_error)?;
         drop(workspace);
-        workspace = open_destination(ui, command, path, &inventory.object_format).await?;
+        workspace = open_destination(
+            ui,
+            command,
+            path,
+            &inventory.object_format,
+            !inventory.modules.is_empty(),
+        )
+        .await?;
     }
     let env = command.workspace_environment(ui, workspace.workspace())?;
     let name = workspace.workspace_name().to_owned();
     let mut tx = workspace.start_transaction();
-    let remaining = bundle::sync::missing(tx.repo(), &inventory)
+    let remaining = bundle::sync::missing_in_workspace(tx.repo(), &inventory, path)
         .await
         .map_err(user_error)?;
-    if !remaining.lfs.is_empty()
+    if remaining.modules.iter().any(|module| !module.is_empty())
+        || !remaining.lfs.is_empty()
         || !remaining.objects.is_empty()
         || remaining
             .commits

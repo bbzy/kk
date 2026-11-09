@@ -56,23 +56,26 @@ struct GraphRecord {
 }
 
 impl HistoryView {
-    pub(crate) fn load(repo_path: &Path) -> io::Result<Self> {
-        match fs::read(repo_path.join("shallow-state")) {
-            Ok(bytes) => {
+    pub(crate) fn from_source(source: Option<Vec<u8>>) -> io::Result<Self> {
+        let graph = source
+            .as_ref()
+            .map(|bytes| {
                 let record: GraphRecord =
-                    serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+                    serde_json::from_slice(bytes).map_err(io::Error::other)?;
                 if let Some(graph) = &record.graph {
                     graph.validate()?;
                 }
-                Ok(Self {
-                    graph: record.graph,
-                    source: Some(bytes),
-                })
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self {
-                graph: None,
-                source: None,
-            }),
+                Ok::<_, io::Error>(record.graph)
+            })
+            .transpose()?
+            .flatten();
+        Ok(Self { graph, source })
+    }
+
+    pub(crate) fn load(repo_path: &Path) -> io::Result<Self> {
+        match fs::read(repo_path.join("shallow-state")) {
+            Ok(bytes) => Self::from_source(Some(bytes)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Self::from_source(None),
             Err(err) => Err(err),
         }
     }

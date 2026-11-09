@@ -28,6 +28,11 @@ pub struct RetainedObjects {
 }
 
 impl RetainedObjects {
+    /// Includes payloads retained by another store before collecting a shared cache.
+    pub fn retain_payloads_from(&mut self, other: &Self) {
+        self.payloads.extend(other.payloads.iter().copied());
+    }
+
     /// Scans each stored object once; large ordinary blobs are never loaded.
     /// A failed scan must prevent payload and child-repository deletion.
     pub fn scan(backend: &GitBackend) -> io::Result<Self> {

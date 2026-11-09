@@ -3,16 +3,15 @@
 
 use std::fs;
 
+use crate::common::owner_metadata::{self, OwnerWorkspaceStore};
 use itertools::Itertools as _;
-use jj_lib::simple_workspace_store::SimpleWorkspaceStore;
-use jj_lib::workspace_store::WorkspaceStore as _;
 use test_case::test_case;
 
 use crate::common::TestEnvironment;
 use crate::common::TestWorkDir;
 
-fn workspace_store(work: &TestWorkDir) -> SimpleWorkspaceStore {
-    SimpleWorkspaceStore::load(&work.root().join(".kk/repo/workspace_store")).unwrap()
+fn workspace_store(work: &TestWorkDir) -> OwnerWorkspaceStore {
+    OwnerWorkspaceStore::new(work.root())
 }
 
 fn operation(work: &TestWorkDir) -> String {
@@ -55,9 +54,7 @@ fn test_workspace_prune_missing_paths_preserves_files_and_commits() {
     env.work_dir("metadata").write_file("untracked", "keep me");
 
     let store = workspace_store(&main);
-    let namespace = store
-        .submodule_namespace("metadata".as_ref(), None)
-        .unwrap();
+    let namespace = store.namespace("metadata".as_ref()).unwrap();
     main.create_dir_all(format!(".kk/repo/submodules/{namespace}"));
     main.write_file(
         format!(".kk/repo/submodules/{namespace}/payload"),
@@ -65,8 +62,8 @@ fn test_workspace_prune_missing_paths_preserves_files_and_commits() {
     );
     main.create_dir_all(".kk/repo/store/git/lfs/objects");
     main.write_file(".kk/repo/store/git/lfs/objects/payload", "lfs work");
-    let checkout = fs::read(main.root().join(".kk/working_copy/checkout")).unwrap();
-    let tree_state = fs::read(main.root().join(".kk/working_copy/tree_state")).unwrap();
+    let checkout = owner_metadata::working_copy_record(main.root(), "checkout");
+    let tree_state = owner_metadata::working_copy_tree_state(main.root());
     main.write_file("tracked", "not snapshotted");
     env.work_dir("alive")
         .write_file("tracked", "also not snapshotted");
@@ -88,12 +85,7 @@ fn test_workspace_prune_missing_paths_preserves_files_and_commits() {
             .collect_vec(),
         ["alive", "default"]
     );
-    assert_eq!(
-        store
-            .submodule_namespace("metadata".as_ref(), None)
-            .unwrap(),
-        namespace
-    );
+    assert_eq!(store.namespace("metadata".as_ref()).unwrap(), namespace);
     assert_eq!(
         fs::read_to_string(
             main.root()
@@ -119,11 +111,11 @@ fn test_workspace_prune_missing_paths_preserves_files_and_commits() {
         "also not snapshotted"
     );
     assert_eq!(
-        fs::read(main.root().join(".kk/working_copy/checkout")).unwrap(),
+        owner_metadata::working_copy_record(main.root(), "checkout"),
         checkout
     );
     assert_eq!(
-        fs::read(main.root().join(".kk/working_copy/tree_state")).unwrap(),
+        owner_metadata::working_copy_tree_state(main.root()),
         tree_state
     );
     let output = main
@@ -244,11 +236,7 @@ fn test_workspace_prune_retains_invalid_metadata_and_foreign_paths() {
     fs::write(env.env_root().join("ws-file/.kk"), "keep me").unwrap();
     let before = operation(&main);
     let paths = store.workspace_paths().unwrap();
-    let foreign_index = fs::read(
-        env.env_root()
-            .join("foreign/.kk/repo/workspace_store/index"),
-    )
-    .unwrap();
+    let foreign_index = workspace_store(&env.work_dir("foreign")).path_records();
     let output = main.run_jj(["workspace", "prune"]).success();
     for name in ["broken", "foreign", "mismatch", "file"] {
         assert!(
@@ -261,11 +249,7 @@ fn test_workspace_prune_retains_invalid_metadata_and_foreign_paths() {
     assert_eq!(store.workspace_paths().unwrap(), paths);
     assert_eq!(operation(&main), before);
     assert_eq!(
-        fs::read(
-            env.env_root()
-                .join("foreign/.kk/repo/workspace_store/index")
-        )
-        .unwrap(),
+        workspace_store(&env.work_dir("foreign")).path_records(),
         foreign_index
     );
     assert_eq!(
@@ -346,12 +330,14 @@ fn test_workspace_prune_corrupt_path_table_leaves_view_unchanged() {
     main.run_jj(["workspace", "add", "../secondary"]).success();
     fs::remove_dir_all(env.env_root().join("secondary")).unwrap();
     let before = operation(&main);
-    let index = main.root().join(".kk/repo/workspace_store/index");
-    let original = fs::read(&index).unwrap();
-    fs::write(&index, b"invalid protobuf").unwrap();
+    let store = workspace_store(&main);
+    let original = store.path_records();
+    store.set_path_record(&[0xff], Some(b"invalid workspace name".to_vec()));
+    let damaged = store.path_records();
     assert!(!main.run_jj(["workspace", "prune"]).status.success());
-    assert_eq!(fs::read(&index).unwrap(), b"invalid protobuf");
-    fs::write(&index, original).unwrap();
+    assert_eq!(store.path_records(), damaged);
+    store.set_path_record(&[0xff], None);
+    assert_eq!(store.path_records(), original);
     assert_eq!(operation(&main), before);
     main.run_jj(["workspace", "prune"]).success();
 }

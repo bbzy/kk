@@ -40,6 +40,7 @@ use crate::rewrite::merge_commit_trees;
 use crate::shallow::ShallowState;
 use crate::store::Store;
 
+mod modules;
 pub mod snapshot;
 pub mod sync;
 
@@ -150,6 +151,8 @@ struct Manifest {
     lfs_sources: Vec<String>,
     commits: Vec<BundleCommit>,
     payloads: Vec<Payload>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    modules: Vec<modules::Manifest>,
 }
 
 impl Manifest {
@@ -262,7 +265,7 @@ fn temporary_directory() -> io::Result<TempDir> {
 
 fn write_pack(
     backend: &crate::git_backend::GitBackend,
-    objects: BTreeSet<gix::ObjectId>,
+    objects: &BTreeSet<gix::ObjectId>,
     path: &Path,
 ) -> Result<()> {
     use gix::error::ErrorExt as _;
@@ -270,7 +273,7 @@ fn write_pack(
 
     let count = u32::try_from(objects.len()).map_err(|_| invalid("Too many pack objects"))?;
     let git = backend.git_repo();
-    let entries = objects.into_iter().map(|id| {
+    let entries = objects.iter().copied().map(|id| {
         let object = git.find_object(id).map_err(|err| err.raise_erased())?;
         let count = output::Count {
             id,
@@ -493,6 +496,7 @@ pub async fn pack(
         lfs_sources: Vec::new(),
         commits: Vec::new(),
         payloads: Vec::new(),
+        modules: Vec::new(),
     };
     let mut roots = BTreeSet::new();
     for commit in commits {
@@ -561,11 +565,23 @@ pub async fn pack(
             pointers: source.blobs.iter().cloned().collect(),
         });
     }
+    let snapshots = manifest.trees().cloned().collect_vec();
+    let modules = modules::Exports::collect(repo, &snapshots, workspace_root).await?;
+    manifest.modules = modules.manifests.clone();
+    modules::validate(&manifest.modules, repo.store().commit_id_length())?;
     write_bundle(
-        backend, &manifest, objects, &pointers, output, options, MAGIC,
+        backend,
+        &manifest,
+        objects,
+        &pointers,
+        output,
+        options,
+        MAGIC,
+        Some(&modules),
     )
 }
 
+#[expect(clippy::too_many_arguments)]
 fn write_bundle(
     backend: &crate::git_backend::GitBackend,
     manifest: &impl Serialize,
@@ -574,6 +590,7 @@ fn write_bundle(
     output: &Path,
     _options: GitSubprocessOptions,
     magic: &[u8; 8],
+    modules: Option<&modules::Exports>,
 ) -> Result<()> {
     let cache = lfs::Cache::from_backend(backend)?;
     let manifest_bytes = serde_json::to_vec(manifest)?;
@@ -582,7 +599,7 @@ fn write_bundle(
     }
     let temporary = temporary_directory()?;
     let pack_path = temporary.path().join("objects.pack");
-    write_pack(backend, objects, &pack_path)?;
+    write_pack(backend, &objects, &pack_path)?;
 
     let output_parent = output
         .parent()
@@ -596,6 +613,9 @@ fn write_bundle(
     let mut packed = File::open(&pack_path)?;
     writer.write_all(&packed.metadata()?.len().to_le_bytes())?;
     io::copy(&mut packed, &mut writer)?;
+    if let Some(modules) = modules {
+        modules.write_packs(&mut writer)?;
+    }
     for source in pointers.values() {
         let pointer = &source.pointer;
         let mut payload = cache
@@ -603,10 +623,45 @@ fn write_bundle(
             .ok_or_else(|| invalid("LFS payload disappeared during packing"))?;
         copy_exact(&mut payload, &mut writer, pointer.size)?;
     }
+    if let Some(modules) = modules {
+        modules.write_payloads(&mut writer)?;
+    }
     let hash = writer.finish()?;
     result.write_all(hash.as_bytes())?;
     result.as_file().sync_all()?;
     result.persist_noclobber(output).map_err(|err| err.error)?;
+    Ok(())
+}
+
+fn install_payloads(
+    backend: &crate::git_backend::GitBackend,
+    pointers: &[lfs::Pointer],
+    directory: &Path,
+) -> Result<()> {
+    let cache = lfs::Cache::from_backend(backend)?;
+    for pointer in pointers {
+        if cache.open(pointer)?.is_some() {
+            continue;
+        }
+        let path = cache.object_path(pointer);
+        let parent = path
+            .parent()
+            .ok_or_else(|| invalid("Invalid LFS cache path"))?;
+        fs::create_dir_all(parent)?;
+        let mut cached = NamedTempFile::new_in(parent)?;
+        io::copy(
+            &mut File::open(directory.join(pointer.oid.to_string()))?,
+            &mut cached,
+        )?;
+        cached.as_file().sync_all()?;
+        match cached.persist_noclobber(&path) {
+            Ok(_) => {}
+            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
+                cache.open(pointer)?;
+            }
+            Err(err) => return Err(err.error.into()),
+        }
+    }
     Ok(())
 }
 
@@ -630,7 +685,28 @@ pub async fn apply(
     repo: &mut MutableRepo,
     input: &Path,
     onto: Option<&Commit>,
+    options: GitSubprocessOptions,
+) -> Result<ApplyResult> {
+    apply_inner(repo, input, onto, options, None).await
+}
+
+/// Imports a bundle with the receiving workspace's module source resolution.
+pub async fn apply_in_workspace(
+    repo: &mut MutableRepo,
+    input: &Path,
+    onto: Option<&Commit>,
+    options: GitSubprocessOptions,
+    workspace: &Path,
+) -> Result<ApplyResult> {
+    apply_inner(repo, input, onto, options, Some(workspace)).await
+}
+
+async fn apply_inner(
+    repo: &mut MutableRepo,
+    input: &Path,
+    onto: Option<&Commit>,
     _options: GitSubprocessOptions,
+    workspace: Option<&Path>,
 ) -> Result<ApplyResult> {
     let store = repo.store().clone();
     let backend = get_git_backend(&store).map_err(|err| invalid(err.to_string()))?;
@@ -667,6 +743,14 @@ pub async fn apply(
         ));
     }
     let head_ids = manifest.validate(hash_len, version)?;
+    modules::validate(&manifest.modules, hash_len)?;
+    if !manifest.modules.is_empty()
+        && (workspace.is_none() || repo.base_repo().loader().owner_metadata().is_none())
+    {
+        return Err(invalid(
+            "Module bundles require an owner-managed receiving workspace",
+        ));
+    }
     if version == 2 && onto.is_some() {
         return Err(invalid("Sync bundles cannot be replayed with --onto"));
     }
@@ -754,16 +838,26 @@ pub async fn apply(
     let payload_size = manifest
         .payloads
         .iter()
+        .chain(modules::payloads(&manifest.modules))
         .try_fold(0u64, |total, p| total.checked_add(p.size))
         .ok_or_else(|| invalid("Invalid LFS payload lengths"))?;
     let remaining = length - 32 - file.stream_position()?;
-    if pack_size.checked_add(payload_size) != Some(remaining) {
+    if pack_size
+        .checked_add(payload_size)
+        .and_then(|size| size.checked_add(modules::section_size(&manifest.modules).ok()?))
+        != Some(remaining)
+    {
         return Err(invalid("Bundle section lengths do not match the file"));
     }
     let temporary = temporary_directory()?;
     let pack_path = temporary.path().join("objects.pack");
     copy_exact(&mut file, &mut File::create(&pack_path)?, pack_size)?;
-    for payload in &manifest.payloads {
+    modules::read_packs(&manifest.modules, &mut file, temporary.path())?;
+    for payload in manifest
+        .payloads
+        .iter()
+        .chain(modules::payloads(&manifest.modules))
+    {
         let mut staged = File::create(temporary.path().join(&payload.oid))?;
         copy_exact(&mut file, &mut staged, payload.size)?;
         let mut staged = File::open(temporary.path().join(&payload.oid))?;
@@ -872,29 +966,9 @@ pub async fn apply(
         backend.git_repo_path(),
         backend.git_repo().object_hash(),
     )?;
-    let cache = lfs::Cache::from_backend(backend)?;
-    for pointer in &pointers {
-        if cache.open(pointer)?.is_some() {
-            continue;
-        }
-        let path = cache.object_path(pointer);
-        let parent = path
-            .parent()
-            .ok_or_else(|| invalid("Invalid LFS cache path"))?;
-        fs::create_dir_all(parent)?;
-        let mut cached = NamedTempFile::new_in(parent)?;
-        io::copy(
-            &mut File::open(temporary.path().join(pointer.oid.to_string()))?,
-            &mut cached,
-        )?;
-        cached.as_file().sync_all()?;
-        match cached.persist_noclobber(&path) {
-            Ok(_) => {}
-            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
-                cache.open(pointer)?;
-            }
-            Err(err) => return Err(err.error.into()),
-        }
+    install_payloads(backend, &pointers, temporary.path())?;
+    if let Some(workspace) = workspace {
+        modules::install(repo, &manifest.modules, temporary.path(), workspace)?;
     }
     let mut mapped = BTreeMap::new();
     let mut conflicts = Vec::new();
@@ -952,7 +1026,7 @@ pub async fn apply(
     repo.add_heads(&heads).await?;
     Ok(ApplyResult {
         commits: commits.len(),
-        payloads: manifest.payloads.len(),
+        payloads: manifest.payloads.len() + modules::payloads(&manifest.modules).count(),
         heads,
         conflicts,
     })

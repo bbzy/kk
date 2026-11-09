@@ -43,7 +43,9 @@ use crate::object_id::ObjectId as _;
 use crate::repo::ReadonlyRepo;
 use crate::repo::Repo as _;
 use crate::repo::RepoLoader;
+use crate::store_factories::StoreFactories;
 use crate::revset::RevsetExpression;
+use crate::settings::UserSettings;
 use crate::shallow;
 use crate::shallow::ShallowState;
 
@@ -66,6 +68,8 @@ pub(super) struct Manifest {
     pub object_format: String,
     pub commits: Vec<SnapshotCommit>,
     pub payloads: Vec<Payload>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<super::modules::Manifest>,
 }
 
 impl Manifest {
@@ -108,7 +112,7 @@ impl Manifest {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Journal {
     commits: Vec<String>,
@@ -121,6 +125,89 @@ struct Journal {
     remote_ref: Option<(String, String)>,
     #[serde(default)]
     fetch_request: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    modules: Vec<super::modules::Projection>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerImport {
+    kind: OwnerImportKind,
+    version: u32,
+    journal: Journal,
+}
+
+#[derive(Deserialize, Serialize)]
+enum OwnerImportKind {
+    #[serde(rename = "snapshot-import")]
+    SnapshotImport,
+}
+
+fn save_journal(repo: &ReadonlyRepo, repo_path: &Path, journal: Journal) -> Result<()> {
+    if let Some(owner) = repo.loader().owner_metadata() {
+        let _lock = owner.lock_filesystem().map_err(io::Error::other)?;
+        owner
+            .prepare_filesystem(&serde_json::to_vec(&OwnerImport {
+                kind: OwnerImportKind::SnapshotImport,
+                version: 1,
+                journal: journal.clone(),
+            })?)
+            .map_err(io::Error::other)?;
+        shallow::atomic_write(&repo_path.join(JOURNAL), &serde_json::to_vec(&journal)?)?;
+    } else {
+        shallow::atomic_write(&repo_path.join(JOURNAL), &serde_json::to_vec(&journal)?)?;
+    }
+    Ok(())
+}
+
+/// Identifies an interrupted owner import without interpreting other intents.
+pub(crate) fn is_owner_import_pending(owner: &crate::metadata::MetadataSession) -> Result<bool> {
+    let Some(pending) = owner.pending_preparation().map_err(io::Error::other)? else {
+        return Ok(false);
+    };
+    let value: serde_json::Value = serde_json::from_slice(&pending.intent)?;
+    Ok(value.get("kind").and_then(serde_json::Value::as_str) == Some("snapshot-import"))
+}
+
+/// Restores the owner's durable shadow metadata before rebuilding graph views.
+/// The workspace loader calls this only for a new session, before ordinary reads.
+pub(crate) async fn recover_owner_import(
+    repo_path: &Path,
+    loader: &RepoLoader,
+    settings: &UserSettings,
+    factories: &StoreFactories,
+) -> Result<()> {
+    let owner = loader
+        .owner_metadata()
+        .ok_or_else(|| invalid("Missing import owner"))?;
+    let _lock = owner.lock_filesystem().map_err(io::Error::other)?;
+    let Some(pending) = owner.pending_preparation().map_err(io::Error::other)? else {
+        // A different workspace may have completed recovery while we waited.
+        return Ok(());
+    };
+    let intent: OwnerImport = serde_json::from_slice(&pending.intent)?;
+    if intent.version != 1 {
+        return Err(invalid("Unsupported owner snapshot import version"));
+    }
+    owner
+        .resume_preparation(pending.token)
+        .map_err(io::Error::other)?;
+    // The checkpoint precedes the file journal, so either crash boundary resumes.
+    shallow::atomic_write(
+        &repo_path.join(JOURNAL),
+        &serde_json::to_vec(&intent.journal)?,
+    )?;
+    let fresh = factories.load_repo(settings, repo_path)
+        .map_err(io::Error::other)?;
+    recover_boundaries(repo_path, &fresh)?;
+    let fresh = factories.load_repo(settings, repo_path)
+        .map_err(io::Error::other)?;
+    let repo = fresh.load_at_head(None).await.map_err(io::Error::other)?;
+    publish(repo_path, &repo).await?;
+    // Until this succeeds the durable intent remains recoverable, even if publish
+    // has already removed its compatibility file journal.
+    owner.commit().map_err(io::Error::other)?;
+    Ok(())
 }
 
 /// Identifies V3 without importing, snapshotting, or changing repository state.
@@ -154,6 +241,27 @@ pub async fn stage(
     input: &Path,
     _options: GitSubprocessOptions,
     expected: Option<(&super::sync::Inventory, &super::sync::Missing)>,
+) -> Result<()> {
+    stage_impl(repo, input, _options, expected, None).await
+}
+
+/// Stages root and module snapshots in the owner's shared metadata transaction.
+pub async fn stage_in_workspace(
+    repo: &ReadonlyRepo,
+    input: &Path,
+    options: GitSubprocessOptions,
+    expected: Option<(&super::sync::Inventory, &super::sync::Missing)>,
+    workspace: &Path,
+) -> Result<()> {
+    stage_impl(repo, input, options, expected, Some(workspace)).await
+}
+
+async fn stage_impl(
+    repo: &ReadonlyRepo,
+    input: &Path,
+    _options: GitSubprocessOptions,
+    expected: Option<(&super::sync::Inventory, &super::sync::Missing)>,
+    workspace: Option<&Path>,
 ) -> Result<()> {
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
     let repo_path = backend
@@ -205,6 +313,13 @@ pub async fn stage(
         ));
     }
     let ids = manifest.validate(hash_len)?;
+    super::modules::validate(&manifest.modules, hash_len)?;
+    if !manifest.modules.is_empty() && workspace.is_none() {
+        return Err(invalid("Module snapshot import requires a workspace path"));
+    }
+    if let Some((inventory, missing)) = expected {
+        super::modules::verify_offer(&manifest.modules, &inventory.modules, &missing.modules)?;
+    }
     if let Some((inventory, missing)) = expected
         && (manifest.commits.iter().map(|c| &c.id).collect_vec()
             != inventory.commits.iter().collect_vec()
@@ -219,7 +334,12 @@ pub async fn stage(
             "Snapshot bundle does not match the negotiated selection",
         ));
     }
-    let discarded = ShallowState::load(repo_path)?.discarded;
+    let state = if repo.loader().owner_metadata().is_some() {
+        backend.history_state()?.clone()
+    } else {
+        ShallowState::load(repo_path)?
+    };
+    let discarded = &state.discarded;
     if ids.iter().any(|id| discarded.contains(id)) {
         return Err(invalid(
             "Bundle would restore discarded history; use fetch --unshallow first",
@@ -229,15 +349,25 @@ pub async fn stage(
     let payload_size = manifest
         .payloads
         .iter()
+        .chain(super::modules::payloads(&manifest.modules))
         .try_fold(0u64, |sum, payload| sum.checked_add(payload.size))
         .ok_or_else(|| invalid("Invalid LFS payload lengths"))?;
-    if pack_size.checked_add(payload_size) != Some(length - 32 - file.stream_position()?) {
+    if pack_size
+        .checked_add(super::modules::section_size(&manifest.modules)?)
+        .and_then(|size| size.checked_add(payload_size))
+        != Some(length - 32 - file.stream_position()?)
+    {
         return Err(invalid("Bundle section lengths do not match the file"));
     }
     let temporary = temporary_directory()?;
     let pack_path = temporary.path().join("objects.pack");
     copy_exact(&mut file, &mut File::create(&pack_path)?, pack_size)?;
-    for payload in &manifest.payloads {
+    super::modules::read_packs(&manifest.modules, &mut file, temporary.path())?;
+    for payload in manifest
+        .payloads
+        .iter()
+        .chain(super::modules::payloads(&manifest.modules))
+    {
         let path = temporary.path().join(&payload.oid);
         copy_exact(&mut file, &mut File::create(&path)?, payload.size)?;
         if hash_bytes(&mut File::open(path)?, payload.size)? != parse_oid(&payload.oid, 32)? {
@@ -361,6 +491,30 @@ pub async fn stage(
         }
     }
 
+    let module_projections = if !manifest.modules.is_empty() {
+        let workspace = workspace.expect("validated workspace context");
+        let existing = if let Some((inventory, _)) = expected {
+            super::modules::existing_paths(repo, &inventory.modules, workspace).await?
+        } else {
+            let bindings = manifest
+                .modules
+                .iter()
+                .map(super::modules::Manifest::binding)
+                .collect::<Vec<_>>();
+            super::modules::existing_paths(repo, &bindings, workspace).await?
+        };
+        super::modules::install_with_existing(
+            repo,
+            &manifest.modules,
+            temporary.path(),
+            workspace,
+            &existing,
+            expected.map(|(inventory, _)| inventory.modules.as_slice()),
+        )?
+    } else {
+        Vec::new()
+    };
+
     // Only verified immutable content is installed before the durable journal.
     import_pack(
         &pack_path,
@@ -384,7 +538,11 @@ pub async fn stage(
         }
     }
     backend.import_bundle_metadata(&metadata)?;
-    let mut state = ShallowState::load(repo_path)?;
+    let mut state = if repo.loader().owner_metadata().is_some() {
+        backend.history_state()?.clone()
+    } else {
+        ShallowState::load(repo_path)?
+    };
     let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
     retained.extend(ids.iter().cloned());
     backend.validate_snapshots(&ids.iter().cloned().collect())?;
@@ -397,9 +555,10 @@ pub async fn stage(
         .keys()
         .cloned()
         .collect();
-    shallow::atomic_write(
-        &repo_path.join(JOURNAL),
-        &serde_json::to_vec(&Journal {
+    save_journal(
+        repo,
+        repo_path,
+        Journal {
             commits: manifest
                 .commits
                 .iter()
@@ -407,11 +566,12 @@ pub async fn stage(
                 .collect(),
             reindex: true,
             boundaries,
-            payloads: manifest.payloads.len(),
+            payloads: manifest.payloads.len() + super::modules::payloads(&manifest.modules).count(),
             state: Some(state),
             remote_ref: None,
             fetch_request: None,
-        })?,
+            modules: module_projections,
+        },
     )?;
     Ok(())
 }
@@ -540,7 +700,11 @@ pub async fn stage_fetch(
             .map_err(|err| invalid(err.to_string()))?;
     }
     backend.import_bundle_metadata(&metadata)?;
-    let mut state = ShallowState::load(repo_path)?;
+    let mut state = if repo.loader().owner_metadata().is_some() {
+        backend.history_state()?.clone()
+    } else {
+        ShallowState::load(repo_path)?
+    };
     state.discarded.retain(|id| !selected.contains(id));
     let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
     retained.extend(selected.iter().cloned());
@@ -554,9 +718,10 @@ pub async fn stage_fetch(
         .keys()
         .cloned()
         .collect();
-    shallow::atomic_write(
-        &repo_path.join(JOURNAL),
-        &serde_json::to_vec(&Journal {
+    save_journal(
+        repo,
+        repo_path,
+        Journal {
             commits: selected.iter().map(|id| id.hex()).collect(),
             boundaries,
             payloads: 0,
@@ -564,7 +729,8 @@ pub async fn stage_fetch(
             state: Some(state),
             remote_ref,
             fetch_request: Some(request),
-        })?,
+            modules: Vec::new(),
+        },
     )?;
     Ok(())
 }
@@ -620,7 +786,11 @@ pub async fn stage_local_git(
         "Updating kk shallow history",
     ))
     .map_err(invalid)?;
-    let mut state = ShallowState::load(repo_path)?;
+    let mut state = if repo.loader().owner_metadata().is_some() {
+        backend.history_state()?.clone()
+    } else {
+        ShallowState::load(repo_path)?
+    };
     state.discarded.retain(|id| !selected.contains(id));
     let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
     retained.extend(selected.iter().cloned());
@@ -642,9 +812,10 @@ pub async fn stage_local_git(
         "Writing import recovery journal",
     ))
     .map_err(invalid)?;
-    shallow::atomic_write(
-        &repo_path.join(JOURNAL),
-        &serde_json::to_vec(&Journal {
+    save_journal(
+        repo,
+        repo_path,
+        Journal {
             commits: selected.iter().map(|id| id.hex()).collect(),
             boundaries,
             payloads: 0,
@@ -652,19 +823,39 @@ pub async fn stage_local_git(
             state: Some(state),
             remote_ref: None,
             fetch_request: None,
-        })?,
+            modules: Vec::new(),
+        },
     )?;
     Ok(())
 }
 
 /// Refuses to resume a different publication through a partial fetch request.
 pub fn verify_fetch_request(repo_path: &Path, request: &serde_json::Value) -> Result<()> {
+    let metadata_path = repo_path.join("metadata.db");
+    if metadata_path.try_exists()? {
+        if let Some(pending) = crate::metadata::MetadataStore::inspect_preparation(&metadata_path)
+            .map_err(io::Error::other)?
+        {
+            let value: serde_json::Value = serde_json::from_slice(&pending.intent)?;
+            if value.get("kind").and_then(serde_json::Value::as_str) == Some("snapshot-import") {
+                let intent: OwnerImport = serde_json::from_value(value)?;
+                if intent.version != 1 {
+                    return Err(invalid("Unsupported owner snapshot import version"));
+                }
+                return verify_journal_request(&intent.journal, request);
+            }
+        }
+    }
     let bytes = match fs::read(repo_path.join(JOURNAL)) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err.into()),
     };
     let journal: Journal = serde_json::from_slice(&bytes)?;
+    verify_journal_request(&journal, request)
+}
+
+fn verify_journal_request(journal: &Journal, request: &serde_json::Value) -> Result<()> {
     if journal.fetch_request.as_ref() != Some(request) {
         return Err(invalid(
             "Interrupted history import; repeat the original command and selection",
@@ -684,6 +875,7 @@ pub fn recover_boundaries(repo_path: &Path, loader: &RepoLoader) -> Result<bool>
     };
     let journal: Journal = serde_json::from_slice(&bytes)?;
     let backend = get_git_backend(loader.store()).map_err(|err| invalid(err.to_string()))?;
+    super::modules::project(repo_path, loader, &journal.modules)?;
     let index = loader
         .index_store()
         .downcast_ref::<DefaultIndexStore>()
@@ -697,7 +889,7 @@ pub fn recover_boundaries(repo_path: &Path, loader: &RepoLoader) -> Result<bool>
     }
     if journal.reindex {
         if let Some(state) = &journal.state {
-            state.save(repo_path)?;
+            backend.save_history_state(state)?;
             state.write_git_boundaries(backend.git_repo_path())?;
         } else {
             shallow::atomic_write(&backend.git_repo_path().join("shallow"), &bytes)?;

@@ -364,7 +364,37 @@ async fn check_recorded_path(
                 err,
             ));
         }
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(user_error(
+                "Recorded workspace metadata is not a directory.",
+            ));
+        }
         Ok(_) => {}
+    }
+    // An owner locator is meaningful only in its own repository. Prove that an
+    // unknown locator belongs elsewhere before trying to resolve it here. A
+    // known locator must still be checked below, even if its repo pointer is
+    // wrong, so an existing workspace cannot be displaced by a path repair.
+    let type_path = metadata_dir.join("working_copy/type");
+    if let Some(owner) = repo.loader().owner_metadata()
+        && fs::read_to_string(&type_path).context(&type_path)?
+            == jj_lib::local_working_copy::LocalWorkingCopy::MANAGED_NAME
+    {
+        let locator_path = metadata_dir.join("working_copy/owner");
+        let locator = fs::read(&locator_path).context(&locator_path)?;
+        let locator: jj_lib::metadata::Identity = locator
+            .try_into()
+            .map_err(|_| user_error("Invalid owner workspace locator at the recorded path."))?;
+        if owner
+            .scope(jj_lib::metadata::ROOT, jj_lib::metadata::ROOT)
+            .record("workspace-names", &locator)
+            .map_err(user_error)?
+            .is_none()
+            && let Ok(loader) = DefaultWorkspaceLoaderFactory.create(recorded_path)
+            && dunce::canonicalize(loader.repo_path())? != repo_path
+        {
+            return Ok(());
+        }
     }
     let old_workspace = command.load_workspace_for_repair(ui, recorded_path, repo_path)?;
     if old_workspace.workspace_name() != name {

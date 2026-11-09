@@ -8,7 +8,6 @@ use std::path::PathBuf;
 
 use itertools::Itertools as _;
 use jj_lib::object_id::ObjectId as _;
-use jj_lib::simple_workspace_store::SimpleWorkspaceStore;
 use jj_lib::workspace_store::WorkspaceStore as _;
 use test_case::test_case;
 use testutils::git;
@@ -25,6 +24,10 @@ struct Fixture {
 }
 
 fn setup(env: &TestEnvironment) -> Fixture {
+    setup_format(env, false)
+}
+
+fn setup_format(env: &TestEnvironment, owned: bool) -> Fixture {
     env.add_config("[revset-aliases]\n'immutable_heads()' = 'remote_bookmarks()'\n");
     let remote = git::init_bare(env.env_root().join("remote"));
     let mut seed = 0x12345678_u32;
@@ -60,7 +63,25 @@ fn setup(env: &TestEnvironment) -> Fixture {
         "tip",
         &[boundary],
     );
-    env.run_jj_in(".", ["clone", "remote", "repo"]).success();
+    if owned {
+        let root = env.env_root().join("repo");
+        fs::create_dir(&root).unwrap();
+        pollster::block_on(jj_lib::workspace::Workspace::init_owned_internal_git(
+            &testutils::user_settings(),
+            &root,
+            jj_lib::ref_name::WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+            &jj_lib::default_backend_factories::default_backend_factories(),
+        ))
+        .unwrap();
+        let work = env.work_dir("repo");
+        work.run_jj(["remote", "add", "origin", remote.path().to_str().unwrap()])
+            .success();
+        work.run_jj(["fetch"]).success();
+        work.run_jj(["new", "master@origin"]).success();
+    } else {
+        env.run_jj_in(".", ["clone", "remote", "repo"]).success();
+    }
     Fixture {
         remote,
         discarded: old.commit_id,
@@ -71,6 +92,14 @@ fn setup(env: &TestEnvironment) -> Fixture {
 }
 
 fn current(work: &TestWorkDir) -> String {
+    if let Some((registry, module)) = work.managed_module() {
+        return jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy::loaded_commit(
+            &registry.scope(module),
+        )
+        .unwrap()
+        .expect("module must be loaded")
+        .hex();
+    }
     work.run_jj([
         "--ignore-working-copy",
         "log",
@@ -84,6 +113,410 @@ fn current(work: &TestWorkDir) -> String {
     .stdout
     .raw()
     .to_owned()
+}
+
+fn history_state(repository: &Path) -> jj_lib::shallow::ShallowState {
+    use jj_lib::metadata::{MetadataStore, ROOT};
+    let metadata = MetadataStore::load(&repository.join("metadata.db"), false).unwrap();
+    let snapshot = metadata.snapshot().unwrap();
+    let bytes = snapshot.record(ROOT, ROOT, "history", b"state").unwrap();
+    match bytes {
+        Some(bytes) => serde_json::from_slice(&bytes).unwrap(),
+        None => {
+            assert!(
+                snapshot
+                    .record(ROOT, ROOT, "history", b"required")
+                    .unwrap()
+                    .is_none(),
+                "required history state is missing"
+            );
+            jj_lib::shallow::ShallowState::default()
+        }
+    }
+}
+
+#[test_case(false; "normal")]
+#[test_case(true; "interrupted")]
+fn test_owned_shallow_preserves_authority_and_recovers(interrupted: bool) {
+    let env = TestEnvironment::default();
+    let fixture = setup_format(&env, true);
+    let work = env.work_dir("repo");
+    let repository = work.root().join(".kk/repo");
+    let marker = fs::read(repository.join("store/type")).unwrap();
+    {
+        let writable =
+            jj_lib::metadata::MetadataStore::load(&repository.join("metadata.db"), true).unwrap();
+        let owner = writable.session().unwrap();
+        owner.begin().unwrap();
+        owner
+            .scope(jj_lib::metadata::ROOT, jj_lib::metadata::ROOT)
+            .set_record(
+                "legacy-history-roots-v1",
+                fixture.discarded.as_bytes(),
+                Some(Vec::new()),
+            )
+            .unwrap();
+        owner.commit().unwrap();
+    }
+    let metadata =
+        jj_lib::metadata::MetadataStore::load(&repository.join("metadata.db"), false).unwrap();
+    let generation = metadata.snapshot().unwrap().generation();
+    let before = current(&work);
+    work.write_file("file", "unsnapshotted edit");
+    work.run_jj(["shallow", "-n"]).success();
+    assert_eq!(metadata.snapshot().unwrap().generation(), generation);
+    assert!(
+        git::open(work.git_dir())
+            .find_object(fixture.discarded)
+            .is_ok()
+    );
+    assert_eq!(current(&work), before);
+    if interrupted {
+        let failed = work.run_jj([
+            "--config=git.executable-path='missing-git-binary'",
+            "shallow",
+        ]);
+        assert!(!failed.status.success(), "{failed}");
+        assert_eq!(fs::read(repository.join("store/type")).unwrap(), marker);
+        assert!(metadata.pending_preparation().unwrap().is_some());
+        fs::remove_file(repository.join("shallow-journal")).unwrap();
+        let interrupted_generation = metadata.snapshot().unwrap().generation();
+        let blocked = work.run_jj(["status"]);
+        assert!(!blocked.status.success(), "{blocked}");
+        assert!(
+            blocked.stderr.raw().contains("run `kk shallow` to resume"),
+            "{blocked}"
+        );
+        let preview = work.run_jj(["shallow", "-n"]);
+        assert!(!preview.status.success(), "{preview}");
+        assert!(
+            preview
+                .stderr
+                .raw()
+                .contains("Cannot preview interrupted shallow maintenance"),
+            "{preview}"
+        );
+        assert_eq!(
+            metadata.snapshot().unwrap().generation(),
+            interrupted_generation
+        );
+        assert!(!repository.join("shallow-journal").exists());
+    }
+    work.run_jj(["shallow"]).success();
+    assert!(metadata.pending_preparation().unwrap().is_none());
+    assert_eq!(fs::read(repository.join("store/type")).unwrap(), marker);
+    assert!(!repository.join("shallow-state").exists());
+    assert_eq!(current(&work), before);
+    assert_eq!(
+        fs::read(work.root().join("file")).unwrap(),
+        b"unsnapshotted edit"
+    );
+    assert!(
+        git::open(work.git_dir())
+            .find_object(fixture.discarded)
+            .is_err()
+    );
+    assert!(git::open(work.git_dir()).find_commit(fixture.tip).is_ok());
+    assert!(
+        metadata
+            .snapshot()
+            .unwrap()
+            .record(
+                jj_lib::metadata::ROOT,
+                jj_lib::metadata::ROOT,
+                "legacy-history-roots-v1",
+                fixture.discarded.as_bytes()
+            )
+            .unwrap()
+            .is_none()
+    );
+    work.run_jj(["--ignore-working-copy", "util", "gc"])
+        .success();
+    work.run_jj(["shallow"]).success();
+    work.run_jj(["status"]).success();
+}
+
+#[test_case(false, false; "normal")]
+#[test_case(true, false; "interrupted")]
+#[test_case(false, true; "publication failure")]
+fn test_owned_unshallow_restores_authority(interrupted: bool, publication_failure: bool) {
+    let env = TestEnvironment::default();
+    let fixture = setup_format(&env, true);
+    let work = env.work_dir("repo");
+    let repository = work.root().join(".kk/repo");
+    let marker = fs::read(repository.join("store/type")).unwrap();
+    work.run_jj(["shallow"]).success();
+    if interrupted {
+        work.run_jj(["remote", "add", "zz-later", "../later"])
+            .success();
+    }
+    let before = current(&work);
+    work.write_file("file", "unsnapshotted edit");
+    let args = [
+        "--ignore-working-copy",
+        "fetch",
+        "--unshallow",
+        "--all-remotes",
+    ];
+    if interrupted {
+        let failed = work.run_jj(args);
+        assert!(!failed.status.success(), "{failed}");
+        assert!(repository.join("unshallow-journal").is_file());
+        assert!(!work.run_jj(["status"]).status.success());
+        let later = git::init_bare(env.env_root().join("later"));
+        git::add_commit(&later, "refs/heads/other", "other", b"other", "other", &[]);
+    }
+    if publication_failure {
+        let database = repository.join("metadata.db");
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_history_publication BEFORE INSERT ON metadata_records
+             WHEN NEW.kind = 'history'
+             BEGIN SELECT RAISE(ABORT,'injected history publication failure'); END;",
+            )
+            .unwrap();
+        let failed = work.run_jj(args);
+        assert!(!failed.status.success(), "{failed}");
+        assert!(
+            failed
+                .stderr
+                .raw()
+                .contains("injected history publication failure"),
+            "{failed}"
+        );
+        assert!(
+            repository.join("unshallow-journal").is_file(),
+            "publication failure lost recovery journal"
+        );
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_history_publication")
+            .unwrap();
+        assert!(!work.run_jj(["status"]).status.success());
+    }
+    work.run_jj(args).success();
+    assert_eq!(fs::read(repository.join("store/type")).unwrap(), marker);
+    assert!(!repository.join("shallow-state").exists());
+    assert!(!repository.join("unshallow-journal").exists());
+    assert_eq!(current(&work), before);
+    assert_eq!(
+        fs::read(work.root().join("file")).unwrap(),
+        b"unsnapshotted edit"
+    );
+    assert_eq!(
+        target(&work, &fixture.discarded.to_string()),
+        fixture.discarded.to_string()
+    );
+    assert!(git::open(work.git_dir()).find_blob(fixture.blob).is_ok());
+    let settings = testutils::user_settings();
+    let factories = jj_lib::default_backend_factories::default_backend_factories();
+    let loader =
+        factories.load_repo(&settings, &repository)
+            .unwrap();
+    let state = jj_lib::git::get_git_backend(loader.store())
+        .unwrap()
+        .history_state()
+        .unwrap()
+        .clone();
+    assert!(state.discarded.is_empty());
+    assert!(state.graph.unwrap().missing.is_empty());
+    drop(loader);
+    drop(factories);
+    work.run_jj(["--ignore-working-copy", "fetch"]).success();
+}
+
+#[test_case(false, false, false, false; "loaded")]
+#[test_case(true, false, false, false; "cached")]
+#[test_case(false, true, false, false; "interrupted")]
+#[test_case(false, false, true, false; "restored pin")]
+#[test_case(false, false, false, true; "stale workspace")]
+fn test_owned_shallow_collects_module_history(
+    cached: bool,
+    interrupted: bool,
+    restored: bool,
+    stale: bool,
+) {
+    let env = TestEnvironment::default();
+    let fixture = setup_format(&env, true);
+    let work = env.work_dir("repo");
+    if interrupted {
+        // Leave only module collection eligible, so the fault occurs in its GC.
+        work.run_jj(["shallow"]).success();
+    }
+    let url = fixture.remote.path().to_str().unwrap();
+    work.run_jj(["submodule", "add", url, "child"]).success();
+    let settings = testutils::user_settings();
+    let factories = jj_lib::default_backend_factories::default_backend_factories();
+    let repository = work.root().join(".kk/repo");
+    let loader =
+        factories.load_repo(&settings, &repository)
+            .unwrap();
+    let registry = jj_lib::submodule::managed::ManagedModules::new(
+        repository.clone(),
+        jj_lib::metadata::ROOT,
+        loader.owner_metadata().unwrap().clone(),
+    );
+    let module = registry
+        .find(jj_lib::metadata::ROOT, "child", url)
+        .unwrap()
+        .unwrap();
+    let store = registry.load_store(module.id, &settings).unwrap();
+    let module_git = jj_lib::git::get_git_backend(&store)
+        .unwrap()
+        .git_repo_path()
+        .to_owned();
+    let owner = loader.owner_metadata().unwrap();
+    owner.begin().unwrap();
+    jj_lib::git::get_git_backend(&store)
+        .unwrap()
+        .retain_legacy_history_roots(
+            &[jj_lib::backend::CommitId::from_bytes(
+                fixture.discarded.as_bytes(),
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+    owner.commit().unwrap();
+    drop(store);
+    drop(registry);
+    drop(loader);
+    drop(factories);
+    work.write_file("child/scratch", "module work\n");
+    if cached {
+        work.run_jj(["submodule", "unload", "child"]).success();
+    }
+    let metadata =
+        jj_lib::metadata::MetadataStore::load(&repository.join("metadata.db"), false).unwrap();
+    if stale {
+        work.run_jj(["workspace", "add", "../second"]).success();
+        work.run_jj(["describe", "-r", "second@", "-m", "changed elsewhere"])
+            .success();
+        let failed = work.run_jj(["shallow"]);
+        assert!(!failed.status.success(), "{failed}");
+        assert!(failed.stderr.raw().contains("stale"), "{failed}");
+        assert!(metadata.pending_preparation().unwrap().is_none());
+        assert!(
+            git::open(&module_git)
+                .find_commit(fixture.discarded)
+                .is_ok()
+        );
+        env.work_dir("second")
+            .run_jj(["workspace", "update-stale"])
+            .success();
+    }
+    let before = current(&work);
+    let generation = metadata.snapshot().unwrap().generation();
+    work.run_jj(["shallow", "-n"]).success();
+    assert_eq!(metadata.snapshot().unwrap().generation(), generation);
+    work.run_jj(["shallow", "--before=1970-01-01"]).success();
+    assert!(
+        git::open(&module_git)
+            .find_commit(fixture.discarded)
+            .is_ok()
+    );
+    if interrupted {
+        let failed = work.run_jj([
+            "--config=git.executable-path='missing-git-binary'",
+            "shallow",
+        ]);
+        assert!(!failed.status.success(), "{failed}");
+        assert!(metadata.pending_preparation().unwrap().is_some());
+        assert!(!repository.join("shallow-journal").exists());
+        let blocked = work.run_jj(["status"]);
+        assert!(!blocked.status.success(), "{blocked}");
+        assert!(
+            blocked.stderr.raw().contains("run `kk shallow` to resume"),
+            "{blocked}"
+        );
+        let preview = work.run_jj(["shallow", "-n"]);
+        assert!(!preview.status.success(), "{preview}");
+        assert!(
+            preview
+                .stderr
+                .raw()
+                .contains("Cannot preview interrupted shallow maintenance"),
+            "{preview}"
+        );
+    }
+    work.run_jj(["shallow"]).success();
+    assert!(metadata.pending_preparation().unwrap().is_none());
+    assert!(
+        git::open(&module_git)
+            .find_commit(fixture.discarded)
+            .is_err()
+    );
+    assert!(git::open(&module_git).find_commit(fixture.tip).is_ok());
+    assert!(
+        metadata
+            .snapshot()
+            .unwrap()
+            .record(
+                module.id,
+                jj_lib::metadata::ROOT,
+                "legacy-history-roots-v1",
+                fixture.discarded.as_bytes()
+            )
+            .unwrap()
+            .is_none()
+    );
+    work.run_jj(["--ignore-working-copy", "util", "gc"])
+        .success();
+    assert_eq!(current(&work), before);
+    if cached {
+        work.run_jj(["submodule", "load", "child"]).success();
+    }
+    assert_eq!(
+        fs::read(work.root().join("child/scratch")).unwrap(),
+        b"module work\n"
+    );
+    assert!(!work.root().join("child/.kk").exists());
+    work.run_jj(["shallow"]).success();
+    if restored {
+        let middle = git::add_commit(
+            &fixture.remote,
+            "refs/heads/restored",
+            "file",
+            b"middle",
+            "middle",
+            &[fixture.discarded],
+        );
+        let tip = git::add_commit(
+            &fixture.remote,
+            "refs/heads/restored",
+            "file",
+            b"tip",
+            "tip",
+            &[middle.commit_id],
+        );
+        work.run_jj(["submodule", "load", "child", "--revision", "restored"])
+            .success();
+        work.run_jj([
+            "submodule",
+            "load",
+            "child",
+            "--revision",
+            &fixture.discarded.to_string(),
+        ])
+        .success();
+        assert!(
+            git::open(&module_git)
+                .find_commit(fixture.discarded)
+                .is_ok()
+        );
+        let before = current(&work);
+        work.run_jj(["shallow"]).success();
+        let native = git::open(&module_git);
+        assert!(
+            native.find_commit(fixture.discarded).is_ok(),
+            "restored pin was collected"
+        );
+        assert!(native.find_commit(tip.commit_id).is_ok());
+        assert!(native.find_commit(middle.commit_id).is_err());
+        assert_eq!(current(&work), before);
+        work.run_jj(["status"]).success();
+    }
 }
 
 fn target(work: &TestWorkDir, rev: &str) -> String {
@@ -118,6 +551,15 @@ fn metadata_files(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         let entry = entry.unwrap();
         if entry.file_type().unwrap().is_dir() {
             files.extend(metadata_files(&entry.path()));
+        } else if let Some(database) =
+            crate::common::owner_metadata::database_for_file(&entry.path())
+        {
+            if entry.path() == database {
+                files.insert(
+                    database.clone(),
+                    crate::common::owner_metadata::database_state(&database),
+                );
+            }
         } else {
             files.insert(entry.path(), fs::read(entry.path()).unwrap());
         }
@@ -149,7 +591,7 @@ fn test_shallow_collects_owner_and_submodule_history() {
             .raw()
             .matches("No history can be removed.")
             .count(),
-        2
+        1
     );
     let output = work.run_jj(["shallow", "-n"]).success();
     assert_eq!(
@@ -158,7 +600,13 @@ fn test_shallow_collects_owner_and_submodule_history() {
             .raw()
             .matches("Would remove 3 commits;")
             .count(),
-        2
+        1
+    );
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Would remove 3 commits in 1 managed submodules.")
     );
     assert!(
         gix::open(work.git_dir())
@@ -174,7 +622,13 @@ fn test_shallow_collects_owner_and_submodule_history() {
     );
 
     let output = work.run_jj(["shallow"]).success();
-    assert_eq!(output.stderr.raw().matches("Removed 3 commits;").count(), 2);
+    assert_eq!(output.stderr.raw().matches("Removed 3 commits;").count(), 1);
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Removed 3 commits in 1 managed submodules.")
+    );
     assert!(
         gix::open(work.git_dir())
             .unwrap()
@@ -252,7 +706,10 @@ fn test_shallow_dry_run_nothing_to_remove() {
                 option,
             ])
             .success();
-        assert_eq!(result.stderr.raw(), "No history can be removed.\n");
+        assert_eq!(
+            result.stderr.raw(),
+            "Would remove 0 commits in 0 managed submodules.\nNo history can be removed.\n"
+        );
         assert_eq!(metadata_files(&work.root().join(".kk")), before);
     }
 }
@@ -375,8 +832,19 @@ fn test_shallow_missing_workspace_registration_fails_before_mutation() {
     setup(&env);
     let work = env.work_dir("repo");
     work.run_jj(["workspace", "add", "../second"]).success();
-    let store = SimpleWorkspaceStore::load(&work.root().join(".kk/repo/workspace_store")).unwrap();
-    store.forget(&["second".as_ref()]).unwrap();
+    {
+        use jj_lib::metadata::{MetadataStore, ROOT};
+        let repository = work.root().join(".kk/repo");
+        let metadata = MetadataStore::load(&repository.join("metadata.db"), true).unwrap();
+        let owner = metadata.session().unwrap();
+        owner.begin().unwrap();
+        let store = jj_lib::managed_workspace_store::ManagedWorkspaceStore::new(
+            repository,
+            owner.scope(ROOT, ROOT),
+        );
+        store.forget_paths(&["second".as_ref()]).unwrap();
+        owner.commit().unwrap();
+    }
     let before = metadata_files(&work.root().join(".kk"));
     let second_before = metadata_files(&env.work_dir("second").root().join(".kk"));
     for args in [vec!["shallow", "--dry-run"], vec!["shallow"]] {
@@ -420,8 +888,17 @@ fn test_shallow_ignores_forgotten_workspace_registration(delete_directory: bool)
     if delete_directory {
         fs::remove_dir_all(second.root()).unwrap();
     }
-    let index_path = work.root().join(".kk/repo/workspace_store/index");
-    let index_before = fs::read(&index_path).unwrap();
+    let paths = || {
+        use jj_lib::metadata::{MetadataStore, ROOT};
+        let metadata =
+            MetadataStore::load(&work.root().join(".kk/repo/metadata.db"), false).unwrap();
+        metadata
+            .snapshot()
+            .unwrap()
+            .records(ROOT, ROOT, "workspace-paths", b"")
+            .unwrap()
+    };
+    let index_before = paths();
     let before = metadata_files(&work.root().join(".kk"));
     for option in ["--dry-run", "-n"] {
         let result = work.run_jj(["shallow", option]).success();
@@ -441,7 +918,7 @@ fn test_shallow_ignores_forgotten_workspace_registration(delete_directory: bool)
             .find_object(fixture.discarded)
             .is_err()
     );
-    assert_eq!(fs::read(index_path).unwrap(), index_before);
+    assert_eq!(paths(), index_before);
     if delete_directory {
         assert!(!second.root().exists());
     } else {
@@ -864,7 +1341,7 @@ fn test_fetch_unshallow_restores_collected_history_and_removes_protection() {
         fixture.discarded.to_string()
     );
     assert!(git::open(work.git_dir()).find_blob(fixture.blob).is_ok());
-    let state = jj_lib::shallow::ShallowState::load(&work.root().join(".kk/repo")).unwrap();
+    let state = history_state(&work.root().join(".kk/repo"));
     assert!(state.discarded.is_empty());
     assert!(!work.root().join(".kk/repo/unshallow-journal").exists());
 
@@ -952,7 +1429,7 @@ fn test_fetch_unshallow_preserves_protection_for_unrestored_history() {
     .unwrap();
     work.run_jj(["fetch", "--unshallow", "--branch", "master"])
         .success();
-    let state = jj_lib::shallow::ShallowState::load(&work.root().join(".kk/repo")).unwrap();
+    let state = history_state(&work.root().join(".kk/repo"));
     assert!(
         state
             .discarded
@@ -1125,12 +1602,7 @@ fn test_fetch_unshallow_recovers_changed_boundaries_and_failed_reindex() {
         target(&work, &fixture.discarded.to_string()),
         fixture.discarded.to_string()
     );
-    assert!(
-        jj_lib::shallow::ShallowState::load(&repo_path)
-            .unwrap()
-            .discarded
-            .is_empty()
-    );
+    assert!(history_state(&repo_path).discarded.is_empty());
     assert!(!repo_path.join("unshallow-journal").exists());
 }
 
@@ -1277,8 +1749,7 @@ fn test_fetch_unshallow_since_only_extends_history(object_hash: &str, collected:
     assert_eq!(dated_history(&work), "day 30\nday 20\n");
     assert!(git::open(work.git_dir()).find_commit(commits[1]).is_err());
     assert!(
-        jj_lib::shallow::ShallowState::load(&work.root().join(".kk/repo"))
-            .unwrap()
+        history_state(&work.root().join(".kk/repo"))
             .discarded
             .iter()
             .all(|id| id.as_bytes() != commits[2].as_bytes())
@@ -1595,7 +2066,7 @@ fn test_partial_fetch_depth_unions_history_and_restores_discarded_target() {
     );
     assert_eq!(
         fs::read_to_string(work.root().join(".kk/repo/store/type")).unwrap(),
-        jj_lib::shallow::HistoryGraph::STORE_TYPE
+        jj_lib::git_backend::GitBackend::MANAGED_NAME
     );
 }
 
@@ -1632,9 +2103,7 @@ fn test_partial_fetch_recovery_requires_the_same_selection() {
     work.run_jj(["shallow"]).success();
     work.run_jj(["fetch", "-b", "master", "--snapshot"])
         .success();
-    let state: serde_json::Value =
-        serde_json::from_slice(&fs::read(work.root().join(".kk/repo/shallow-state")).unwrap())
-            .unwrap();
+    let state = serde_json::to_value(history_state(&work.root().join(".kk/repo"))).unwrap();
     let journal = serde_json::json!({
         "commits": [fixture.tip.to_string()],
         "boundaries": state["graph"]["missing"].as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -1664,7 +2133,18 @@ fn test_partial_history_missing_state_fails_closed() {
     let work = env.work_dir("repo");
     work.run_jj(["fetch", "-b", "master", "--snapshot"])
         .success();
-    fs::remove_file(work.root().join(".kk/repo/shallow-state")).unwrap();
+    {
+        use jj_lib::metadata::{MetadataStore, ROOT};
+        let metadata =
+            MetadataStore::load(&work.root().join(".kk/repo/metadata.db"), true).unwrap();
+        let owner = metadata.session().unwrap();
+        owner.begin().unwrap();
+        owner
+            .scope(ROOT, ROOT)
+            .set_record("history", b"state", None)
+            .unwrap();
+        owner.commit().unwrap();
+    }
     let result = work.run_jj(["status"]);
     assert!(!result.status.success());
     assert!(

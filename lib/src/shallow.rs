@@ -124,6 +124,9 @@ pub async fn collect_history_with_pins(
         .collect();
     pending.extend(repo.view().all_referenced_commit_ids().cloned());
     pending.extend(pins.iter().cloned());
+    if let Some(backend) = repo.store().backend().downcast_ref::<GitBackend>() {
+        pending.extend(backend.legacy_history_roots()?);
+    }
     let mut history = BTreeMap::new();
     while let Some(id) = pending.pop() {
         if id == *repo.store().root_commit_id() || history.contains_key(&id) {
@@ -328,6 +331,27 @@ pub struct ShallowJournal {
 }
 
 impl ShallowJournal {
+    /// Checkpoints staged owner metadata before publishing native projections.
+    pub fn save_with_owner(
+        &self,
+        repo_path: &Path,
+        owner: Option<&crate::metadata::MetadataSession>,
+    ) -> io::Result<()> {
+        if let Some(owner) = owner {
+            let _lock = owner.lock_filesystem().map_err(io::Error::other)?;
+            owner
+                .prepare_filesystem(&serde_json::to_vec(&OwnerShallow {
+                    kind: "shallow-history".to_owned(),
+                    version: 1,
+                    journal: self.clone(),
+                })?)
+                .map_err(io::Error::other)?;
+            self.save(repo_path)
+        } else {
+            self.save(repo_path)
+        }
+    }
+
     /// Reads an interrupted maintenance intent, if present.
     pub fn load(repo_path: &Path) -> io::Result<Option<Self>> {
         match fs::read(repo_path.join("shallow-journal")) {
@@ -346,6 +370,53 @@ impl ShallowJournal {
             &serde_json::to_vec(self)?,
         )
     }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerShallow {
+    kind: String,
+    version: u32,
+    journal: ShallowJournal,
+}
+
+/// Reads the authoritative pending journal without resuming or publishing it.
+pub(crate) fn owner_journal(
+    owner: &crate::metadata::MetadataSession,
+) -> io::Result<Option<ShallowJournal>> {
+    let Some(pending) = owner.pending_preparation().map_err(io::Error::other)? else {
+        return Ok(None);
+    };
+    let value: serde_json::Value = serde_json::from_slice(&pending.intent)?;
+    if value.get("kind").and_then(serde_json::Value::as_str) != Some("shallow-history") {
+        return Ok(None);
+    }
+    let intent: OwnerShallow = serde_json::from_value(value)?;
+    if intent.version != 1 {
+        return Err(io::Error::other(
+            "Unsupported owner shallow checkpoint version",
+        ));
+    }
+    Ok(Some(intent.journal))
+}
+
+/// Restores shadow metadata only for an explicit shallow retry under the owner's
+/// exclusive maintenance lock. The CLI then replays the normal journal sequence.
+pub(crate) fn resume_owner_shallow(
+    repo_path: &Path,
+    owner: &crate::metadata::MetadataSession,
+) -> io::Result<()> {
+    let _lock = owner.lock_filesystem().map_err(io::Error::other)?;
+    let journal = owner_journal(owner)?
+        .ok_or_else(|| io::Error::other("Missing owner shallow checkpoint"))?;
+    let pending = owner
+        .pending_preparation()
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::other("Missing owner shallow checkpoint"))?;
+    owner
+        .resume_preparation(pending.token)
+        .map_err(io::Error::other)?;
+    journal.save(repo_path)
 }
 
 /// Writes and syncs a replacement file in its destination directory.

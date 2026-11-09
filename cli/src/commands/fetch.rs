@@ -37,7 +37,6 @@ use jj_lib::ref_name::RemoteNameBuf;
 use jj_lib::repo::Repo as _;
 use jj_lib::shallow;
 use jj_lib::shallow::RestoreBaseline;
-use jj_lib::shallow::ShallowState;
 use jj_lib::str_util::StringExpression;
 
 use crate::cli_util::CommandHelper;
@@ -370,9 +369,9 @@ pub async fn cmd_fetch(
         // may already have restored the objects and updated the shallow file.
         workspace_command = command.workspace_helper_no_snapshot(ui).await?;
         let backend = get_git_backend(workspace_command.repo().store())?;
-        let mut state = ShallowState::load(workspace_command.repo_path())?;
+        let mut state = backend.history_state()?.clone();
         if state.reconcile_restored(backend)? {
-            state.save(workspace_command.repo_path())?;
+            backend.save_history_state(&state)?;
             reindex_unshallow(command)?;
             workspace_command = command.workspace_helper_no_snapshot(ui).await?;
         }
@@ -409,6 +408,13 @@ pub async fn cmd_fetch(
     tx.finish(ui, format!("fetch from git remote(s) {remote_names}"))
         .await?;
     if let Some((path, _)) = restoration {
+        // The journal also guards native boundary changes. Publish the owner's
+        // reconciled graph before removing its last recovery marker.
+        if let Some(owner) = workspace_command.repo().loader().owner_metadata()
+            && owner.has_pending_changes()
+        {
+            owner.commit().map_err(user_error)?;
+        }
         fs::remove_file(path)?;
     }
     Ok(())
@@ -424,10 +430,11 @@ async fn fetch_partial(
             "Partial fetch requires the current repository operation",
         ));
     }
-    let mut workspace = command.load_workspace()?;
     let request = serde_json::to_value(args).map_err(user_error)?;
-    jj_lib::bundle::snapshot::verify_fetch_request(workspace.repo_path(), &request)
-        .map_err(user_error)?;
+    let repository = command.workspace_loader()?.repo_path();
+    command.lock_repository(repository)?;
+    jj_lib::bundle::snapshot::verify_fetch_request(repository, &request).map_err(user_error)?;
+    let mut workspace = command.load_workspace()?;
     if jj_lib::bundle::snapshot::recover_boundaries(workspace.repo_path(), workspace.repo_loader())
         .map_err(user_error)?
     {

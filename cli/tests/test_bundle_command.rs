@@ -235,18 +235,16 @@ fn sync_environment() -> TestEnvironment {
     let mut env = TestEnvironment::default();
     let bin = env.env_root().join("sync-bin");
     fs::create_dir(&bin).unwrap();
-    fs::copy(
-        assert_cmd::cargo::cargo_bin!("fake-ssh"),
-        bin.join(if cfg!(windows) { "ssh.exe" } else { "ssh" }),
-    )
-    .unwrap();
+    let ssh = crate::common::test_binary!("fake-ssh");
+    fs::copy(ssh, bin.join(if cfg!(windows) { "ssh.exe" } else { "ssh" })).unwrap();
     let paths = std::iter::once(bin)
         .chain(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
         ))
         .collect::<Vec<_>>();
     env.add_env_var("PATH", std::env::join_paths(paths).unwrap());
-    env.add_env_var("KK_TEST_SYNC_BINARY", assert_cmd::cargo::cargo_bin!("kk"));
+    let binary = crate::common::test_binary!("kk");
+    env.add_env_var("KK_TEST_SYNC_BINARY", binary);
     env.add_env_var("KK_TEST_SYNC_CAPTURE", env.env_root().join("sync-input"));
     env.add_env_var(
         "KK_TEST_SYNC_BUNDLE_CAPTURE",
@@ -262,6 +260,7 @@ fn sync_destination(work: &TestWorkDir) -> String {
 fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
     let bytes = fs::read(env.env_root().join("sync-input")).unwrap();
     let request_size = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+    let request: serde_json::Value = serde_json::from_slice(&bytes[8..8 + request_size]).unwrap();
     let mut position = 8 + request_size;
     // Protocol V2 streams commits, objects, and LFS in bounded lists.
     for _ in 0..3 {
@@ -273,6 +272,32 @@ fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
             position += 8 + size;
             if chunk.is_empty() {
                 break;
+            }
+        }
+    }
+    if request["version"] == 3 {
+        let mut modules = 0;
+        loop {
+            let size =
+                u64::from_le_bytes(bytes[position..position + 8].try_into().unwrap()) as usize;
+            let chunk: Vec<serde_json::Value> =
+                serde_json::from_slice(&bytes[position + 8..position + 8 + size]).unwrap();
+            position += 8 + size;
+            if chunk.is_empty() {
+                break;
+            }
+            modules += chunk.len();
+        }
+        for _ in 0..3 * modules {
+            loop {
+                let size =
+                    u64::from_le_bytes(bytes[position..position + 8].try_into().unwrap()) as usize;
+                let chunk: Vec<serde_json::Value> =
+                    serde_json::from_slice(&bytes[position + 8..position + 8 + size]).unwrap();
+                position += 8 + size;
+                if chunk.is_empty() {
+                    break;
+                }
             }
         }
     }
@@ -372,9 +397,40 @@ fn test_bundle_sync_default_init_single_package_and_repeat() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn test_bundle_sync_exact_selection_deepen_and_v3_apply() -> TestResult {
+#[test_case::test_case(false; "legacy")]
+#[test_case::test_case(true; "owner")]
+fn test_bundle_sync_exact_selection_deepen_and_v3_apply(owner: bool) -> TestResult {
     let env = sync_environment();
+    let operation_id = |work: &TestWorkDir| {
+        work.run_jj([
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "-n",
+            "1",
+            "-T",
+            "id",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned()
+    };
+    if owner {
+        env.add_config("git.write-change-id-header = false");
+        for name in ["target", "applied", "interrupted", "checkpoint-only"] {
+            let root = env.env_root().join(name);
+            fs::create_dir_all(&root)?;
+            pollster::block_on(jj_lib::workspace::Workspace::init_owned_internal_git(
+                &testutils::user_settings(),
+                &root,
+                jj_lib::ref_name::WorkspaceName::DEFAULT,
+                gix::hash::Kind::Sha1,
+                &jj_lib::default_backend_factories::default_backend_factories(),
+            ))?;
+        }
+    }
     env.run_jj_in(".", ["init", "source"]).success();
     let source = env.work_dir("source");
     for name in ["a", "b", "c"] {
@@ -397,6 +453,86 @@ fn test_bundle_sync_exact_selection_deepen_and_v3_apply() -> TestResult {
         env.env_root().join("snapshot.kkbundle"),
         captured_sync_bundle(&env),
     )?;
+    if owner {
+        for name in ["interrupted", "checkpoint-only"] {
+            let interrupted = env.work_dir(name);
+            let repository = interrupted.root().join(".kk/repo");
+            let backend_type = fs::read(repository.join("store/type"))?;
+            {
+                let settings = testutils::user_settings();
+                let factories = jj_lib::default_backend_factories::default_backend_factories();
+                let loader = factories.load_repo(&settings, &repository)?;
+                let repo = pollster::block_on(loader.load_at_head(None))?;
+                let options =
+                    jj_lib::git::GitSettings::from_settings(&settings)?.to_subprocess_options();
+                pollster::block_on(jj_lib::bundle::snapshot::stage(
+                    &repo,
+                    &env.env_root().join("snapshot.kkbundle"),
+                    options,
+                    None,
+                ))?;
+                if name == "checkpoint-only" {
+                    let owner = loader.owner_metadata().unwrap();
+                    let pending = owner.pending_preparation()?.unwrap();
+                    let mut intent: serde_json::Value = serde_json::from_slice(&pending.intent)?;
+                    intent["journal"]["fetch_request"] =
+                        serde_json::json!({"selection": "original"});
+                    owner.prepare_filesystem(&serde_json::to_vec(&intent)?)?;
+                }
+                // End the process before publication; only durable recovery data survives.
+                loader.owner_metadata().unwrap().abort();
+            }
+            if name == "checkpoint-only" {
+                fs::remove_file(repository.join(jj_lib::bundle::snapshot::JOURNAL))?;
+                let database =
+                    jj_lib::metadata::MetadataStore::load(&repository.join("metadata.db"), false)?;
+                let generation = database.snapshot()?.generation();
+                let failed = interrupted.run_jj(["fetch", "--depth", "2", "--remote", "elsewhere"]);
+                assert_eq!(database.snapshot()?.generation(), generation, "{failed:?}");
+                assert!(database.pending_preparation()?.is_some());
+                assert!(
+                    failed.stderr.raw().contains("Interrupted history import"),
+                    "{failed:?}"
+                );
+                let blocked = interrupted.run_jj(["status"]);
+                assert!(
+                    blocked.stderr.raw().contains("Interrupted snapshot import"),
+                    "{blocked:?}"
+                );
+                assert_eq!(database.snapshot()?.generation(), generation);
+                assert!(database.pending_preparation()?.is_some());
+            }
+            interrupted
+                .run_jj(["bundle", "apply", "../snapshot.kkbundle"])
+                .success();
+            assert_eq!(revision(&interrupted, &c, "commit_id"), c);
+            assert_eq!(
+                revision(&interrupted, &c, "change_id"),
+                revision(&source, &c, "change_id")
+            );
+            assert_eq!(
+                revision(&interrupted, &format!("parents({c})"), "commit_id"),
+                "0".repeat(40)
+            );
+            assert_eq!(fs::read(repository.join("store/type"))?, backend_type);
+            assert!(!repository.join("shallow-state").exists());
+            assert!(!repository.join(jj_lib::bundle::snapshot::JOURNAL).exists());
+            let database =
+                jj_lib::metadata::MetadataStore::load(&repository.join("metadata.db"), false)?;
+            assert!(database.pending_preparation()?.is_none());
+            assert!(
+                database
+                    .snapshot()?
+                    .record(
+                        jj_lib::metadata::ROOT,
+                        jj_lib::metadata::ROOT,
+                        "history",
+                        b"state",
+                    )?
+                    .is_some()
+            );
+        }
+    }
     target.write_file("user-work", "unsaved");
     let before = revision(&target, "@", "commit_id");
     source
@@ -413,15 +549,17 @@ fn test_bundle_sync_exact_selection_deepen_and_v3_apply() -> TestResult {
     assert_eq!(revision(&target, &format!("parents({b})"), "commit_id"), a);
     assert_eq!(revision(&target, "@", "commit_id"), before);
     assert_eq!(target.read_file("user-work"), "unsaved");
-    let operation = target.current_operation_id();
+    let operation = operation_id(&target);
     source
         .run_jj(["bundle", "sync-to", &destination, "-r", &c, "--no-edit"])
         .success();
     assert!(captured_sync_bundle(&env).is_empty());
-    assert_eq!(target.current_operation_id(), operation);
+    assert_eq!(operation_id(&target), operation);
     assert_eq!(revision(&target, &format!("parents({c})"), "commit_id"), b);
 
-    env.run_jj_in(".", ["init", "applied"]).success();
+    if !owner {
+        env.run_jj_in(".", ["init", "applied"]).success();
+    }
     let applied = env.work_dir("applied");
     assert!(
         applied
@@ -444,11 +582,11 @@ fn test_bundle_sync_exact_selection_deepen_and_v3_apply() -> TestResult {
         revision(&applied, &format!("parents({c})"), "commit_id"),
         "0".repeat(40)
     );
-    let operation = applied.current_operation_id();
+    let operation = operation_id(&applied);
     applied
         .run_jj(["bundle", "apply", "../snapshot.kkbundle"])
         .success();
-    assert_eq!(applied.current_operation_id(), operation);
+    assert_eq!(operation_id(&applied), operation);
     // A crash after publication leaves a resumable journal and blocks normal reads.
     let journal = applied.root().join(".kk/repo/bundle-import-journal");
     fs::write(
@@ -468,7 +606,379 @@ fn test_bundle_sync_exact_selection_deepen_and_v3_apply() -> TestResult {
         .run_jj(["bundle", "apply", "../snapshot.kkbundle"])
         .success();
     assert!(!journal.exists());
-    assert_eq!(applied.current_operation_id(), operation);
+    assert_eq!(operation_id(&applied), operation);
+    Ok(())
+}
+
+#[test_case::test_case(false, false, false; "absolute")]
+#[test_case::test_case(true, false, false; "relative")]
+#[test_case::test_case(false, true, false; "nested")]
+#[test_case::test_case(false, false, true; "shared_source_placements")]
+fn test_bundle_sync_owner_module_offline(
+    relative: bool,
+    nested: bool,
+    aliases: bool,
+) -> TestResult {
+    use sha2::Digest as _;
+    let env = sync_environment();
+    env.add_config("git.write-change-id-header = false");
+    let module_path = env.env_root().join("module.git");
+    let module = testutils::git::init_bare(&module_path);
+    let initial = testutils::git::add_commit(
+        &module,
+        "refs/heads/main",
+        "file",
+        b"original module contents\n",
+        "initial",
+        &[],
+    )
+    .commit_id;
+    if nested {
+        let declared = testutils::git::add_commit(
+            &module,
+            "refs/heads/main",
+            ".gitmodules",
+            format!(
+                "[submodule \"nested\"]\npath = nested\nurl = {}\n",
+                module_path.display()
+            )
+            .as_bytes(),
+            "nested declaration",
+            &[initial],
+        )
+        .commit_id;
+        let mut tree = module.find_commit(declared)?.tree()?.edit()?;
+        tree.upsert("nested", gix::object::tree::EntryKind::Commit, initial)?;
+        let tree_id = tree.write()?.detach();
+        testutils::git::write_commit(
+            &module,
+            "refs/heads/main",
+            tree_id,
+            "nested pin",
+            &[declared],
+        );
+    }
+    testutils::git::set_symbolic_reference(&module, "HEAD", "refs/heads/main");
+    for name in ["source", "target", "recovery"] {
+        let root = env.env_root().join(name);
+        fs::create_dir_all(&root)?;
+        pollster::block_on(jj_lib::workspace::Workspace::init_owned_internal_git(
+            &testutils::user_settings(),
+            &root,
+            jj_lib::ref_name::WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+            &jj_lib::default_backend_factories::default_backend_factories(),
+        ))?;
+    }
+    let source = env.work_dir("source");
+    let target = env.work_dir("target");
+    source
+        .run_jj(["submodule", "add", module_path.to_str().unwrap(), "child"])
+        .success();
+    if relative {
+        source.write_file(
+            ".gitmodules",
+            "[submodule \"child\"]\npath = child\nurl = ../module.git\n",
+        );
+    }
+    if nested {
+        source
+            .run_jj(["submodule", "load", "--recursive"])
+            .success();
+        source.write_file("child/nested/file", "unpushed nested contents\n");
+    }
+    source.write_file("child/file", "unpushed module contents\n");
+    source.write_file("child/unchanged", "retained module blob\n");
+    source.write_file("child/.gitattributes", "*.bin filter=lfs\n");
+    let payload = "retained module LFS contents\n".repeat(1024);
+    source.write_file("child/asset.bin", &payload);
+    source.run_jj(["status"]).success();
+    let selection = if aliases {
+        pollster::block_on(async {
+            use jj_lib::object_id::ObjectId as _;
+            use jj_lib::repo::Repo as _;
+            let settings = testutils::user_settings();
+            let factories = jj_lib::default_backend_factories::default_backend_factories();
+            let loader = factories.load_repo(&settings, &source.root().join(".kk/repo"))?;
+            let repo = loader.load_at_head(None).await?;
+            let current = repo
+                .store()
+                .get_commit_async(
+                    repo.view()
+                        .get_wc_commit_id(jj_lib::ref_name::WorkspaceName::DEFAULT)
+                        .unwrap(),
+                )
+                .await?;
+            loader.owner_metadata().unwrap().begin()?;
+            let old = jj_lib::repo_path::RepoPath::from_internal_string("child")?;
+            let moved = jj_lib::repo_path::RepoPath::from_internal_string("moved")?;
+            let modules = jj_lib::repo_path::RepoPath::from_internal_string(".gitmodules")?;
+            let value = current.tree().path_value(old).await?;
+            assert!(matches!(
+                value.as_normal(),
+                Some(jj_lib::backend::TreeValue::GitSubmodule(_))
+            ));
+            let text = format!(
+                "[submodule \"child\"]\npath = moved\nurl = {}\n",
+                module_path.display()
+            );
+            let file = testutils::write_file(repo.store(), modules, &text);
+            let mut tree = jj_lib::merged_tree_builder::MergedTreeBuilder::new(current.tree());
+            tree.set_or_remove(old.to_owned(), None);
+            tree.set_or_remove(moved.to_owned(), value.as_normal().cloned());
+            tree.set_or_remove(
+                modules.to_owned(),
+                Some(jj_lib::backend::TreeValue::File {
+                    id: file,
+                    executable: false,
+                    copy_id: jj_lib::backend::CopyId::placeholder(),
+                }),
+            );
+            let mut tx = repo.start_transaction();
+            let moved = tx
+                .repo_mut()
+                .new_commit(vec![current.id().clone()], tree.write_tree().await?)
+                .write()
+                .await?;
+            let selection = format!("@ | {}", moved.id().hex());
+            tx.commit("prepare shared module placement history").await?;
+            loader.owner_metadata().unwrap().commit()?;
+            TestResult::Ok(selection)
+        })?
+    } else {
+        "@".to_owned()
+    };
+    let selected = revision(&source, "@", "commit_id");
+    source
+        .run_jj([
+            "bundle",
+            "sync-to",
+            &sync_destination(&target),
+            "--no-edit",
+            "-r",
+            &selection,
+        ])
+        .success();
+    let bundle_path = env.env_root().join("module-snapshot.kkbundle");
+    let first_bundle = captured_sync_bundle(&env);
+    if aliases {
+        let length = u64::from_le_bytes(first_bundle[8..16].try_into().unwrap()) as usize;
+        let manifest: serde_json::Value = serde_json::from_slice(&first_bundle[16..16 + length])?;
+        let modules = manifest["modules"].as_array().unwrap();
+        assert_eq!(modules.len(), 2);
+        assert_eq!(
+            modules
+                .iter()
+                .filter(|module| module.get("data_source").is_some())
+                .count(),
+            1
+        );
+    }
+    fs::write(&bundle_path, first_bundle)?;
+    drop(module);
+    fs::remove_dir_all(&module_path)?;
+    target.run_jj(["edit", &selected]).success();
+    target
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    assert_eq!(target.read_file("child/file"), "unpushed module contents\n");
+    assert_eq!(target.read_file("child/asset.bin"), payload);
+    if nested {
+        assert_eq!(
+            target.read_file("child/nested/file"),
+            "unpushed nested contents\n"
+        );
+    }
+    assert!(!target.root().join("child/.kk").exists());
+    assert!(!target.root().join("child/.git").exists());
+    assert!(!target.root().join(".kk/repo/submodules/format").exists());
+    target.run_jj(["status"]).success();
+    assert_eq!(revision(&target, "@", "commit_id"), selected);
+    let recovery = env.work_dir("recovery");
+    let repository = recovery.root().join(".kk/repo");
+    {
+        let settings = testutils::user_settings();
+        let factories = jj_lib::default_backend_factories::default_backend_factories();
+        let loader =
+            factories.load_repo(&settings, &repository)?;
+        let repo = pollster::block_on(loader.load_at_head(None))?;
+        let options = jj_lib::git::GitSettings::from_settings(&settings)?.to_subprocess_options();
+        pollster::block_on(jj_lib::bundle::snapshot::stage_in_workspace(
+            &repo,
+            &bundle_path,
+            options,
+            None,
+            recovery.root(),
+        ))?;
+        loader.owner_metadata().unwrap().abort();
+    }
+    fs::remove_file(repository.join(jj_lib::bundle::snapshot::JOURNAL))?;
+    recovery
+        .run_jj(["bundle", "apply", bundle_path.to_str().unwrap()])
+        .success();
+    recovery.run_jj(["edit", &selected]).success();
+    recovery
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    assert_eq!(
+        recovery.read_file("child/file"),
+        "unpushed module contents\n"
+    );
+    assert_eq!(recovery.read_file("child/asset.bin"), payload);
+    if nested {
+        assert_eq!(
+            recovery.read_file("child/nested/file"),
+            "unpushed nested contents\n"
+        );
+    }
+    source
+        .run_jj(["bundle", "sync-to", &sync_destination(&target), "--no-edit"])
+        .success();
+    assert!(captured_sync_bundle(&env).is_empty());
+
+    // Repair missing module LFS bytes without requiring missing commits or objects.
+    let pointer = Pointer::parse(
+        format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{:x}\nsize {}\n",
+            sha2::Sha256::digest(payload.as_bytes()),
+            payload.len(),
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let cached = {
+        let settings = testutils::user_settings();
+        let factories = jj_lib::default_backend_factories::default_backend_factories();
+        let repository = target.root().join(".kk/repo");
+        let loader =
+            factories.load_repo(&settings, &repository)?;
+        let registry = jj_lib::submodule::managed::ManagedModules::new(
+            repository,
+            jj_lib::metadata::ROOT,
+            loader.owner_metadata().unwrap().clone(),
+        );
+        let module = registry
+            .find(
+                jj_lib::metadata::ROOT,
+                "child",
+                module_path.to_str().unwrap(),
+            )?
+            .unwrap();
+        let store = registry.load_store(module.id, &settings)?;
+        jj_lib::lfs::Cache::from_backend(jj_lib::git::get_git_backend(&store)?)?
+            .object_path(&pointer)
+    };
+    fs::remove_file(&cached)?;
+    source
+        .run_jj(["bundle", "sync-to", &sync_destination(&target), "--no-edit"])
+        .success();
+    assert_eq!(fs::read(&cached)?, payload.as_bytes());
+    let bytes = captured_sync_bundle(&env);
+    let length = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes[16..16 + length])?;
+    assert_eq!(
+        manifest["modules"][0]["data"]["payloads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // A parent-only edit must carry no module sections or payloads.
+    source.write_file("parent", "only parent changed\n");
+    source
+        .run_jj(["bundle", "sync-to", &sync_destination(&target), "--no-edit"])
+        .success();
+    let bytes = captured_sync_bundle(&env);
+    let length = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes[16..16 + length])?;
+    assert!(manifest.get("modules").is_none());
+
+    // A subsequent child edit depends on objects retained from the first import.
+    source.write_file("child/file", "incremental module contents\n");
+    source.run_jj(["status"]).success();
+    let next = revision(&source, "@", "commit_id");
+    let shallow_before: Vec<_> = walkdir::WalkDir::new(target.root().join(".kk/repo"))
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|entry| entry.file_type().is_file() && entry.file_name() == "shallow")
+        .map(|entry| Ok((entry.path().to_owned(), fs::read(entry.path())?)))
+        .collect::<Result<_, std::io::Error>>()?;
+    assert!(!shallow_before.is_empty());
+    let blocked_ref = target
+        .git_dir()
+        .join("refs/jj/keep")
+        .join(format!("{next}.lock"));
+    fs::create_dir_all(&blocked_ref)?;
+    let failed = source.run_jj(["bundle", "sync-to", &sync_destination(&target), "--no-edit"]);
+    assert!(!failed.status.success(), "{failed:?}");
+    for (path, original) in shallow_before {
+        assert_eq!(
+            fs::read(&path)?,
+            original,
+            "pre-checkpoint failure changed {}: {failed:?}",
+            path.display()
+        );
+    }
+    fs::remove_dir(&blocked_ref)?;
+    source
+        .run_jj(["bundle", "sync-to", &sync_destination(&target)])
+        .success();
+    assert_eq!(
+        target.read_file("child/file"),
+        "incremental module contents\n"
+    );
+    assert_eq!(
+        target.read_file("child/unchanged"),
+        "retained module blob\n"
+    );
+    source.write_file("child/file", "pulled module contents\n");
+    assert_eq!(target.read_file("child/asset.bin"), payload);
+    let bytes = captured_sync_bundle(&env);
+    let length = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes[16..16 + length])?;
+    assert_eq!(
+        manifest["modules"][0]["data"]["payloads"],
+        serde_json::json!([])
+    );
+    let database =
+        jj_lib::metadata::MetadataStore::load(&target.root().join(".kk/repo/metadata.db"), false)?;
+    let generation = database.snapshot()?.generation();
+    let truncated = target.run_jj_with(|cmd| {
+        cmd.args(["bundle", "sync-from", &sync_destination(&source)])
+            .env("KK_TEST_SYNC_TRUNCATE", "1")
+    });
+    assert!(!truncated.status.success());
+    assert_eq!(database.snapshot()?.generation(), generation);
+    assert!(database.pending_preparation()?.is_none());
+    assert_eq!(
+        target.read_file("child/file"),
+        "incremental module contents\n"
+    );
+    target
+        .run_jj(["bundle", "sync-from", &sync_destination(&source)])
+        .success();
+    assert_eq!(target.read_file("child/file"), "pulled module contents\n");
+    let empty = env.work_dir("fresh");
+    let lost = source.run_jj_with(|cmd| {
+        cmd.args(["bundle", "sync-to", &sync_destination(&empty)])
+            .env("KK_TEST_SYNC_DROP_ACK", "1")
+    });
+    assert!(!lost.status.success());
+    assert!(
+        lost.stderr
+            .raw()
+            .contains("remote may already have applied"),
+        "{lost:?}"
+    );
+    empty.run_jj(["submodule", "load", "--recursive"]).success();
+    assert_eq!(empty.read_file("child/file"), "pulled module contents\n");
+    assert_eq!(empty.read_file("child/asset.bin"), payload);
+    source
+        .run_jj(["bundle", "sync-to", &sync_destination(&empty)])
+        .success();
+    assert!(captured_sync_bundle(&env).is_empty());
     Ok(())
 }
 

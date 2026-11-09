@@ -16,7 +16,7 @@
 #![forbid(unsafe_code)]
 #![deny(unused_must_use)]
 
-mod protos;
+pub mod protos;
 pub mod simple_backend;
 pub mod simple_op_heads_store;
 pub mod simple_op_store;

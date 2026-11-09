@@ -1371,7 +1371,18 @@ pub fn add_remote(
     url: &str,
     push_url: Option<&str>,
 ) -> Result<(), GitRemoteManagementError> {
-    let git_repo = get_git_repo(mut_repo.store())?;
+    add_remote_to_store(mut_repo.store(), remote_name, url, push_url)?;
+    mut_repo.ensure_remote(remote_name);
+    Ok(())
+}
+
+pub(crate) fn add_remote_to_store(
+    store: &Store,
+    remote_name: &RemoteName,
+    url: &str,
+    push_url: Option<&str>,
+) -> Result<(), GitRemoteManagementError> {
+    let git_repo = get_git_repo(store)?;
 
     validate_remote_name(remote_name)?;
 
@@ -1396,8 +1407,6 @@ pub fn add_remote(
     let mut config = git_repo.config_snapshot().clone();
     save_remote(&mut config, remote_name, &mut remote)?;
     save_git_config(&config).map_err(GitRemoteManagementError::GitConfigSaveError)?;
-
-    mut_repo.ensure_remote(remote_name);
 
     Ok(())
 }

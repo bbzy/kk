@@ -13,10 +13,10 @@ fn environment() -> TestEnvironment {
     let mut env = TestEnvironment::default();
     let bin = env.env_root().join("transport-bin");
     fs::create_dir(&bin).unwrap();
-    fs::copy(assert_cmd::cargo::cargo_bin!("fake-ssh"), bin.join("ssh")).unwrap();
+    fs::copy(crate::common::test_binary!("fake-ssh"), bin.join("ssh")).unwrap();
     env.add_env_var("PATH", &bin);
     env.add_env_var("KK_TEST_RBUILD", "1");
-    env.add_env_var("KK_TEST_SYNC_BINARY", assert_cmd::cargo::cargo_bin!("kk"));
+    env.add_env_var("KK_TEST_SYNC_BINARY", crate::common::test_binary!("kk"));
     env.add_env_var("XDG_STATE_HOME", env.env_root().join("remote-state"));
     env
 }
@@ -216,15 +216,18 @@ fn rpc_session_eof_and_errors(input: &str, frames: usize, error: bool) -> TestRe
         .collect::<Result<_, _>>()?;
     assert_eq!(responses.len(), frames);
     assert_eq!(responses[0]["result"], "hello");
-    assert_eq!(responses[0]["version"], 9);
+    assert_eq!(responses[0]["version"], 10);
     assert_eq!(responses.last().unwrap()["result"] == "error", error);
     Ok(())
 }
 
-#[test]
-fn old_rpc_protocol_is_rejected_before_submission() -> TestResult {
+#[test_case::test_case("7")]
+#[test_case::test_case("9")]
+fn old_rpc_protocol_is_rejected_before_submission(version: &str) -> TestResult {
     let mut env = environment();
-    env.add_env_var("KK_TEST_RBUILD_OLD_PROTOCOL", "1");
+    env.add_env_var("KK_TEST_RBUILD_OLD_PROTOCOL", version);
+    let connections = env.env_root().join("connections");
+    env.add_env_var("KK_TEST_RBUILD_CONNECTIONS", &connections);
     env.run_jj_in(".", ["init", "source"]).success();
     let source = env.work_dir("source");
     let remote = env.env_root().join("remote");
@@ -238,6 +241,7 @@ fn old_rpc_protocol_is_rejected_before_submission() -> TestResult {
             .contains("incompatible remote kk rbuild protocol")
     );
     assert!(!remote.exists());
+    assert_eq!(fs::read_to_string(connections)?, "rbuild --internal-rpc\n");
     Ok(())
 }
 
@@ -659,8 +663,359 @@ fn formal_submodules_keep_parent_storage_with_exact_pool_override() -> TestResul
     assert!(pool.join(".kk/repo").is_dir());
     let work = remote.join("kk-work/source");
     assert_eq!(fs::read(work.join("child/file"))?, b"child contents");
-    assert!(store(&work.join("child")).starts_with(store(&work).parent().unwrap()));
+    let native = env.work_dir(work.join("child")).git_dir().canonicalize()?;
+    assert!(native.starts_with(store(&pool)));
+    assert!(!work.join("child/.kk").exists());
+    assert!(!work.join("child/.git").exists());
     source.run_jj(["rbuild"]).success();
+    assert_eq!(
+        env.work_dir(work.join("child")).git_dir().canonicalize()?,
+        native
+    );
+    source.write_file("child/file", "unpublished child contents");
+    source.run_jj(["rbuild"]).success();
+    assert_eq!(
+        fs::read(work.join("child/file"))?,
+        b"unpublished child contents"
+    );
+    // An unloaded source module must not survive from the previous build.
+    source.run_jj(["submodule", "unload", "child"]).success();
+    source.run_jj(["rbuild"]).success();
+    assert!(!work.join("child/file").exists());
+    assert!(native.is_dir());
+    source.run_jj(["submodule", "load", "child"]).success();
+    source.run_jj(["rbuild"]).success();
+    assert_eq!(
+        fs::read(work.join("child/file"))?,
+        b"unpublished child contents"
+    );
+    Ok(())
+}
+
+#[test_case::test_case(false; "cached ancestor")]
+#[test_case::test_case(true; "missing ancestor cache")]
+fn managed_nested_build_selection_is_exact_and_offline(remove_cache: bool) -> TestResult {
+    let mut env = environment();
+    let child = testutils::git::init_bare(env.env_root().join("child.git"));
+    let leaf = testutils::git::add_commit(
+        &child,
+        "refs/heads/main",
+        "file",
+        b"leaf contents",
+        "leaf",
+        &[],
+    )
+    .commit_id;
+    let declared = testutils::git::add_commit(
+        &child,
+        "refs/heads/main",
+        ".gitmodules",
+        format!(
+            "[submodule \"nested\"]\npath=nested\nurl={}\n",
+            child.path().display()
+        )
+        .as_bytes(),
+        "nested declaration",
+        &[leaf],
+    )
+    .commit_id;
+    let mut tree = child.find_commit(declared)?.tree()?.edit()?;
+    tree.upsert("nested", gix::object::tree::EntryKind::Commit, leaf)?;
+    let tree_id = tree.write()?.detach();
+    testutils::git::write_commit(&child, "refs/heads/main", tree_id, "nested", &[declared]);
+    testutils::git::set_symbolic_reference(&child, "HEAD", "refs/heads/main");
+    env.add_env_var("PATH", std::env::var_os("PATH").unwrap_or_default());
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source
+        .run_jj(["submodule", "add", child.path().to_str().unwrap(), "child"])
+        .success();
+    let remote = env.env_root().join("remote");
+    source.write_file("kk-rbuild.toml", configuration(&remote));
+    // A real source workspace with a different loaded selection shares native stores.
+    source.run_jj(["new"]).success();
+    source
+        .run_jj(["workspace", "add", "-r", "@-", "../sibling"])
+        .success();
+    let sibling = env.work_dir("sibling");
+    sibling.run_jj(["submodule", "load", "child"]).success();
+    source
+        .run_jj(["submodule", "load", "--recursive", "child"])
+        .success();
+    source.write_file("child/nested/file", "unpublished nested contents");
+    source.run_jj(["status"]).success();
+    // All later transports and checkouts must use the owner bundle, without Git or origin.
+    fs::rename(child.path(), env.env_root().join("origin-offline"))?;
+    drop(source);
+    drop(sibling);
+    env.add_env_var("PATH", env.env_root().join("transport-bin"));
+    let source = env.work_dir("source");
+    let sibling = env.work_dir("sibling");
+    source.run_jj(["rbuild"]).success();
+    let work = remote.join("kk-work/source");
+    assert_eq!(
+        fs::read(work.join("child/nested/file"))?,
+        b"unpublished nested contents"
+    );
+    assert!(!work.join("child/.kk").exists());
+    assert!(!work.join("child/nested/.kk").exists());
+    sibling.run_jj(["rbuild"]).success();
+    assert_eq!(fs::read(work.join("child/file"))?, b"leaf contents");
+    assert!(!work.join("child/nested/file").exists());
+    source.run_jj(["rbuild"]).success();
+    assert_eq!(
+        fs::read(work.join("child/nested/file"))?,
+        b"unpublished nested contents"
+    );
+    // The remote caches an entire subtree, then restores its ancestor at a pin
+    // which no longer declares that descendant. Its unpublished files survive.
+    let (_, remote_child) = env.work_dir(work.join("child")).managed_module().unwrap();
+    source.run_jj(["submodule", "unload", "child"]).success();
+    source.run_jj(["rbuild"]).success();
+    if remove_cache {
+        fs::remove_dir_all(
+            work.join(".kk/managed-cache/unloaded")
+                .join(jj_lib::hex_util::encode_hex(&remote_child)),
+        )?;
+    }
+    sibling
+        .run_jj([
+            "submodule",
+            "load",
+            "child",
+            "--revision",
+            &leaf.to_string(),
+        ])
+        .success();
+    sibling.run_jj(["rbuild"]).success();
+    assert_eq!(fs::read(work.join("child/file"))?, b"leaf contents");
+    assert!(!work.join("child/nested/file").exists());
+    source.run_jj(["submodule", "load", "child"]).success();
+    source.run_jj(["rbuild"]).success();
+    assert_eq!(
+        fs::read(work.join("child/nested/file"))?,
+        b"unpublished nested contents"
+    );
+    source.write_file(
+        "kk-rbuild.toml",
+        format!(
+            "{}artifacts=['child/nested/file']\n",
+            configuration(&remote)
+        ),
+    );
+    let blocked = source.run_jj(["rbuild"]);
+    assert!(!blocked.status.success(), "{blocked}");
+    assert!(
+        blocked
+            .stderr
+            .raw()
+            .contains("artifact rule matches tracked source"),
+        "{blocked}"
+    );
+    assert_eq!(
+        fs::read(work.join("child/nested/file"))?,
+        b"unpublished nested contents"
+    );
+    source.write_file(
+        "kk-rbuild.toml",
+        format!(
+            "{}build-files=['child/nested/file']\n",
+            configuration(&remote)
+        ),
+    );
+    let blocked = source.run_jj(["rbuild"]);
+    assert!(!blocked.status.success(), "{blocked}");
+    assert!(blocked.stderr.raw().contains("build-files"), "{blocked}");
+    assert_eq!(
+        fs::read(work.join("child/nested/file"))?,
+        b"unpublished nested contents"
+    );
+    Ok(())
+}
+
+#[test_case::test_case(false; "same placement")]
+#[test_case::test_case(true; "swapped ancestors")]
+fn managed_build_replaces_nested_source_and_restores_its_cache(swap: bool) -> TestResult {
+    let mut env = environment();
+    let first = testutils::git::init_bare(env.env_root().join("first.git"));
+    let a = testutils::git::add_commit(&first, "refs/heads/main", "file", b"first", "first", &[])
+        .commit_id;
+    testutils::git::set_symbolic_reference(&first, "HEAD", "refs/heads/main");
+    let second = testutils::git::init_bare(env.env_root().join("second.git"));
+    let b =
+        testutils::git::add_commit(&second, "refs/heads/main", "file", b"second", "second", &[])
+            .commit_id;
+    testutils::git::set_symbolic_reference(&second, "HEAD", "refs/heads/main");
+    let child = testutils::git::init_bare(env.env_root().join("child.git"));
+    let declaration = testutils::git::add_commit(
+        &child,
+        "refs/heads/main",
+        ".gitmodules",
+        format!(
+            "[submodule \"first\"]\npath=nested\nurl={}\n",
+            first.path().display()
+        )
+        .as_bytes(),
+        "declaration",
+        &[],
+    )
+    .commit_id;
+    let mut tree = child.find_commit(declaration)?.tree()?.edit()?;
+    tree.upsert("nested", gix::object::tree::EntryKind::Commit, a)?;
+    let tree_id = tree.write()?.detach();
+    let original = testutils::git::write_commit(
+        &child,
+        "refs/heads/main",
+        tree_id,
+        "first source",
+        &[declaration],
+    );
+    let changed = child
+        .write_blob(
+            format!(
+                "[submodule \"second\"]\npath=nested\nurl={}\n",
+                second.path().display()
+            )
+            .as_bytes(),
+        )?
+        .detach();
+    tree.upsert(".gitmodules", gix::object::tree::EntryKind::Blob, changed)?;
+    tree.upsert("nested", gix::object::tree::EntryKind::Commit, b)?;
+    let tree_id = tree.write()?.detach();
+    let replacement = testutils::git::write_commit(
+        &child,
+        "refs/heads/other",
+        tree_id,
+        "second source",
+        &[original],
+    );
+    testutils::git::set_symbolic_reference(&child, "HEAD", "refs/heads/main");
+
+    env.add_env_var("PATH", std::env::var_os("PATH").unwrap_or_default());
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source
+        .run_jj(["submodule", "add", child.path().to_str().unwrap(), "child"])
+        .success();
+    if swap {
+        source
+            .run_jj(["submodule", "add", child.path().to_str().unwrap(), "other"])
+            .success();
+    }
+    let remote = env.env_root().join("remote");
+    source.write_file("kk-rbuild.toml", configuration(&remote));
+    source.run_jj(["new"]).success();
+    source
+        .run_jj(["workspace", "add", "-r", "@-", "../sibling"])
+        .success();
+    let sibling = env.work_dir("sibling");
+    if swap {
+        let head = sibling
+            .run_jj(["log", "--no-graph", "-r", "@", "-T", "commit_id"])
+            .success();
+        let head = gix::ObjectId::from_hex(head.stdout.raw().trim().as_bytes())?;
+        let git = gix::open(sibling.git_dir())?;
+        let declaration = testutils::git::add_commit(
+            &git, "refs/heads/swapped", ".gitmodules",
+            format!("[submodule \"child\"]\npath=other\nurl={}\n[submodule \"other\"]\npath=child\nurl={}\n", child.path().display(), child.path().display()).as_bytes(),
+            "swap ancestors", &[head],
+        ).commit_id;
+        let mut tree = git.find_commit(declaration)?.tree()?.edit()?;
+        tree.upsert("other", gix::object::tree::EntryKind::Commit, replacement)?;
+        let tree_id = tree.write()?.detach();
+        let target = testutils::git::write_commit(
+            &git,
+            "refs/heads/swapped",
+            tree_id,
+            "replace nested source while swapping",
+            &[declaration],
+        );
+        sibling.seed_git_fixture_refs();
+        sibling.run_jj(["new", &target.to_string()]).success();
+        sibling
+            .run_jj(["submodule", "load", "--recursive"])
+            .success();
+    } else {
+        sibling
+            .run_jj([
+                "submodule",
+                "load",
+                "child",
+                "--revision",
+                "other",
+                "--recursive",
+            ])
+            .success();
+    }
+    source
+        .run_jj(["submodule", "load", "--recursive"])
+        .success();
+    source.write_file("child/nested/file", "unpublished first");
+    let replacement_path = if swap { "other/nested" } else { "child/nested" };
+    sibling.write_file(format!("{replacement_path}/file"), "unpublished second");
+    for origin in [&first, &second, &child] {
+        let old = origin.path();
+        fs::rename(old, old.with_extension("offline"))?;
+    }
+    drop(source);
+    drop(sibling);
+    env.add_env_var("PATH", env.env_root().join("transport-bin"));
+    let source = env.work_dir("source");
+    let sibling = env.work_dir("sibling");
+    let work = remote.join("kk-work/source");
+    source.run_jj(["rbuild"]).success();
+    let (_, first_id) = env
+        .work_dir(work.join("child/nested"))
+        .managed_module()
+        .unwrap();
+    let first_native = env
+        .work_dir(work.join("child/nested"))
+        .git_dir()
+        .canonicalize()?;
+    for cached in [false, true] {
+        if cached {
+            source.run_jj(["submodule", "unload", "child"]).success();
+            source.run_jj(["rbuild"]).success();
+        }
+        sibling.run_jj(["rbuild"]).success();
+        let (_, second_id) = env
+            .work_dir(work.join(replacement_path))
+            .managed_module()
+            .unwrap();
+        assert_ne!(second_id, first_id);
+        assert_eq!(
+            fs::read(work.join(replacement_path).join("file"))?,
+            b"unpublished second"
+        );
+        assert_eq!(
+            fs::read(
+                work.join(".kk/managed-cache/unloaded")
+                    .join(jj_lib::hex_util::encode_hex(&first_id))
+                    .join("file")
+            )?,
+            b"unpublished first"
+        );
+        assert!(first_native.is_dir());
+        if cached {
+            source.run_jj(["submodule", "load", "child"]).success();
+        }
+        source.run_jj(["rbuild"]).success();
+        let (_, restored) = env
+            .work_dir(work.join("child/nested"))
+            .managed_module()
+            .unwrap();
+        assert_eq!(restored, first_id);
+        assert_eq!(
+            fs::read(work.join("child/nested/file"))?,
+            b"unpublished first"
+        );
+        assert_eq!(
+            env.work_dir(work.join("child/nested"))
+                .git_dir()
+                .canonicalize()?,
+            first_native
+        );
+    }
     Ok(())
 }
 
@@ -832,10 +1187,10 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
     let mut env = TestEnvironment::default();
     let bin = env.env_root().join("transport-bin");
     fs::create_dir(&bin)?;
-    fs::copy(assert_cmd::cargo::cargo_bin!("fake-ssh"), bin.join("ssh"))?;
+    fs::copy(crate::common::test_binary!("fake-ssh"), bin.join("ssh"))?;
     env.add_env_var("PATH", &bin);
     env.add_env_var("KK_TEST_RBUILD", "1");
-    env.add_env_var("KK_TEST_SYNC_BINARY", assert_cmd::cargo::cargo_bin!("kk"));
+    env.add_env_var("KK_TEST_SYNC_BINARY", crate::common::test_binary!("kk"));
     env.add_env_var("XDG_STATE_HOME", env.env_root().join("remote-state"));
     let temporary = env.env_root().join("system temporary");
     fs::create_dir(&temporary)?;

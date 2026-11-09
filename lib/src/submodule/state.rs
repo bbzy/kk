@@ -12,6 +12,7 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::path::Path;
 
+use jj_local_util::metadata::MetadataScope;
 use rusqlite::Connection;
 use rusqlite::OpenFlags;
 use rusqlite::OptionalExtension as _;
@@ -151,6 +152,52 @@ impl<'a> IntoIterator for &'a mut SubmoduleStateMap {
 
 fn error(err: impl std::fmt::Display) -> SubmoduleError {
     SubmoduleError(format!("Submodule state database: {err}"))
+}
+
+pub(super) fn load_managed(scope: &MetadataScope) -> Result<SubmoduleStates, SubmoduleError> {
+    let mut entries = BTreeMap::new();
+    for (key, value) in scope.records("module-status", b"").map_err(error)? {
+        let path = String::from_utf8(key).map_err(error)?;
+        super::validate_path(&path)?;
+        entries.insert(path, serde_json::from_slice(&value).map_err(error)?);
+    }
+    Ok(SubmoduleStates {
+        storage_id: Some(crate::hex_util::encode_hex(&scope.workspace_id())),
+        modules: SubmoduleStateMap {
+            entries,
+            dirty: RefCell::default(),
+        },
+    })
+}
+
+pub(super) fn save_managed(
+    states: &SubmoduleStates,
+    scope: &MetadataScope,
+) -> Result<(), SubmoduleError> {
+    let storage_id = crate::hex_util::encode_hex(&scope.workspace_id());
+    if states
+        .storage_id
+        .as_ref()
+        .is_some_and(|id| id != &storage_id)
+    {
+        return Err(error("owner workspace identity mismatch"));
+    }
+    for path in states.modules.dirty.borrow().iter() {
+        super::validate_path(path)?;
+        let value = states
+            .modules
+            .entries
+            .get(path)
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(error)?;
+        scope
+            .set_record("module-status", path.as_bytes(), value)
+            .map_err(error)?;
+    }
+    // The owner has only staged these writes. Keep dirty paths until the caller
+    // drops/reloads this state after publication; abort must remain retryable.
+    Ok(())
 }
 
 fn open(path: &Path, write: bool) -> Result<Connection, SubmoduleError> {
@@ -341,6 +388,64 @@ mod tests {
             recorded: Some(commit.into()),
             observed_change: Some("change".into()),
         }
+    }
+
+    #[test]
+    fn managed_records_stage_only_dirty_rows_and_survive_aborted_preparation()
+    -> testutils::TestResult {
+        use jj_local_util::metadata::MetadataStore;
+        use jj_local_util::metadata::ROOT;
+
+        let file = tempfile::NamedTempFile::new()?;
+        let metadata = MetadataStore::initialize(file.path())?;
+        let owner = metadata.session()?;
+        let scope = owner.scope(ROOT, [1; 16]);
+        let mut states = load_managed(&scope)?;
+        for index in 0..1000 {
+            states
+                .modules
+                .insert(format!("module-{index:04}"), record("old"));
+        }
+        owner.begin()?;
+        save_managed(&states, &scope)?;
+        assert!(
+            metadata
+                .snapshot()?
+                .record(ROOT, [1; 16], "module-status", b"module-0000")?
+                .is_none()
+        );
+        owner.commit()?;
+        let connection = Connection::open(file.path())?;
+        connection.execute_batch(
+            "CREATE TABLE changed_rows(key BLOB);
+             CREATE TRIGGER count_updates AFTER UPDATE ON metadata_records
+             WHEN new.kind='module-status' BEGIN INSERT INTO changed_rows VALUES(new.key); END;
+             CREATE TRIGGER count_deletes AFTER DELETE ON metadata_records
+             WHEN old.kind='module-status' BEGIN INSERT INTO changed_rows VALUES(old.key); END;",
+        )?;
+        let mut changed = load_managed(&scope)?;
+        changed.modules.get_mut("module-0000").unwrap().checkout = Some("new".into());
+        changed.modules.remove("module-0001");
+        owner.begin()?;
+        save_managed(&changed, &scope)?;
+        owner.abort();
+        assert_eq!(load_managed(&scope)?.modules.len(), 1000);
+        owner.begin()?;
+        save_managed(&changed, &scope)?;
+        save_managed(&changed, &scope)?;
+        owner.commit()?;
+        let updated = load_managed(&scope)?;
+        assert_eq!(updated.modules.len(), 999);
+        assert_eq!(
+            updated.modules["module-0000"].checkout.as_deref(),
+            Some("new")
+        );
+        assert_eq!(
+            connection.query_row("SELECT count(*) FROM changed_rows", [], |row| row
+                .get::<_, i64>(0))?,
+            2
+        );
+        Ok(())
     }
 
     #[test]

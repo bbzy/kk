@@ -68,6 +68,23 @@ async fn collect_git(
     workspace_command: &WorkspaceCommandHelper,
 ) -> Result<(), CommandError> {
     let root = workspace_command.repo_path().to_owned();
+    if workspace_command
+        .workspace()
+        .repo_loader()
+        .owner_metadata()
+        .is_some()
+    {
+        let payloads = submodule::managed_gc::collect(
+            workspace_command.repo(),
+            &root,
+            workspace_command.settings(),
+        )
+        .await?;
+        if payloads > 0 {
+            writeln!(ui.status(), "Collected {payloads} LFS objects.")?;
+        }
+        return Ok(());
+    }
     let mut targets = vec![(root.clone(), workspace_command.repo().clone(), None)];
     let mut lifecycle_locks = Vec::new();
     // Acquire every repository lock and validate layouts before collecting anything.

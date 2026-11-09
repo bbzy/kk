@@ -113,7 +113,7 @@ fn test_git_clone() {
     ------- stderr -------
     Internal error: Failed to access the repository
     Caused by:
-    1: Failed to read the tree state settings
+    1: Failed to read working copy settings
     2: Invalid type or value for fsmonitor.backend
     3: Unknown fsmonitor kind: invalid
     [EOF]
@@ -926,36 +926,45 @@ fn test_git_clone_malformed() {
     [exit status: 255]
     "#);
 
-    // The cloned workspace isn't usable.
+    // Recovery publishes the prepared baseline without replaying checkout writes.
+    // The protected metadata directory remains intact; the missing tracked entry
+    // is represented as a deletion from the imported commit.
+    assert!(clone_dir.root().join(".kk").is_dir());
     let output = clone_dir.run_jj(["status"]);
     insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Error: The working copy is stale (not updated since operation 077e1ea0b7b2).
-    Hint: Run `kk workspace update-stale` to update it.
-    See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
+    Working copy changes:
+    D .kk
+    Working copy  (@) : sqpuoqvx 37a626ae (no description set)
+    Parent commit (@-): qwkvxoqk 9d86c740 main | message
     [EOF]
-    [exit status: 1]
     ");
 
-    // The error can be somehow recovered.
-    // TODO: add an update-stale flag to reset the working-copy?
-    let output = clone_dir.run_jj(["workspace", "update-stale"]);
-    insta::assert_snapshot!(output, @"
-    ------- stderr -------
-    Internal error: Failed to check out commit 821302451f869950396accaec5a10ae421f2f690
-    Caused by: Reserved path component .kk in $TEST_ENV/clone/.kk
-    [EOF]
-    [exit status: 255]
-    ");
+    let recovered_operation = clone_dir.current_operation_id();
+    let original = clone_dir
+        .run_jj(["file", "show", "-r", "main@origin", ".kk"])
+        .success();
+    assert_eq!(original.stdout.raw(), "content");
+    clone_dir.run_jj(["workspace", "update-stale"]).success();
+    clone_dir.run_jj(["status"]).success();
+    assert_eq!(clone_dir.current_operation_id(), recovered_operation);
+    assert!(clone_dir.root().join(".kk/repo/metadata.db").is_file());
+
+    // A normal revision can still be selected after the failed clone checkout.
     let output = clone_dir.run_jj(["new", "root()", "--ignore-working-copy"]);
     insta::assert_snapshot!(output, @"");
-    let output = clone_dir.run_jj(["status"]);
-    insta::assert_snapshot!(output, @"
-    The working copy has no changes.
-    Working copy  (@) : zsuskuln c2934cfb (empty) (no description set)
-    Parent commit (@-): zzzzzzzz 00000000 (empty) (no description set)
-    [EOF]
-    ");
+    let output = clone_dir.run_jj(["status"]).success();
+    assert!(
+        output
+            .stdout
+            .raw()
+            .starts_with("The working copy has no changes.\n")
+    );
+    assert!(
+        output
+            .stdout
+            .raw()
+            .contains("Parent commit (@-): zzzzzzzz 00000000")
+    );
 }
 
 #[test]

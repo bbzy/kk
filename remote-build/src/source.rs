@@ -21,6 +21,10 @@ pub struct Repository {
     pub url: Option<String>,
     /// Declaration name, independent of its placement path.
     pub submodule_name: Option<String>,
+    /// Exact loaded module paths owned by this repository, including descendants.
+    /// None denotes the legacy independently transferred submodule layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_modules: Option<Vec<PathBuf>>,
 }
 
 /// Local storage from which a captured revision can be transferred without another snapshot.

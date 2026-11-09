@@ -1121,9 +1121,6 @@ mod tests {
             history: "unused-history".into(),
         })
         .unwrap();
-        let (lua, config, backend) =
-            scripts::Worker::initialize(runtime.clone(), backend, State::default(), config)
-                .unwrap();
         let app = App::initialize(backend.workspace.clone(), config).unwrap();
         let (sender, receiver) = mpsc::channel();
         (
@@ -1132,9 +1129,6 @@ mod tests {
                 askpass: None,
                 runtime,
                 backend,
-                lua,
-                scripts: Vec::new(),
-                next_script: 0,
                 sender,
                 receiver,
                 jobs: BTreeMap::new(),
@@ -1232,7 +1226,7 @@ mod tests {
             &mut app,
             Completed {
                 id: 1,
-                message: Message::Script(Ok(Vec::new())),
+                message: Message::Recorded(Ok(Vec::new())),
             },
         );
         assert!(session.mutation.is_none());

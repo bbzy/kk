@@ -19,7 +19,6 @@ use jj_lib::repo::Repo as _;
 use jj_lib::shallow;
 use jj_lib::shallow::ShallowJournal;
 use jj_lib::shallow::ShallowPlan;
-use jj_lib::shallow::ShallowState;
 use jj_lib::shallow::ShallowWorkspace;
 
 use crate::cli_util::CommandHelper;
@@ -43,11 +42,11 @@ pub struct ShallowArgs {
     /// Without this option, removes all eligible ancestors of immutable heads.
     /// Dates use committer timestamps and the local time zone.
     #[arg(long, value_name = "DATE")]
-    before: Option<String>,
+    pub(crate) before: Option<String>,
 
     /// Show what would be removed without changing history
     #[arg(long, short = 'n')]
-    dry_run: bool,
+    pub(crate) dry_run: bool,
 }
 
 pub async fn cmd_shallow(
@@ -63,6 +62,23 @@ pub async fn cmd_shallow(
             args,
             workspace.workspace_root(),
             &BTreeSet::new(),
+        )
+        .await?;
+    }
+
+    if let Some(owner) = workspace.repo_loader().owner_metadata()
+        && !jj_lib::submodule::managed_shallow::is_pending(owner)?
+    {
+        // Reject stale root workspaces before preparing module maintenance.
+        // Keep collection module-first so preview and execution see identical
+        // parent gitlink pins. This preflight does not traverse root history.
+        shallow_at_impl(
+            ui,
+            command,
+            args,
+            workspace.workspace_root(),
+            &BTreeSet::new(),
+            true,
         )
         .await?;
     }
@@ -85,6 +101,17 @@ pub(crate) async fn shallow_at(
     args: &ShallowArgs,
     root: &Path,
     extra_pins: &BTreeSet<CommitId>,
+) -> Result<(), CommandError> {
+    shallow_at_impl(ui, command, args, root, extra_pins, false).await
+}
+
+async fn shallow_at_impl(
+    ui: &mut Ui,
+    command: &CommandHelper,
+    args: &ShallowArgs,
+    root: &Path,
+    extra_pins: &BTreeSet<CommitId>,
+    preflight_only: bool,
 ) -> Result<(), CommandError> {
     let cutoff = args
         .before
@@ -137,7 +164,11 @@ pub(crate) async fn shallow_at(
         if repo.op_heads_store().get_op_heads().await? != vec![repo.op_id().clone()] {
             return Err(user_error("Shallow requires a single current operation"));
         }
-        let history = shallow::collect_history_with_pins(repo, extra_pins).await?;
+        let history = if preflight_only {
+            Default::default()
+        } else {
+            shallow::collect_history_with_pins(repo, extra_pins).await?
+        };
         let mut immutable: BTreeSet<CommitId> = history.keys().cloned().collect();
         let mut records = Vec::new();
         for (name, expected) in repo.view().wc_commit_ids() {
@@ -183,6 +214,9 @@ pub(crate) async fn shallow_at(
                 name: name.as_str().to_owned(),
                 old_operation,
             });
+        }
+        if preflight_only {
+            return Ok(());
         }
         let remote_heads = repo
             .view()
@@ -258,7 +292,10 @@ pub(crate) async fn shallow_at(
             workspaces: records,
             bytes_before: shallow::storage_bytes(&git_path.join("objects"))?,
         };
-        intent.save(&repo_path)?;
+        intent.save_with_owner(
+            &repo_path,
+            loader.owner_metadata().map(|owner| owner.as_ref()),
+        )?;
         journal = Some(intent);
     }
     let journal = journal.expect("created or recovered journal");
@@ -315,10 +352,11 @@ pub(crate) async fn shallow_at(
         }
         locked_workspaces.push(locked);
     }
-    let mut state = ShallowState::load(&repo_path)?;
+    let mut state = backend.history_state()?.clone();
     state.discarded.extend(journal.discarded.iter().cloned());
     state.set_retained(&backend.git_repo(), &journal.retained)?;
-    state.save(&repo_path)?;
+    backend.save_history_state(&state)?;
+    backend.discard_legacy_history_roots(&journal.discarded)?;
     let mut boundaries = journal
         .boundaries
         .iter()

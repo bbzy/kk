@@ -59,7 +59,7 @@ fn test_migrate_colocated_repository_preserves_pending_changes(unrecorded_head: 
     fs::rename(git_path, root.root().join(".git")).unwrap();
     root.write_file(".kk/repo/store/git_target", "../../../.git");
     root.write_file("pending", "keep these bytes\r\n");
-    let checkout = fs::read(root.root().join(".kk/working_copy/checkout")).unwrap();
+    let checkout = crate::common::owner_metadata::working_copy_record(root.root(), "checkout");
     fs::rename(root.root().join(".kk"), root.root().join(".jj")).unwrap();
     let output = root.run_jj(["migrate"]).success();
     assert!(
@@ -73,7 +73,7 @@ fn test_migrate_colocated_repository_preserves_pending_changes(unrecorded_head: 
         b"keep these bytes\r\n"
     );
     assert_eq!(
-        fs::read(root.root().join(".kk/working_copy/checkout")).unwrap(),
+        crate::common::owner_metadata::working_copy_record(root.root(), "checkout"),
         checkout
     );
     assert_ne!(root.current_operation_id(), before);

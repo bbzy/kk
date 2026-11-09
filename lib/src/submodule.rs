@@ -51,6 +51,15 @@ use crate::workspace::workspace_metadata_dir;
 use crate::workspace_store::WorkspaceStore as _;
 
 pub mod gc;
+pub mod managed;
+pub mod managed_adoption;
+pub mod managed_filesystem;
+pub mod managed_gc;
+pub mod managed_inputs;
+pub mod managed_remote;
+pub mod managed_shallow;
+pub mod managed_update;
+pub mod managed_working_copy;
 mod state;
 
 pub use self::state::SubmoduleStateMap;
@@ -388,7 +397,11 @@ fn validate_directory(path: &Path) -> Result<bool, SubmoduleError> {
 /// Shared submodule storage belonging to the parent repository.
 pub fn storage_directory(root: &Path) -> Result<PathBuf, SubmoduleError> {
     let owner = DefaultWorkspaceLoaderFactory.create(root)?;
-    let directory = fs::canonicalize(owner.repo_path())?.join("submodules");
+    storage_directory_in(&fs::canonicalize(owner.repo_path())?)
+}
+
+pub(crate) fn storage_directory_in(repository: &Path) -> Result<PathBuf, SubmoduleError> {
+    let directory = repository.join("submodules");
     if validate_directory(&directory)? {
         match fs::read_to_string(directory.join("format")) {
             Ok(format) if format == "shared-v1\n" => {}
@@ -1171,6 +1184,21 @@ pub struct SubmoduleStates {
 }
 
 impl SubmoduleStates {
+    /// Loads a module's direct synchronization records from its owner session.
+    pub fn load_managed(
+        scope: &jj_local_util::metadata::MetadataScope,
+    ) -> Result<Self, SubmoduleError> {
+        state::load_managed(scope)
+    }
+
+    /// Stages only modified synchronization records; never publishes independently.
+    pub fn save_managed(
+        &self,
+        scope: &jj_local_util::metadata::MetadataScope,
+    ) -> Result<(), SubmoduleError> {
+        state::save_managed(self, scope)
+    }
+
     /// Loads state without creating any directories.
     pub fn load(root: &Path) -> Result<Self, SubmoduleError> {
         state::load(root)
@@ -1197,11 +1225,18 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SubmoduleError> {
 
 /// Resolves relative declarations against origin, a sole remote, or the workspace.
 pub fn resolve_url(root: &Path, repo: &dyn Repo, source: &str) -> Result<String, SubmoduleError> {
+    resolve_url_for_store(root, repo.store(), source)
+}
+
+/// Resolves nested module sources without constructing an independent KK repo.
+pub fn resolve_url_for_store(
+    root: &Path,
+    store: &crate::store::Store,
+    source: &str,
+) -> Result<String, SubmoduleError> {
     let relative = source.starts_with("./") || source.starts_with("../");
-    let git_repo =
-        git::get_git_repo(repo.store()).map_err(|err| SubmoduleError(err.to_string()))?;
-    let names =
-        git::get_all_remote_names(repo.store()).map_err(|err| SubmoduleError(err.to_string()))?;
+    let git_repo = git::get_git_repo(store).map_err(|err| SubmoduleError(err.to_string()))?;
+    let names = git::get_all_remote_names(store).map_err(|err| SubmoduleError(err.to_string()))?;
     let name = names
         .iter()
         .find(|name| name.as_str() == "origin")

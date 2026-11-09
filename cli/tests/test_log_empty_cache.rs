@@ -101,10 +101,14 @@ fn test_log_empty_cache_calculates_after_foreground_exit(extra: bool) {
     prepare_merge(&test_env, extra);
     let work = test_env.work_dir("repo");
     let heads = || {
-        fs::read_dir(work.root().join(".kk/repo/op_heads/heads"))
+        use jj_lib::metadata::{MetadataStore, ROOT};
+        let metadata =
+            MetadataStore::load(&work.root().join(".kk/repo/metadata.db"), false).unwrap();
+        metadata
+            .snapshot()
             .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect::<Vec<_>>()
+            .record_keys(ROOT, ROOT, "op-heads", b"")
+            .unwrap()
     };
     let before = heads();
     let lock = block_worker(work.root());

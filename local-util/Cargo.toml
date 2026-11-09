@@ -24,6 +24,7 @@ futures = { workspace = true }
 itertools = { workspace = true }
 jj-core = { workspace = true }
 rand = { workspace = true }
+rusqlite = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -34,7 +35,7 @@ rustix = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 dunce = { workspace = true }
 same-file = { workspace = true }
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 winreg = { workspace = true }
 
 [dev-dependencies]

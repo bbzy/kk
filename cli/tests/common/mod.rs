@@ -14,6 +14,7 @@
 
 mod command_output;
 mod config_schema_defaults;
+pub mod owner_metadata;
 mod test_environment;
 
 pub use self::command_output::CommandOutput;
@@ -21,20 +22,31 @@ pub use self::config_schema_defaults::default_config_from_schema;
 pub use self::test_environment::TestEnvironment;
 pub use self::test_environment::TestWorkDir;
 
+// Cross-built runners can select collected binaries at runtime. Ordinary Cargo
+// tests retain the compile-time artifact path as their fallback.
+macro_rules! test_binary {
+    ($name:literal) => {
+        std::env::var_os(concat!("CARGO_BIN_EXE_", $name))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| assert_cmd::cargo::cargo_bin!($name).to_path_buf())
+    };
+}
+pub(crate) use test_binary;
+
 pub fn fake_bisector_path() -> String {
-    let path = assert_cmd::cargo::cargo_bin!("fake-bisector");
+    let path = crate::common::test_binary!("fake-bisector");
     assert!(path.is_file());
     path.as_os_str().to_str().unwrap().to_owned()
 }
 
 pub fn fake_editor_path() -> String {
-    let path = assert_cmd::cargo::cargo_bin!("fake-editor");
+    let path = crate::common::test_binary!("fake-editor");
     assert!(path.is_file());
     path.as_os_str().to_str().unwrap().to_owned()
 }
 
 pub fn fake_diff_editor_path() -> String {
-    let path = assert_cmd::cargo::cargo_bin!("fake-diff-editor");
+    let path = crate::common::test_binary!("fake-diff-editor");
     assert!(path.is_file());
     path.as_os_str().to_str().unwrap().to_owned()
 }
