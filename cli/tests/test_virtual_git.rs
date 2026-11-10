@@ -2,10 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
+use std::process::Stdio;
+use std::time::Instant;
 
 use crate::common::TestEnvironment;
+
+#[path = "../src/commands/virtual_git/progress.rs"]
+mod subprocess_progress;
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -20,6 +27,49 @@ fn git(root: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+// Inspect the real Git subprocess and server pack filter, not just exported objects.
+fn assert_transport_filter(trace: &Path, filter: Option<&str>) -> usize {
+    let events: Vec<serde_json::Value> = fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let arguments: Vec<_> = events
+        .iter()
+        .filter(|event| event["event"] == "start")
+        .filter_map(|event| event["argv"].as_array())
+        .collect();
+    let fetches: Vec<_> = arguments
+        .iter()
+        .filter(|args| args.iter().any(|arg| arg == "fetch"))
+        .collect();
+    assert!(!fetches.is_empty());
+    for args in &fetches {
+        let filters: Vec<_> = args
+            .iter()
+            .filter_map(|arg| arg.as_str())
+            .filter(|arg| arg.starts_with("--filter="))
+            .collect();
+        assert_eq!(
+            filters,
+            filter
+                .map(|value| format!("--filter={value}"))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    }
+    if let Some(filter) = filter {
+        let expected = format!("--filter={filter}");
+        assert!(
+            arguments
+                .iter()
+                .any(|args| args.iter().any(|arg| arg == "pack-objects")
+                    && args.iter().any(|arg| arg.as_str() == Some(&expected)))
+        );
+    }
+    fetches.len()
 }
 
 #[test]
@@ -888,4 +938,567 @@ fn test_virtual_git_rejects_explicit_sync(blobs: bool) {
     assert!(output.stderr.raw().contains("foreign Git metadata"));
     assert!(repo.root().join(".git").is_dir());
     assert!(!repo.root().join(".git/kk-virtual.toml").exists());
+}
+
+#[test_case::test_case("sha1")]
+#[test_case::test_case("sha256")]
+fn test_virtual_git_from_remote(object_hash: &str) {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "--object-hash", object_hash, "source"])
+        .success();
+    let source = env.work_dir("source");
+    for name in ["one", "two", "three", "four"] {
+        source.write_file("file", name);
+        source.run_jj(["commit", "-m", name]).success();
+    }
+    source
+        .run_jj(["bookmark", "create", "main", "-r", "@-"])
+        .success();
+    source
+        .run_jj(["bookmark", "create", "previous", "-r", "@--"])
+        .success();
+    source.export_git_refs();
+    let trace = env.home_dir().join("git-network-trace.jsonl");
+    assert!(
+        Command::new("git")
+            .args(["config", "--file"])
+            .arg(env.home_dir().join(".gitconfig"))
+            .arg("trace2.eventTarget")
+            .arg(&trace)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .arg("--git-dir")
+            .arg(source.git_dir())
+            .args(["config", "uploadpack.allowFilter", "true"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    assert!(
+        Command::new("git")
+            .arg("--git-dir")
+            .arg(source.git_dir())
+            .args(["symbolic-ref", "HEAD", "refs/heads/main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    env.run_jj_in(
+        ".",
+        [
+            "clone",
+            "--object-hash",
+            object_hash,
+            "--depth",
+            "1",
+            source.git_dir().to_str().unwrap(),
+            "repo",
+        ],
+    )
+    .success();
+    let root = env.work_dir("repo");
+    // Advancing the real remote must not import its new refs or commit tip.
+    source.write_file("file", "remote-only");
+    source.run_jj(["commit", "-m", "remote-only"]).success();
+    source
+        .run_jj(["bookmark", "set", "main", "-r", "@-"])
+        .success();
+    source.export_git_refs();
+    root.write_file("local", "unpublished");
+    root.run_jj(["commit", "-m", "local"]).success();
+    let before = root
+        .run_jj([
+            "log",
+            "--no-graph",
+            "-r",
+            "all()",
+            "-T",
+            "commit_id ++ '\n'",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+    for (pass, (args, count)) in [(vec!["--depth", "3"], "5"), (vec!["--unshallow"], "5")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut command = vec!["virtual-git", "generate", "--from-remote"];
+        command.extend(args);
+        let output = root.run_jj(command).success();
+        assert_eq!(output.stdout.raw(), "");
+        if pass == 0 {
+            for message in [
+                "total objects unknown",
+                "Planned remote fetch:",
+                "Fetch #1: starting",
+                "Fetch #1: finished",
+                "Remote cache:",
+                "packed object entries",
+            ] {
+                assert!(
+                    output.stderr.raw().contains(message),
+                    "Missing progress {message}: {}",
+                    output.stderr.raw()
+                );
+            }
+        }
+        assert_eq!(
+            git(root.root(), &["rev-list", "--count", "HEAD"]).trim(),
+            count
+        );
+        let types = git(
+            root.root(),
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objecttype)",
+            ],
+        );
+        assert!(types.lines().all(|kind| kind == "commit"));
+    }
+    assert_eq!(assert_transport_filter(&trace, Some("tree:0")), 1);
+    fs::write(&trace, "").unwrap();
+    root.run_jj([
+        "virtual-git",
+        "generate",
+        "--from-remote",
+        "origin",
+        "--trees",
+    ])
+    .success();
+    assert!(git(root.root(), &["ls-tree", "HEAD~4"]).contains("file"));
+    assert_transport_filter(&trace, Some("blob:none"));
+    fs::write(&trace, "").unwrap();
+    root.run_jj([
+        "virtual-git",
+        "generate",
+        "--from-remote",
+        "origin",
+        "--blobs",
+    ])
+    .success();
+    assert_transport_filter(&trace, None);
+    assert_eq!(git(root.root(), &["show", "HEAD~4:file"]).trim(), "one");
+    assert_eq!(
+        root.run_jj([
+            "log",
+            "--no-graph",
+            "-r",
+            "all()",
+            "-T",
+            "commit_id ++ '\n'"
+        ])
+        .success()
+        .stdout
+        .raw(),
+        before
+    );
+    let head = fs::read(root.root().join(".git/HEAD")).unwrap();
+    assert!(
+        !root
+            .run_jj(["virtual-git", "generate", "--from-remote", "missing"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(root.root().join(".git/HEAD")).unwrap(), head);
+    root.run_jj([
+        "remote",
+        "set-url",
+        "origin",
+        "/nonexistent/virtual-git-remote",
+    ])
+    .success();
+    root.run_jj(["virtual-git", "generate"]).success();
+    assert_eq!(git(root.root(), &["show", "HEAD~4:file"]).trim(), "one");
+    let parameters = fs::read_to_string(root.root().join(".git/kk-virtual.toml")).unwrap();
+    assert!(!parameters.contains("from_remote"));
+    root.run_jj(["virtual-git", "clean"]).success();
+    root.run_jj(["virtual-git", "generate"]).success();
+    let previous = fs::read(root.root().join(".git/HEAD")).unwrap();
+    assert!(
+        !root
+            .run_jj([
+                "virtual-git",
+                "generate",
+                "--from-remote",
+                "origin",
+                "--unshallow"
+            ])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(root.root().join(".git/HEAD")).unwrap(), previous);
+    root.run_jj(["remote", "rename", "origin", "upstream"])
+        .success();
+    root.run_jj([
+        "remote",
+        "set-url",
+        "upstream",
+        source.git_dir().to_str().unwrap(),
+    ])
+    .success();
+    root.run_jj(["virtual-git", "generate", "--unshallow", "--from-remote"])
+        .success();
+    assert_eq!(
+        git(root.root(), &["rev-list", "--count", "HEAD"]).trim(),
+        "5"
+    );
+    root.run_jj(["remote", "add", "origin", "/nonexistent/virtual-git-remote"])
+        .success();
+    for setting in [
+        "git.fetch='upstream'",
+        "git.fetch=['origin', 'upstream']",
+        "git.fetch='glob:up*'",
+    ] {
+        root.run_jj(["virtual-git", "clean"]).success();
+        let output = root
+            .run_jj([
+                "--quiet",
+                "--config",
+                setting,
+                "virtual-git",
+                "generate",
+                "--unshallow",
+                "--from-remote",
+            ])
+            .success();
+        assert_eq!(output.stdout.raw(), "");
+        assert_eq!(output.stderr.raw(), "");
+        assert_eq!(
+            git(root.root(), &["rev-list", "--count", "HEAD"]).trim(),
+            "5"
+        );
+    }
+    root.run_jj(["virtual-git", "clean"]).success();
+    root.run_jj(["virtual-git", "generate"]).success();
+    assert!(
+        !root
+            .run_jj(["virtual-git", "generate", "--unshallow", "--from-remote"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn test_virtual_git_from_remote_recursive() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "root"]).success();
+    let root = env.work_dir("root");
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    for message in ["one", "two"] {
+        source.write_file("file", message);
+        source.run_jj(["commit", "-m", message]).success();
+    }
+    source
+        .run_jj(["bookmark", "create", "main", "-r", "@-"])
+        .success();
+    source.export_git_refs();
+    assert!(
+        Command::new("git")
+            .arg("--git-dir")
+            .arg(source.git_dir())
+            .args(["symbolic-ref", "HEAD", "refs/heads/main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    root.run_jj([
+        "remote",
+        "add",
+        "origin",
+        source.git_dir().to_str().unwrap(),
+    ])
+    .success();
+    root.run_jj([
+        "clone",
+        "--depth",
+        "1",
+        source.git_dir().to_str().unwrap(),
+        "child",
+    ])
+    .success();
+    root.run_jj(["init", "missing"]).success();
+    assert!(
+        !root
+            .run_jj([
+                "virtual-git",
+                "generate",
+                "--recursive",
+                "--from-remote",
+                "--unshallow",
+                "--blobs"
+            ])
+            .status
+            .success()
+    );
+    assert_eq!(
+        git(&root.root().join("child"), &["rev-list", "--count", "HEAD"]).trim(),
+        "2"
+    );
+    assert!(!root.root().join("missing/.git").exists());
+}
+
+// Hidden parents give each branch a genuinely missing frontier while all branches
+// share one ancestor. No extra application command or test executable is needed.
+fn batch_source(env: &TestEnvironment, name: &str, hash: &str, branches: usize) -> PathBuf {
+    let source = env.work_dir(name).root().to_owned();
+    fs::create_dir(&source).unwrap();
+    assert!(
+        Command::new("git")
+            .arg("init")
+            .args(["--bare", "--quiet", "--template="])
+            .arg(format!("--object-format={hash}"))
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let content = format!("{name} contents");
+    let mut data = format!(
+        "blob\nmark :1\ndata {}\n{content}\ncommit refs/heads/base\nmark :2\ncommitter Test \
+         <test@example.com> 1700000000 +0000\ndata 4\nbase\nM 100644 :1 file\n\n",
+        content.len()
+    );
+    for index in 0..branches {
+        let parent = index * 2 + 3;
+        let tip = parent + 1;
+        for (mark, from, message) in [
+            (parent, 2, format!("parent-{index}")),
+            (tip, parent, format!("tip-{index}")),
+        ] {
+            data.push_str(&format!(
+                "commit refs/heads/b{index:04}\nmark :{mark}\ncommitter Test <test@example.com> \
+                 1700000000 +0000\ndata {}\n{message}\nfrom :{from}\n\n",
+                message.len()
+            ));
+        }
+    }
+    let mut child = Command::new("git")
+        .arg("--git-dir")
+        .arg(&source)
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(data.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for args in [
+        ["update-ref", "-d", "refs/heads/base"],
+        ["symbolic-ref", "HEAD", "refs/heads/b0000"],
+        ["config", "uploadpack.allowFilter", "true"],
+    ] {
+        assert!(
+            Command::new("git")
+                .arg("--git-dir")
+                .arg(&source)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    source
+}
+
+fn batch_binary_id(binary: &std::ffi::OsStr) -> String {
+    let output = Command::new("git")
+        .args(["hash-object", "--no-filters"])
+        .arg(binary)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn fetch_count(trace: &Path) -> usize {
+    fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| {
+            event["event"] == "start"
+                && event["argv"]
+                    .as_array()
+                    .is_some_and(|args| args.iter().any(|arg| arg == "fetch"))
+        })
+        .count()
+}
+
+#[test_case::test_case("sha1", 1)]
+#[test_case::test_case("sha1", 2)]
+#[test_case::test_case("sha1", 0)]
+#[test_case::test_case("sha256", 0)]
+fn test_virtual_git_batches_missing_frontiers(hash: &str, depth: u32) {
+    let env = TestEnvironment::default();
+    let source = batch_source(&env, "batch-source", hash, 32);
+    env.run_jj_in(
+        ".",
+        [
+            "clone",
+            "--object-hash",
+            hash,
+            "--depth",
+            "1",
+            source.to_str().unwrap(),
+            "repo",
+        ],
+    )
+    .success();
+    let root = env.work_dir("repo");
+    root.write_file("local", "unpublished");
+    root.run_jj(["commit", "-m", "unpublished"]).success();
+    let shallow_before = fs::read(root.git_dir().join("shallow")).unwrap();
+    let trace = env.home_dir().join("batch-trace.jsonl");
+    assert!(
+        Command::new("git")
+            .args(["config", "--file"])
+            .arg(env.home_dir().join(".gitconfig"))
+            .arg("trace2.eventTarget")
+            .arg(&trace)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let depth_value = depth.to_string();
+    let mut args = vec!["virtual-git", "generate", "--from-remote"];
+    if depth == 0 {
+        args.push("--unshallow");
+    } else {
+        args.extend(["--depth", &depth_value]);
+    }
+    let graph = || {
+        let mut ids = git(root.root(), &["rev-list", "--all", "HEAD"])
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    let mut before = None;
+    let mut old_graph = None;
+    let report_path = std::env::var_os("KK_VIRTUAL_GIT_BATCH_REPORT_DIR").map(PathBuf::from);
+    let case = format!("shared-base-32-{hash}-depth-{depth}");
+    if let Some(binary) = std::env::var_os("KK_VIRTUAL_GIT_BATCH_BASELINE") {
+        let environment = env.new_jj_cmd();
+        let mut command = Command::new(&binary);
+        command.env_clear().current_dir(root.root());
+        for (key, value) in environment.get_envs() {
+            if let Some(value) = value {
+                command.env(key, value);
+            }
+        }
+        fs::write(&trace, "").unwrap();
+        let started = Instant::now();
+        let output = command.args(&args).output().unwrap();
+        let elapsed = started.elapsed().as_millis();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let count = fetch_count(&trace);
+        assert_eq!(count, if depth == 1 { 0 } else { 32 });
+        old_graph = Some(graph());
+        let version = Command::new(&binary).arg("--version").output().unwrap();
+        before = Some(
+            serde_json::json!({"version": String::from_utf8(version.stdout).unwrap().trim(), "fetch_calls": count, "elapsed_ms": elapsed, "binary_git_blob_id": batch_binary_id(&binary)}),
+        );
+        if let Some(path) = &report_path {
+            fs::copy(
+                &trace,
+                path.join(format!("virtual-git-batch-{case}-before.jsonl")),
+            )
+            .unwrap();
+        }
+        root.run_jj(["virtual-git", "clean"]).success();
+    }
+    fs::write(&trace, "").unwrap();
+    let started = Instant::now();
+    let output = root.run_jj(args).success();
+    let elapsed = started.elapsed().as_millis();
+    assert_eq!(output.stdout.raw(), "");
+    assert!(output.stderr.raw().contains("Planned remote fetch:"));
+    assert_eq!(fetch_count(&trace), usize::from(depth != 1));
+    let ids = graph();
+    assert_eq!(
+        ids.len(),
+        match depth {
+            1 => 33,
+            2 => 65,
+            _ => 66,
+        }
+    );
+    if let Some(old) = old_graph {
+        assert_eq!(ids, old);
+    }
+    assert_eq!(
+        fs::read(root.git_dir().join("shallow")).unwrap(),
+        shallow_before
+    );
+    assert!(!git(root.root(), &["for-each-ref"]).contains("kk-virtual-fetch"));
+    let report = serde_json::json!({"case": case, "before": before, "after": {"fetch_calls": fetch_count(&trace), "elapsed_ms": elapsed, "commits": ids.len(), "commit_ids": &ids, "binary_git_blob_id": batch_binary_id(env.new_jj_cmd().get_program()), "source_revision": std::env::var("KK_VIRTUAL_GIT_BATCH_SOURCE").ok()}, "flags": {"depth": (depth != 0).then_some(depth), "unshallow": depth == 0, "trees": false, "blobs": false}, "timing_note": "Single local control sample; baseline ran first. Not an end-to-end remote speedup measurement."});
+    println!("Batch control: {report}");
+    if let Some(path) = report_path {
+        fs::copy(
+            &trace,
+            path.join(format!("virtual-git-batch-{case}-after.jsonl")),
+        )
+        .unwrap();
+        fs::write(
+            path.join(format!("virtual-git-batch-{case}.json")),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn test_virtual_git_batch_can_split_between_default_remotes() {
+    let env = TestEnvironment::default();
+    let first = batch_source(&env, "first", "sha1", 1);
+    let second = batch_source(&env, "second", "sha1", 1);
+    env.run_jj_in(
+        ".",
+        ["clone", "--depth", "1", first.to_str().unwrap(), "repo"],
+    )
+    .success();
+    let root = env.work_dir("repo");
+    root.run_jj(["remote", "add", "second", second.to_str().unwrap()])
+        .success();
+    root.run_jj([
+        "fetch", "--remote", "second", "--branch", "b0000", "--depth", "1",
+    ])
+    .success();
+    root.run_jj([
+        "--config",
+        "git.fetch=['origin', 'second']",
+        "virtual-git",
+        "generate",
+        "--unshallow",
+        "--from-remote",
+    ])
+    .success();
+    assert_eq!(
+        git(root.root(), &["rev-list", "--all", "HEAD", "--count"]).trim(),
+        "6"
+    );
 }

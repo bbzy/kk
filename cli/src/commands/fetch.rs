@@ -580,7 +580,7 @@ fn reindex_unshallow(command: &CommandHelper) -> Result<(), CommandError> {
 
 const DEFAULT_REMOTE: &RemoteName = RemoteName::new("origin");
 
-fn get_default_fetch_remotes(
+pub(super) fn get_default_fetch_remotes(
     ui: &Ui,
     workspace_command: &WorkspaceCommandHelper,
 ) -> Result<StringExpression, CommandError> {

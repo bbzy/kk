@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -15,6 +16,7 @@ use std::time::Instant;
 
 use jj_lib::lock::FileLock;
 use jj_lib::object_id::ObjectId as _;
+use jj_lib::ref_name::RemoteName;
 use jj_lib::repo::Repo as _;
 
 use crate::cli_util::CommandHelper;
@@ -22,6 +24,8 @@ use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
 use crate::ui::Ui;
+
+mod progress;
 
 /// Export a one-way Git view for build tools.
 #[derive(clap::Subcommand, Clone, Debug)]
@@ -35,6 +39,9 @@ pub enum VirtualGitCommand {
         /// Include local nested workspaces and loaded submodules.
         #[arg(long)]
         recursive: bool,
+        /// Supplement missing objects from a kk remote; defaults to the fetch remotes.
+        #[arg(long, num_args = 0..=1, value_name = "NAME")]
+        from_remote: Option<Option<String>>,
         /// Export all locally available ancestor history.
         #[arg(long, conflicts_with = "depth")]
         unshallow: bool,
@@ -60,16 +67,30 @@ struct Git {
 
 impl Git {
     fn run(&self, args: &[&OsStr]) -> Result<Vec<u8>, CommandError> {
+        self.run_with_network(args, false, None, None)
+    }
+
+    fn run_with_network(
+        &self,
+        args: &[&OsStr],
+        network: bool,
+        feedback: Option<(&Ui, &str)>,
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, CommandError> {
         let mut command = Command::new(&self.executable);
+        command.current_dir(&self.root);
         // Inherited Git state must not redirect a write into the source repository.
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("GIT_") {
                 command.env_remove(key);
             }
         }
-        let output = command
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        if !network {
+            command
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        }
+        command
             .env("GIT_TERMINAL_PROMPT", "0")
             .arg("--git-dir")
             .arg(&self.metadata)
@@ -83,8 +104,41 @@ impl Git {
                 "-c",
                 "core.hooksPath=/dev/null",
             ])
-            .args(args)
-            .output()?;
+            .args(args);
+        let output = if let Some((ui, phase)) = feedback {
+            let started = Instant::now();
+            let mut last_report: Option<Instant> = None;
+            let mut last_line = String::new();
+            let mut printed_line = String::new();
+            writeln!(ui.status(), "  {phase}: starting...")?;
+            let output = progress::run(&mut command, input, |line| {
+                last_line = String::from_utf8_lossy(&line).trim().to_owned();
+                if last_report.is_some_and(|time| time.elapsed() < Duration::from_secs(1)) {
+                    return;
+                }
+                printed_line = last_line.clone();
+                let mut status = ui.status();
+                drop(writeln!(status, "  {phase}: {last_line}"));
+                drop(status.flush());
+                last_report = Some(Instant::now());
+            })?;
+            if !last_line.is_empty() && last_line != printed_line {
+                writeln!(ui.status(), "  {phase}: {last_line}")?;
+            }
+            writeln!(
+                ui.status(),
+                "  {phase}: {} after {}s.",
+                if output.status.success() {
+                    "finished"
+                } else {
+                    "failed"
+                },
+                started.elapsed().as_secs()
+            )?;
+            output
+        } else {
+            command.output()?
+        };
         if !output.status.success() {
             return Err(user_error(format!(
                 "Virtual Git: {}",
@@ -97,6 +151,20 @@ impl Git {
 
     fn strings(&self, args: &[&str]) -> Result<Vec<u8>, CommandError> {
         self.run(&args.iter().map(OsStr::new).collect::<Vec<_>>())
+    }
+
+    fn strings_with_progress(
+        &self,
+        ui: &Ui,
+        phase: &str,
+        args: &[&str],
+    ) -> Result<Vec<u8>, CommandError> {
+        self.run_with_network(
+            &args.iter().map(OsStr::new).collect::<Vec<_>>(),
+            false,
+            Some((ui, phase)),
+            None,
+        )
     }
 }
 
@@ -119,6 +187,7 @@ pub async fn run(
             trees,
             blobs,
             recursive,
+            from_remote: _,
         } => Parameters {
             depth: if *unshallow {
                 None
@@ -136,6 +205,12 @@ pub async fn run(
         request.clone()
     } else {
         Parameters::load(root)?.merge(&request)
+    };
+    let from_remote = match args {
+        VirtualGitCommand::Generate { from_remote, .. } => {
+            from_remote.as_ref().map(|name| name.as_deref())
+        }
+        VirtualGitCommand::Clean => None,
     };
     let recursive = clean || parameters.recursive;
     let mut roots = vec![root.to_path_buf()];
@@ -174,7 +249,7 @@ pub async fn run(
         let result = if clean {
             clean_one(&path)
         } else if path == root {
-            generate(ui, &workspace, &parameters)
+            generate(ui, &workspace, &parameters, from_remote)
         } else {
             async {
                 let (settings, _) = command.settings_for_new_workspace(ui, &path)?;
@@ -182,7 +257,7 @@ pub async fn run(
                 let repo = child.repo_loader().load_at_head(None).await?;
                 let mut helper = command.for_workable_repo(ui, child, repo)?;
                 helper.maybe_snapshot(ui).await?;
-                generate(ui, &helper, &parameters)
+                generate(ui, &helper, &parameters, from_remote)
             }
             .await
         };
@@ -279,7 +354,13 @@ impl Parameters {
         }
     }
 }
-fn retain_objects(from: &Path, to: &Path) -> Result<(), CommandError> {
+fn retain_objects(
+    from: &Path,
+    to: &Path,
+    ui: &Ui,
+    files: &mut usize,
+    last_report: &mut Instant,
+) -> Result<(), CommandError> {
     if !from.exists() {
         return Ok(());
     }
@@ -290,7 +371,7 @@ fn retain_objects(from: &Path, to: &Path) -> Result<(), CommandError> {
         let kind = entry.file_type()?;
         if kind.is_dir() {
             if entry.file_name() != "info" {
-                retain_objects(&entry.path(), &target)?;
+                retain_objects(&entry.path(), &target, ui, files, last_report)?;
             }
         } else if kind.is_file() && !target.exists() {
             if fs::hard_link(entry.path(), &target).is_err() {
@@ -298,6 +379,13 @@ fn retain_objects(from: &Path, to: &Path) -> Result<(), CommandError> {
             }
         } else if kind.is_symlink() {
             return Err(user_error("Symlink in virtual Git objects"));
+        }
+        if kind.is_file() {
+            *files += 1;
+            if last_report.elapsed() >= Duration::from_secs(1) {
+                writeln!(ui.status(), "  Retained {files} prior object files...")?;
+                *last_report = Instant::now();
+            }
         }
     }
     Ok(())
@@ -377,6 +465,297 @@ fn insert_ref(
     Ok(())
 }
 
+// Download into independent storage; only selected objects reach the published view.
+struct RemoteObjects {
+    git: Git,
+    urls: Vec<String>,
+    filter: Option<&'static str>,
+    fetched: std::cell::RefCell<HashSet<(String, Option<u32>)>>,
+    batches: std::cell::Cell<usize>,
+}
+
+impl RemoteObjects {
+    const BATCH_SIZE: usize = 4096;
+
+    fn fetch(&self, ui: &Ui, id: &str, depth: Option<u32>) -> Result<(), CommandError> {
+        self.fetch_many(ui, &[id.to_owned()], depth)
+    }
+
+    fn fetch_many(&self, ui: &Ui, ids: &[String], depth: Option<u32>) -> Result<(), CommandError> {
+        let pending: Vec<_> = ids
+            .iter()
+            .filter(|id| !self.fetched.borrow().contains(&((*id).clone(), depth)))
+            .cloned()
+            .collect();
+        for batch in pending.chunks(Self::BATCH_SIZE) {
+            if let Err(error) = self.fetch_batch(ui, batch, depth) {
+                if self.urls.len() == 1 || batch.len() == 1 {
+                    return Err(error);
+                }
+                // Different remotes may each hold only part of the requested history.
+                writeln!(
+                    ui.status(),
+                    "  No single remote served the batch; splitting across sources..."
+                )?;
+                let middle = batch.len() / 2;
+                self.fetch_many(ui, &batch[..middle], depth)?;
+                self.fetch_many(ui, &batch[middle..], depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn fetch_batch(&self, ui: &Ui, ids: &[String], depth: Option<u32>) -> Result<(), CommandError> {
+        self.batches.set(self.batches.get() + 1);
+        let phase = format!("Fetch #{}", self.batches.get());
+        writeln!(
+            ui.status(),
+            "  {phase}: batching {} commit tips (depth {}).",
+            ids.len(),
+            depth.map_or("unshallow".to_owned(), |value| value.to_string())
+        )?;
+        // Git reads refspecs from stdin and records private negotiation tips itself.
+        let input = ids
+            .iter()
+            .map(|id| format!("{id}:refs/kk-virtual-fetch/{id}\n"))
+            .collect::<String>();
+        let mut args = vec![
+            "fetch".to_owned(),
+            "--progress".to_owned(),
+            "--stdin".to_owned(),
+            "--no-tags".to_owned(),
+            "--no-write-fetch-head".to_owned(),
+            "--no-recurse-submodules".to_owned(),
+        ];
+        if let Some(depth) = depth {
+            args.push(format!("--depth={depth}"));
+        }
+        if let Some(filter) = self.filter {
+            args.push(format!("--filter={filter}"));
+        }
+        let mut failures = Vec::new();
+        for url in &self.urls {
+            // Partial fetches need a named promisor remote, including for local paths.
+            let name = "kk-virtual-source";
+            self.git
+                .strings(&["config", &format!("remote.{name}.url"), url])?;
+            if let Some(filter) = self.filter {
+                self.git
+                    .strings(&["config", &format!("remote.{name}.promisor"), "true"])?;
+                self.git.strings(&[
+                    "config",
+                    &format!("remote.{name}.partialclonefilter"),
+                    filter,
+                ])?;
+            }
+            let mut request = args.clone();
+            request.extend(["--".to_owned(), name.to_owned()]);
+            match self.git.run_with_network(
+                &request.iter().map(OsStr::new).collect::<Vec<_>>(),
+                true,
+                Some((ui, &phase)),
+                Some(input.as_bytes()),
+            ) {
+                Ok(_) => {
+                    self.fetched
+                        .borrow_mut()
+                        .extend(ids.iter().cloned().map(|id| (id, depth)));
+                    let inventory = self.git.strings(&["count-objects", "-v"])?;
+                    let inventory = String::from_utf8_lossy(&inventory);
+                    let fields: BTreeMap<_, _> = inventory
+                        .lines()
+                        .filter_map(|line| line.split_once(": "))
+                        .collect();
+                    writeln!(
+                        ui.status(),
+                        "  Remote cache: {} loose objects, {} packed object entries (may include \
+                         duplicates), {} packs, {} KiB; export total still unknown.",
+                        fields.get("count").unwrap_or(&"unknown"),
+                        fields.get("in-pack").unwrap_or(&"unknown"),
+                        fields.get("packs").unwrap_or(&"unknown"),
+                        fields.get("size-pack").unwrap_or(&"unknown")
+                    )?;
+                    return Ok(());
+                }
+                Err(error) => failures.push(error.error.to_string()),
+            }
+        }
+        Err(user_error(failures.join("\n")))
+    }
+}
+
+fn snapshot_available(
+    source: &gix::Repository,
+    destination: &gix::Repository,
+    remote: Option<&gix::Repository>,
+    tree: gix::ObjectId,
+    blobs: bool,
+    ui: &Ui,
+    complete: &mut HashSet<gix::ObjectId>,
+) -> bool {
+    let mut last_report = Instant::now();
+    let mut pending = vec![tree];
+    let mut visited = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if complete.contains(&id) || !visited.insert(id) {
+            continue;
+        }
+        if last_report.elapsed() >= Duration::from_secs(1) {
+            drop(writeln!(
+                ui.status(),
+                "  Checking snapshot: {} objects visited, {} queued checks; total unknown.",
+                visited.len(),
+                pending.len()
+            ));
+            last_report = Instant::now();
+        }
+        let object = source
+            .find_object(id)
+            .or_else(|_| destination.find_object(id))
+            .or_else(|error| remote.map_or(Err(error), |repo| repo.find_object(id)));
+        let Ok(object) = object else {
+            return false;
+        };
+        if object.kind == gix::objs::Kind::Tree {
+            let Ok(tree) = gix::objs::TreeRef::from_bytes(&object.data, source.object_hash())
+            else {
+                return false;
+            };
+            for entry in tree.entries {
+                if !entry.mode.is_commit() && (entry.mode.is_tree() || blobs) {
+                    pending.push(entry.oid.to_owned());
+                }
+            }
+        }
+    }
+    complete.extend(visited);
+    true
+}
+
+// Discover locally known missing frontiers before any network transfer. Unknown
+// ancestors are supplied by Git; export still handles gaps discovered afterwards.
+fn prefetch_missing(
+    ui: &Ui,
+    source: &gix::Repository,
+    destination: &gix::Repository,
+    downloaded: &gix::Repository,
+    remote: &RemoteObjects,
+    ids: &[String],
+    depth: Option<u32>,
+    trees: bool,
+    blobs: bool,
+    complete: &mut HashSet<gix::ObjectId>,
+) -> Result<(), CommandError> {
+    writeln!(
+        ui.status(),
+        "Planning remote objects from {} commit tips; total objects unknown...",
+        ids.len()
+    )?;
+    let mut pending = ids
+        .iter()
+        .map(|id| {
+            gix::ObjectId::from_hex(id.as_bytes())
+                .map(|id| (id, 1u32))
+                .map_err(|error| user_error(error.to_string()))
+        })
+        .collect::<Result<VecDeque<_>, _>>()?;
+    let find_commit = |id| {
+        source
+            .find_commit(id)
+            .or_else(|_| destination.find_commit(id))
+            .or_else(|_| downloaded.find_commit(id))
+    };
+    let mut visited = HashSet::new();
+    let mut requests: BTreeMap<Option<u32>, BTreeSet<String>> = BTreeMap::new();
+    let mut last_report = Instant::now();
+    while let Some((id, layer)) = pending.pop_front() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let remaining = depth.map(|limit| limit.saturating_sub(layer).saturating_add(1));
+        let commit = find_commit(id);
+        let mut parents = Vec::new();
+        let needs_fetch = if let Ok(commit) = commit {
+            if !depth.is_some_and(|limit| layer >= limit) {
+                parents.extend(commit.parent_ids().map(|parent| parent.detach()));
+            }
+            let missing_history = parents.iter().any(|id| find_commit(*id).is_err());
+            missing_history
+                || (trees
+                    && !snapshot_available(
+                        source,
+                        destination,
+                        Some(downloaded),
+                        commit
+                            .tree_id()
+                            .map_err(|error| user_error(error.to_string()))?
+                            .detach(),
+                        blobs,
+                        ui,
+                        complete,
+                    ))
+        } else {
+            true
+        };
+        if needs_fetch {
+            requests
+                .entry(remaining)
+                .or_default()
+                .insert(id.to_string());
+        } else {
+            pending.extend(
+                parents
+                    .into_iter()
+                    .map(|parent| (parent, layer.saturating_add(1))),
+            );
+        }
+        if last_report.elapsed() >= Duration::from_secs(1) {
+            writeln!(
+                ui.status(),
+                "  Remote plan: {} local commits checked, {} queued checks, {} missing tips found.",
+                visited.len(),
+                pending.len(),
+                requests.values().map(BTreeSet::len).sum::<usize>()
+            )?;
+            last_report = Instant::now();
+        }
+    }
+    let tips: usize = requests.values().map(BTreeSet::len).sum();
+    let batches: usize = requests
+        .values()
+        .map(|ids| ids.len().div_ceil(RemoteObjects::BATCH_SIZE))
+        .sum();
+    writeln!(
+        ui.status(),
+        "  Planned remote fetch: {tips} missing commit tips in {batches} batches (up to {} tips \
+         per batch).",
+        RemoteObjects::BATCH_SIZE
+    )?;
+    let mut completed = 0;
+    let mut batch_number = 0;
+    // Deeper requests first, so later batches can negotiate already supplied ancestors.
+    for (depth, ids) in requests.into_iter().rev() {
+        let ids: Vec<_> = ids.into_iter().collect();
+        for batch in ids.chunks(RemoteObjects::BATCH_SIZE) {
+            batch_number += 1;
+            writeln!(
+                ui.status(),
+                "  Download plan: batch {}/{batches}, {} commit tips; {completed}/{tips} tips \
+                 completed.",
+                batch_number,
+                batch.len()
+            )?;
+            remote.fetch_many(ui, batch, depth)?;
+            completed += batch.len();
+        }
+    }
+    writeln!(
+        ui.status(),
+        "  Remote prefetch complete: {completed}/{tips} planned tips."
+    )?;
+    Ok(())
+}
+
 // Copy the selected graph, stopping at source boundaries or the requested depth.
 fn export_snapshots(
     ui: &Ui,
@@ -387,6 +766,7 @@ fn export_snapshots(
     depth: Option<u32>,
     trees: bool,
     blobs: bool,
+    remote: Option<&RemoteObjects>,
 ) -> Result<(), CommandError> {
     use gix::objs::Write as _;
 
@@ -403,9 +783,34 @@ fn export_snapshots(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
         Err(error) => return Err(error.into()),
     };
+    let remote_repo = remote
+        .map(|remote| gix::open(&remote.git.metadata))
+        .transpose()
+        .map_err(|error| user_error(error.to_string()))?;
+    let mut complete_snapshots = HashSet::new();
+    if let (Some(remote), Some(remote_repo)) = (remote, remote_repo.as_ref()) {
+        prefetch_missing(
+            ui,
+            source,
+            destination,
+            remote_repo,
+            remote,
+            ids,
+            depth,
+            trees,
+            blobs,
+            &mut complete_snapshots,
+        )?;
+    }
     let mut exported_boundaries = Vec::new();
     let mut visited = HashSet::new();
     let mut reused = 0;
+    let mut processed = 0;
+    writeln!(
+        ui.status(),
+        "  Starting export pass: {} commit tips; total objects unknown.",
+        ids.len()
+    )?;
     let mut last_report = Instant::now();
     while let Some((id, kind, layer)) = pending.pop_front() {
         if !visited.insert(id) {
@@ -418,11 +823,73 @@ fn export_snapshots(
         let reusable = previous
             .symlink_metadata()
             .is_ok_and(|metadata| metadata.is_file());
+        if kind == gix::objs::Kind::Commit {
+            if let Some(remote) = remote {
+                let commit = source
+                    .find_commit(id)
+                    .or_else(|_| destination.find_commit(id))
+                    .or_else(|error| {
+                        remote_repo
+                            .as_ref()
+                            .map_or(Err(error), |repo| repo.find_commit(id))
+                    });
+                let needs_snapshot = trees
+                    && commit.as_ref().is_ok_and(|commit| {
+                        commit.tree_id().is_ok_and(|tree| {
+                            !snapshot_available(
+                                source,
+                                destination,
+                                remote_repo.as_ref(),
+                                tree.detach(),
+                                blobs,
+                                ui,
+                                &mut complete_snapshots,
+                            )
+                        })
+                    });
+                let needs_history = boundaries.contains(&hex)
+                    && !depth.is_some_and(|limit| layer >= limit)
+                    && commit.as_ref().is_ok_and(|commit| {
+                        commit.parent_ids().any(|parent| {
+                            let parent = parent.detach();
+                            source.find_commit(parent).is_err()
+                                && destination.find_commit(parent).is_err()
+                                && remote_repo
+                                    .as_ref()
+                                    .is_none_or(|repo| repo.find_commit(parent).is_err())
+                        })
+                    });
+                if needs_history || commit.is_err() || needs_snapshot {
+                    writeln!(
+                        ui.status(),
+                        "  Fetching missing history or snapshot for {hex}..."
+                    )?;
+                    writeln!(
+                        ui.status(),
+                        "  Export paused for fetch: {} objects processed ({} reused), {} queued \
+                         checks; total unknown.",
+                        processed,
+                        reused,
+                        pending.len()
+                    )?;
+                    remote.fetch(
+                        ui,
+                        &hex,
+                        depth.map(|limit| limit.saturating_sub(layer).saturating_add(1)),
+                    )?;
+                }
+            }
+        }
         // Trees and commits must still be read to enumerate their snapshot closure.
         if kind != gix::objs::Kind::Blob || !reusable {
             let object = source
                 .find_object(id)
                 .or_else(|_| destination.find_object(id))
+                .or_else(|error| {
+                    remote_repo
+                        .as_ref()
+                        .map_or(Err(error), |repo| repo.find_object(id))
+                })
                 .map_err(|error| user_error(error.to_string()))?;
             if object.kind != kind {
                 return Err(user_error(format!("Unexpected object type for {id}")));
@@ -432,6 +899,11 @@ fn export_snapshots(
                     let commit = source
                         .find_commit(id)
                         .or_else(|_| destination.find_commit(id))
+                        .or_else(|error| {
+                            remote_repo
+                                .as_ref()
+                                .map_or(Err(error), |repo| repo.find_commit(id))
+                        })
                         .map_err(|error| user_error(error.to_string()))?;
                     let tree = commit
                         .tree_id()
@@ -439,7 +911,9 @@ fn export_snapshots(
                     if trees {
                         pending.push_back((tree.detach(), gix::objs::Kind::Tree, layer));
                     }
-                    if depth.is_some_and(|limit| layer >= limit) || boundaries.contains(&hex) {
+                    if depth.is_some_and(|limit| layer >= limit)
+                        || (remote.is_none() && boundaries.contains(&hex))
+                    {
                         exported_boundaries.push(hex.clone());
                     } else {
                         pending.extend(commit.parent_ids().map(|parent| {
@@ -485,12 +959,14 @@ fn export_snapshots(
             }
             reused += 1;
         }
+        processed += 1;
         if last_report.elapsed() >= Duration::from_secs(1) {
             writeln!(
                 ui.status(),
-                "  Exported {} objects ({} reused)...",
-                visited.len(),
-                reused
+                "  Export: {} objects processed ({} reused), {} queued checks; total unknown.",
+                processed,
+                reused,
+                pending.len()
             )?;
             last_report = Instant::now();
         }
@@ -505,7 +981,7 @@ fn export_snapshots(
     writeln!(
         ui.status(),
         "  Export complete: {} objects ({} reused).",
-        visited.len(),
+        processed,
         reused
     )?;
 
@@ -516,8 +992,10 @@ fn generate(
     ui: &Ui,
     workspace: &WorkspaceCommandHelper,
     request: &Parameters,
+    from_remote: Option<Option<&str>>,
 ) -> Result<(), CommandError> {
     let root = workspace.workspace_root();
+    writeln!(ui.status(), "Waiting for virtual Git generation lock...")?;
     let _lock = FileLock::lock(root.join(".kk/virtual-git.lock"))
         .map_err(|error| user_error(error.to_string()))?;
     recover(root)?;
@@ -611,6 +1089,78 @@ fn generate(
     fs::create_dir_all(staging.path().join("info"))?;
     fs::write(staging.path().join("info/exclude"), "/.kk/\n/.jj/\n")?;
 
+    let remote_storage = tempfile::Builder::new()
+        .prefix("virtual-git-fetch-")
+        .tempdir_in(root.join(".kk"))?;
+    let remote = from_remote
+        .map(|name| {
+            let names = if let Some(name) = name {
+                vec![name.to_owned()]
+            } else {
+                let expression = super::fetch::get_default_fetch_remotes(ui, workspace)?;
+                let matcher = expression.to_matcher();
+                jj_lib::git::get_all_remote_names(repo.store())?
+                    .into_iter()
+                    .filter(|name| matcher.is_match(name.as_str()))
+                    .map(|name| name.as_str().to_owned())
+                    .collect()
+            };
+            if names.is_empty() {
+                return Err(user_error("No git remotes to fetch from"));
+            }
+            let mut urls = Vec::new();
+            for name in names {
+                let remote = jj_lib::git::try_find_active_remote(&source, RemoteName::new(&name))?
+                    .ok_or_else(|| user_error(format!("No such kk remote: {name}")))?;
+                let url = remote
+                    .url(gix::remote::Direction::Fetch)
+                    .ok_or_else(|| user_error(format!("No fetch URL for kk remote: {name}")))?;
+                urls.push(url.to_string());
+            }
+            let fetch_git = Git {
+                executable: git.executable.clone(),
+                metadata: remote_storage.path().to_owned(),
+                root: root.to_owned(),
+            };
+            fetch_git.strings(&[
+                "init",
+                "--quiet",
+                "--template=",
+                &format!("--object-format={format}"),
+            ])?;
+            Ok::<_, CommandError>(RemoteObjects {
+                git: fetch_git,
+                urls,
+                filter: if blobs {
+                    None
+                } else if trees {
+                    Some("blob:none")
+                } else {
+                    Some("tree:0")
+                },
+                fetched: Default::default(),
+                batches: Default::default(),
+            })
+        })
+        .transpose()?;
+
+    writeln!(
+        ui.status(),
+        "Retaining objects from the previous virtual Git view..."
+    )?;
+    let mut retained_files = 0;
+    retain_objects(
+        &root.join(".git/objects"),
+        &staging.path().join("objects"),
+        ui,
+        &mut retained_files,
+        &mut Instant::now(),
+    )?;
+    writeln!(
+        ui.status(),
+        "  Retained {retained_files} prior object files."
+    )?;
+
     // Select the tips whose history or depth-one snapshots will be exported.
     let mut ids: Vec<_> = refs.values().cloned().collect();
     if parent != root_id {
@@ -618,6 +1168,11 @@ fn generate(
     }
     ids.sort();
     ids.dedup();
+    writeln!(
+        ui.status(),
+        "Exporting history and snapshots from {} commit tips...",
+        ids.len()
+    )?;
     if !ids.is_empty() {
         let destination =
             gix::open(staging.path()).map_err(|error| user_error(error.to_string()))?;
@@ -630,24 +1185,52 @@ fn generate(
             depth,
             trees,
             blobs,
+            remote.as_ref(),
         )?;
     }
-    retain_objects(&root.join(".git/objects"), &staging.path().join("objects"))?;
     let mut commits = ids.iter().cloned().collect::<HashSet<_>>();
     // Existing commit edges are never hidden merely because the requested window is smaller.
     let combined = gix::open(staging.path()).map_err(|error| user_error(error.to_string()))?;
     let mut shallow = Vec::new();
-    let inventory = git.strings(&[
-        "cat-file",
-        "--batch-all-objects",
-        "--batch-check=%(objectname) %(objecttype)",
-    ])?;
-    for line in String::from_utf8_lossy(&inventory).lines() {
+    let inventory = git.strings_with_progress(
+        ui,
+        "Scanning exported object inventory",
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objectname) %(objecttype)",
+        ],
+    )?;
+    let mut last_report = Instant::now();
+    for (scanned, line) in String::from_utf8_lossy(&inventory).lines().enumerate() {
+        if last_report.elapsed() >= Duration::from_secs(1) {
+            writeln!(
+                ui.status(),
+                "  Inventory: {} object records scanned; {} commit IDs collected.",
+                scanned,
+                commits.len()
+            )?;
+            last_report = Instant::now();
+        }
         if let Some(id) = line.strip_suffix(" commit") {
             commits.insert(id.to_owned());
         }
     }
-    for id in &commits {
+    writeln!(
+        ui.status(),
+        "Validating history boundaries for {} commits...",
+        commits.len()
+    )?;
+    let mut last_report = Instant::now();
+    for (checked, id) in commits.iter().enumerate() {
+        if last_report.elapsed() >= Duration::from_secs(1) {
+            writeln!(
+                ui.status(),
+                "  History boundaries: {checked}/{} commits checked.",
+                commits.len()
+            )?;
+            last_report = Instant::now();
+        }
         let oid = gix::ObjectId::from_hex(id.as_bytes())
             .map_err(|error| user_error(error.to_string()))?;
         let commit = combined
@@ -670,6 +1253,7 @@ fn generate(
         fs::write(shallow_path, shallow.join("\n") + "\n")?;
     }
     if trees {
+        writeln!(ui.status(), "Completing snapshots for retained history...")?;
         let destination =
             gix::open(staging.path()).map_err(|error| user_error(error.to_string()))?;
         let tips = commits.into_iter().collect::<Vec<_>>();
@@ -683,6 +1267,7 @@ fn generate(
             Some(1),
             trees,
             blobs,
+            remote.as_ref(),
         )?;
         // Snapshot completion must not replace the boundary set computed above.
         if shallow.is_empty() {
@@ -697,7 +1282,14 @@ fn generate(
     while refs.contains_key(&unborn) {
         unborn.push('-');
     }
-    for (name, id) in refs {
+    let total_refs = refs.len();
+    writeln!(ui.status(), "Writing {total_refs} references...")?;
+    let mut last_report = Instant::now();
+    for (written, (name, id)) in refs.into_iter().enumerate() {
+        if last_report.elapsed() >= Duration::from_secs(1) {
+            writeln!(ui.status(), "  References: {written}/{total_refs} written.")?;
+            last_report = Instant::now();
+        }
         git.strings(&["update-ref", &name, &id])?;
     }
     for name in jj_lib::git::get_all_remote_names(repo.store())? {
@@ -719,15 +1311,16 @@ fn generate(
     if parent == root_id {
         git.strings(&["symbolic-ref", "HEAD", &unborn])?;
         if blobs {
-            git.strings(&["read-tree", "--empty"])?;
+            git.strings_with_progress(ui, "Building index", &["read-tree", "--empty"])?;
         }
     } else {
         fs::write(staging.path().join("HEAD"), format!("{}\n", parent.hex()))?;
         if blobs {
-            git.strings(&["read-tree", &parent.hex()])?;
+            git.strings_with_progress(ui, "Building index", &["read-tree", &parent.hex()])?;
         }
     }
 
+    writeln!(ui.status(), "Publishing virtual Git metadata...")?;
     // Everything above is isolated. Preserve the old view until the replacement is ready.
     validate_destination(root)?;
     let backup = root.join(".kk/virtual-git.old");

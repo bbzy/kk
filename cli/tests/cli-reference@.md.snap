@@ -4485,6 +4485,7 @@ HEAD represents @-. Use --trees for directory structure, or --blobs for file con
 ###### **Options:**
 
 * `--recursive` — Include local nested workspaces and loaded submodules
+* `--from-remote <NAME>` — Supplement missing objects from a kk remote; defaults to the fetch remotes
 * `--unshallow` — Export all locally available ancestor history
 * `--depth <DEPTH>` — Export this many commit layers (default: 1)
 * `--trees` — Include directory trees without file contents

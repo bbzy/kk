@@ -8,9 +8,15 @@ Run `kk virtual-git generate` before invoking those tools. Add `--recursive`
 to include local nested kk repositories and loaded submodules. Missing submodules
 are skipped without being loaded.
 
-Generation reports the current repository, object export progress, and completion
-or failure on stderr. Object progress is reported at most once per second.
-Use the global `--quiet` option to suppress these status messages.
+Generation reports phase changes and progress on stderr. Each remote fetch shows
+Git's live progress; idle periods do not produce periodic status messages.
+The remote cache count describes downloaded packed object entries (which may
+include duplicates), separately from objects processed by the current export
+pass. Export progress includes queued checks; those may overlap, and the total
+is reported as unknown until traversal completes. Snapshot checks, inventory
+scanning, boundary validation, reference writes and publication report their
+current phase. Repetitive progress is limited to roughly once per second.
+Use the global `--quiet` option to suppress status messages.
 
 A regular `.git/kk-virtual.toml` file marks the directory as a kk compatibility
 view and stores effective depth, unshallow, trees, blobs and recursive parameters.
@@ -21,14 +27,35 @@ generated. Plain `git log` and `git rev-parse` work; file queries, patches,
 statistics and accurate status require `--blobs`.
 
 - `--depth N`: export N commit layers; N must be positive.
-- `--unshallow`: export all locally available ancestors without downloading history.
+- `--unshallow`: export all available ancestors; downloading requires
+  `--from-remote`.
+- `--from-remote [NAME]`: supplement missing objects from the configured kk remote
+  for this invocation only. Without a name, use the same remote selection as
+  `kk fetch`: `git.fetch` configuration, the sole remote, or `origin`. If the
+  selection includes multiple remotes, try them until the needed objects are
+  obtained. Each recursive target resolves its own defaults. Depth and object
+  modes still apply. Before export, locally known missing history and snapshot
+  frontiers are collected and deduplicated. Tips with the same remaining depth
+  are fetched together in batches of up to 4096, allowing Git to negotiate and
+  pack shared ancestors once. The plan reports tip and batch counts before
+  downloading; missing objects found later still receive on-demand repair.
+  On servers supporting object filters, downloads also honor
+  these modes: commit-only by default, no file contents with `--trees`, and full
+  snapshots with `--blobs`. For example,
+  `kk virtual-git generate --from-remote origin --unshallow --blobs` fills
+  missing history and snapshots without fetching into kk. HEAD and references
+  continue to reflect kk. The remote name is not saved; later offline generation
+  reuses exported objects. With an explicit name and `--recursive`, each loaded
+  child uses its own remote of that name. Missing remotes or required objects fail that target
+  without replacing its previous view.
 - `--trees`: export directory trees, without file contents or an index.
 - `--blobs`: export file contents and an index; implies `--trees`, enabling
   status and diff. The former `--objects` flag is removed.
 
 `--depth` and `--unshallow` conflict. The former `--shallow` option is removed.
 Combine any mode with `--recursive`; each local target uses the same selection.
-Source shallow boundaries are preserved. All exported tips start at depth one;
+Source shallow boundaries are preserved unless `--from-remote` supplies the
+selected history beyond them. All exported tips start at depth one;
 shared ancestors use their shortest parent-edge distance from those tips.
 Subsequent invocations reuse saved parameters. Explicit flags only expand depth
 and capabilities; unshallow, trees, blobs and recursive never revert by omission.
