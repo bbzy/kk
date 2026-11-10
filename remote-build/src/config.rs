@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
@@ -24,8 +25,13 @@ use crate::util;
 #[derive(Clone, Debug, Parser)]
 #[command(about = "Build kk projects remotely and finish artifacts locally")]
 #[command(args_conflicts_with_subcommands = true, disable_help_subcommand = true)]
-#[command(after_help = "Start with 'kk rbuild init'; use --help for configuration and examples.")]
+#[command(
+    after_help = "Use --host and --command for a config-free build, or start with 'kk rbuild \
+                  init'."
+)]
 #[command(after_long_help = r#"Getting started:
+  Build without TOML: kk rbuild --no-config --host builder --command 'cargo build'
+  Or configure reusable profiles:
   1. Run 'kk rbuild init' to create an annotated kk-rbuild.toml.
   2. Edit host, command and artifacts to match your project and build server.
   3. Run 'kk rbuild debug' (or another configured profile).
@@ -36,12 +42,17 @@ Configuration:
   Merge order: [defaults], [profiles.<name>], command-line options.
   Artifact and build-files lists replace earlier lists; environment entries merge by key.
   build-files accepts files/directories relative to the TOML file's directory.
+  --build-files paths are relative to the invocation directory; repeat to replace the list.
   Uploads preserve relative paths under the remote work root and are cleaned after use.
   env values are literal strings or { prepend = [...], append = [...], separator = ":" }.
   Extensions use the remote worker's inherited value; each key is replaced as a whole.
   host accepts a string or a nonempty string array; the first host is used.
-  Profile host lists replace defaults; --host replaces the list with one host.
+  Profile host lists replace defaults; repeated --host replaces the entire list.
   Without a profile, use [defaults] plus command-line options.
+  --no-config skips rbuild TOML discovery and reading; it conflicts with PROFILE.
+  --env KEY=VALUE sets literal text; --env-extend 'KEY={prepend=["/opt/bin"]}'
+  accepts prepend, append and separator, just like TOML environment tables.
+  Repeated keys within either option use the last value; using both for one key is an error.
 
   Other local paths in TOML and CLI options are relative to the invocation directory,
   regardless of the config location. build-dir is relative to the remote source
@@ -57,7 +68,7 @@ Configuration:
 
 Examples:
   kk rbuild release --command './build.sh release --offline'
-  kk rbuild --host builder --command 'cargo build --release' \
+  kk rbuild --no-config --host builder --command 'cargo build --release' \
     --artifacts 'target/release/my-app'
   kk rbuild status <job-id>
   kk rbuild logs <job-id>
@@ -74,9 +85,12 @@ pub struct Cli {
     pub action: Option<Action>,
     /// Build profile name
     pub profile: Option<String>,
-    /// SSH alias or user@host; required in config or CLI (ports/IPv6 via SSH config)
+    /// Skip rbuild TOML discovery and reading; use only command-line build settings
+    #[arg(long, conflicts_with = "profile")]
+    pub no_config: bool,
+    /// SSH alias or user@host; repeat to replace the host list (first host is used)
     #[arg(long)]
-    pub host: Option<String>,
+    pub host: Vec<String>,
     /// Source root containing kk repositories; defaults to the invocation directory
     #[arg(long)]
     pub local_dir: Option<PathBuf>,
@@ -95,6 +109,9 @@ pub struct Cli {
     /// Required build command, interpreted by the remote account's shell
     #[arg(long)]
     pub command: Option<String>,
+    /// Extra file/directory relative to the invocation directory; repeat to replace the list
+    #[arg(long)]
+    pub build_files: Vec<PathBuf>,
     /// Artifact glob relative to build-dir; each must match; repeat to replace the list
     #[arg(long)]
     pub artifacts: Vec<String>,
@@ -110,15 +127,21 @@ pub struct Cli {
     /// Remote environment KEY=VALUE; repeat to override individual keys
     #[arg(long, value_name = "KEY=VALUE")]
     pub env: Vec<String>,
+    /// Extend remote environment using KEY={prepend=[...],append=[...],separator=":"}
+    #[arg(long, value_name = "KEY=TABLE")]
+    pub env_extend: Vec<String>,
 }
 
 #[derive(Clone, Debug, clap::Args)]
 pub struct BuildArgs {
     /// Build profile name
     pub profile: Option<String>,
-    /// SSH alias or user@host; required in config or CLI (ports/IPv6 via SSH config)
+    /// Skip rbuild TOML discovery and reading; use only command-line build settings
+    #[arg(long, conflicts_with = "profile")]
+    pub no_config: bool,
+    /// SSH alias or user@host; repeat to replace the host list (first host is used)
     #[arg(long)]
-    pub host: Option<String>,
+    pub host: Vec<String>,
     /// Source root containing kk repositories; defaults to the invocation directory
     #[arg(long)]
     pub local_dir: Option<PathBuf>,
@@ -137,6 +160,9 @@ pub struct BuildArgs {
     /// Required build command, interpreted by the remote account's shell
     #[arg(long)]
     pub command: Option<String>,
+    /// Extra file/directory relative to the invocation directory; repeat to replace the list
+    #[arg(long)]
+    pub build_files: Vec<PathBuf>,
     /// Artifact glob relative to build-dir; each must match; repeat to replace the list
     #[arg(long)]
     pub artifacts: Vec<String>,
@@ -152,6 +178,9 @@ pub struct BuildArgs {
     /// Remote environment KEY=VALUE; repeat to override individual keys
     #[arg(long, value_name = "KEY=VALUE")]
     pub env: Vec<String>,
+    /// Extend remote environment using KEY={prepend=[...],append=[...],separator=":"}
+    #[arg(long, value_name = "KEY=TABLE")]
+    pub env_extend: Vec<String>,
 }
 
 impl BuildArgs {
@@ -160,6 +189,7 @@ impl BuildArgs {
             internal_rpc: false,
             action: None,
             profile: self.profile.clone(),
+            no_config: self.no_config,
             host: self.host.clone(),
             local_dir: self.local_dir.clone(),
             remote_dir: self.remote_dir.clone(),
@@ -167,11 +197,13 @@ impl BuildArgs {
             remote_work_dir: self.remote_work_dir.clone(),
             build_dir: self.build_dir.clone(),
             command: self.command.clone(),
+            build_files: self.build_files.clone(),
             artifacts: self.artifacts.clone(),
             output_dir: self.output_dir.clone(),
             post_command: self.post_command.clone(),
             post_dir: self.post_dir.clone(),
             env: self.env.clone(),
+            env_extend: self.env_extend.clone(),
         }
     }
 }
@@ -179,7 +211,7 @@ impl BuildArgs {
 #[derive(Clone, Debug, Subcommand)]
 pub enum Action {
     /// Run a remote build (the build keyword may be omitted)
-    Build(BuildArgs),
+    Build(Box<BuildArgs>),
     /// Create an annotated kk-rbuild.toml in the current directory
     ///
     /// Includes every build setting and debug/release profile examples. Edit the
@@ -227,6 +259,12 @@ pub struct EnvExtension {
     pub append: Vec<String>,
     #[serde(default = "environment_separator")]
     pub separator: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvironmentExtensionArgument {
+    value: EnvExtension,
 }
 
 fn environment_separator() -> String {
@@ -390,6 +428,7 @@ pub struct Config {
     pub host: String,
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// Base for build-files: the TOML directory, or invocation directory for CLI inputs.
     pub config_dir: PathBuf,
     pub state_dir: PathBuf,
     pub local_dir: PathBuf,
@@ -466,7 +505,11 @@ pub fn ensure_ignored(directory: &Path) -> Result<()> {
 }
 
 pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
-    let path = locate(cwd)?;
+    ensure!(
+        !cli.no_config || cli.profile.is_none(),
+        "--no-config cannot be used with a profile"
+    );
+    let path = if cli.no_config { None } else { locate(cwd)? };
     let config_dir = path
         .as_deref()
         .and_then(Path::parent)
@@ -507,8 +550,25 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         );
         env.insert(key.into(), EnvValue::Set(value.into()));
     }
+    let literal_keys = env.keys().cloned().collect::<BTreeSet<String>>();
+    for value in &cli.env_extend {
+        let (key, value) = value
+            .split_once('=')
+            .context("--env-extend requires KEY=TABLE")?;
+        ensure!(
+            !key.is_empty() && !key.contains('\0'),
+            "invalid environment key"
+        );
+        ensure!(
+            !literal_keys.contains(key),
+            "environment key {key:?} cannot use both --env and --env-extend"
+        );
+        let extension = toml::from_str::<EnvironmentExtensionArgument>(&format!("value = {value}"))
+            .with_context(|| format!("invalid --env-extend for {key:?}"))?;
+        env.insert(key.into(), EnvValue::Extend(extension.value));
+    }
     fields.overlay(Fields {
-        host: cli.host.clone().map(Hosts::One),
+        host: (!cli.host.is_empty()).then(|| Hosts::Many(cli.host.clone())),
         local_dir: cli
             .local_dir
             .as_ref()
@@ -519,7 +579,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         remote_work_dir: cli.remote_work_dir.clone(),
         build_dir: cli.build_dir.clone(),
         command: cli.command.clone(),
-        build_files: None,
+        build_files: (!cli.build_files.is_empty()).then(|| cli.build_files.clone()),
         artifacts: (!cli.artifacts.is_empty()).then(|| cli.artifacts.clone()),
         output_dir: cli
             .output_dir
@@ -576,6 +636,11 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
     ensure_ignored(&state_dir)?;
     let state_dir = state_dir.canonicalize()?;
     let config_dir = config_dir.canonicalize()?;
+    let build_files_dir = if cli.build_files.is_empty() {
+        config_dir.clone()
+    } else {
+        cwd.canonicalize()?
+    };
     // A configuration instance owns an ID, independently of profile names or directory basenames.
     let identity_path = state_dir.join("identity.json");
     let identity_lock = util::lock_file(&state_dir.join("identity.lock"))?;
@@ -609,8 +674,10 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
         .unwrap_or_else(|| state_dir.join("artifacts").join(profile));
     let output_dir = util::absolute(cwd, &output_dir)?;
     ensure!(
-        !local_dir.starts_with(&output_dir) && !config_dir.starts_with(&output_dir),
-        "output-dir cannot contain the source or config directory"
+        !local_dir.starts_with(&output_dir)
+            && !config_dir.starts_with(&output_dir)
+            && !build_files_dir.starts_with(&output_dir),
+        "output-dir cannot contain the source, config or build-files directory"
     );
     let post_dir = fields.post_dir.unwrap_or_else(|| cwd.to_path_buf());
     if fields
@@ -623,7 +690,7 @@ pub fn resolve(cli: &Cli, cwd: &Path) -> Result<Config> {
     Ok(Config {
         host,
         hosts,
-        config_dir,
+        config_dir: build_files_dir,
         state_dir,
         local_dir,
         remote_dir: fields.remote_dir,

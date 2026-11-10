@@ -3,11 +3,12 @@
 # Both hosts need Linux or macOS, compatible kk and OpenSSH; no rsync is needed. The remote
 # noninteractive account shell must have the required build tools available.
 #
-# Keep this file in the invocation directory or .remote-build/; the root file
+# Keep this file in the invocation directory or .kk-rbuild/; the root file
 # wins when both exist. Parent directories are not searched.
 # Local relative paths use the invocation directory, except build-files, which
 # uses this TOML file's directory. Tracking or ignoring this config is your choice.
 #
+# All settings also have CLI options; --no-config skips this file and cannot use a profile.
 # Settings merge in order: defaults -> selected profile -> command line.
 # Artifact and build-files lists replace earlier lists. Environment variables merge by key.
 # With no profile (kk rbuild), only defaults and CLI overrides apply.
@@ -17,7 +18,7 @@
 host = "builder"
 # Or replace the string with a nonempty list: ["builder-a", "builder-b"].
 # Currently the first host is used; no load balancing or failover is performed.
-# A profile replaces the entire list; --host overrides it with a single host.
+# A profile replaces the entire list; repeated --host replaces it with a CLI list.
 
 # Source root containing one or more kk repositories. Default: invocation dir.
 # local-dir = "."
@@ -55,12 +56,13 @@ command = "./build.sh debug"
 # Existing remote files are never overwritten. Uploaded copies are cleaned up
 # after execution. With build-dir='.', command could be 'sh scripts/build.sh'.
 # build-files = ["scripts/build.sh"]
+# CLI: --build-files scripts/build.sh (relative to invocation dir; repeat for a list).
 
 # File globs relative to build-dir. Every pattern must match at least one file.
 # Default: [] (no artifacts). Build success alone does not select any files.
 artifacts = ["out/debug/**/*"]
 
-# Local artifact destination: .remote-build/artifacts/<profile>/ (default when omitted).
+# Local artifact destination: .kk-rbuild/artifacts/<profile>/ (default when omitted).
 # Each profile keeps only its latest successful artifact set locally and remotely.
 # output-dir = "artifacts"
 
@@ -74,7 +76,10 @@ artifacts = ["out/debug/**/*"]
 # Additional remote environment variables. Default: no overrides.
 # Strings replace inherited values. Tables extend the remote worker's value.
 # Order: prepend, inherited nonempty value, append. Default separator: colon.
-# Profiles and --env replace the entire entry for the same key.
+# Profiles and CLI options replace the entire entry for the same key.
+# CLI: --env KEY=VALUE sets literal text; --env-extend 'PATH={prepend=["/opt/bin"]}'
+# accepts the same tables. Repeated keys within one option use the last value.
+# Using both --env and --env-extend for the same key is an error.
 [defaults.env]
 # JAVA_HOME = "/opt/jdk-17"
 # ANDROID_HOME = "/opt/android-sdk"

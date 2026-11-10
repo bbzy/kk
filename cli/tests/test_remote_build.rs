@@ -437,6 +437,102 @@ KK_TEST_EXTENDED = {{ prepend = ['before'], append = ['after'] }}
 
 #[test_case::test_case(false)]
 #[test_case::test_case(true)]
+fn cli_build_files_and_environment_work_without_config(explicit: bool) -> TestResult {
+    let mut env = environment();
+    env.add_env_var("KK_TEST_EXTENDED", "inherited");
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file(".gitignore", "scripts/\n.kk-rbuild/\n");
+    source.write_file("input", "tracked");
+    source.write_file(".kk-rbuild/kk-rbuild.toml", "invalid TOML [");
+    source.write_file(
+        "scripts/build.sh",
+        "printf '%s' \"$KK_TEST_EXTENDED\" > artifact.txt\n/bin/cat input >> artifact.txt\n",
+    );
+    let remote = env.env_root().join("remote");
+    let remote_arg = remote.to_str().unwrap();
+    let mut args = vec!["rbuild"];
+    if explicit {
+        args.push("build");
+    }
+
+    args.extend([
+        "--no-config",
+        "--host",
+        "test-host",
+        "--host",
+        "unused-host",
+        "--remote-dir",
+        remote_arg,
+        "--command",
+        "/bin/sh scripts/build.sh",
+        "--build-files",
+        "scripts",
+        "--artifacts",
+        "artifact.txt",
+        "--output-dir",
+        "output",
+        "--env-extend",
+        "KK_TEST_EXTENDED={prepend=['before'],append=['after'],separator='|'}",
+    ]);
+    let output = source.run_jj(args).success();
+    let artifact = source.root().join("output/artifact.txt");
+    assert_eq!(
+        fs::read_to_string(&artifact)?,
+        "before|inherited|aftertracked"
+    );
+    assert!(!remote.join("kk-work/source/scripts/build.sh").exists());
+    let files = source.run_jj(["file", "list"]).success();
+    assert!(!files.stdout.raw().contains("scripts/build.sh"));
+    let id = output
+        .stdout
+        .raw()
+        .lines()
+        .find_map(|line| line.strip_prefix("Job: "))
+        .unwrap();
+    source.run_jj(["rbuild", "fetch", id]).success();
+    assert_eq!(
+        fs::read_to_string(&artifact)?,
+        "before|inherited|aftertracked"
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_build_files_override_nested_configuration_base() -> TestResult {
+    let env = environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file(".gitignore", "scripts/\n.kk-rbuild/\n");
+    source.write_file("scripts/build.sh", "printf invocation > artifact.txt\n");
+    let remote = env.env_root().join("remote");
+    source.write_file(
+        ".kk-rbuild/kk-rbuild.toml",
+        format!("{}build-files=['missing.sh']\n", configuration(&remote)),
+    );
+    source
+        .run_jj([
+            "rbuild",
+            "--build-files",
+            "scripts",
+            "--command",
+            "/bin/sh scripts/build.sh",
+            "--artifacts",
+            "artifact.txt",
+            "--output-dir",
+            "output",
+        ])
+        .success();
+    assert_eq!(
+        fs::read_to_string(source.root().join("output/artifact.txt"))?,
+        "invocation"
+    );
+    assert!(!remote.join("kk-work/source/scripts/build.sh").exists());
+    Ok(())
+}
+
+#[test_case::test_case(false)]
+#[test_case::test_case(true)]
 fn ignored_build_files_follow_toml_directory_and_are_cleaned(nested: bool) -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -832,7 +928,8 @@ fn remote_build_without_git_or_rsync(object_hash: &str, explicit_remote_dir: boo
 #[test]
 fn concurrent_submission_waits_for_maintenance_lock() -> TestResult {
     use std::process::Stdio;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use std::time::Instant;
 
     let env = environment();
     env.run_jj_in(".", ["init", "source"]).success();

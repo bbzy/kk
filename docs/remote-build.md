@@ -64,16 +64,31 @@ kk rbuild fetch <job-id>
 Without configuration, supply the build settings directly:
 
 ```sh
-kk rbuild --host builder --command 'cargo build --release' \
+kk rbuild --no-config --host builder --command 'cargo build --release' \
   --artifacts 'target/release/my-app'
+```
+
+Every build setting is available on the command line, in both `kk rbuild` and
+`kk rbuild build`. `--no-config` skips discovery and reading of rbuild TOML,
+including invalid files, and cannot be combined with a profile. It does not skip
+kk's own configuration or disable `.kk-rbuild/` runtime state.
+
+```sh
+kk rbuild --no-config --host builder-a --host builder-b \
+  --command 'sh scripts/build.sh' --build-files scripts \
+  --env BUILD_MODE=release \
+  --env-extend 'PATH={prepend=["/opt/toolchain/bin"],append=["/opt/extra/bin"]}' \
+  --artifacts 'out/**/*'
 ```
 
 Settings are merged in this order: defaults, selected profile, command line.
 Artifact and `build-files` lists replace the previous list; environment entries merge by key.
 
 `build-files` uploads extra files or recursively selected directories separately
-from repository snapshots. Paths are relative to the TOML file's directory, with
-the same relative layout under the remote work root. For example, put an ignored
+from repository snapshots. TOML paths are relative to the TOML file's directory;
+`--build-files` paths are relative to the invocation directory. Repeat the option
+to supply multiple files or directories; the CLI list replaces the entire TOML
+list. Both forms preserve the same relative layout under the remote work root. For example, put an ignored
 script beside `.kk-rbuild/kk-rbuild.toml` and configure:
 
 ```toml
@@ -133,10 +148,16 @@ separator is `:`. Missing or empty inherited values add no separator. Extension
 items must be nonempty strings. Profiles and `--env KEY=VALUE` replace the whole
 entry for that key, rather than combining extension lists. Existing string-only
 saved jobs remain readable; both peers must use protocol version 9 for new sessions.
+The CLI equivalent is `--env-extend 'KEY={prepend=[...],append=[...],separator=":"}'`.
+Its table accepts the same fields and validation as TOML. Each entry replaces the
+configured rule for that key. Repeating a key within `--env` or `--env-extend`
+uses its last value. Specifying the same key through both options is an error.
+`--env` remains literal, including values that look like TOML tables.
+
 `host` accepts either a string or a nonempty array of SSH aliases or `user@host`
 strings, for example `host = ["builder-a", "builder-b"]`. All entries must be
 valid hosts. A profile's host list replaces the defaults; `--host builder-c`
-overrides it with one host. Currently the first entry is selected, without load
+overrides it with one host. Repeat `--host` to replace it with an ordered list. Currently the first entry is selected, without load
 balancing or failover. The job saves its selected host, so later status, logs and
 fetch operations keep using that host even if the configuration changes.
 `kk rbuild build [PROFILE]` runs a build; `build` may be omitted.
@@ -156,15 +177,16 @@ The general kk `--config` and `--config-file` options do not set build settings.
 | `remote-work-dir` | Exact work root; defaults to `<remote-dir>/kk-work/<clone-name>` for a root repo, otherwise `<remote-dir>/kk-work` |
 | `build-dir` | Directory within the transferred source layout; defaults to `.` |
 | `command` | Build command interpreted by the remote account's shell |
-| `build-files` | Extra files/directories relative to the TOML directory; copied under the remote work root |
+| `build-files` | Extra files/directories; relative to the TOML directory in config, invocation directory on CLI; repeat `--build-files` for a list |
 | `artifacts` | File globs relative to `build-dir`; every configured glob must match |
 | `output-dir` | Local artifact destination; defaults to `.kk-rbuild/artifacts/<profile>/` (`default` without a profile) |
 | `post-command` | Optional command run locally after verified retrieval |
 | `post-dir` | Local postprocessing directory; defaults to the invocation directory |
-| `env` | Remote environment table; CLI accepts repeated `--env KEY=VALUE` |
+| `env` | Remote environment table; repeated `--env KEY=VALUE` or `--env-extend KEY=TABLE` on CLI |
+| `--no-config` | Skip rbuild TOML; cannot be combined with a profile |
 
 Local paths written in TOML or supplied through CLI options are relative to the
-invocation directory, regardless of the configuration file's location. An
+invocation directory, except TOML `build-files`, which uses the TOML directory. An
 explicit `local-dir = '.'` selects the invocation directory at either location,
 as does leaving it unset. `build-dir` is always relative to the remote source
 layout. Shell commands are passed as strings to the account shell with `-c`;

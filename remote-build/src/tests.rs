@@ -809,6 +809,160 @@ fn cli_without_configuration_creates_ignored_local_state() {
 }
 
 #[test]
+fn cli_build_settings_match_for_both_entrypoints() {
+    for explicit in [false, true] {
+        let directory = temp();
+        let mut args = vec!["rbuild"];
+        if explicit {
+            args.push("build");
+        }
+
+        args.extend([
+            "--no-config",
+            "--host",
+            "first",
+            "--host",
+            "second",
+            "--command",
+            "sh scripts/build.sh",
+            "--build-files",
+            "scripts",
+            "--build-files",
+            "tool.conf",
+            "--env",
+            "MODE=debug",
+            "--env",
+            "MODE=release",
+            "--env",
+            "LITERAL={prepend=['text']}",
+            "--env-extend",
+            "FLAGS={append=['old']}",
+            "--env-extend",
+            "FLAGS={prepend=['before'],append=['after'],separator=' '}",
+        ]);
+        let cli = config::Cli::try_parse_from(args).unwrap();
+        let cli = match &cli.action {
+            Some(config::Action::Build(args)) => args.as_cli(),
+            None => cli,
+            _ => panic!("unexpected action"),
+        };
+        let cfg = config::resolve(&cli, directory.path()).unwrap();
+        assert_eq!(cfg.host, "first");
+        assert_eq!(cfg.hosts, ["first", "second"]);
+        assert_eq!(
+            cfg.build_files,
+            [PathBuf::from("scripts"), PathBuf::from("tool.conf")]
+        );
+        assert_eq!(cfg.config_dir, directory.path());
+        assert_eq!(cfg.env["MODE"], config::EnvValue::Set("release".into()));
+        assert_eq!(
+            cfg.env["LITERAL"],
+            config::EnvValue::Set("{prepend=['text']}".into())
+        );
+        assert_eq!(
+            cfg.env["FLAGS"].resolve(Some(std::ffi::OsStr::new("inherited"))),
+            "before inherited after"
+        );
+    }
+}
+
+#[test]
+fn cli_build_files_replace_config_and_use_invocation_directory() {
+    let directory = temp();
+    let cfg = resolve(
+        directory.path(),
+        r#"
+[defaults]
+host = ['default']
+command = 'true'
+build-files = ['default.sh']
+[defaults.env]
+PATH = { append = ['/default'] }
+KEEP = 'unchanged'
+[profiles.release]
+host = ['profile']
+build-files = ['profile.sh']
+"#,
+        &[
+            "rbuild",
+            "release",
+            "--host",
+            "cli-a",
+            "--host",
+            "cli-b",
+            "--build-files",
+            "scripts",
+            "--env-extend",
+            "PATH={prepend=['/cli']}",
+        ],
+    );
+    assert_eq!(cfg.hosts, ["cli-a", "cli-b"]);
+    assert_eq!(cfg.config_dir, directory.path());
+    assert_eq!(cfg.build_files, [PathBuf::from("scripts")]);
+    assert_eq!(
+        cfg.env["PATH"].resolve(Some(std::ffi::OsStr::new("/bin"))),
+        "/cli:/bin"
+    );
+    assert_eq!(cfg.env["KEEP"], config::EnvValue::Set("unchanged".into()));
+}
+
+#[test]
+fn no_config_skips_invalid_files_and_rejects_profiles() {
+    let directory = temp();
+    fs::create_dir(directory.path().join(".kk-rbuild")).unwrap();
+    for path in ["kk-rbuild.toml", ".kk-rbuild/kk-rbuild.toml"] {
+        fs::write(directory.path().join(path), "invalid TOML [").unwrap();
+    }
+
+    let cli = config::Cli::try_parse_from([
+        "rbuild",
+        "--no-config",
+        "--host",
+        "cli",
+        "--command",
+        "true",
+    ])
+    .unwrap();
+    assert_eq!(config::resolve(&cli, directory.path()).unwrap().host, "cli");
+    let mut cli = cli;
+    cli.no_config = false;
+    assert!(config::resolve(&cli, directory.path()).is_err());
+    for args in [
+        vec!["rbuild", "release", "--no-config"],
+        vec!["rbuild", "build", "release", "--no-config"],
+    ] {
+        assert!(config::Cli::try_parse_from(args).is_err());
+    }
+}
+
+#[test]
+fn invalid_cli_extensions_hosts_and_build_paths_are_rejected() {
+    for extra in [
+        vec!["--env-extend", "MISSING_EQUALS"],
+        vec!["--env-extend", "={append=['x']}"],
+        vec!["--env-extend", "X='literal'"],
+        vec!["--env-extend", "X={prepand=['x']}"],
+        vec!["--env-extend", "X={append='x'}"],
+        vec!["--env-extend", "X={append=['']}"],
+        vec!["--env-extend", r#"X={separator="\u0000"}"#],
+        vec!["--env", "X=literal", "--env-extend", "X={}"],
+        vec!["--env-extend", "X={}", "--env", "X=literal"],
+        vec!["--host", ""],
+        vec!["--host=-oProxyCommand=touch"],
+        vec!["--build-files", "../outside"],
+        vec!["--build-files", "/absolute"],
+        vec!["--build-files", ".kk/repo"],
+    ] {
+        let directory = temp();
+        let mut args = vec!["rbuild", "--host", "builder", "--command", "true"];
+        args.extend(extra);
+        let cli = config::Cli::try_parse_from(args).unwrap();
+        assert!(config::resolve(&cli, directory.path()).is_err());
+        assert!(!directory.path().join(".kk-rbuild").exists());
+    }
+}
+
+#[test]
 fn invalid_configuration_fails_before_execution() {
     let directory = temp();
     fs::create_dir(directory.path().join(".kk-rbuild")).unwrap();
@@ -1044,7 +1198,7 @@ fn explicit_build_accepts_subcommand_names_as_profiles() {
             panic!("expected build")
         };
         assert_eq!(args.as_cli().profile.as_deref(), Some(name));
-        assert_eq!(args.as_cli().host.as_deref(), Some("builder"));
+        assert_eq!(args.as_cli().host, ["builder"]);
     }
     assert!(config::Cli::try_parse_from(["rbuild", "build"]).is_ok());
     assert!(config::Cli::try_parse_from(["rbuild", "debug"]).is_ok());
