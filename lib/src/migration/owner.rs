@@ -452,7 +452,12 @@ fn inspect(repository: &Path) -> Result<Journal> {
     let root_paths = workspace_paths(repository)?;
     let mut workspaces = Vec::new();
     for (name, root) in root_paths {
-        validate_workspace(&root, repository)?;
+        validate_workspace(&root, repository).map_err(|error| {
+            format!(
+                "Cannot migrate workspace '{name}' at '{}': {error}",
+                root.display()
+            )
+        })?;
         regular_directory(&root.join(".kk/working_copy"))?;
         let namespace = namespace(repository, &name, &root)?;
         workspaces.push(Workspace {
@@ -606,7 +611,98 @@ fn workspace_paths(repository: &Path) -> Result<BTreeMap<String, PathBuf>> {
             return Err("Duplicate legacy workspace name".into());
         }
     }
-    Ok(paths)
+    let registered = registered_workspace_names(repository)?;
+    for name in &registered {
+        if !paths.contains_key(name) {
+            return Err(format!("Legacy workspace has no recorded path: {name}").into());
+        }
+    }
+    let mut retained = BTreeMap::new();
+    'workspace: for (name, root) in &paths {
+        if !registered.contains(name) {
+            // Forget leaves path records behind. Missing forgotten workspaces
+            // and aliases left by rename have no current checkout to import.
+            for path in [root.clone(), root.join(".kk")] {
+                match fs::symlink_metadata(&path) {
+                    Ok(metadata) if metadata.is_dir() => {
+                        if path == *root {
+                            validate_workspace_root(root)?;
+                        }
+                    }
+                    Ok(_) => {
+                        return Err(format!(
+                            "Legacy workspace path is not a directory: {}",
+                            path.display()
+                        )
+                        .into());
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue 'workspace,
+                    Err(error) => {
+                        return Err(format!(
+                            "Cannot inspect legacy workspace path '{}': {error}",
+                            path.display()
+                        )
+                        .into());
+                    }
+                }
+            }
+            validate_workspace(root, repository)?;
+            let checkout = local_working_copy::Checkout::decode(
+                fs::read(root.join(".kk/working_copy/checkout"))?.as_slice(),
+            )?;
+            let actual = if checkout.workspace_name.is_empty() {
+                "default"
+            } else {
+                &checkout.workspace_name
+            };
+            if actual != name.as_str() {
+                if paths.get(actual) == Some(root) {
+                    continue;
+                }
+                return Err(format!(
+                    "Legacy workspace '{name}' at '{}' has checkout name '{actual}'",
+                    root.display()
+                )
+                .into());
+            }
+        }
+        retained.insert(name.clone(), root.clone());
+    }
+    Ok(retained)
+}
+
+fn registered_workspace_names(repository: &Path) -> Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for entry in fs::read_dir(repository.join("op_heads/heads"))? {
+        let file_name = entry?.file_name();
+        let Some(id) = file_name.to_str().and_then(crate::hex_util::decode_hex) else {
+            continue;
+        };
+        if id.len() != 64 {
+            return Err("Invalid legacy operation head ID".into());
+        }
+        if id.iter().all(|byte| *byte == 0) {
+            continue;
+        }
+        let operation = jj_simple_stores::protos::simple_op_store::Operation::decode(
+            fs::read(repository.join("op_store/operations").join(file_name))?.as_slice(),
+        )?;
+        let view =
+            crate::simple_op_store::view_from_proto(jj_simple_stores::protos::simple_op_store::View::decode(
+                fs::read(
+                    repository
+                        .join("op_store/views")
+                        .join(crate::hex_util::encode_hex(&operation.view_id)),
+                )?
+                .as_slice(),
+            )?)?;
+        names.extend(
+            view.wc_commit_ids
+                .keys()
+                .map(|name| name.as_str().to_owned()),
+        );
+    }
+    Ok(names)
 }
 
 fn unregistered_root_workspace(repository: &Path) -> Result<BTreeMap<String, PathBuf>> {
@@ -633,37 +729,14 @@ fn unregistered_root_workspace(repository: &Path) -> Result<BTreeMap<String, Pat
 
     // Old repositories have no paths for linked workspaces. Do not silently
     // discard them while reconstructing the one path implied by the layout.
-    for entry in fs::read_dir(repository.join("op_heads/heads"))? {
-        let entry = entry?;
-        let file_name = entry.file_name();
-        let Some(id) = file_name.to_str().and_then(crate::hex_util::decode_hex) else {
-            continue;
-        };
-        if id.len() != 64 {
-            return Err("Invalid legacy operation head ID".into());
-        }
-        if id.iter().all(|byte| *byte == 0) {
-            continue;
-        }
-        let operation = crate::protos::simple_op_store::Operation::decode(
-            fs::read(repository.join("op_store/operations").join(file_name))?.as_slice(),
-        )?;
-        let view =
-            crate::simple_op_store::view_from_proto(crate::protos::simple_op_store::View::decode(
-                fs::read(
-                    repository
-                        .join("op_store/views")
-                        .join(crate::hex_util::encode_hex(&operation.view_id)),
-                )?
-                .as_slice(),
-            )?)?;
-        for workspace in view.wc_commit_ids.keys() {
-            if workspace.as_str() != name {
-                return Err(format!(
-                    "Legacy workspace has no recorded path: {}; restore its workspace index before conversion",
-                    workspace.as_str()
-                ).into());
-            }
+    for workspace in registered_workspace_names(repository)? {
+        if workspace != name {
+            return Err(format!(
+                "Legacy workspace has no recorded path: {}; restore its workspace index before \
+                 conversion",
+                workspace
+            )
+            .into());
         }
     }
     Ok(BTreeMap::from([(name, root.to_owned())]))
@@ -677,10 +750,15 @@ fn validate_workspace(root: &Path, repository: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_workspace_location(root: &Path, repository: &Path) -> Result<()> {
+fn validate_workspace_root(root: &Path) -> Result<()> {
     if dunce::simplified(&fs::canonicalize(root)?) != dunce::simplified(root) {
         return Err("Legacy workspace path contains a symlink".into());
     }
+    Ok(())
+}
+
+fn validate_workspace_location(root: &Path, repository: &Path) -> Result<()> {
+    validate_workspace_root(root)?;
     let pointer = root.join(".kk/repo");
     let target = if fs::symlink_metadata(&pointer)?.file_type().is_dir() {
         pointer
@@ -1354,6 +1432,202 @@ mod tests {
             GitBackend::NAME
         );
         assert!(linked.join(".kk/working_copy/checkout").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_with_obsolete_paths_and_preserves_forgotten_workspaces() -> testutils::TestResult {
+        let directory = testutils::new_temp_dir();
+        let root = fs::canonicalize(directory.path())?;
+        let settings = UserSettings::from_config_and_home_dir(
+            crate::config::StackedConfig::with_defaults(),
+            None,
+        )?;
+        let (workspace, repo) = WorkingWorkspace::init_internal_git(
+            &settings,
+            &root,
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .block_on()?;
+        let repository = workspace.repo_path().to_owned();
+        let linked = root.join("linked");
+        fs::create_dir(&linked)?;
+        let (other, repo) = WorkingWorkspace::init_workspace_with_existing_repo(
+            &linked,
+            &repository,
+            &repo,
+            crate::default_backend_factories::default_working_copy_factory().as_ref(),
+            "other".into(),
+            None,
+        )
+        .block_on()?;
+        let mut tx = repo.start_transaction();
+        tx.repo_mut()
+            .remove_workspace(WorkspaceName::new("other"))
+            .block_on()?;
+        tx.repo_mut().rebase_descendants().block_on()?;
+        tx.commit("forget other").block_on()?;
+        let names = SimpleWorkspaceStore::load(&repository.join("workspace_store"))?;
+        names.add(WorkspaceName::new("removed"), &root.join("missing"))?;
+        names.add(WorkspaceName::new("old-name"), &root)?;
+        fs::write(root.join("dirty"), "root draft")?;
+        fs::write(linked.join("dirty"), "forgotten draft")?;
+        drop((workspace, other, repo));
+
+        assert!(migrate(&settings, &repository).block_on()?);
+        let metadata = MetadataStore::load(&repository.join("metadata.db"), false)?;
+        let owner = Arc::new(metadata.session()?);
+        let names = ManagedWorkspaceStore::new(repository, owner.scope(ROOT, ROOT));
+        let paths = names.workspace_paths()?;
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths.get(WorkspaceName::DEFAULT), Some(&root));
+        assert_eq!(paths.get(WorkspaceName::new("other")), Some(&linked));
+        assert_eq!(fs::read_to_string(root.join("dirty"))?, "root draft");
+        assert_eq!(fs::read_to_string(linked.join("dirty"))?, "forgotten draft");
+        Ok(())
+    }
+
+    #[test]
+    fn missing_registered_workspace_stops_before_migration() -> testutils::TestResult {
+        let directory = testutils::new_temp_dir();
+        let root = fs::canonicalize(directory.path())?;
+        let settings = UserSettings::from_config_and_home_dir(
+            crate::config::StackedConfig::with_defaults(),
+            None,
+        )?;
+        let (workspace, repo) = WorkingWorkspace::init_internal_git(
+            &settings,
+            &root,
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .block_on()?;
+        let repository = workspace.repo_path().to_owned();
+        let linked = root.join("linked");
+        fs::create_dir(&linked)?;
+        let (other, linked_repo) = WorkingWorkspace::init_workspace_with_existing_repo(
+            &linked,
+            &repository,
+            &repo,
+            crate::default_backend_factories::default_working_copy_factory().as_ref(),
+            "other".into(),
+            None,
+        )
+        .block_on()?;
+        drop((workspace, repo, other, linked_repo));
+        fs::remove_dir_all(&linked)?;
+        let index = fs::read(repository.join("workspace_store/index"))?;
+        let error = migrate(&settings, &repository)
+            .block_on()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Cannot migrate workspace 'other'"),
+            "{error}"
+        );
+        assert!(error.contains(linked.to_str().unwrap()), "{error}");
+        assert!(!pending(&repository));
+        assert!(!repository.join("metadata.db").exists());
+        assert_eq!(
+            fs::read_to_string(repository.join("store/type"))?,
+            GitBackend::NAME
+        );
+        assert_eq!(fs::read(repository.join("workspace_store/index"))?, index);
+        Ok(())
+    }
+
+    #[test]
+    fn forgotten_path_to_foreign_workspace_is_not_discarded() -> testutils::TestResult {
+        let directory = testutils::new_temp_dir();
+        let root = fs::canonicalize(directory.path())?;
+        let settings = UserSettings::from_config_and_home_dir(
+            crate::config::StackedConfig::with_defaults(),
+            None,
+        )?;
+        let (workspace, repo) = WorkingWorkspace::init_internal_git(
+            &settings,
+            &root,
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .block_on()?;
+        let repository = workspace.repo_path().to_owned();
+        let foreign = root.join("foreign");
+        fs::create_dir(&foreign)?;
+        let (other, other_repo) = WorkingWorkspace::init_internal_git(
+            &settings,
+            &foreign,
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .block_on()?;
+        let names = SimpleWorkspaceStore::load(&repository.join("workspace_store"))?;
+        names.add(WorkspaceName::new("old-name"), &foreign)?;
+        drop((workspace, repo, other, other_repo));
+        let error = migrate(&settings, &repository)
+            .block_on()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("different repository"), "{error}");
+        assert!(!pending(&repository));
+        assert!(!repository.join("metadata.db").exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test_case::test_case(false, false; "workspace_symlink")]
+    #[test_case::test_case(true, false; "metadata_symlink")]
+    #[test_case::test_case(false, true; "ancestor_symlink")]
+    fn forgotten_symlink_path_is_not_discarded(
+        metadata_link: bool,
+        ancestor_link: bool,
+    ) -> testutils::TestResult {
+        let directory = testutils::new_temp_dir();
+        let root = fs::canonicalize(directory.path())?;
+        let settings = UserSettings::from_config_and_home_dir(
+            crate::config::StackedConfig::with_defaults(),
+            None,
+        )?;
+        let (workspace, repo) = WorkingWorkspace::init_internal_git(
+            &settings,
+            &root,
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .block_on()?;
+        let repository = workspace.repo_path().to_owned();
+        let target = root.join("target");
+        fs::create_dir(&target)?;
+        let mut recorded = root.join("recorded");
+        let link = if ancestor_link {
+            fs::create_dir(target.join("worktree"))?;
+            let alias = root.join("alias");
+            recorded = alias.join("worktree");
+            alias
+        } else if metadata_link {
+            fs::create_dir(&recorded)?;
+            recorded.join(".kk")
+        } else {
+            recorded.clone()
+        };
+        std::os::unix::fs::symlink(&target, &link)?;
+        let names = SimpleWorkspaceStore::load(&repository.join("workspace_store"))?;
+        names.add(WorkspaceName::new("old-name"), &recorded)?;
+        drop((workspace, repo));
+        let error = migrate(&settings, &repository)
+            .block_on()
+            .unwrap_err()
+            .to_string();
+        let expected = if ancestor_link {
+            "contains a symlink"
+        } else {
+            "not a directory"
+        };
+        assert!(error.contains(expected), "{error}");
+        assert!(!pending(&repository));
+        assert!(!repository.join("metadata.db").exists());
+        assert!(fs::symlink_metadata(link)?.file_type().is_symlink());
         Ok(())
     }
 
