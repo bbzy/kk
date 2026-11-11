@@ -2244,7 +2244,7 @@ impl TreeState {
         let full_scan = matches!(self.fsmonitor_settings, FsmonitorSettings::None)
             && self.sparse_patterns.len() == 1
             && self.sparse_patterns[0].is_root();
-        let probed_paths = if has_lfs
+        let probed_changes = if has_lfs
             && full_scan
             && !policies_changed
             && plain_submodule_updates
@@ -2254,12 +2254,17 @@ impl TreeState {
         } else {
             None
         };
-        if probed_paths.as_ref().is_some_and(BTreeSet::is_empty) {
+        if probed_changes
+            .as_ref()
+            .is_some_and(|changes| changes.paths.is_empty())
+        {
             is_dirty |= self.watchman_clock.take().is_some();
             is_dirty |= self.apply_submodule_updates(submodule_updates).await?;
             return Ok((is_dirty, SnapshotStats::default()));
         }
-        let probed_matcher = probed_paths.as_ref().map(FilesMatcher::new);
+        let probed_matcher = probed_changes
+            .as_ref()
+            .map(|changes| FilesMatcher::new(&changes.paths));
         let matcher = IntersectionMatcher::new(
             &matcher,
             probed_matcher
@@ -2305,8 +2310,8 @@ impl TreeState {
                         // paths being rescanned. Rule changes need every old
                         // LFS path so removed rules can generate a manifest.
                         let states = self.file_states.all();
-                        let entries = if let Some(paths) = &probed_paths {
-                            Either::Left(paths.iter().filter_map(|path| {
+                        let entries = if let Some(changes) = &probed_changes {
+                            Either::Left(changes.paths.iter().filter_map(|path| {
                                 let path: &RepoPath = path.as_ref();
                                 Some((path, states.get(path)?))
                             }))
@@ -2337,6 +2342,30 @@ impl TreeState {
             self.target_eol_strategy
                 .rules_with_attributes(attributes.clone())
         });
+        let probed_files = probed_changes
+            .as_ref()
+            .filter(|changes| !changes.has_deletions)
+            .and_then(|changes| {
+                let states = self.file_states.all();
+                changes
+                    .paths
+                    .iter()
+                    .map(|path| {
+                        let (_, name) = path.split()?;
+                        if matches!(
+                            name.as_internal_str(),
+                            ".gitignore" | ".gitattributes" | ".kklfs"
+                        ) {
+                            return None;
+                        }
+
+                        let state = states.get(path)?;
+                        (matches!(state.file_type, FileType::Normal { .. })
+                            && state.materialized_conflict_data.is_none())
+                        .then_some((path.as_ref(), state))
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
 
         let (tree_entries_tx, tree_entries_rx) = channel();
         let (file_states_tx, file_states_rx) = channel();
@@ -2369,17 +2398,37 @@ impl TreeState {
                 probe_changed: None,
                 tracked_attributes: &tracked_attributes,
             };
-            let directory_to_visit = DirectoryToVisit {
-                dir: RepoPathBuf::root(),
-                disk_dir: self.working_copy_path.clone(),
-                git_ignore: base_ignores.clone(),
-                file_states: self.file_states.all(),
-            };
             // Here we use scope as a queue of per-directory jobs.
             rayon::scope(|scope| {
-                snapshotter.spawn_ok(scope, |scope| {
-                    snapshotter.visit_directory(directory_to_visit, scope)
-                });
+                if let Some(files) = &probed_files {
+                    // The complete probe already handled directory membership and
+                    // tracking rules. Re-stat selected existing files, retaining
+                    // the ordinary read/write and racy-timestamp checks.
+                    let snapshotter = &snapshotter;
+                    for batch in files.chunks(32) {
+                        snapshotter.spawn_ok(scope, move |_| {
+                            snapshotter
+                                .visit_tracked_files(batch.iter().map(|(path, state)| {
+                                    if let Some(progress) = snapshotter.progress {
+                                        progress(path);
+                                    }
+
+                                    (*path, state.clone())
+                                }))
+                                .block_on()
+                        });
+                    }
+                } else {
+                    let directory_to_visit = DirectoryToVisit {
+                        dir: RepoPathBuf::root(),
+                        disk_dir: self.working_copy_path.clone(),
+                        git_ignore: base_ignores.clone(),
+                        file_states: self.file_states.all(),
+                    };
+                    snapshotter.spawn_ok(scope, |scope| {
+                        snapshotter.visit_directory(directory_to_visit, scope)
+                    });
+                }
             });
             snapshotter.into_result()
         })?;
@@ -2578,7 +2627,7 @@ impl TreeState {
         Ok(changed)
     }
 
-    fn snapshot_changes(&self, options: &SnapshotOptions<'_>) -> Option<BTreeSet<RepoPathBuf>> {
+    fn snapshot_changes(&self, options: &SnapshotOptions<'_>) -> Option<SnapshotChanges> {
         let changed = AtomicBool::new(false);
         let tracked_attributes = AtomicBool::new(true);
         let (tree_entries_tx, tree_entries_rx) = channel();
@@ -2642,12 +2691,16 @@ impl TreeState {
         }) {
             return None;
         }
+        let has_deletions = !deleted.is_empty();
         let paths = file_states_rx
             .into_iter()
             .map(|(path, _)| path)
             .chain(deleted)
             .collect();
-        Some(paths)
+        Some(SnapshotChanges {
+            paths,
+            has_deletions,
+        })
     }
 
     #[instrument(skip_all)]
@@ -2733,6 +2786,12 @@ impl TreeState {
             should_update_watchman_clock,
         })
     }
+}
+
+struct SnapshotChanges {
+    paths: BTreeSet<RepoPathBuf>,
+    // Deletions may mean an ignored nested repository, not a missing file.
+    has_deletions: bool,
 }
 
 struct DirectoryToVisit<'a> {
@@ -3139,7 +3198,10 @@ impl FileSnapshotter<'_> {
     }
 
     /// Visits only paths we're already tracking.
-    async fn visit_tracked_files(&self, file_states: FileStates<'_>) -> Result<(), SnapshotError> {
+    async fn visit_tracked_files<'a>(
+        &self,
+        file_states: impl IntoIterator<Item = (&'a RepoPath, FileState)>,
+    ) -> Result<(), SnapshotError> {
         for (tracked_path, current_file_state) in file_states {
             #[cfg(feature = "git")]
             if self.lfs.is_some() && tracked_path == crate::lfs_manifest::path() {

@@ -1159,11 +1159,36 @@ fn test_file_state_cache_snapshot_changes_and_recovery() -> TestResult {
     for index in 0..4128 {
         std::fs::write(root.join(format!("file-{index:05}")), "original")?;
     }
+    std::fs::create_dir(root.join("nested"))?;
+    std::fs::write(root.join("nested/tracked"), "original")?;
+    std::fs::write(root.join("nested/untouched"), "original")?;
     let initial = workspace.snapshot()?;
     let wc: &LocalWorkingCopy = workspace.workspace.working_copy().downcast_ref().unwrap();
     let cache = wc.state_path().join("tree_state.cache");
     assert!(cache.is_file());
     assert_tree_eq!(initial, workspace.snapshot()?);
+    std::fs::write(root.join("nested/tracked"), "nested modification")?;
+    let edited = workspace.snapshot()?;
+    let value = edited.path_value(repo_path("nested/tracked")).block_on()?;
+    let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+        panic!("expected nested file");
+    };
+    assert_eq!(
+        testutils::read_file(workspace.repo.store(), repo_path("nested/tracked"), id),
+        b"nested modification"
+    );
+    assert_tree_eq!(edited, workspace.snapshot()?);
+
+    // A newly nested repository removes tracked paths even though their files
+    // remain present. Such probe deletions require the directory traversal.
+    std::fs::create_dir(root.join("nested/.kk"))?;
+    let nested = workspace.snapshot()?;
+    for name in ["nested/tracked", "nested/untouched"] {
+        assert!(nested.path_value(repo_path(name)).block_on()?.is_absent());
+    }
+    std::fs::remove_dir(root.join("nested/.kk"))?;
+    assert_tree_eq!(edited, workspace.snapshot()?);
+
     std::fs::write(root.join("file-00000"), "modified contents")?;
     std::fs::remove_file(root.join("file-00001"))?;
     std::fs::rename(root.join("file-00002"), root.join("renamed"))?;

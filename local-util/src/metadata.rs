@@ -1714,28 +1714,38 @@ impl MetadataBatch {
         let mut changed = false;
         for (identity, value) in self.objects {
             let Some(value) = value else {
-                changed |= transaction.execute(
-                    "DELETE FROM metadata_objects WHERE module=?1 AND kind=?2 AND key=?3",
-                    params![identity.module.as_slice(), identity.kind, identity.key],
-                )? != 0;
+                changed |= transaction
+                    .prepare_cached(
+                        "DELETE FROM metadata_objects WHERE module=?1 AND kind=?2 AND key=?3",
+                    )?
+                    .execute(params![
+                        identity.module.as_slice(),
+                        identity.kind,
+                        identity.key
+                    ])?
+                    != 0;
                 continue;
             };
-            let inserted = transaction.execute(
-                "INSERT INTO metadata_objects VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(module,kind,key) DO NOTHING",
-                params![
+            let inserted = transaction
+                .prepare_cached(
+                    "INSERT INTO metadata_objects VALUES(?1,?2,?3,?4)
+                     ON CONFLICT(module,kind,key) DO NOTHING",
+                )?
+                .execute(params![
                     identity.module.as_slice(),
                     identity.kind,
                     identity.key,
                     value
-                ],
-            )?;
+                ])?;
             if inserted == 0 {
-                let existing: Vec<u8> = transaction.query_row(
-                    "SELECT value FROM metadata_objects WHERE module=?1 AND kind=?2 AND key=?3",
-                    params![identity.module.as_slice(), identity.kind, identity.key],
-                    |row| row.get(0),
-                )?;
+                let existing: Vec<u8> = transaction
+                    .prepare_cached(
+                        "SELECT value FROM metadata_objects WHERE module=?1 AND kind=?2 AND key=?3",
+                    )?
+                    .query_row(
+                        params![identity.module.as_slice(), identity.kind, identity.key],
+                        |row| row.get(0),
+                    )?;
                 if existing != value {
                     return Err(MetadataError::ObjectCollision);
                 }
@@ -1746,43 +1756,58 @@ impl MetadataBatch {
         for (identity, value) in self.records {
             let deleted = value.is_none();
             let affected = match value {
-                Some(value) => transaction.execute(
-                    "INSERT INTO metadata_records VALUES(?1,?2,?3,?4,?5,?6)
+                Some(value) => transaction
+                    .prepare_cached(
+                        "INSERT INTO metadata_records VALUES(?1,?2,?3,?4,?5,?6)
                      ON CONFLICT(module,workspace,kind,key)
-                     DO UPDATE SET value=excluded.value,generation=excluded.generation WHERE value!=excluded.value",
-                    params![
+                     DO UPDATE SET value=excluded.value,generation=excluded.generation WHERE \
+                         value!=excluded.value",
+                    )?
+                    .execute(params![
                         identity.module.as_slice(),
                         identity.workspace.as_slice(),
                         identity.kind,
                         identity.key,
                         value,
                         provisional_generation,
-                    ],
-                )?,
-                None => transaction.execute(
-                    "DELETE FROM metadata_records
+                    ])?,
+                None => transaction
+                    .prepare_cached(
+                        "DELETE FROM metadata_records
                      WHERE module=?1 AND workspace=?2 AND kind=?3 AND key=?4",
-                    params![
+                    )?
+                    .execute(params![
                         identity.module.as_slice(),
                         identity.workspace.as_slice(),
                         identity.kind,
                         identity.key,
-                    ],
-                )?,
+                    ])?,
             };
             changed |= affected != 0;
             if affected != 0 {
                 if deleted {
-                    transaction.execute("INSERT INTO metadata_record_deletions VALUES(?1,?2,?3,?4,?5)
-                        ON CONFLICT(module,workspace,kind,key) DO UPDATE SET generation=excluded.generation",
-                        params![identity.module.as_slice(), identity.workspace.as_slice(), identity.kind,
-                            identity.key, provisional_generation])?;
+                    transaction
+                        .prepare_cached(
+                            "INSERT INTO metadata_record_deletions VALUES(?1,?2,?3,?4,?5)
+                             ON CONFLICT(module,workspace,kind,key) DO UPDATE SET \
+                             generation=excluded.generation",
+                        )?
+                        .execute(params![
+                            identity.module.as_slice(),
+                            identity.workspace.as_slice(),
+                            identity.kind,
+                            identity.key,
+                            provisional_generation
+                        ])?;
                 }
                 touched.insert((identity.module, identity.workspace, identity.kind));
             }
         }
         if self.preparation.is_some() {
-            transaction.execute_batch("DELETE FROM metadata_prepared_objects; DELETE FROM metadata_prepared_records; DELETE FROM metadata_preparation;")?;
+            transaction.execute_batch(
+                "DELETE FROM metadata_prepared_objects; DELETE FROM metadata_prepared_records; \
+                 DELETE FROM metadata_preparation;",
+            )?;
             changed = true;
         }
         if !changed {
@@ -1794,11 +1819,13 @@ impl MetadataBatch {
             .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, current))?;
         transaction.execute("UPDATE metadata_owner SET generation=?1 WHERE id=1", [next])?;
         for (module, workspace, kind) in touched {
-            transaction.execute(
-                "INSERT INTO metadata_record_revisions VALUES(?1,?2,?3,?4)
-                ON CONFLICT(module,workspace,kind) DO UPDATE SET generation=excluded.generation",
-                params![module.as_slice(), workspace.as_slice(), kind, next],
-            )?;
+            transaction
+                .prepare_cached(
+                    "INSERT INTO metadata_record_revisions VALUES(?1,?2,?3,?4)
+                     ON CONFLICT(module,workspace,kind) DO UPDATE SET \
+                     generation=excluded.generation",
+                )?
+                .execute(params![module.as_slice(), workspace.as_slice(), kind, next])?;
         }
         transaction.commit()?;
         Ok(next)
