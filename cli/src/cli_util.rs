@@ -435,6 +435,14 @@ impl CommandHelper {
             .map_err(|error| user_error_with_message("Cannot publish repository metadata", error))
     }
 
+    /// Ends workspace preparation before rendering a potentially blocked read.
+    /// Keep maintenance guards so the loaded repository remains safe to read.
+    pub(crate) fn finish_workspace_read_preparation(&self) -> Result<(), CommandError> {
+        self.publish_repository_metadata()?;
+        self.data.owner_workspace_lock.borrow_mut().take();
+        Ok(())
+    }
+
     /// Publishes the completed phase, including checkout metadata, before an
     /// external evaluator can start another KK operation in this workspace.
     pub(crate) fn finish_repository_phase(&self) -> Result<(), CommandError> {

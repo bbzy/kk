@@ -12,8 +12,157 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io::Read as _;
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+
+use test_case::test_case;
+
 use crate::common::TestEnvironment;
 use crate::common::to_toml_value;
+
+#[test_case(false, false; "graph_with_snapshot")]
+#[test_case(false, true; "graph_without_snapshot")]
+#[test_case(true, false; "flat_with_snapshot")]
+#[test_case(true, true; "flat_without_snapshot")]
+fn test_blocked_log_does_not_block_workspace_snapshot(no_graph: bool, ignore_working_copy: bool) {
+    struct Running(Child);
+
+    impl Running {
+        fn wait(&mut self) -> std::process::ExitStatus {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(status) = self.0.try_wait().unwrap() {
+                    return status;
+                }
+                assert!(Instant::now() < deadline, "command did not finish");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            drop(self.0.kill());
+            drop(self.0.wait());
+        }
+    }
+
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work = test_env.work_dir("repo");
+    work.write_file("file", "before log\n");
+    let environment = test_env.new_jj_cmd();
+    let command = || {
+        let mut command = Command::new(environment.get_program());
+        command.env_clear().current_dir(work.root());
+        for (name, value) in environment.get_envs() {
+            if let Some(value) = value {
+                command.env(name, value);
+            }
+        }
+        command
+    };
+    let mut log = command();
+    log.args([
+        "log",
+        "-r",
+        "all()",
+        "-T",
+        "pad_end(1000000, 'x', fill_char='x')",
+    ]);
+    if no_graph {
+        log.arg("--no-graph");
+    }
+    if ignore_working_copy {
+        log.arg("--ignore-working-copy");
+    }
+    let mut log = Running(
+        log.stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdout = log.0.stdout.take().unwrap();
+    let (started, start) = mpsc::channel();
+    let (resume, resumed) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut first = [0];
+        stdout.read_exact(&mut first).unwrap();
+        started.send(()).unwrap();
+        if resumed.recv().is_err() {
+            return Vec::new();
+        }
+        let mut output = first.to_vec();
+        stdout.read_to_end(&mut output).unwrap();
+        output
+    });
+    start.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(log.0.try_wait().unwrap().is_none());
+
+    // Output backpressure must retain the maintenance guard, but not prevent a
+    // writer in the same workspace from acquiring the workspace command lock.
+    let maintenance = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(work.root().join(".kk/repo/maintenance.lock"))
+        .unwrap();
+    assert!(matches!(
+        maintenance.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    work.write_file("file", "after log\n");
+    let mut snapshot = Running(
+        command()
+            .args(["util", "snapshot"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    assert!(snapshot.wait().success());
+    let operation = work
+        .run_jj([
+            "op",
+            "log",
+            "--ignore-working-copy",
+            "-n",
+            "1",
+            "-G",
+            "-T",
+            "id",
+        ])
+        .success()
+        .stdout
+        .raw()
+        .to_owned();
+
+    resume.send(()).unwrap();
+    assert!(log.wait().success());
+    assert!(reader.join().unwrap().len() >= 1000000);
+    if !ignore_working_copy {
+        let contents = work.run_jj(["file", "show", "--at-op", "@-", "file"]);
+        assert_eq!(contents.success().stdout.raw(), "before log\n");
+    }
+    let contents = work.run_jj(["file", "show", "--ignore-working-copy", "file"]);
+    assert_eq!(contents.success().stdout.raw(), "after log\n");
+    let after = work.run_jj([
+        "op",
+        "log",
+        "--ignore-working-copy",
+        "-n",
+        "1",
+        "-G",
+        "-T",
+        "id",
+    ]);
+    assert_eq!(after.success().stdout.raw(), operation);
+}
 
 #[test]
 fn test_log_with_empty_revision() {
