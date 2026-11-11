@@ -187,6 +187,8 @@ pub struct GitBackend {
     history_view: OnceLock<crate::history::HistoryView>,
     extra_metadata_store: TableStore,
     owner_metadata: Option<MetadataScope>,
+    prefetched_extra_metadata:
+        OnceLock<Mutex<Option<Arc<jj_local_util::metadata::ObjectProjection>>>>,
     pub(crate) owner_lfs_cache: Option<Arc<jj_core::lfs_cache::LfsCache>>,
     cached_extra_metadata: Mutex<Option<Arc<ReadonlyTable>>>,
     pub(crate) lfs_state: once_cell::sync::OnceCell<Mutex<crate::lfs_state::State>>,
@@ -297,6 +299,7 @@ impl GitBackend {
             history_view: OnceLock::new(),
             extra_metadata_store,
             owner_metadata: None,
+            prefetched_extra_metadata: OnceLock::new(),
             owner_lfs_cache: None,
             cached_extra_metadata: Mutex::new(None),
             lfs_state: once_cell::sync::OnceCell::new(),
@@ -691,9 +694,15 @@ impl GitBackend {
 
     fn extra_metadata(&self, key: &[u8]) -> BackendResult<Option<Vec<u8>>> {
         if let Some(scope) = &self.owner_metadata {
-            return scope
-                .object("git-extra", key)
-                .map_err(|err| BackendError::Other(err.into()));
+            let prefetched = self
+                .prefetched_extra_metadata
+                .get()
+                .and_then(|cache| cache.lock().unwrap().clone());
+            return match prefetched {
+                Some(projected) => projected.object(scope, key),
+                None => scope.object("git-extra", key),
+            }
+            .map_err(|err| BackendError::Other(err.into()));
         }
         Ok(self
             .cached_extra_metadata_table()?
@@ -956,15 +965,19 @@ impl GitBackend {
     }
 
     fn read_file_sync(&self, id: &FileId) -> BackendResult<Vec<u8>> {
-        let locked_repo = self.lock_git_repo();
-        let git_blob_id = validate_git_object_id(&locked_repo, id)?;
-        let mut blob = locked_repo
-            .try_find_object(git_blob_id)
-            .map_err(|err| to_read_object_err(err, id))?
-            .ok_or_else(|| not_found_err(id))?
-            .try_into_blob()
-            .map_err(|err| to_read_object_err(err, id))?;
-        Ok(blob.take_data())
+        let bytes = {
+            let locked_repo = self.lock_git_repo();
+            let git_blob_id = validate_git_object_id(&locked_repo, id)?;
+            let mut blob = locked_repo
+                .try_find_object(git_blob_id)
+                .map_err(|err| to_read_object_err(err, id))?
+                .ok_or_else(|| not_found_err(id))?
+                .try_into_blob()
+                .map_err(|err| to_read_object_err(err, id))?;
+            blob.take_data()
+        };
+        crate::lfs_state::record_read_blob(self, id.as_bytes(), &bytes);
+        Ok(bytes)
     }
 
     fn new_diff_platform(&self) -> BackendResult<gix::diff::blob::Platform> {
@@ -1771,7 +1784,7 @@ impl Backend for GitBackend {
         _path: &RepoPath,
         contents: &mut (dyn AsyncRead + Send + Unpin),
     ) -> BackendResult<FileId> {
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(1024);
         contents.read_to_end(&mut bytes).await.unwrap();
 
         let oid = self.write_blob(&bytes, "file")?;
@@ -1903,6 +1916,28 @@ impl Backend for GitBackend {
 
     async fn read_commit(&self, id: &CommitId) -> BackendResult<Commit> {
         self.read_commit_impl(id)
+    }
+
+    fn supports_commit_metadata_prefetch(&self) -> bool {
+        self.owner_metadata.is_some()
+    }
+
+    fn prefetch_commit_metadata(&self, ids: &[CommitId]) {
+        let Some(scope) = &self.owner_metadata else {
+            return;
+        };
+        let keys = ids
+            .iter()
+            .filter(|id| **id != self.root_commit_id)
+            .take(jj_core::backend::COMMIT_METADATA_PREFETCH_BATCH_SIZE)
+            .map(|id| id.as_bytes())
+            .collect::<Vec<_>>();
+        let projected = scope.project_objects("git-extra", &keys).ok().map(Arc::new);
+        *self
+            .prefetched_extra_metadata
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap() = projected;
     }
 
     async fn write_commit(
@@ -2368,6 +2403,49 @@ mod tests {
 
     #[test_case(gix::hash::Kind::Sha1; "sha1")]
     #[test_case(gix::hash::Kind::Sha256; "sha256")]
+    fn file_snapshot_avoids_tiny_reads(object_hash: gix::hash::Kind) -> TestResult {
+        struct CountedFile {
+            file: fs::File,
+            reads: usize,
+        }
+
+        impl AsyncRead for CountedFile {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                _context: &mut std::task::Context<'_>,
+                buffer: &mut [u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                self.reads += 1;
+                std::task::Poll::Ready(std::io::Read::read(&mut self.file, buffer))
+            }
+        }
+
+        let directory = new_temp_dir();
+        let store_path = directory.path().join("store");
+        fs::create_dir(&store_path)?;
+        let backend = GitBackend::init_internal(&backend_settings(), &store_path, object_hash)?;
+        let input = directory.path().join("input");
+        let expected = vec![b'x'; 4117];
+        fs::write(&input, &expected)?;
+        let mut reader = CountedFile {
+            file: fs::File::open(input)?,
+            reads: 0,
+        };
+        let path = RepoPath::from_internal_string("file")?;
+        let id = backend.write_file(path, &mut reader).block_on()?;
+        assert!(reader.reads <= 6, "too many reads: {}", reader.reads);
+        let mut restored = Vec::new();
+        backend
+            .read_file(path, &id)
+            .block_on()?
+            .read_to_end(&mut restored)
+            .block_on()?;
+        assert_eq!(restored, expected);
+        Ok(())
+    }
+
+    #[test_case(gix::hash::Kind::Sha1; "sha1")]
+    #[test_case(gix::hash::Kind::Sha256; "sha256")]
     fn legacy_metadata_import_preserves_identity_and_wire_bytes(
         object_hash: gix::hash::Kind,
     ) -> TestResult {
@@ -2502,6 +2580,186 @@ mod tests {
     }
 
     #[test]
+    fn prefetched_commit_stream_keeps_order_errors_and_ready_prefixes() -> TestResult {
+        use futures::StreamExt as _;
+        use futures::stream;
+        use jj_core::files::FileMergeHunkLevel;
+        use jj_core::files::MergeOptions;
+        use jj_core::merge::SameChange;
+        use jj_core::revset_backend::RevsetEvaluationError;
+        use jj_core::revset_backend::RevsetStreamExt as _;
+        use jj_core::signing::Signer;
+        use jj_core::store::Store;
+        use jj_local_util::metadata::MetadataStore;
+        use jj_local_util::metadata::ROOT;
+
+        let directory = new_temp_dir();
+        let database = tempfile::NamedTempFile::new_in(directory.path())?;
+        let metadata = MetadataStore::initialize(database.path())?;
+        let owner = metadata.session()?;
+        let store_path = directory.path().join("store");
+        fs::create_dir(&store_path)?;
+        let backend = GitBackend::init_managed(
+            &backend_settings(),
+            &store_path,
+            gix::hash::Kind::Sha1,
+            owner.scope([1; 16], ROOT),
+        )?;
+        let mut ids = Vec::new();
+        owner.begin()?;
+        for index in 0_u8..130 {
+            let mut commit = make_root_commit(
+                ChangeId::from_bytes(&[index + 1; 16]),
+                backend.empty_tree_id.clone(),
+            );
+            commit.parents.push(backend.root_commit_id.clone());
+            commit.author.name = GIT_USER.to_owned();
+            commit.author.email = GIT_EMAIL.to_owned();
+            commit.committer = commit.author.clone();
+            commit.description = format!("stream commit {index}");
+            ids.push(backend.write_commit(commit, None).block_on()?.0);
+        }
+        owner.commit()?;
+        let store = Store::new(
+            Box::new(backend),
+            Signer::new(None, Vec::new()),
+            MergeOptions {
+                hunk_level: FileMergeHunkLevel::Line,
+                same_change: SameChange::Accept,
+            },
+        );
+        store.prefetch_commit_metadata(
+            &ids[..jj_core::backend::COMMIT_METADATA_PREFETCH_BATCH_SIZE],
+        );
+        let mut input = ids
+            .iter()
+            .cloned()
+            .map(Ok::<_, RevsetEvaluationError>)
+            .collect::<Vec<_>>();
+        input.insert(
+            70,
+            Err(RevsetEvaluationError::Other(
+                std::io::Error::other("stream boundary").into(),
+            )),
+        );
+        let output = stream::iter(input)
+            .commits(&store)
+            .collect::<Vec<_>>()
+            .block_on();
+        assert_eq!(output.len(), ids.len() + 1);
+        let mut expected = ids.iter();
+        for (index, result) in output.into_iter().enumerate() {
+            if index == 70 {
+                assert!(matches!(result, Err(RevsetEvaluationError::Other(_))));
+            } else {
+                assert_eq!(result?.id(), expected.next().unwrap());
+            }
+        }
+        let mut pending = Box::pin(
+            stream::iter([Ok::<_, RevsetEvaluationError>(ids.last().unwrap().clone())])
+                .chain(stream::pending())
+                .commits(&store),
+        );
+        async {
+            let std::task::Poll::Ready(Some(result)) = futures::poll!(pending.next()) else {
+                panic!("A ready prefix must not wait for a full metadata batch");
+            };
+            assert_eq!(result.unwrap().id(), ids.last().unwrap());
+        }
+        .block_on();
+
+        // Single-revision resolution limits this generic stream after loading.
+        // A synchronous filter must not scan its rejected tail ahead of that limit.
+        let inspected = std::sync::atomic::AtomicUsize::new(0);
+        let filtered = stream::iter(0..1000).filter_map(|index| {
+            inspected.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::future::ready(
+                (index < 6)
+                    .then(|| Ok::<_, RevsetEvaluationError>(ids[ids.len() - 6 + index].clone())),
+            )
+        });
+        let selected = filtered
+            .commits(&store)
+            .take(6)
+            .collect::<Vec<_>>()
+            .block_on();
+        assert_eq!(selected.len(), 6);
+        assert!(selected.iter().all(Result::is_ok));
+        assert_eq!(inspected.load(std::sync::atomic::Ordering::Relaxed), 6);
+        Ok(())
+    }
+
+    #[test_case(gix::hash::Kind::Sha1; "sha1")]
+    #[test_case(gix::hash::Kind::Sha256; "sha256")]
+    fn prefetched_git_extras_follow_pending_changes_and_publication(
+        object_hash: gix::hash::Kind,
+    ) -> TestResult {
+        use jj_local_util::metadata::MetadataStore;
+        use jj_local_util::metadata::ROOT;
+
+        let directory = new_temp_dir();
+        let database = tempfile::NamedTempFile::new_in(directory.path())?;
+        let metadata = MetadataStore::initialize(database.path())?;
+        let owner = metadata.session()?;
+        let scope = owner.scope([1; 16], ROOT);
+        let store_path = directory.path().join("store");
+        fs::create_dir(&store_path)?;
+        let mut settings = backend_settings();
+        settings.write_change_id_header = false;
+        let backend = GitBackend::init_managed(&settings, &store_path, object_hash, scope.clone())?;
+        let mut contents = make_root_commit(
+            ChangeId::from_bytes(&[42; 16]),
+            backend.empty_tree_id.clone(),
+        );
+        contents.parents.push(backend.root_commit_id.clone());
+        contents.author.name = GIT_USER.to_owned();
+        contents.author.email = GIT_EMAIL.to_owned();
+        contents.committer = contents.author.clone();
+        owner.begin()?;
+        let (id, written) = backend.write_commit(contents, None).block_on()?;
+        owner.commit()?;
+        assert!(backend.supports_commit_metadata_prefetch());
+        backend.prefetch_commit_metadata(&[id.clone(), backend.root_commit_id.clone()]);
+        assert!(!owner.has_pending_changes());
+        assert_eq!(backend.read_commit(&id).block_on()?, written);
+
+        let mut changed = written.clone();
+        changed.change_id = ChangeId::from_bytes(&[43; 16]);
+        owner.begin()?;
+        scope.remove_object("git-extra", id.as_bytes())?;
+        assert_eq!(backend.extra_metadata(id.as_bytes())?, None);
+        scope.insert_object("git-extra", id.as_bytes(), serialize_extras(&changed))?;
+        backend.prefetch_commit_metadata(std::slice::from_ref(&id));
+        assert_eq!(backend.read_commit(&id).block_on()?, changed);
+        owner.abort();
+        assert_eq!(backend.read_commit(&id).block_on()?, written);
+
+        backend.prefetch_commit_metadata(std::slice::from_ref(&id));
+        owner.begin()?;
+        scope.remove_object("git-extra", id.as_bytes())?;
+        owner.commit()?;
+        assert_eq!(backend.extra_metadata(id.as_bytes())?, None);
+        owner.begin()?;
+        scope.insert_object("git-extra", id.as_bytes(), serialize_extras(&changed))?;
+        owner.commit()?;
+        assert_eq!(backend.read_commit(&id).block_on()?, changed);
+        backend.prefetch_commit_metadata(std::slice::from_ref(&id));
+        owner.begin()?;
+        owner.prepare_filesystem(b"close prefetched metadata")?;
+        owner.abort();
+        assert!(backend.read_commit(&id).block_on().is_err());
+        backend.prefetch_commit_metadata(std::slice::from_ref(&id));
+        assert!(backend.read_commit(&id).block_on().is_err());
+        assert!(
+            backend
+                .read_commit(&backend.root_commit_id)
+                .block_on()
+                .is_ok()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn managed_git_extras_share_publication_and_preserve_module_identity() -> TestResult {
         use jj_local_util::metadata::MetadataStore;
         use jj_local_util::metadata::ROOT;
@@ -2561,6 +2819,10 @@ mod tests {
             None
         );
         assert_eq!(owner.commit()?, 1);
+        first.prefetch_commit_metadata(&[first_id.clone(), collision_id.clone()]);
+        second.prefetch_commit_metadata(std::slice::from_ref(&second_id));
+        assert_eq!(first.read_commit(&first_id).block_on()?, first_commit);
+        assert_eq!(second.read_commit(&second_id).block_on()?, second_commit);
         assert!(!first_path.join("extra").exists());
         assert!(!second_path.join("extra").exists());
         let reopened =

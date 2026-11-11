@@ -3684,7 +3684,7 @@ impl FileSnapshotter<'_> {
             // An explicit non-LFS rule can turn a recorded LFS file back into
             // ordinary contents. Never record the placeholder as those contents.
             let result = (|| -> io::Result<()> {
-                let mut prefix = Vec::new();
+                let mut prefix = Vec::with_capacity(1024);
                 std::io::Read::by_ref(&mut file)
                     .take(1024)
                     .read_to_end(&mut prefix)?;

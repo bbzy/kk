@@ -136,7 +136,7 @@ impl Cache {
         &self,
         contents: &mut (dyn AsyncRead + Send + Unpin),
     ) -> io::Result<Vec<u8>> {
-        let mut prefix = Vec::new();
+        let mut prefix = Vec::with_capacity(POINTER_LIMIT as usize);
         contents
             .take(POINTER_LIMIT)
             .read_to_end(&mut prefix)
@@ -166,6 +166,9 @@ impl Cache {
 
         let pointer = Pointer::new(hash.try_finalize().map_err(io::Error::other)?, size);
         let path = self.object_path(&pointer);
+        if self.open(&pointer)?.is_some() {
+            return Ok(pointer.encode());
+        }
         fs::create_dir_all(path.parent().expect("object path has parent shards"))?;
         temporary.as_file_mut().sync_all()?;
         match temporary.persist_noclobber(&path) {

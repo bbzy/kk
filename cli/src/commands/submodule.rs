@@ -1961,7 +1961,8 @@ pub(crate) async fn prepare_submodule_observation(
         .unwrap_or_default()
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-    let mut resolved_urls = BTreeMap::new();
+    let mut present = Vec::new();
+    let mut managed_ids = Vec::new();
     for module in ModulesFile::load(parent.workspace_root())?.modules()? {
         let Some(state) = task
             .states
@@ -1977,26 +1978,54 @@ pub(crate) async fn prepare_submodule_observation(
         let disk = parent
             .workspace_root()
             .join(module.path.as_internal_file_string());
-        if let Some(registry) = &task.managed {
+        let managed_id = if task.managed.is_some() {
             let Some(id) = placements.get(&module.path) else {
                 continue;
             };
-            if !disk.is_dir()
-                || submodule::managed_working_copy::ManagedModuleWorkingCopy::loaded_commit(
-                    &registry.scope(*id),
-                )
-                .map_err(|err| {
-                    crate::command_error::user_error_with_message(
-                        "Failed to read managed module",
-                        err,
-                    )
-                })?
-                .is_none()
+            if !disk.is_dir() {
+                continue;
+            }
+            managed_ids.push(*id);
+            Some(*id)
+        } else {
+            if !workspace_metadata_dir(&disk).is_dir() {
+                continue;
+            }
+            None
+        };
+        present.push((module, managed_id));
+    }
+
+    // Establish load state in one bounded projection before resolving sources.
+    let checkouts = task
+        .managed
+        .as_ref()
+        .map(|registry| registry.project_records(&managed_ids, &[("module-checkout", b"")], &[]))
+        .transpose()
+        .map_err(|err| {
+            crate::command_error::user_error_with_message("Failed to read managed module", err)
+        })?
+        .unwrap_or_default();
+    let mut resolved_urls = BTreeMap::new();
+    for (module, managed_id) in present {
+        if let Some(id) = managed_id {
+            let Some(checkout) = checkouts
+                .get(&id)
+                .and_then(|projection| projection.values.first())
+                .and_then(Option::as_deref)
+            else {
+                continue;
+            };
+            if submodule::managed_working_copy::ManagedModuleWorkingCopy::loaded_commit_from_record(
+                checkout,
+            )
+            .map_err(|err| {
+                crate::command_error::user_error_with_message("Failed to read managed module", err)
+            })?
+            .is_none()
             {
                 continue;
             }
-        } else if !workspace_metadata_dir(&disk).is_dir() {
-            continue;
         }
         let url = match resolved_urls.entry(module.url.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),

@@ -217,6 +217,15 @@ impl Store {
         Ok(Commit::new(self.clone(), id.clone(), data))
     }
 
+    /// Prefetches backend metadata only for commits not already in this cache.
+    /// Commit loads still go through the normal concurrent-load coalescing.
+    pub fn prefetch_commit_metadata(&self, ids: &[CommitId]) {
+        let ids = self.commit_cache.unloaded_keys(ids);
+        if !ids.is_empty() {
+            self.backend.prefetch_commit_metadata(&ids);
+        }
+    }
+
     async fn get_backend_commit(
         self: &Arc<Self>,
         id: &CommitId,

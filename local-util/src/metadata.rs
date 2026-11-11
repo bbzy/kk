@@ -24,6 +24,8 @@ use rusqlite::params;
 use thiserror::Error;
 
 const FORMAT: i64 = 2;
+const RECORD_BATCH: usize = 64;
+const OBJECT_PROJECTION_VALUE_LIMIT: usize = 64 * 1024;
 
 /// A stable module or workspace identity, independent of paths and Git OIDs.
 pub type Identity = [u8; 16];
@@ -184,6 +186,51 @@ pub struct MetadataScope {
     state: Arc<Mutex<SessionState>>,
     module: Identity,
     workspace: Identity,
+}
+
+/// A bounded set of published immutable objects, with live session checks.
+/// Missing objects and unpublished values are never cached.
+/// Oversized values remain on the ordinary point-read path.
+pub struct ObjectProjection {
+    scope: MetadataScope,
+    kind: String,
+    generation: i64,
+    values: BTreeMap<Vec<u8>, Vec<u8>>,
+}
+
+impl ObjectProjection {
+    /// Reads through current pending changes before consulting the projection.
+    pub fn object(
+        &self,
+        scope: &MetadataScope,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>, MetadataError> {
+        if self.scope.module != scope.module || !Arc::ptr_eq(&self.scope.state, &scope.state) {
+            return scope.object(&self.kind, key);
+        }
+        let state = scope.state.lock().unwrap();
+        let snapshot = match &*state {
+            SessionState::Reading(snapshot) | SessionState::Ready(snapshot) => snapshot,
+            SessionState::Preparing(batch) => {
+                let identity = ObjectKey {
+                    module: scope.module,
+                    kind: self.kind.clone(),
+                    key: key.to_vec(),
+                };
+                if let Some(value) = batch.objects.get(&identity) {
+                    return Ok(value.clone());
+                }
+                &batch.snapshot
+            }
+            SessionState::Closed => return Err(MetadataError::OperationState),
+        };
+        if snapshot.generation == self.generation
+            && let Some(value) = self.values.get(key)
+        {
+            return Ok(Some(value.clone()));
+        }
+        snapshot.object(scope.module, &self.kind, key)
+    }
 }
 
 impl std::fmt::Debug for MetadataScope {
@@ -817,6 +864,41 @@ impl MetadataScope {
         }
     }
 
+    /// Prefetches only the requested published immutable objects.
+    /// The returned projection resolves pending changes at lookup time, so an
+    /// aborted preparation cannot leave unpublished values in the cache.
+    pub fn project_objects(
+        &self,
+        kind: &str,
+        keys: &[&[u8]],
+    ) -> Result<ObjectProjection, MetadataError> {
+        let state = self.state.lock().unwrap();
+        let (snapshot, pending) = match &*state {
+            SessionState::Reading(snapshot) | SessionState::Ready(snapshot) => (snapshot, None),
+            SessionState::Preparing(batch) => (&batch.snapshot, Some(&batch.objects)),
+            SessionState::Closed => return Err(MetadataError::OperationState),
+        };
+        let keys = keys
+            .iter()
+            .copied()
+            .filter(|key| {
+                pending.is_none_or(|pending| {
+                    !pending.contains_key(&ObjectKey {
+                        module: self.module,
+                        kind: kind.to_owned(),
+                        key: key.to_vec(),
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(ObjectProjection {
+            scope: self.clone(),
+            kind: kind.to_owned(),
+            generation: snapshot.generation,
+            values: snapshot.object_values(self.module, kind, &keys)?,
+        })
+    }
+
     /// Reads working-copy metadata, including the owner's pending writes.
     pub fn record(&self, kind: &str, key: &[u8]) -> Result<Option<Vec<u8>>, MetadataError> {
         match &*self.state.lock().unwrap() {
@@ -1268,6 +1350,59 @@ impl MetadataSnapshot {
         Ok(keys)
     }
 
+    fn object_values(
+        &self,
+        module: Identity,
+        kind: &str,
+        keys: &[&[u8]],
+    ) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, MetadataError> {
+        use rusqlite::types::ValueRef;
+
+        let connection = self.store.connection.lock().unwrap();
+        let mut values = BTreeMap::new();
+        for keys in keys.chunks(64) {
+            let mut parameters = vec![
+                ValueRef::Blob(module.as_slice()),
+                ValueRef::Text(kind.as_bytes()),
+            ];
+            let requested = keys
+                .iter()
+                .map(|key| {
+                    parameters.push(ValueRef::Blob(key));
+                    format!("(?{})", parameters.len())
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "WITH requested(key) AS (VALUES {requested})
+                 SELECT requested.key,
+                    (SELECT CASE WHEN length(value)<={OBJECT_PROJECTION_VALUE_LIMIT}
+                                 THEN value END FROM metadata_objects
+                     WHERE module=?1 AND kind=?2 AND key=requested.key)
+                 FROM requested CROSS JOIN metadata_owner WHERE id=1"
+            );
+            let mut statement = connection.prepare_cached(&sql)?;
+            let parameters = parameters
+                .into_iter()
+                .map(rusqlite::types::ToSqlOutput::Borrowed);
+            let rows = statement.query_map(rusqlite::params_from_iter(parameters), |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+            })?;
+            let mut count = 0;
+            for row in rows {
+                let (key, value) = row?;
+                count += 1;
+                if let Some(value) = value {
+                    values.insert(key, value);
+                }
+            }
+            if count != keys.len() {
+                return Err(rusqlite::Error::QueryReturnedNoRows.into());
+            }
+        }
+        Ok(values)
+    }
+
     /// Reads an immutable object without invalidating it on sibling commits.
     pub fn object(
         &self,
@@ -1424,17 +1559,21 @@ impl MetadataBatch {
             .checked_add(1)
             .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, current))?;
         validate_preparation(&transaction, self.preparation)?;
-        for (identity, value) in &self.objects {
-            if let Some(value) = value {
-                let existing: Option<Vec<u8>> = transaction
-                    .query_row(
-                        "SELECT value FROM metadata_objects WHERE module=?1 AND kind=?2 AND key=?3",
-                        params![identity.module.as_slice(), identity.kind, identity.key],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if existing.as_ref().is_some_and(|existing| existing != value) {
-                    return Err(MetadataError::ObjectCollision);
+        {
+            let mut lookup = transaction.prepare_cached(
+                "SELECT value FROM metadata_objects WHERE module=?1 AND kind=?2 AND key=?3",
+            )?;
+            for (identity, value) in &self.objects {
+                if let Some(value) = value {
+                    let existing: Option<Vec<u8>> = lookup
+                        .query_row(
+                            params![identity.module.as_slice(), identity.kind, identity.key],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if existing.as_ref().is_some_and(|existing| existing != value) {
+                        return Err(MetadataError::ObjectCollision);
+                    }
                 }
             }
         }
@@ -1753,24 +1892,48 @@ impl MetadataBatch {
             changed |= inserted != 0;
         }
         let mut touched = BTreeSet::new();
-        for (identity, value) in self.records {
+        let mut queries = BTreeMap::new();
+        let mut rows = Vec::with_capacity(RECORD_BATCH);
+        let mut records = self.records.into_iter().peekable();
+        while let Some((identity, value)) = records.next() {
             let deleted = value.is_none();
             let affected = match value {
-                Some(value) => transaction
-                    .prepare_cached(
-                        "INSERT INTO metadata_records VALUES(?1,?2,?3,?4,?5,?6)
-                     ON CONFLICT(module,workspace,kind,key)
-                     DO UPDATE SET value=excluded.value,generation=excluded.generation WHERE \
-                         value!=excluded.value",
-                    )?
-                    .execute(params![
-                        identity.module.as_slice(),
-                        identity.workspace.as_slice(),
-                        identity.kind,
-                        identity.key,
-                        value,
+                Some(value) => {
+                    rows.clear();
+                    rows.push((identity.key.clone(), value));
+                    while rows.len() < RECORD_BATCH
+                        && records.peek().is_some_and(|(next, value)| {
+                            value.is_some()
+                                && next.module == identity.module
+                                && next.workspace == identity.workspace
+                                && next.kind == identity.kind
+                        })
+                    {
+                        let (next, value) = records.next().unwrap();
+                        rows.push((next.key, value.unwrap()));
+                    }
+                    let query = queries.entry(rows.len()).or_insert_with(|| {
+                        // Share collection and generation bindings across the rows.
+                        // Even a full batch uses only 132 SQLite parameters.
+                        let values = (0..rows.len())
+                            .map(|row| format!("(?1,?2,?3,?{},?{},?4)", row * 2 + 5, row * 2 + 6))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!(
+                            "INSERT INTO metadata_records VALUES{values}
+                             ON CONFLICT(module,workspace,kind,key)
+                             DO UPDATE SET value=excluded.value,generation=excluded.generation
+                             WHERE value!=excluded.value"
+                        )
+                    });
+                    upsert_records(
+                        &transaction,
+                        &identity,
+                        &rows,
                         provisional_generation,
-                    ])?,
+                        query,
+                    )?
+                }
                 None => transaction
                     .prepare_cached(
                         "DELETE FROM metadata_records
@@ -1830,6 +1993,26 @@ impl MetadataBatch {
         transaction.commit()?;
         Ok(next)
     }
+}
+
+fn upsert_records(
+    connection: &Connection,
+    identity: &RecordKey,
+    rows: &[(Vec<u8>, Vec<u8>)],
+    generation: i64,
+    query: &str,
+) -> Result<usize, MetadataError> {
+    let module = identity.module.as_slice();
+    let workspace = identity.workspace.as_slice();
+    let kind = identity.kind.as_str();
+    let common: [&dyn rusqlite::ToSql; 4] = [&module, &workspace, &kind, &generation];
+    let parameters = common.into_iter().chain(
+        rows.iter()
+            .flat_map(|(key, value)| [key as &dyn rusqlite::ToSql, value as &dyn rusqlite::ToSql]),
+    );
+    Ok(connection
+        .prepare_cached(query)?
+        .execute(rusqlite::params_from_iter(parameters))?)
 }
 
 fn read_records(
@@ -1964,6 +2147,133 @@ fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::tests::TestResult;
+
+    #[test]
+    fn batched_records_preserve_scopes_noops_and_deletions() -> TestResult {
+        let (_directory, store) = scoped_database();
+        let count = RECORD_BATCH + 7;
+        let mut initial = store.batch()?;
+        for module in [ROOT, [1; 16]] {
+            for workspace in [ROOT, [2; 16]] {
+                for kind in ["first", "second"] {
+                    for index in 0..count {
+                        initial.set_record(
+                            module,
+                            workspace,
+                            kind,
+                            &(index as u32).to_be_bytes(),
+                            Some(vec![index as u8]),
+                        );
+                    }
+                }
+            }
+        }
+        let generation = initial.commit()?;
+        let mut unchanged = store.batch()?;
+        for record in store.snapshot()?.export()?.records {
+            unchanged.set_record(
+                record.module,
+                record.workspace,
+                &record.kind,
+                &record.key,
+                Some(record.value),
+            );
+        }
+        assert_eq!(unchanged.commit()?, generation);
+
+        let mut changed = store.batch()?;
+        for record in store.snapshot()?.export()?.records {
+            let index = u32::from_be_bytes(record.key.as_slice().try_into()?);
+            let value = match index % 7 {
+                0 => None,
+                1 => Some(vec![255]),
+                _ => Some(record.value),
+            };
+            changed.set_record(
+                record.module,
+                record.workspace,
+                &record.kind,
+                &record.key,
+                value,
+            );
+        }
+        assert_eq!(changed.commit()?, generation + 1);
+        let snapshot = store.snapshot()?;
+        for module in [ROOT, [1; 16]] {
+            for workspace in [ROOT, [2; 16]] {
+                for kind in ["first", "second"] {
+                    for index in 0..count {
+                        let expected = match index % 7 {
+                            0 => None,
+                            1 => Some(vec![255]),
+                            _ => Some(vec![index as u8]),
+                        };
+                        assert_eq!(
+                            snapshot.record(
+                                module,
+                                workspace,
+                                kind,
+                                &(index as u32).to_be_bytes()
+                            )?,
+                            expected,
+                        );
+                    }
+                    let connection = store.connection.lock().unwrap();
+                    let unchanged: i64 = connection.query_row(
+                        "SELECT generation FROM metadata_records
+                         WHERE module=?1 AND workspace=?2 AND kind=?3 AND key=?4",
+                        params![
+                            module.as_slice(),
+                            workspace.as_slice(),
+                            kind,
+                            2_u32.to_be_bytes()
+                        ],
+                        |row| row.get(0),
+                    )?;
+                    assert_eq!(unchanged, generation);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn record_batch_failure_rolls_back_earlier_batches_and_tombstones() -> TestResult {
+        let (_directory, store) = scoped_database();
+        let mut initial = store.batch()?;
+        initial.set_record(ROOT, ROOT, "rows", b"before", Some(vec![1]));
+        let generation = initial.commit()?;
+        store.connection.lock().unwrap().execute_batch(
+            "CREATE TRIGGER reject_record BEFORE INSERT ON metadata_records
+             WHEN NEW.kind='reject' BEGIN SELECT RAISE(ABORT,'rejected test row'); END;",
+        )?;
+        let mut batch = store.batch()?;
+        batch.set_record(ROOT, ROOT, "rows", b"before", None);
+        for index in 0..(RECORD_BATCH * 2 + 7) {
+            batch.set_record(
+                ROOT,
+                ROOT,
+                "rows",
+                format!("row-{index:04}").as_bytes(),
+                Some(vec![2]),
+            );
+        }
+        batch.set_record([1; 16], ROOT, "reject", b"last", Some(vec![3]));
+        assert!(batch.commit().is_err());
+        let snapshot = store.snapshot()?;
+        assert_eq!(snapshot.generation(), generation);
+        assert_eq!(
+            snapshot.records(ROOT, ROOT, "rows", b"")?,
+            vec![(b"before".to_vec(), vec![1])]
+        );
+        let tombstones: i64 = store.connection.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM metadata_record_deletions",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(tombstones, 0);
+        Ok(())
+    }
 
     #[test]
     fn export_preserves_all_published_namespaces_and_opaque_bytes() -> TestResult {
@@ -2156,6 +2466,126 @@ mod tests {
         owner.enable_scoped_concurrency().unwrap();
         owner.enable_lazy_preparation().unwrap();
         owner
+    }
+
+    #[test]
+    fn object_projections_batch_requested_keys_and_isolate_owners() -> TestResult {
+        let (_directory, store) = scoped_database();
+        let owner = scoped_owner(&store);
+        let scope = owner.scope([1; 16], [2; 16]);
+        let keys = (0_u16..130)
+            .map(|index| index.to_le_bytes().to_vec())
+            .collect::<Vec<_>>();
+        for key in &keys {
+            scope.insert_object("git-extra", key, key.clone())?;
+        }
+        let other = owner.scope([3; 16], [2; 16]);
+        other.insert_object("git-extra", &keys[0], vec![9])?;
+        scope.insert_object("another-kind", &keys[0], vec![8])?;
+        owner.commit()?;
+        let mut requested = keys.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        requested.extend([keys[0].as_slice(), b"missing"]);
+        let projection = scope.project_objects("git-extra", &requested)?;
+        for key in &keys {
+            assert_eq!(projection.object(&scope, key)?, Some(key.clone()));
+        }
+        assert_eq!(projection.object(&scope, b"missing")?, None);
+        assert_eq!(projection.object(&other, &keys[0])?, Some(vec![9]));
+        assert_eq!(scope.object("another-kind", &keys[0])?, Some(vec![8]));
+
+        let (_other_directory, other_store) = scoped_database();
+        let other_owner = scoped_owner(&other_store);
+        let same_identity = other_owner.scope([1; 16], [2; 16]);
+        same_identity.insert_object("git-extra", &keys[0], vec![7])?;
+        other_owner.commit()?;
+        assert_eq!(projection.object(&same_identity, &keys[0])?, Some(vec![7]));
+        Ok(())
+    }
+
+    #[test]
+    fn object_projections_bound_cached_bytes_without_hiding_large_values() -> TestResult {
+        let (_directory, store) = scoped_database();
+        let owner = scoped_owner(&store);
+        let scope = owner.scope([1; 16], [2; 16]);
+        let boundary = vec![1; OBJECT_PROJECTION_VALUE_LIMIT];
+        let large = vec![2; OBJECT_PROJECTION_VALUE_LIMIT + 1];
+        scope.insert_object("git-extra", b"boundary", boundary.clone())?;
+        scope.insert_object("git-extra", b"large", large.clone())?;
+        owner.commit()?;
+        let projection = scope.project_objects("git-extra", &[b"boundary", b"large"])?;
+        assert!(
+            projection
+                .values
+                .values()
+                .all(|value| value.len() <= OBJECT_PROJECTION_VALUE_LIMIT)
+        );
+        assert_eq!(projection.object(&scope, b"boundary")?, Some(boundary));
+        assert_eq!(projection.object(&scope, b"large")?, Some(large));
+        Ok(())
+    }
+
+    #[test]
+    fn object_projections_do_not_retain_aborted_or_closed_values() -> TestResult {
+        let (_directory, store) = scoped_database();
+        let owner = scoped_owner(&store);
+        let scope = owner.scope([1; 16], [2; 16]);
+        scope.insert_object("git-extra", b"old", vec![1])?;
+        owner.commit()?;
+        let published = scope.project_objects("git-extra", &[b"old", b"new"])?;
+        scope.remove_object("git-extra", b"old")?;
+        scope.insert_object("git-extra", b"old", vec![2])?;
+        scope.insert_object("git-extra", b"new", vec![3])?;
+        let staged = scope.project_objects("git-extra", &[b"old", b"new"])?;
+        assert_eq!(published.object(&scope, b"old")?, Some(vec![2]));
+        assert_eq!(staged.object(&scope, b"new")?, Some(vec![3]));
+        owner.abort();
+        assert_eq!(staged.object(&scope, b"old")?, Some(vec![1]));
+        assert_eq!(staged.object(&scope, b"new")?, None);
+        scope.remove_object("git-extra", b"old")?;
+        owner.prepare_filesystem(b"remove after aborted projection")?;
+        assert_eq!(published.object(&scope, b"old")?, None);
+        owner.commit()?;
+        assert_eq!(published.object(&scope, b"old")?, None);
+        scope.insert_object("git-extra", b"old", vec![4])?;
+        owner.commit()?;
+        assert_eq!(published.object(&scope, b"old")?, Some(vec![4]));
+        assert_eq!(staged.object(&scope, b"old")?, Some(vec![4]));
+        let closed = scope.project_objects("git-extra", &[b"old"])?;
+        owner.begin()?;
+        owner.prepare_filesystem(b"requires recovery")?;
+        owner.abort();
+        assert!(matches!(
+            closed.object(&scope, b"old"),
+            Err(MetadataError::OperationState)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn object_projections_do_not_cache_missing_objects_or_hide_invalid_owner() -> TestResult {
+        let (_directory, store) = scoped_database();
+        let owner = scoped_owner(&store);
+        let scope = owner.scope([1; 16], [2; 16]);
+        let projection = scope.project_objects("git-extra", &[b"later"])?;
+        assert_eq!(projection.object(&scope, b"later")?, None);
+        let writer = scoped_owner(&store);
+        writer
+            .scope([1; 16], [2; 16])
+            .insert_object("git-extra", b"later", vec![1])?;
+        writer.commit()?;
+        assert_eq!(projection.object(&scope, b"later")?, Some(vec![1]));
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM metadata_owner", [])?;
+        assert!(matches!(
+            scope.project_objects("git-extra", &[b"later"]),
+            Err(MetadataError::Database(
+                rusqlite::Error::QueryReturnedNoRows
+            ))
+        ));
+        Ok(())
     }
 
     #[test]

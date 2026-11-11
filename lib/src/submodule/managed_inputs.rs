@@ -39,7 +39,20 @@ pub struct Inputs {
 
 const MAX_INPUT_BYTES: u64 = 64 * 1024;
 
+fn is_missing(path: &Path) -> Option<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Some(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(true),
+        Err(_) => None,
+    }
+}
+
 fn read_file(path: &Path) -> Option<Option<(std::fs::Metadata, Vec<u8>)>> {
+    // Most optional inputs are absent. Existing paths still pass through the
+    // nonblocking open and file-type checks, including symlink targets.
+    if is_missing(path)? {
+        return Some(None);
+    }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -56,7 +69,9 @@ fn read_file(path: &Path) -> Option<Option<(std::fs::Metadata, Vec<u8>)>> {
     if !metadata.is_file() || metadata.len() > MAX_INPUT_BYTES {
         return None;
     }
-    let mut bytes = Vec::new();
+    // Reserve the observed length and an extra byte without trusting that the
+    // file stayed that size: the bounded reader still checks for growth and EOF.
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
     file.take(MAX_INPUT_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
@@ -246,14 +261,17 @@ fn file_input(path: &Path) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
 }
 
 fn replacement_guard(git: &Path) -> Option<Vec<u8>> {
-    match std::fs::read_dir(git.join("refs/replace")) {
-        Ok(mut entries) => {
-            if entries.next().is_some() {
-                return None;
+    let replacements = git.join("refs/replace");
+    if !is_missing(&replacements)? {
+        match std::fs::read_dir(&replacements) {
+            Ok(mut entries) => {
+                if entries.next().is_some() {
+                    return None;
+                }
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        _ => return None,
     }
     let packed = read_input(&git.join("packed-refs"))?;
     if packed.as_ref().is_some_and(|bytes| {
@@ -537,6 +555,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn input_probes_follow_symlinks_and_observe_replacements() -> crate::tests::TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("ignore");
+        let target = directory.path().join("target");
+        assert_eq!(read_input(&path), Some(None));
+        std::os::unix::fs::symlink(&target, &path)?;
+        assert_eq!(read_input(&path), Some(None));
+
+        std::fs::write(&target, "first\n")?;
+        assert_eq!(read_input(&path), Some(Some(b"first\n".to_vec())));
+        std::fs::write(&target, "other\n")?;
+        assert_eq!(read_input(&path), Some(Some(b"other\n".to_vec())));
+
+        std::fs::remove_file(&target)?;
+        assert_eq!(read_input(&path), Some(None));
+        std::fs::create_dir(&target)?;
+        assert_eq!(read_input(&path), None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn ignore_replaced_by_fifo_does_not_block() -> crate::tests::TestResult {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("ignore");
@@ -564,6 +604,11 @@ mod tests {
     fn oversized_inputs_do_not_enter_the_proof() -> crate::tests::TestResult {
         let (directory, store) = store()?;
         let path = directory.path().join("large-ignore");
+        for size in [0, 1, 31, 32, 257, MAX_INPUT_BYTES] {
+            let bytes = vec![b'x'; size as usize];
+            std::fs::write(&path, &bytes)?;
+            assert_eq!(read_input(&path), Some(Some(bytes)));
+        }
         std::fs::File::create(&path)?.set_len(MAX_INPUT_BYTES + 1)?;
         assert!(read_input(&path).is_none());
         if cfg!(unix) {

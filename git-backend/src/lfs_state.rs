@@ -414,27 +414,32 @@ impl State {
         ))
     }
 
-    fn tree_has_lfs(&mut self, backend: &GitBackend, id: gix::ObjectId) -> io::Result<bool> {
+    fn cached_tree_has_lfs(&mut self, id: gix::ObjectId) -> Option<bool> {
         if let Some(value) = self.directory_flags.get(&id) {
-            return Ok(*value);
+            return Some(*value);
         }
         if let Some(node) = self
             .dirty_nodes
             .get(&id)
             .or_else(|| self.loaded_nodes.get(&id))
         {
-            return Ok(node.has_lfs);
+            return Some(node.has_lfs);
         }
         if let Some((value, _)) =
             jj_core::lfs_directory::presence(self.data.lfs_cache().unwrap(), id.as_bytes())
         {
-            return Ok(value);
+            return Some(value);
         }
         // The intrinsic classification is complete even when the separately
         // stored candidate list needs rebuilding. Candidate readers validate
         // every referenced block before using any paths.
-        if let Some(stored) = self.stored_node(id, gix::objs::Kind::Tree) {
-            return Ok(stored.has_lfs);
+        self.stored_node(id, gix::objs::Kind::Tree)
+            .map(|stored| stored.has_lfs)
+    }
+
+    fn tree_has_lfs(&mut self, backend: &GitBackend, id: gix::ObjectId) -> io::Result<bool> {
+        if let Some(value) = self.cached_tree_has_lfs(id) {
+            return Ok(value);
         }
         Ok(self.node(backend, id, gix::objs::Kind::Tree)?.has_lfs)
     }
@@ -626,19 +631,29 @@ pub fn get(backend: &GitBackend, id: &[u8]) -> Option<bool> {
 
 pub(crate) fn record_blob(backend: &GitBackend, id: &[u8], bytes: &[u8]) {
     if let Ok(state) = shared(backend) {
-        let mut state = state.lock().unwrap();
-        let id = gix::ObjectId::from_bytes_or_panic(id);
-        let node = blob(bytes);
-        if !node.has_lfs && node.candidates.is_empty() {
-            state.loaded_nodes.insert(id, node);
-            return;
-        }
-        if !state.dirty_nodes.contains_key(&id)
-            && state.cached_node(id, gix::objs::Kind::Blob).is_none()
-        {
-            state.dirty_nodes.insert(id, node);
-            state.dirty_node_ids.insert(id, gix::objs::Kind::Blob);
-        }
+        remember_blob(&mut state.lock().unwrap(), id, bytes);
+    }
+}
+
+/// Reuses bytes already read by checkout without initializing an unused cache.
+pub(crate) fn record_read_blob(backend: &GitBackend, id: &[u8], bytes: &[u8]) {
+    if let Some(state) = backend.lfs_state.get() {
+        remember_blob(&mut state.lock().unwrap(), id, bytes);
+    }
+}
+
+fn remember_blob(state: &mut State, id: &[u8], bytes: &[u8]) {
+    let id = gix::ObjectId::from_bytes_or_panic(id);
+    let node = blob(bytes);
+    if !node.has_lfs && node.candidates.is_empty() {
+        state.loaded_nodes.insert(id, node);
+        return;
+    }
+    if !state.dirty_nodes.contains_key(&id)
+        && state.cached_node(id, gix::objs::Kind::Blob).is_none()
+    {
+        state.dirty_nodes.insert(id, node);
+        state.dirty_node_ids.insert(id, gix::objs::Kind::Blob);
     }
 }
 
@@ -1186,16 +1201,17 @@ fn parents(
         .collect())
 }
 
-/// Reuses tree and parent IDs already available to the commit writer.
+/// Reuses known tree and parent facts; imported trees remain unknown until queried.
 pub(crate) fn record_commit(backend: &GitBackend, id: &[u8], commit: &Commit) {
     let result = (|| -> io::Result<()> {
         let mut state = history_state(backend)?;
         let mut values = Vec::new();
         for tree in &commit.root_tree {
-            values.push(Some(state.tree_has_lfs(
-                backend,
-                gix::ObjectId::from_bytes_or_panic(tree.as_bytes()),
-            )?));
+            values.push(if tree == backend.empty_tree_id() {
+                Some(false)
+            } else {
+                state.cached_tree_has_lfs(gix::ObjectId::from_bytes_or_panic(tree.as_bytes()))
+            });
         }
         for parent in parents(
             backend,
@@ -1446,6 +1462,98 @@ mod tests {
             RepoPathComponent::new(name).unwrap().to_owned(),
             TreeValue::Tree(id),
         )])
+    }
+
+    #[test]
+    fn imported_commit_defers_discovery_and_reuses_checkout_bytes() -> crate::tests::TestResult {
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 7\n",
+            "1".repeat(64)
+        );
+        for hash in [gix::hash::Kind::Sha1, gix::hash::Kind::Sha256] {
+            for bytes in [b"ordinary".as_slice(), b"", pointer.as_bytes()] {
+                let temp = crate::tests::new_temp_dir();
+                let path = temp.path().join("store");
+                std::fs::create_dir(&path)?;
+                let backend = GitBackend::init_internal(&settings(), &path, hash)?;
+                // Import directly into Git, without the KK object-write cache hooks.
+                let file = backend.git_repo().write_blob(bytes)?.detach();
+                let root = backend
+                    .git_repo()
+                    .write_object(&gix::objs::Tree {
+                        entries: vec![gix::objs::tree::Entry {
+                            mode: gix::object::tree::EntryKind::Blob.into(),
+                            filename: b"file".as_slice().into(),
+                            oid: file,
+                        }],
+                    })?
+                    .detach();
+                let mut commit = backend.read_commit(backend.root_commit_id()).block_on()?;
+                commit.parents = vec![backend.root_commit_id().clone()];
+                commit.root_tree =
+                    jj_core::merge::Merge::resolved(TreeId::from_bytes(root.as_bytes()));
+                let (id, _) = backend.write_commit(commit, None).block_on()?;
+                assert_eq!(get(&backend, id.as_bytes()), None);
+                {
+                    let state = shared(&backend)?.lock().unwrap();
+                    assert!(!state.loaded_nodes.contains_key(&file));
+                    assert!(!state.dirty_nodes.contains_key(&file));
+                }
+
+                let reader = backend
+                    .read_file(RepoPath::root(), &FileId::from_bytes(file.as_bytes()))
+                    .block_on()?;
+                drop(reader);
+                let hex = file.to_string();
+                std::fs::remove_file(
+                    backend
+                        .git_repo_path()
+                        .join("objects")
+                        .join(&hex[..2])
+                        .join(&hex[2..]),
+                )?;
+                // The subsequent directory reconciliation must not reopen the blob.
+                let node = shared(&backend)?.lock().unwrap().node(
+                    &backend,
+                    root,
+                    gix::objs::Kind::Tree,
+                )?;
+                let has_lfs = Pointer::parse(bytes).is_some();
+                assert_eq!(node.has_lfs, has_lfs);
+                if bytes.is_empty() || has_lfs {
+                    assert_eq!(node.candidates.get("file"), Some(&bytes.to_vec()));
+                } else {
+                    assert!(node.candidates.is_empty());
+                }
+                assert_eq!(discover(&backend, id.as_bytes())?, has_lfs);
+                flush(&backend);
+
+                let fresh = GitBackend::load(&settings(), &path)?;
+                assert_eq!(get(&fresh, id.as_bytes()), Some(has_lfs));
+                let node =
+                    shared(&fresh)?
+                        .lock()
+                        .unwrap()
+                        .node(&fresh, root, gix::objs::Kind::Tree)?;
+                assert_eq!(node.has_lfs, has_lfs);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_reads_do_not_initialize_lfs_state() -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let file = backend.git_repo().write_blob(b"ordinary")?.detach();
+        let reader = backend
+            .read_file(RepoPath::root(), &FileId::from_bytes(file.as_bytes()))
+            .block_on()?;
+        drop(reader);
+        assert!(backend.lfs_state.get().is_none());
+        Ok(())
     }
 
     #[test]

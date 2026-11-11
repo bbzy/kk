@@ -21,6 +21,7 @@ use futures::TryStreamExt as _;
 use futures::stream;
 use futures::stream::LocalBoxStream;
 use itertools::Itertools as _;
+use jj_lib::backend::COMMIT_METADATA_PREFETCH_BATCH_SIZE;
 use jj_lib::backend::CommitId;
 use jj_lib::commit::Commit;
 use jj_lib::graph::GraphEdge;
@@ -44,6 +45,7 @@ use crate::diff_util::DiffFormatArgs;
 use crate::formatter::FormatterExt as _;
 use crate::graphlog::GraphStyle;
 use crate::graphlog::get_graphlog;
+use crate::revset_util::UserRevsetEvaluationError;
 use crate::templater::TemplateRenderer;
 use crate::ui::Ui;
 
@@ -161,7 +163,22 @@ pub(crate) async fn cmd_log(
         expression
     };
 
-    let revset = revset_expression.evaluate().await?;
+    let (revset, prefetch_metadata) = {
+        let resolved = revset_expression
+            .resolve_revset().await
+            .map_err(UserRevsetEvaluationError::Resolution)?;
+        let prefetch = !args.count
+            && workspace_command
+                .repo()
+                .store()
+                .backend()
+                .supports_commit_metadata_prefetch()
+            && resolved.is_index_only();
+        let revset = resolved
+            .evaluate()
+            .map_err(UserRevsetEvaluationError::Evaluation)?;
+        (revset, prefetch)
+    };
 
     if args.count {
         let (lower, upper) = revset.count_estimate().await?;
@@ -269,6 +286,21 @@ pub(crate) async fn cmd_log(
                     forward_stream.boxed_local()
                 }
             };
+            let stream = if prefetch_metadata {
+                stream
+                    .ready_chunks(COMMIT_METADATA_PREFETCH_BATCH_SIZE)
+                    .flat_map(|chunk| {
+                        let ids = chunk
+                            .iter()
+                            .filter_map(|result| result.as_ref().ok().map(|(id, _)| id.clone()))
+                            .collect::<Vec<_>>();
+                        store.prefetch_commit_metadata(&ids);
+                        stream::iter(chunk)
+                    })
+                    .left_stream()
+            } else {
+                stream.right_stream()
+            };
             let mut stream = stream
                 .map(async |result| {
                     let (commit_id, edges) = result?;
@@ -368,6 +400,22 @@ pub(crate) async fn cmd_log(
                 } else {
                     forward_stream.boxed_local()
                 }
+            };
+            let id_stream = if prefetch_metadata {
+                id_stream
+                    .ready_chunks(COMMIT_METADATA_PREFETCH_BATCH_SIZE)
+                    .flat_map(|chunk| {
+                        let ids = chunk
+                            .iter()
+                            .filter_map(|result| result.as_ref().ok())
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        store.prefetch_commit_metadata(&ids);
+                        stream::iter(chunk)
+                    })
+                    .left_stream()
+            } else {
+                id_stream.right_stream()
             };
             let mut commit_stream = id_stream.commits(store);
             while let Some(commit) = commit_stream.try_next().await? {

@@ -768,6 +768,11 @@ impl fmt::Debug for ResolvedRevset<'_> {
 }
 
 impl ResolvedRevset<'_> {
+    /// Whether ID enumeration uses only index operations, without commit filters.
+    pub fn is_index_only(&self) -> bool {
+        self.expression.is_index_only()
+    }
+
     /// Optimizes and evaluates this expression.
     pub fn evaluate(&self) -> Result<Box<dyn Revset>, RevsetEvaluationError> {
         let expr = optimize(self.expression.clone()).to_backend_expression(self.repo);
@@ -814,6 +819,50 @@ impl ResolvedRevset<'_> {
 }
 
 impl ResolvedRevsetExpression {
+    /// Conservatively identifies streams whose lookahead needs no commit data.
+    fn is_index_only(self: &Arc<Self>) -> bool {
+        let mut pending = vec![self];
+        let mut seen = HashSet::new();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(Arc::as_ptr(expression)) {
+                continue;
+            }
+            match expression.as_ref() {
+                Self::None
+                | Self::All
+                | Self::VisibleHeads
+                | Self::VisibleHeadsOrReferenced
+                | Self::Root
+                | Self::Commits(_) => {}
+                Self::Ancestors { heads, .. }
+                | Self::Descendants { roots: heads, .. }
+                | Self::Heads(heads)
+                | Self::Roots(heads)
+                | Self::ForkPoint(heads)
+                | Self::MergePoint(heads)
+                | Self::NotIn(heads)
+                | Self::WithinReference {
+                    candidates: heads, ..
+                }
+                | Self::WithinVisibility {
+                    candidates: heads, ..
+                } => pending.push(heads),
+                Self::Range { roots, heads, .. }
+                | Self::DagRange { roots, heads }
+                | Self::Reachable {
+                    sources: roots,
+                    domain: heads,
+                }
+                | Self::Union(roots, heads)
+                | Self::Intersection(roots, heads)
+                | Self::Difference(roots, heads)
+                | Self::Coalesce(roots, heads) => pending.extend([roots, heads]),
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// Optimizes and evaluates this expression.
     pub fn evaluate(
         self: Arc<Self>,
@@ -4111,6 +4160,36 @@ mod tests {
             ),
         )
         "#);
+    }
+
+    #[test]
+    fn index_only_prefetch_accepts_graph_and_set_operations() {
+        let commits = ResolvedRevsetExpression::commits(vec![CommitId::from_bytes(&[1; 20])]);
+        let expression = commits
+            .ancestors()
+            .union(&commits.descendants())
+            .intersection(&ResolvedRevsetExpression::all());
+        assert!(expression.is_index_only());
+    }
+
+    #[test]
+    fn index_only_prefetch_rejects_nested_filters_and_metadata_operations() {
+        let commits = ResolvedRevsetExpression::commits(vec![CommitId::from_bytes(&[1; 20])]);
+        let filtered =
+            commits.filtered(RevsetFilterPredicate::Description(StringExpression::all()));
+        assert!(!filtered.is_index_only());
+        assert!(!commits.union(&filtered).ancestors().is_index_only());
+        assert!(!commits.latest(1).is_index_only());
+        assert!(!Arc::new(ResolvedRevsetExpression::AsFilter(commits)).is_index_only());
+    }
+
+    #[test]
+    fn index_only_prefetch_handles_shared_expression_nodes() {
+        let mut expression = ResolvedRevsetExpression::root();
+        for _ in 0..20 {
+            expression = expression.union(&expression);
+        }
+        assert!(expression.is_index_only());
     }
 
     #[test]

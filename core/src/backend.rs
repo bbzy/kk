@@ -394,6 +394,9 @@ pub enum BackendError {
 /// A specialized [`Result`] type for commit backend errors.
 pub type BackendResult<T> = Result<T, BackendError>;
 
+/// Maximum lookahead for optional immutable commit metadata prefetch.
+pub const COMMIT_METADATA_PREFETCH_BATCH_SIZE: usize = 64;
+
 /// Identifies the content at a given path in a tree.
 #[derive(ContentHash, Debug, PartialEq, Eq, Clone, Hash)]
 pub enum TreeValue {
@@ -962,6 +965,15 @@ pub trait Backend: Any + Send + Sync + Debug {
     /// callers. It must therefore not depend on the caller's context, such as
     /// task-locals or the presence of a particular async runtime.
     async fn read_commit(&self, id: &CommitId) -> BackendResult<Commit>;
+
+    /// Whether commit streams can prefetch metadata before individual loads.
+    fn supports_commit_metadata_prefetch(&self) -> bool {
+        false
+    }
+
+    /// Best-effort read hint. Missing data and errors remain the responsibility
+    /// of `read_commit`; this must not import objects or publish metadata.
+    fn prefetch_commit_metadata(&self, _ids: &[CommitId]) {}
 
     /// Writes a commit and returns its ID and the commit itself. The commit
     /// should contain the data that was actually written, which may differ
