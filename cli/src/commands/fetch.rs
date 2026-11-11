@@ -591,13 +591,24 @@ pub(super) fn get_default_fetch_remotes(
     ui: &Ui,
     workspace_command: &WorkspaceCommandHelper,
 ) -> Result<StringExpression, CommandError> {
+    get_default_fetch_remotes_for_store(
+        ui,
+        workspace_command.settings(),
+        workspace_command.repo().store(),
+    )
+}
+
+pub(super) fn get_default_fetch_remotes_for_store(
+    ui: &Ui,
+    settings: &jj_lib::settings::UserSettings,
+    store: &jj_lib::store::Store,
+) -> Result<StringExpression, CommandError> {
     const KEY: &str = "git.fetch";
-    let settings = workspace_command.settings();
     if let Ok(remotes) = settings.get::<Vec<String>>(KEY) {
         parse_union_name_patterns(ui, &remotes)
     } else if let Some(remote) = settings.get_string(KEY).optional()? {
         parse_union_name_patterns(ui, [&remote])
-    } else if let Some(remote) = get_single_remote(workspace_command.repo().store())? {
+    } else if let Some(remote) = get_single_remote(store)? {
         // if nothing was explicitly configured, try to guess
         if remote != DEFAULT_REMOTE {
             writeln!(

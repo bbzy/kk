@@ -11,6 +11,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -26,6 +27,68 @@ use crate::command_error::user_error;
 use crate::ui::Ui;
 
 mod progress;
+
+struct ModuleView {
+    root: PathBuf,
+    metadata: PathBuf,
+    store: Arc<jj_lib::store::Store>,
+    head: jj_lib::backend::CommitId,
+}
+
+fn managed_views(
+    workspace: &WorkspaceCommandHelper,
+) -> Result<BTreeMap<PathBuf, ModuleView>, CommandError> {
+    use jj_lib::metadata::ROOT;
+    use jj_lib::submodule::managed::ManagedModules;
+    use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
+
+    let mut views = BTreeMap::new();
+    let Some(scope) = super::submodule::owner_scope(workspace)? else {
+        return Ok(views);
+    };
+    let registry = ManagedModules::new(
+        workspace.repo_path().to_owned(),
+        scope.workspace_id(),
+        workspace
+            .workspace()
+            .repo_loader()
+            .owner_metadata()
+            .unwrap()
+            .clone(),
+    );
+    let mut pending = vec![ROOT];
+    let mut seen = BTreeSet::new();
+    while let Some(parent) = pending.pop() {
+        for (_, module) in registry.placements(parent)? {
+            let Some(head) = ManagedModuleWorkingCopy::loaded_commit(&registry.scope(module))
+                .map_err(user_error)?
+            else {
+                continue;
+            };
+            if !seen.insert(module) {
+                return Err(user_error("Duplicate managed module placement"));
+            }
+            let root = registry.working_directory(workspace.workspace_root(), module)?;
+            let metadata = workspace
+                .workspace_root()
+                .join(".kk/virtual-git-modules")
+                .join(jj_lib::hex_util::encode_hex(&module));
+            views.insert(
+                root.clone(),
+                ModuleView {
+                    root,
+                    metadata,
+                    store: registry
+                        .load_store(module, workspace.settings())
+                        .map_err(user_error)?,
+                    head,
+                },
+            );
+            pending.push(module);
+        }
+    }
+    Ok(views)
+}
 
 /// Export a one-way Git view for build tools.
 #[derive(clap::Subcommand, Clone, Debug)]
@@ -236,38 +299,36 @@ pub async fn run(
         }
     }
 
-    let total = roots.len();
+    let mut total = 0;
     let mut failures = Vec::new();
     for path in roots {
-        if !clean {
-            writeln!(
-                ui.status(),
-                "Generating virtual Git metadata for {}...",
-                path.display()
-            )?;
-        }
-        let result = if clean {
-            clean_one(&path)
-        } else if path == root {
-            generate(ui, &workspace, &parameters, from_remote)
+        let result = if path == root {
+            process_views(ui, &workspace, &parameters, from_remote, clean, recursive)
         } else {
             async {
                 let (settings, _) = command.settings_for_new_workspace(ui, &path)?;
                 let child = command.load_workspace_at(&path, &settings)?;
                 let repo = child.repo_loader().load_at_head(None).await?;
                 let mut helper = command.for_workable_repo(ui, child, repo)?;
-                helper.maybe_snapshot(ui).await?;
-                generate(ui, &helper, &parameters, from_remote)
+                if !clean {
+                    helper.maybe_snapshot(ui).await?;
+                }
+                process_views(ui, &helper, &parameters, from_remote, clean, recursive)
             }
             .await
         };
-        if let Err(error) = result {
-            if !clean {
-                writeln!(ui.status(), "Failed: {}.", path.display())?;
+        match result {
+            Ok((count, errors)) => {
+                total += count;
+                failures.extend(errors);
             }
-            failures.push(format!("{}: {}", path.display(), error.error));
-        } else if !clean {
-            writeln!(ui.status(), "Generated: {}.", path.display())?;
+            Err(error) => {
+                total += 1;
+                if !clean {
+                    writeln!(ui.status(), "Failed: {}.", path.display())?;
+                }
+                failures.push(format!("{}: {}", path.display(), error.error));
+            }
         }
     }
     if !clean {
@@ -283,6 +344,54 @@ pub async fn run(
     }
 
     Ok(())
+}
+
+fn process_views(
+    ui: &Ui,
+    workspace: &WorkspaceCommandHelper,
+    parameters: &Parameters,
+    from_remote: Option<Option<&str>>,
+    clean: bool,
+    recursive: bool,
+) -> Result<(usize, Vec<String>), CommandError> {
+    let modules = if recursive {
+        managed_views(workspace)?
+    } else {
+        BTreeMap::new()
+    };
+    let mut targets = vec![(workspace.workspace_root(), None)];
+    targets.extend(
+        modules
+            .values()
+            .map(|module| (module.root.as_path(), Some(module))),
+    );
+    let count = targets.len();
+    let mut failures = Vec::new();
+    for (path, module) in targets {
+        if !clean {
+            writeln!(
+                ui.status(),
+                "Generating virtual Git metadata for {}...",
+                path.display()
+            )?;
+        }
+        let result = if clean {
+            let metadata =
+                module.map_or_else(|| path.join(".kk"), |module| module.metadata.clone());
+            clean_one(path, &metadata)
+        } else {
+            generate(ui, workspace, parameters, from_remote, module)
+        };
+        if let Err(error) = result {
+            if !clean {
+                writeln!(ui.status(), "Failed: {}.", path.display())?;
+            }
+            failures.push(format!("{}: {}", path.display(), error.error));
+        } else if !clean {
+            writeln!(ui.status(), "Generated: {}.", path.display())?;
+        }
+    }
+    Ok((count, failures))
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -309,10 +418,14 @@ impl Default for Parameters {
 }
 impl Parameters {
     fn load(root: &Path) -> Result<Self, CommandError> {
+        Self::load_at(root, &root.join(".kk"))
+    }
+
+    fn load_at(root: &Path, directory: &Path) -> Result<Self, CommandError> {
         let metadata = if root.join(".git").exists() {
             root.join(".git")
         } else {
-            root.join(".kk/virtual-git.old")
+            directory.join("virtual-git.old")
         };
         let path = metadata.join("kk-virtual.toml");
         if path
@@ -407,8 +520,8 @@ fn validate_destination(root: &Path) -> Result<(), CommandError> {
 }
 
 /// Recover the rename window, or discard a backup after successful publication.
-fn recover(root: &Path) -> Result<(), CommandError> {
-    let backup = root.join(".kk/virtual-git.old");
+fn recover(root: &Path, metadata: &Path) -> Result<(), CommandError> {
+    let backup = metadata.join("virtual-git.old");
     if backup.symlink_metadata().is_err() {
         return Ok(());
     }
@@ -425,10 +538,11 @@ fn recover(root: &Path) -> Result<(), CommandError> {
     Ok(())
 }
 
-fn clean_one(root: &Path) -> Result<(), CommandError> {
+fn clean_one(root: &Path, metadata: &Path) -> Result<(), CommandError> {
+    fs::create_dir_all(metadata)?;
     let _lock =
-        FileLock::lock(root.join(".kk/virtual-git.lock")).map_err(|e| user_error(e.to_string()))?;
-    recover(root)?;
+        FileLock::lock(metadata.join("virtual-git.lock")).map_err(|e| user_error(e.to_string()))?;
+    recover(root, metadata)?;
     validate_destination(root)?;
     if root.join(".git").exists() {
         fs::remove_dir_all(root.join(".git"))?;
@@ -993,14 +1107,17 @@ fn generate(
     workspace: &WorkspaceCommandHelper,
     request: &Parameters,
     from_remote: Option<Option<&str>>,
+    module: Option<&ModuleView>,
 ) -> Result<(), CommandError> {
-    let root = workspace.workspace_root();
+    let root = module.map_or(workspace.workspace_root(), |module| module.root.as_path());
+    let metadata = module.map_or_else(|| root.join(".kk"), |module| module.metadata.clone());
+    fs::create_dir_all(&metadata)?;
     writeln!(ui.status(), "Waiting for virtual Git generation lock...")?;
-    let _lock = FileLock::lock(root.join(".kk/virtual-git.lock"))
+    let _lock = FileLock::lock(metadata.join("virtual-git.lock"))
         .map_err(|error| user_error(error.to_string()))?;
-    recover(root)?;
+    recover(root, &metadata)?;
     validate_destination(root)?;
-    let parameters = Parameters::load(root)?.merge(request);
+    let parameters = Parameters::load_at(root, &metadata)?.merge(request);
     let depth = parameters.depth;
     let trees = parameters.trees;
     let blobs = parameters.blobs;
@@ -1013,54 +1130,62 @@ fn generate(
         parameters.recursive
     )?;
     let repo = workspace.repo();
-    let commit = repo.store().get_commit(
-        workspace
+    let store = module.map_or(repo.store(), |module| &module.store);
+    let commit = store.get_commit(match module {
+        Some(module) => &module.head,
+        None => workspace
             .get_wc_commit_id()
             .ok_or_else(|| user_error("No working commit"))?,
-    )?;
-    if commit.parent_ids().len() != 1 || commit.has_conflict() {
+    })?;
+    if (module.is_none() && commit.parent_ids().len() != 1) || commit.has_conflict() {
         return Err(user_error(
             "Virtual Git requires one parent and no conflicts",
         ));
     }
-    let source = jj_lib::git::get_git_repo(repo.store())?;
-    let parent = &commit.parent_ids()[0];
-    let root_id = repo.store().root_commit_id();
+    let source = jj_lib::git::get_git_repo(store)?;
+    let parent = if module.is_some() {
+        commit.id()
+    } else {
+        &commit.parent_ids()[0]
+    };
+    let root_id = store.root_commit_id();
     let mut refs = BTreeMap::new();
-    for (name, targets) in repo.view().bookmarks() {
-        let name = name.as_str();
-        insert_ref(
-            &mut refs,
-            format!("refs/heads/{name}"),
-            targets.local_target,
-            root_id,
-        )?;
-        for (remote, target) in targets.remote_refs {
-            let remote = remote.as_str();
+    if module.is_none() {
+        for (name, targets) in repo.view().bookmarks() {
+            let name = name.as_str();
             insert_ref(
                 &mut refs,
-                format!("refs/remotes/{remote}/{name}"),
-                &target.target,
+                format!("refs/heads/{name}"),
+                targets.local_target,
                 root_id,
             )?;
-        }
-    }
-    for (name, targets) in repo.view().tags() {
-        let name = name.as_str();
-        let mut tag = targets.local_target.clone();
-        for (_, remote) in targets.remote_refs {
-            if tag.is_absent() {
-                tag = remote.target.clone();
-            } else if remote.target.is_present() && remote.target != tag {
-                return Err(user_error(format!("Ambiguous Git tag: {name}")));
+            for (remote, target) in targets.remote_refs {
+                let remote = remote.as_str();
+                insert_ref(
+                    &mut refs,
+                    format!("refs/remotes/{remote}/{name}"),
+                    &target.target,
+                    root_id,
+                )?;
             }
         }
-        insert_ref(&mut refs, format!("refs/tags/{name}"), &tag, root_id)?;
+        for (name, targets) in repo.view().tags() {
+            let name = name.as_str();
+            let mut tag = targets.local_target.clone();
+            for (_, remote) in targets.remote_refs {
+                if tag.is_absent() {
+                    tag = remote.target.clone();
+                } else if remote.target.is_present() && remote.target != tag {
+                    return Err(user_error(format!("Ambiguous Git tag: {name}")));
+                }
+            }
+            insert_ref(&mut refs, format!("refs/tags/{name}"), &tag, root_id)?;
+        }
     }
 
     let staging = tempfile::Builder::new()
         .prefix("virtual-git-")
-        .tempdir_in(root.join(".kk"))?;
+        .tempdir_in(&metadata)?;
     let git = Git {
         executable: workspace.settings().get("git.executable-path")?,
         metadata: staging.path().to_owned(),
@@ -1091,15 +1216,19 @@ fn generate(
 
     let remote_storage = tempfile::Builder::new()
         .prefix("virtual-git-fetch-")
-        .tempdir_in(root.join(".kk"))?;
+        .tempdir_in(&metadata)?;
     let remote = from_remote
         .map(|name| {
             let names = if let Some(name) = name {
                 vec![name.to_owned()]
             } else {
-                let expression = super::fetch::get_default_fetch_remotes(ui, workspace)?;
+                let expression = super::fetch::get_default_fetch_remotes_for_store(
+                    ui,
+                    workspace.settings(),
+                    store,
+                )?;
                 let matcher = expression.to_matcher();
-                jj_lib::git::get_all_remote_names(repo.store())?
+                jj_lib::git::get_all_remote_names(store)?
                     .into_iter()
                     .filter(|name| matcher.is_match(name.as_str()))
                     .map(|name| name.as_str().to_owned())
@@ -1292,7 +1421,7 @@ fn generate(
         }
         git.strings(&["update-ref", &name, &id])?;
     }
-    for name in jj_lib::git::get_all_remote_names(repo.store())? {
+    for name in jj_lib::git::get_all_remote_names(store)? {
         if let Some(remote) = jj_lib::git::try_find_active_remote(&source, &name)? {
             for (direction, key) in [
                 (gix::remote::Direction::Fetch, "url"),
@@ -1323,7 +1452,7 @@ fn generate(
     writeln!(ui.status(), "Publishing virtual Git metadata...")?;
     // Everything above is isolated. Preserve the old view until the replacement is ready.
     validate_destination(root)?;
-    let backup = root.join(".kk/virtual-git.old");
+    let backup = metadata.join("virtual-git.old");
     let destination = root.join(".git");
     if destination.exists() {
         fs::rename(&destination, &backup)?;
@@ -1334,7 +1463,7 @@ fn generate(
         }
         return Err(error.into());
     }
-    recover(root)?;
+    recover(root, &metadata)?;
 
     Ok(())
 }

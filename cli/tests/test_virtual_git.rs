@@ -223,8 +223,9 @@ fn test_virtual_git_refs_and_merge_rejection() {
     assert_eq!(fs::read(root.root().join(".git/HEAD")).unwrap(), old);
 }
 
-#[test]
-fn test_virtual_git_submodules_skip_unloaded() {
+#[test_case::test_case(false; "owner")]
+#[test_case::test_case(true; "nested owner")]
+fn test_virtual_git_submodules_skip_unloaded(nested: bool) {
     let env = TestEnvironment::default();
     env.run_jj_in(".", ["init", "source"]).success();
     let source = env.work_dir("source");
@@ -244,7 +245,30 @@ fn test_virtual_git_submodules_skip_unloaded() {
             .success()
     );
     env.run_jj_in(".", ["init", "parent"]).success();
-    let parent = env.work_dir("parent");
+    let generator = env.work_dir("parent");
+    generator
+        .run_jj([
+            "remote",
+            "add",
+            "upstream",
+            source.git_dir().to_str().unwrap(),
+        ])
+        .success();
+    let parent = if nested {
+        generator.run_jj(["init", "owner"]).success();
+        let owner = env.work_dir("parent/owner");
+        owner
+            .run_jj([
+                "remote",
+                "add",
+                "upstream",
+                source.git_dir().to_str().unwrap(),
+            ])
+            .success();
+        owner
+    } else {
+        env.work_dir("parent")
+    };
     parent
         .run_jj([
             "submodule",
@@ -253,23 +277,44 @@ fn test_virtual_git_submodules_skip_unloaded() {
             "child",
         ])
         .success();
-    parent
+    generator
         .run_jj([
             "virtual-git",
             "generate",
             "--recursive",
             "--blobs",
             "--unshallow",
+            "--from-remote",
         ])
         .success();
     assert!(parent.root().join("child/.git/kk-virtual.toml").exists());
+    assert!(!parent.root().join("child/.kk").exists());
+    assert_eq!(
+        git(&parent.root().join("child"), &["rev-parse", "HEAD"]),
+        git(
+            source.root(),
+            &[
+                "--git-dir",
+                source.git_dir().to_str().unwrap(),
+                "rev-parse",
+                "HEAD"
+            ]
+        )
+    );
     parent.run_jj(["submodule", "list"]).success();
     parent.run_jj(["submodule", "unload", "child"]).success();
     parent.run_jj(["submodule", "load", "child"]).success();
     assert!(parent.root().join("child/.git/kk-virtual.toml").exists());
+    generator.run_jj(["virtual-git", "clean"]).success();
+    assert!(!parent.root().join("child/.git").exists());
+    assert!(!parent.root().join("child/.kk").exists());
+    generator
+        .run_jj(["virtual-git", "generate", "--recursive"])
+        .success();
+    assert!(parent.root().join("child/.git/kk-virtual.toml").exists());
     parent.run_jj(["migrate"]).success();
     parent.run_jj(["submodule", "unload", "child"]).success();
-    let output = parent
+    let output = generator
         .run_jj([
             "virtual-git",
             "generate",
@@ -279,6 +324,13 @@ fn test_virtual_git_submodules_skip_unloaded() {
         ])
         .success();
     assert!(!output.stderr.to_string().contains("skip"));
+    assert!(!parent.root().join("child/.git").exists());
+    parent.run_jj(["submodule", "load", "child"]).success();
+    generator
+        .run_jj(["virtual-git", "generate", "--recursive"])
+        .success();
+    assert!(parent.root().join("child/.git/kk-virtual.toml").exists());
+    parent.run_jj(["submodule", "remove", "child"]).success();
     assert!(!parent.root().join("child/.git").exists());
 }
 

@@ -320,6 +320,7 @@ pub fn child_path(root: &Path, path: &RepoPathBuf) -> Result<PathBuf, SubmoduleE
     }
     if fs::symlink_metadata(disk.join(".git")).is_ok()
         && !crate::workspace::has_workspace_metadata(&disk)
+        && !crate::workspace::has_virtual_git(&disk)
     {
         return Err(SubmoduleError(format!(
             "Ordinary Git submodule at {} is unsupported; migrate it to kk separately",
@@ -1390,6 +1391,12 @@ pub async fn check_files(root: &Path, commit: &crate::commit::Commit) -> Result<
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
             if directory == root && entry.file_name() == crate::workspace::METADATA_DIR {
+                continue;
+            }
+            if directory == root
+                && entry.file_name() == ".git"
+                && crate::workspace::has_virtual_git(root)
+            {
                 continue;
             }
             let path = entry.path();

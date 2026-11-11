@@ -253,6 +253,9 @@ impl ManagedModuleWorkingCopy {
     /// This also prevents deletion checks from silently ignoring its history.
     pub fn check_directory(directory: &Path) -> io::Result<()> {
         for name in [".kk", ".jj", ".git"] {
+            if name == ".git" && crate::workspace::has_virtual_git(directory) {
+                continue;
+            }
             match directory.join(name).symlink_metadata() {
                 Ok(_) => {
                     return Err(io::Error::other(
