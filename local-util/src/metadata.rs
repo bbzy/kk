@@ -1110,12 +1110,18 @@ impl MetadataSnapshot {
                 ));
             }
 
-            columns.push(if kinds.is_empty() {
+            // An unchanged owner generation certifies every requested namespace.
+            // Only scoped reads after an owner change need individual revisions.
+            columns.push(if kinds.is_empty() || !self.scoped_concurrency {
                 "0".to_owned()
             } else {
+                parameters.push(ValueRef::Integer(self.generation));
                 format!(
-                    "(SELECT COALESCE(MAX(v.generation),0) FROM metadata_record_revisions v
-                     WHERE v.module=requested.module AND v.workspace=?1 AND v.kind IN ({}))",
+                    "CASE WHEN (SELECT generation FROM metadata_owner WHERE id=1)=?{}
+                     THEN 0 ELSE
+                     (SELECT COALESCE(MAX(v.generation),0) FROM metadata_record_revisions v
+                     WHERE v.module=requested.module AND v.workspace=?1 AND v.kind IN ({})) END",
+                    parameters.len(),
                     kinds.join(",")
                 )
             });
