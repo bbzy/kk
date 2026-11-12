@@ -8,9 +8,10 @@ use std::io::Read as _;
 use std::path::Path;
 use std::path::PathBuf;
 
-use crate::store::Store;
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::store::Store;
 
 /// Fresh global Git and process inputs shared by one observation pass.
 pub struct Context {
@@ -48,11 +49,6 @@ fn is_missing(path: &Path) -> Option<bool> {
 }
 
 fn read_file(path: &Path) -> Option<Option<(std::fs::Metadata, Vec<u8>)>> {
-    // Most optional inputs are absent. Existing paths still pass through the
-    // nonblocking open and file-type checks, including symlink targets.
-    if is_missing(path)? {
-        return Some(None);
-    }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -79,6 +75,11 @@ fn read_file(path: &Path) -> Option<Option<(std::fs::Metadata, Vec<u8>)>> {
 }
 
 fn read_input(path: &Path) -> Option<Option<Vec<u8>>> {
+    // Most optional inputs are absent, so avoid an unsuccessful open for them.
+    if is_missing(path)? {
+        return Some(None);
+    }
+
     Some(read_file(path)?.map(|(_, bytes)| bytes))
 }
 
@@ -217,8 +218,7 @@ fn metadata_stamp(metadata: &std::fs::Metadata) -> Option<Vec<u8>> {
     {
         use std::os::unix::fs::MetadataExt as _;
 
-        let mut result = Vec::new();
-        for value in [
+        let values = [
             metadata.dev(),
             metadata.ino(),
             metadata.len(),
@@ -229,7 +229,9 @@ fn metadata_stamp(metadata: &std::fs::Metadata) -> Option<Vec<u8>> {
             u64::from(metadata.mode()),
             u64::from(metadata.uid()),
             u64::from(metadata.gid()),
-        ] {
+        ];
+        let mut result = Vec::with_capacity(std::mem::size_of_val(&values));
+        for value in values {
             result.extend(value.to_le_bytes());
         }
         Some(result)
@@ -250,6 +252,14 @@ fn directory_stamp(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn file_input(path: &Path) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    if is_missing(path)? {
+        return Some((Vec::new(), None));
+    }
+
+    existing_file_input(path)
+}
+
+fn existing_file_input(path: &Path) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     match read_file(path)? {
         Some((metadata, bytes)) => {
             let mut stamp = metadata_stamp(&metadata)?;
@@ -286,8 +296,8 @@ fn replacement_guard(git: &Path) -> Option<Vec<u8>> {
 
 fn local_stamps(store: &Path) -> Option<(Vec<Vec<u8>>, String)> {
     let git = store.join("git");
-    let (config, config_bytes) = file_input(&git.join("config"))?;
-    let (target, target_bytes) = file_input(&store.join("git_target"))?;
+    let (config, config_bytes) = existing_file_input(&git.join("config"))?;
+    let (target, target_bytes) = existing_file_input(&store.join("git_target"))?;
     if target_bytes.is_none() {
         return None;
     }
@@ -547,7 +557,8 @@ mod tests {
         std::fs::remove_file(reference)?;
         std::fs::write(
             store.join("git/packed-refs"),
-            "0000000000000000000000000000000000000002 refs/replace/0000000000000000000000000000000000000001\n",
+            "0000000000000000000000000000000000000002 \
+             refs/replace/0000000000000000000000000000000000000001\n",
         )?;
         assert!(Prepared::new(store).is_none());
         Ok(())
