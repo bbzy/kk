@@ -20,6 +20,7 @@ use rusqlite::Connection;
 use rusqlite::OpenFlags;
 use rusqlite::OptionalExtension as _;
 use rusqlite::TransactionBehavior;
+use rusqlite::config::DbConfig;
 use rusqlite::params;
 use thiserror::Error;
 
@@ -270,8 +271,8 @@ impl SessionState {
 impl MetadataStore {
     /// Initializes an already-created, empty SQLite database.
     ///
-    /// The caller owns initial database-file publication. Existing schemas are
-    /// rejected rather than overwritten; opening an existing store uses `load`.
+    /// The caller publishes the database together with its WAL sidecars. Existing
+    /// schemas are rejected rather than overwritten; opening a store uses `load`.
     pub fn initialize(path: &Path) -> Result<Self, MetadataError> {
         let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let existing_tables: i64 = connection.query_row(
@@ -2123,6 +2124,10 @@ fn generation(connection: &Connection) -> Result<i64, MetadataError> {
 fn configure(connection: &Connection, writable: bool) -> Result<(), MetadataError> {
     // The same SQL shapes are used repeatedly across module/workspace scopes.
     connection.set_prepared_statement_cache_capacity(64);
+    // Keep committed WAL frames across CLI invocations. Checkpoints still run
+    // at SQLite's usual page threshold instead of at every last connection close.
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    connection.pragma_update(None, "wal_autocheckpoint", 1000)?;
     if writable {
         // Authoritative commits remain FULL; WAL allows optional cache readers
         // to share the database without holding a root write transaction open.
@@ -2147,6 +2152,44 @@ fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::tests::TestResult;
+
+    #[test]
+    fn committed_wal_survives_close_and_is_readable_without_a_checkpoint() -> TestResult {
+        let (directory, store) = scoped_database();
+        let path = directory.path().join("metadata.db");
+        let initial_database = std::fs::read(&path)?;
+        {
+            let connection = store.connection.lock().unwrap();
+            assert_eq!(
+                connection.pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))?,
+                2
+            );
+            assert_eq!(
+                connection.pragma_query_value(None, "fullfsync", |row| row.get::<_, i64>(0))?,
+                1
+            );
+            assert!(
+                connection
+                    .pragma_query_value(None, "wal_autocheckpoint", |row| row.get::<_, i64>(0))?
+                    > 0
+            );
+        }
+        let mut batch = store.batch()?;
+        batch.set_record(ROOT, ROOT, "durable", b"key", Some(b"committed".to_vec()));
+        let generation = batch.commit()?;
+        drop(store);
+
+        assert_eq!(std::fs::read(&path)?, initial_database);
+        assert!(std::fs::metadata(directory.path().join("metadata.db-wal"))?.len() > 32);
+        let reopened = MetadataStore::load(&path, false)?;
+        let snapshot = reopened.snapshot()?;
+        assert_eq!(snapshot.generation(), generation);
+        assert_eq!(
+            snapshot.record(ROOT, ROOT, "durable", b"key")?,
+            Some(b"committed".to_vec())
+        );
+        Ok(())
+    }
 
     #[test]
     fn batched_records_preserve_scopes_noops_and_deletions() -> TestResult {
@@ -3116,10 +3159,28 @@ mod tests {
         ));
         Ok(())
     }
-    fn database() -> (tempfile::NamedTempFile, MetadataStore) {
-        let file = tempfile::NamedTempFile::new().unwrap();
+    struct TestDatabase {
+        file: tempfile::NamedTempFile,
+        _directory: tempfile::TempDir,
+    }
+
+    impl TestDatabase {
+        fn path(&self) -> &Path {
+            self.file.path()
+        }
+    }
+
+    fn database() -> (TestDatabase, MetadataStore) {
+        let directory = tempfile::tempdir().unwrap();
+        let file = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
         let store = MetadataStore::initialize(file.path()).unwrap();
-        (file, store)
+        (
+            TestDatabase {
+                file,
+                _directory: directory,
+            },
+            store,
+        )
     }
 
     #[test]

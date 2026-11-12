@@ -17,6 +17,7 @@ use blake2::Blake2b512;
 use blake2::Digest as _;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension as _;
+use rusqlite::config::DbConfig;
 use rusqlite::params;
 
 type Key = (String, String, Vec<u8>);
@@ -191,8 +192,11 @@ impl LfsCache {
             // synchronization for previously committed authoritative transactions.
             connection.execute_batch(
                 "PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;
-                PRAGMA wal_autocheckpoint=0;",
+                PRAGMA wal_autocheckpoint=1000;",
             )?;
+            // Share the owner's bounded checkpoint policy. Cache-only writers
+            // must also checkpoint periodically when no authoritative write follows.
+            connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
             1
         } else {
             connection.query_row("PRAGMA user_version", [], |row| row.get(0))?
@@ -581,6 +585,70 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
+
+    #[test]
+    fn shared_cache_checkpoints_while_open_and_preserves_authoritative_rows() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("metadata.db");
+        let owner = Connection::open(&path).map_err(error)?;
+        owner
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+             PRAGMA fullfsync=ON; PRAGMA user_version=2;
+             CREATE TABLE metadata_owner(id INTEGER PRIMARY KEY,generation INTEGER);
+             INSERT INTO metadata_owner VALUES(1,42);",
+            )
+            .map_err(error)?;
+        drop(owner);
+        let cache = LfsCache::new_shared(temp.path().to_owned(), path.clone(), "module");
+        {
+            let mut database = cache.database.lock().unwrap();
+            let connection = cache.connect(&mut database)?;
+            assert!(
+                connection
+                    .db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)
+                    .map_err(error)?
+            );
+            assert!(
+                connection
+                    .pragma_query_value(None, "wal_autocheckpoint", |row| row.get::<_, i64>(0))
+                    .map_err(error)?
+                    > 0
+            );
+            assert_eq!(
+                connection
+                    .pragma_query_value(None, "checkpoint_fullfsync", |row| row.get::<_, i64>(0))
+                    .map_err(error)?,
+                1
+            );
+            connection
+                .pragma_update(None, "wal_autocheckpoint", 2)
+                .map_err(error)?;
+        }
+        let initial_database = fs::read(&path)?;
+        let value = vec![7; 64 * 1024];
+        let mut batch = Batch::default();
+        batch.put("objects", "v1", b"key", value.clone());
+        cache.publish(batch)?;
+        assert_ne!(fs::read(&path)?, initial_database);
+        drop(cache);
+
+        let fresh = LfsCache::new_shared(temp.path().to_owned(), path.clone(), "module");
+        assert_eq!(fresh.get("objects", "v1", b"key"), Some(value));
+        let reader = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(error)?;
+        assert_eq!(
+            reader
+                .query_row(
+                    "SELECT generation FROM metadata_owner WHERE id=1",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .map_err(error)?,
+            42
+        );
+        Ok(())
+    }
 
     #[test_case(1, false; "owner_format_one")]
     #[test_case(2, false; "owner_format_two")]

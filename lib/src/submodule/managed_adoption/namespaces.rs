@@ -184,7 +184,8 @@ mod tests {
     #[test]
     fn remaps_nested_links_and_invalidates_old_owner_proofs_with_exact_retry()
     -> testutils::TestResult {
-        let source_file = tempfile::NamedTempFile::new()?;
+        let directory = tempfile::tempdir()?;
+        let source_file = tempfile::NamedTempFile::new_in(directory.path())?;
         let source = MetadataStore::initialize(source_file.path())?;
         let source_owner = source.session()?;
         source_owner.begin()?;
@@ -214,7 +215,7 @@ mod tests {
             .insert_object("future-object", b"opaque", vec![11])?;
         source_owner.commit()?;
         let export = source.snapshot()?.export()?;
-        let target_file = tempfile::NamedTempFile::new()?;
+        let target_file = tempfile::NamedTempFile::new_in(directory.path())?;
         let target = MetadataStore::initialize(target_file.path())?;
         let owner = target.session()?;
         for publish in [false, true] {
@@ -262,7 +263,8 @@ mod tests {
 
     #[test]
     fn incomplete_or_colliding_maps_cannot_overwrite_destination() -> testutils::TestResult {
-        let source_file = tempfile::NamedTempFile::new()?;
+        let directory = tempfile::tempdir()?;
+        let source_file = tempfile::NamedTempFile::new_in(directory.path())?;
         let source = MetadataStore::initialize(source_file.path())?;
         let source_owner = source.session()?;
         source_owner.begin()?;
@@ -271,7 +273,7 @@ mod tests {
             .set_record("opaque", b"", Some(vec![1]))?;
         source_owner.commit()?;
         let export = source.snapshot()?.export()?;
-        let target_file = tempfile::NamedTempFile::new()?;
+        let target_file = tempfile::NamedTempFile::new_in(directory.path())?;
         let target = MetadataStore::initialize(target_file.path())?;
         let owner = target.session()?;
         owner.begin()?;
