@@ -1064,6 +1064,56 @@ fn sparse_patterns_from_proto(
     sparse_patterns
 }
 
+/// Defers empty-parent removal while adjacent entries use the same directory.
+/// Dropping this guard also completes cleanup on a failed checkout.
+#[derive(Default)]
+struct DirectoryCleanup {
+    pending: Option<(RepoPathBuf, PathBuf)>,
+}
+
+impl DirectoryCleanup {
+    fn finish_before(&mut self, parent: &RepoPath) -> bool {
+        let Some((previous, _)) = &self.pending else {
+            return false;
+        };
+        if previous.as_ref() == parent {
+            return false;
+        }
+
+        self.finish();
+        true
+    }
+
+    fn defer(&mut self, parent: &RepoPath, disk_parent: &Path) {
+        if let Some((previous, _)) = &self.pending {
+            debug_assert_eq!(previous.as_ref(), parent);
+            return;
+        }
+
+        self.pending = Some((parent.to_owned(), disk_parent.to_owned()));
+    }
+
+    fn finish(&mut self) {
+        let Some((_, disk_parent)) = self.pending.take() else {
+            return;
+        };
+        let mut parent_dir = disk_parent.as_path();
+        loop {
+            if fs::remove_dir(parent_dir).is_err() {
+                break;
+            }
+
+            parent_dir = parent_dir.parent().unwrap();
+        }
+    }
+}
+
+impl Drop for DirectoryCleanup {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 /// Creates intermediate directories from the `working_copy_path` to the
 /// `repo_path` parent. Returns disk path for the `repo_path` file.
 ///
@@ -3962,6 +4012,7 @@ impl TreeState {
         let mut changed_file_states = Vec::new();
         let mut deleted_files = HashSet::new();
         let mut prev_created_path: RepoPathBuf = RepoPathBuf::root();
+        let mut directory_cleanup = DirectoryCleanup::default();
 
         let attributes = Arc::new(
             RepositoryAttributes::load(
@@ -4016,6 +4067,12 @@ impl TreeState {
                 // Not updating the file state as if there were no diffs. Leave
                 // the state type as FileType::GitSubmodule if it was before.
                 return Ok(());
+            }
+
+            if directory_cleanup.finish_before(path.parent().expect("diff path has no parent")) {
+                // Cleanup may have removed a cached ancestor before a directory
+                // becomes a file or processing moves to another parent.
+                prev_created_path = RepoPathBuf::root();
             }
 
             // This path and the previous one we did work for may have a common prefix. We
@@ -4106,19 +4163,12 @@ impl TreeState {
             // TODO: Check that the file has not changed before overwriting/removing it.
             let mut file_state = match after {
                 MaterializedTreeValue::Absent | MaterializedTreeValue::AccessDenied(_) => {
-                    // Reset the previous path to avoid scenarios where this path is deleted,
-                    // then on the next iteration recreation is skipped because of this
-                    // optimization.
-                    prev_created_path = RepoPathBuf::root();
-
-                    let mut parent_dir = disk_path.parent().unwrap();
-                    loop {
-                        if fs::remove_dir(parent_dir).is_err() {
-                            break;
-                        }
-
-                        parent_dir = parent_dir.parent().unwrap();
-                    }
+                    // Keep this verified parent available for adjacent entries.
+                    // Remove empty parents when leaving it or finishing the update.
+                    directory_cleanup.defer(
+                        path.parent().expect("diff path has no parent"),
+                        disk_path.parent().unwrap(),
+                    );
                     deleted_files.insert(path);
                     return Ok(());
                 }

@@ -3361,6 +3361,85 @@ fn test_git_submodule(gitignore_content: &str) -> TestResult {
 }
 
 #[test]
+fn test_check_out_grouped_removals_and_directory_replacement() -> TestResult {
+    let mut test_workspace = TestWorkspace::init();
+    let repo = &test_workspace.repo;
+    let workspace_root = test_workspace.workspace.workspace_root().to_owned();
+    let tree1 = create_tree(
+        repo,
+        &[
+            (repo_path("a/first"), "first"),
+            (repo_path("a/second"), "second"),
+            (repo_path("a/nested/file"), "nested"),
+            (repo_path("b/first"), "first"),
+            (repo_path("b/second"), "second"),
+            (repo_path("c/nested/first"), "first"),
+            (repo_path("c/nested/second"), "second"),
+            (repo_path("keep"), "keep"),
+        ],
+    );
+    let tree2 = create_tree(
+        repo,
+        &[(repo_path("a"), "replacement"), (repo_path("keep"), "keep")],
+    );
+    let commit1 = commit_with_tree(repo.store(), tree1);
+    let commit2 = commit_with_tree(repo.store(), tree2);
+    let ws = &mut test_workspace.workspace;
+    ws.check_out(repo.op_id().clone(), None, &commit1)
+        .block_on()?;
+    std::fs::write(workspace_root.join("b/untracked"), "leave me")?;
+
+    let stats = ws
+        .check_out(repo.op_id().clone(), None, &commit2)
+        .block_on()?;
+    assert_eq!(stats.skipped_files, 0);
+    assert_eq!(std::fs::read(workspace_root.join("a"))?, b"replacement");
+    assert_eq!(std::fs::read(workspace_root.join("keep"))?, b"keep");
+    assert_eq!(
+        std::fs::read(workspace_root.join("b/untracked"))?,
+        b"leave me"
+    );
+    assert!(!workspace_root.join("b/first").exists());
+    assert!(!workspace_root.join("b/second").exists());
+    assert!(!workspace_root.join("c").exists());
+    Ok(())
+}
+
+#[test]
+fn test_check_out_reserved_hard_link_after_removals() -> TestResult {
+    let mut test_workspace = TestWorkspace::init();
+    let repo = &test_workspace.repo;
+    let workspace_root = test_workspace.workspace.workspace_root().to_owned();
+    let tree1 = create_tree(
+        repo,
+        &[
+            (repo_path("a/first"), "first"),
+            (repo_path("a/second"), "second"),
+        ],
+    );
+    let tree2 = create_tree(repo, &[(repo_path("a/z_alias"), "replacement")]);
+    let commit1 = commit_with_tree(repo.store(), tree1);
+    let commit2 = commit_with_tree(repo.store(), tree2);
+    let ws = &mut test_workspace.workspace;
+    ws.check_out(repo.op_id().clone(), None, &commit1)
+        .block_on()?;
+    let reserved = workspace_root.join("a/.git");
+    let alias = workspace_root.join("a/z_alias");
+    std::fs::write(&reserved, "protected")?;
+    std::fs::hard_link(&reserved, &alias)?;
+
+    let result = ws
+        .check_out(repo.op_id().clone(), None, &commit2)
+        .block_on();
+    assert_matches!(result, Err(CheckoutError::ReservedPathComponent { .. }));
+    assert!(!workspace_root.join("a/first").exists());
+    assert!(!workspace_root.join("a/second").exists());
+    assert_eq!(std::fs::read(&reserved)?, b"protected");
+    assert_eq!(std::fs::read(&alias)?, b"protected");
+    Ok(())
+}
+
+#[test]
 fn test_check_out_existing_file_cannot_be_removed() -> TestResult {
     let mut test_workspace = TestWorkspace::init();
     let repo = &test_workspace.repo;
