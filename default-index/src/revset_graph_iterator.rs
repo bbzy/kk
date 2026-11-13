@@ -31,6 +31,7 @@ use super::entry::CommitIndexEntry;
 use super::entry::GlobalCommitPosition;
 use super::rev_walk::RevWalk;
 use super::revset_engine::BoxedRevWalk;
+use super::skeleton::Skeleton;
 
 // This can be cheaply allocated and hashed compared to `CommitId`-based type.
 type CommitGraphEdge = GraphEdge<GlobalCommitPosition>;
@@ -113,6 +114,8 @@ pub(super) struct RevsetGraphWalk<'a> {
     /// Edges for commits not in the input set.
     edges: BTreeMap<GlobalCommitPosition, Rc<[CommitGraphEdge]>>,
     skip_transitive_edges: bool,
+    skeleton: Option<Skeleton>,
+    cache_attempted: bool,
 }
 
 impl<'a> RevsetGraphWalk<'a> {
@@ -123,6 +126,8 @@ impl<'a> RevsetGraphWalk<'a> {
             min_position: GlobalCommitPosition::MAX,
             edges: Default::default(),
             skip_transitive_edges,
+            skeleton: None,
+            cache_attempted: false,
         }
     }
 
@@ -205,12 +210,44 @@ impl<'a> RevsetGraphWalk<'a> {
         index: &CompositeIndex,
         index_entry: CommitIndexEntry<'_>,
     ) -> Result<&Rc<[CommitGraphEdge]>, RevsetEvaluationError> {
+        if !self.cache_attempted && index_entry.position() >= self.min_position {
+            self.cache_attempted = true;
+            if index.readonly_commits().is_some() {
+                self.skeleton = index
+                    .graph_cache()
+                    .and_then(|source| source.open(index.commits()));
+            }
+        }
         let position = index_entry.position();
         let mut stack = vec![index_entry];
         while let Some(entry) = stack.last() {
             let position = entry.position();
             if self.edges.contains_key(&position) {
                 stack.pop().unwrap();
+                continue;
+            }
+            if let Some(target) = self.chain_target(index, entry)? {
+                let result = if target < self.min_position {
+                    Some([CommitGraphEdge::missing(entry.parent_positions()[0])].into())
+                } else if self.look_ahead.binary_search(&target).is_ok() {
+                    Some([CommitGraphEdge::indirect(target)].into())
+                } else {
+                    self.edges.get(&target).map(|edges| {
+                        if edges.iter().all(|edge| edge.is_missing()) {
+                            // Preserve the original missing-edge target rather
+                            // than exposing the compressed endpoint in output.
+                            [CommitGraphEdge::missing(entry.parent_positions()[0])].into()
+                        } else {
+                            edges.clone()
+                        }
+                    })
+                };
+                if let Some(edges) = result {
+                    stack.pop();
+                    self.edges.insert(position, edges);
+                } else {
+                    stack.push(index.commits().entry_by_pos(target));
+                }
                 continue;
             }
             let mut parent_entries = entry.parents();
@@ -284,8 +321,67 @@ impl<'a> RevsetGraphWalk<'a> {
         Ok(self.edges.get(&position).unwrap())
     }
 
+    /// Stop at the nearest selected member, without eagerly consuming the
+    /// revset past it. In particular, `log -n` and fallible revsets retain their
+    /// streaming behaviour. The chain's members are never enumerated here.
+    fn chain_target(
+        &mut self,
+        index: &CompositeIndex,
+        entry: &CommitIndexEntry,
+    ) -> Result<Option<GlobalCommitPosition>, RevsetEvaluationError> {
+        if entry.num_parents() != 1 {
+            return Ok(None);
+        }
+        let Some((chain, tail)) = self
+            .skeleton
+            .as_mut()
+            .and_then(|cache| cache.hop(entry.position()))
+        else {
+            return Ok(None);
+        };
+        let begin = self.look_ahead.partition_point(|&pos| pos < tail);
+        let end = self
+            .look_ahead
+            .partition_point(|&pos| pos < entry.position());
+        for &selected in self.look_ahead.range(begin..end).rev() {
+            let found = self.skeleton.as_mut().unwrap().in_chain(selected, chain);
+            match found {
+                Ok(true) => return Ok(Some(selected)),
+                Ok(false) if selected == tail => return Ok(Some(tail)),
+                Ok(false) => {}
+                Err(_) => {
+                    self.skeleton = None;
+                    return Ok(None);
+                }
+            }
+        }
+        while tail < self.min_position {
+            let Some(selected) = self.input_set_walk.next(index).transpose()? else {
+                break;
+            };
+            self.look_ahead.push_front(selected);
+            self.min_position = selected;
+            if selected < tail {
+                break;
+            }
+            if selected >= entry.position() {
+                continue;
+            }
+            match self.skeleton.as_mut().unwrap().in_chain(selected, chain) {
+                Ok(true) => return Ok(Some(selected)),
+                Ok(false) if selected == tail => return Ok(Some(tail)),
+                Ok(false) => {}
+                Err(_) => {
+                    self.skeleton = None;
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(tail))
+    }
+
     fn remove_transitive_edges(
-        &self,
+        &mut self,
         index: &CompositeCommitIndex,
         edges: &mut Vec<CommitGraphEdge>,
     ) {
@@ -296,15 +392,29 @@ impl<'a> RevsetGraphWalk<'a> {
             return;
         };
 
-        let enqueue_parents = |work: &mut Vec<GlobalCommitPosition>, entry: &CommitIndexEntry| {
-            if let Some(edges) = self.edges.get(&entry.position()) {
+        let targets: Vec<_> = reachable_positions(edges).collect();
+        let cached_edges = &self.edges;
+        let skeleton = &mut self.skeleton;
+        let mut enqueue_parents = |work: &mut Vec<GlobalCommitPosition>,
+                                   entry: &CommitIndexEntry| {
+            if let Some(edges) = cached_edges.get(&entry.position()) {
                 // Edges to internal commits are known. Skip external commits
                 // which should never be in the input edges.
                 work.extend(reachable_positions(edges).filter(|&pos| pos >= min_pos));
             } else {
-                // The commit isn't visited yet. Cannot skip external commits.
-                let positions = entry.parent_positions();
-                work.extend(positions.into_iter().filter(|&pos| pos >= min_pos));
+                for parent in entry.parent_positions() {
+                    let next = match skeleton.as_mut() {
+                        Some(cache) => cache.next_on_chain(parent, &targets),
+                        None => Ok(parent),
+                    };
+                    let next = next.unwrap_or_else(|_| {
+                        *skeleton = None;
+                        parent
+                    });
+                    if next >= min_pos {
+                        work.push(next);
+                    }
+                }
             }
         };
 
@@ -388,3 +498,6 @@ fn reachable_positions(
         .filter(|edge| !edge.is_missing())
         .map(|edge| edge.target)
 }
+
+#[cfg(test)]
+mod tests;

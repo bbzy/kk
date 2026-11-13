@@ -58,6 +58,7 @@ use super::mutable::MutableCommitIndexSegment;
 use super::readonly::ReadonlyCommitIndexSegment;
 use super::rev_walk::filter_slice_by_range;
 use super::revset_engine;
+use super::skeleton::GraphCacheSource;
 
 // Invalid commit IDs should be rejected by the revset frontend, but there
 // are a few edge cases that break the precondition:
@@ -571,6 +572,7 @@ enum CompositeCommitIndexSegment {
 pub(super) struct CompositeIndex {
     commits: CompositeCommitIndexSegment,
     changed_paths: Arc<CompositeChangedPathIndex>,
+    graph_cache: Option<GraphCacheSource>,
 }
 
 impl CompositeIndex {
@@ -581,6 +583,7 @@ impl CompositeIndex {
         Self {
             commits: CompositeCommitIndexSegment::Readonly(commits),
             changed_paths,
+            graph_cache: None,
         }
     }
 
@@ -591,6 +594,7 @@ impl CompositeIndex {
         Self {
             commits: CompositeCommitIndexSegment::Mutable(commits),
             changed_paths,
+            graph_cache: None,
         }
     }
 
@@ -605,6 +609,14 @@ impl CompositeIndex {
             CompositeCommitIndexSegment::Mutable(segment) => segment,
         };
         Some((commits, self.changed_paths))
+    }
+
+    pub(super) fn graph_cache(&self) -> Option<&GraphCacheSource> {
+        self.graph_cache.as_ref()
+    }
+
+    pub(super) fn set_graph_cache(&mut self, source: Option<GraphCacheSource>) {
+        self.graph_cache = source;
     }
 
     pub(super) fn commits(&self) -> &CompositeCommitIndex {

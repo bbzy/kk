@@ -497,10 +497,9 @@ impl DefaultMutableIndex {
         ));
         let mut changed_paths = parent_index.changed_paths().clone();
         changed_paths.make_mutable();
-        Self(CompositeIndex::from_mutable(
-            commits,
-            Arc::new(changed_paths),
-        ))
+        let mut composite = CompositeIndex::from_mutable(commits, Arc::new(changed_paths));
+        composite.set_graph_cache(parent_index.as_composite().graph_cache().cloned());
+        Self(composite)
     }
 
     pub(super) fn into_segment(

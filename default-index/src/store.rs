@@ -65,6 +65,7 @@ use super::readonly::DefaultReadonlyIndex;
 use super::readonly::FieldLengths;
 use super::readonly::ReadonlyCommitIndexSegment;
 use super::readonly::ReadonlyIndexLoadError;
+use super::skeleton::GraphCacheSource;
 
 // BLAKE2b-512 hash length in hex string
 const SEGMENT_FILE_NAME_LENGTH: usize = 64 * 2;
@@ -277,10 +278,15 @@ impl DefaultIndexStore {
                 ),
             ));
         }
-        Ok(DefaultReadonlyIndex::from_segment(
-            commits,
-            Arc::new(changed_paths),
-        ))
+        let source = GraphCacheSource::for_index(
+            &self.dir,
+            &commits,
+            commits.as_composite().num_commits(),
+            true,
+        );
+        let mut index = DefaultReadonlyIndex::from_segment(commits, Arc::new(changed_paths));
+        index.set_graph_cache(source);
+        Ok(index)
     }
 
     /// Rebuilds index for the given `operation`.
@@ -525,6 +531,7 @@ impl DefaultIndexStore {
         // Create directories in case the store was initialized by jj < 0.33.
         self.ensure_base_dirs()
             .map_err(DefaultIndexStoreError::SaveIndex)?;
+        let graph_base = index.as_composite().graph_cache().cloned();
         let (commits, mut changed_paths) = index.into_segment();
         let commits = commits
             .maybe_squash_with_ancestors()
@@ -535,7 +542,17 @@ impl DefaultIndexStore {
         changed_paths_mut
             .save_in(&self.changed_path_segments_dir())
             .map_err(DefaultIndexStoreError::SaveIndex)?;
-        let index = DefaultReadonlyIndex::from_segment(commits, changed_paths);
+        let source = GraphCacheSource::for_index(
+            &self.dir,
+            &commits,
+            commits.as_composite().num_commits(),
+            true,
+        );
+        if let Some(base) = graph_base {
+            base.update(&source, commits.as_composite());
+        }
+        let mut index = DefaultReadonlyIndex::from_segment(commits, changed_paths);
+        index.set_graph_cache(source);
         self.associate_index_with_operation(&index, op_id)
             .map_err(|source| DefaultIndexStoreError::AssociateIndex {
                 op_id: op_id.to_owned(),
@@ -611,7 +628,7 @@ impl IndexStore for DefaultIndexStore {
             commit_id: store.commit_id_length(),
             change_id: store.change_id_length(),
         };
-        let index = match self.load_index_at_operation(op.id(), field_lengths) {
+        let mut index = match self.load_index_at_operation(op.id(), field_lengths) {
             Ok(index) => index,
             Err(err) if err.is_cache_miss() => {
                 let mutable = self
@@ -624,6 +641,9 @@ impl IndexStore for DefaultIndexStore {
             }
             Err(err) => return Err(IndexStoreError::Read(err.into())),
         };
+        if let Some(source) = index.as_composite().graph_cache().cloned() {
+            index.set_graph_cache(source.readonly());
+        }
         Ok(Box::new(index))
     }
 

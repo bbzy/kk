@@ -703,6 +703,10 @@ impl CommitIndexSegment for ReadonlyCommitIndexSegment {
 pub struct DefaultReadonlyIndex(CompositeIndex);
 
 impl DefaultReadonlyIndex {
+    pub(super) fn set_graph_cache(&mut self, source: super::skeleton::GraphCacheSource) {
+        self.0.set_graph_cache(Some(source));
+    }
+
     pub(super) fn from_segment(
         commits: Arc<ReadonlyCommitIndexSegment>,
         changed_paths: Arc<CompositeChangedPathIndex>,
