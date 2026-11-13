@@ -1216,20 +1216,48 @@ fn remove_old_submodule_dir(disk_path: &Path) -> Result<bool, CheckoutError> {
     }
 }
 
-/// Checks if new file or symlink named `disk_path` can be created.
-///
-/// If the file already exists, this function return `Ok(false)` to signal
-/// that the path should be skipped.
-///
-/// If the path may point to ".git", ".kk", or ".jj" entry, this function returns an
-/// error.
-///
-/// This function can fail if `disk_path.parent()` isn't a directory.
-fn can_create_new_file(disk_path: &Path) -> Result<bool, CheckoutError> {
-    // New file or symlink will be created by caller. If it were pointed to by
-    // name ".git", ".kk", or ".jj", git/jj CLI could be tricked to load configuration
-    // from an attacker-controlled location. So we first test the path by
-    // creating an empty file.
+/// A checked new file, removed if preparation fails before writing starts.
+struct CreatedFile<'a> {
+    disk_path: &'a Path,
+    opened: Option<(File, FileIdentity)>,
+}
+
+impl CreatedFile<'_> {
+    fn into_file(mut self) -> File {
+        let (file, _) = self.opened.take().expect("created file already consumed");
+        file
+    }
+
+    fn remove(mut self) -> Result<(), CheckoutError> {
+        drop(self.opened.take());
+        fs::remove_file(self.disk_path).map_err(|err| CheckoutError::Other {
+            message: format!(
+                "Failed to remove temporary file {}",
+                self.disk_path.display()
+            ),
+            err: err.into(),
+        })
+    }
+}
+
+impl Drop for CreatedFile<'_> {
+    fn drop(&mut self) {
+        if let Some((file, identity)) = self.opened.take() {
+            // Preparation may await EOL conversion. Preserve an untracked file
+            // that replaced our empty file during that wait.
+            let owned = FileIdentity::from_symlink_path(self.disk_path)
+                .is_ok_and(|current| current == identity);
+            drop((file, identity));
+            if owned {
+                fs::remove_file(self.disk_path).ok();
+            }
+        }
+    }
+}
+
+/// Creates and validates a file without overwriting existing paths or following
+/// symlinks. Existing paths are checked for reserved aliases and return `None`.
+fn prepare_new_file(disk_path: &Path) -> Result<Option<CreatedFile<'_>>, CheckoutError> {
     let new_file = match OpenOptions::new()
         .write(true)
         .create_new(true) // Don't overwrite, don't follow symlink
@@ -1249,22 +1277,41 @@ fn can_create_new_file(disk_path: &Path) -> Result<bool, CheckoutError> {
         },
     };
 
-    let new_file_created = new_file.is_some();
-
     if let Some(new_file) = new_file {
-        reject_reserved_existing_file(new_file, disk_path).inspect_err(|_| {
-            // We keep the error from `reject_reserved_existing_file`
-            fs::remove_file(disk_path).ok();
-        })?;
-
-        fs::remove_file(disk_path).map_err(|err| CheckoutError::Other {
-            message: format!("Failed to remove temporary file {}", disk_path.display()),
-            err: err.into(),
-        })?;
+        let identity = match reject_reserved_existing_file(&new_file, disk_path) {
+            Ok(identity) => identity,
+            Err(err) => {
+                drop(new_file);
+                fs::remove_file(disk_path).ok();
+                return Err(err);
+            }
+        };
+        Ok(Some(CreatedFile {
+            disk_path,
+            opened: Some((new_file, identity)),
+        }))
     } else {
         reject_reserved_existing_path(disk_path)?;
+        Ok(None)
     }
-    Ok(new_file_created)
+}
+
+fn open_checkout_file(
+    disk_path: &Path,
+    created: Option<CreatedFile<'_>>,
+) -> Result<File, CheckoutError> {
+    if let Some(created) = created {
+        debug_assert_eq!(created.disk_path, disk_path);
+        return Ok(created.into_file());
+    }
+    OpenOptions::new()
+        .write(true)
+        .create_new(true) // Don't overwrite un-ignored files or follow symlinks.
+        .open(disk_path)
+        .map_err(|err| CheckoutError::Other {
+            message: format!("Failed to open file {} for writing", disk_path.display()),
+            err: err.into(),
+        })
 }
 
 const RESERVED_DIR_NAMES: &[&str] = &[".git", ".kk", ".jj"];
@@ -1288,15 +1335,19 @@ fn file_identity_from_symlink_path(disk_path: &Path) -> io::Result<Option<FileId
 /// file descriptor.
 ///
 /// See [`reject_reserved_existing_file_identity`] for more info.
-fn reject_reserved_existing_file(file: File, disk_path: &Path) -> Result<(), CheckoutError> {
+fn reject_reserved_existing_file(
+    file: &File,
+    disk_path: &Path,
+) -> Result<FileIdentity, CheckoutError> {
     // Note: since the file is open, we don't expect that it's possible for
     // `io::ErrorKind::NotFound` to be a possible error returned here.
-    let file_identity = FileIdentity::from_file(file).map_err(|err| CheckoutError::Other {
+    let file_identity = FileIdentity::from_file_ref(file).map_err(|err| CheckoutError::Other {
         message: format!("Failed to validate path {}", disk_path.display()),
         err: err.into(),
     })?;
 
-    reject_reserved_existing_file_identity(file_identity, disk_path)
+    reject_reserved_existing_file_identity(&file_identity, disk_path)?;
+    Ok(file_identity)
 }
 
 /// Wrapper for [`reject_reserved_existing_file_identity`] which converts
@@ -1321,7 +1372,7 @@ fn reject_reserved_existing_path(disk_path: &Path) -> Result<(), CheckoutError> 
         return Ok(());
     };
 
-    reject_reserved_existing_file_identity(disk_identity, disk_path)
+    reject_reserved_existing_file_identity(&disk_identity, disk_path)
 }
 
 /// Suppose the `disk_path` exists, checks if the last component points to
@@ -1335,7 +1386,7 @@ fn reject_reserved_existing_path(disk_path: &Path) -> Result<(), CheckoutError> 
 /// On Windows, this incurs a syscall cost to open and close a file `HANDLE` for
 /// each filename in `RESERVED_DIR_NAMES`. On Unix, `lstat()` is used.
 fn reject_reserved_existing_file_identity(
-    disk_identity: FileIdentity,
+    disk_identity: &FileIdentity,
     disk_path: &Path,
 ) -> Result<(), CheckoutError> {
     let parent_dir_path = disk_path.parent().expect("content path shouldn't be root");
@@ -1356,7 +1407,7 @@ fn reject_reserved_existing_file_identity(
             continue;
         };
 
-        if disk_identity == reserved_identity {
+        if disk_identity == &reserved_identity {
             return Err(CheckoutError::ReservedPathComponent {
                 path: disk_path.to_owned(),
                 name,
@@ -3825,15 +3876,9 @@ impl TreeState {
         contents: impl AsyncRead + Send + Unpin,
         exec_bit: ExecBit,
         apply_eol_conversion: bool,
+        created: Option<CreatedFile<'_>>,
     ) -> Result<FileState, CheckoutError> {
-        let mut file = File::options()
-            .write(true)
-            .create_new(true) // Don't overwrite un-ignored file. Don't follow symlink.
-            .open(disk_path)
-            .map_err(|err| CheckoutError::Other {
-                message: format!("Failed to open file {} for writing", disk_path.display()),
-                err: err.into(),
-            })?;
+        let mut file = open_checkout_file(disk_path, created)?;
         let contents = if apply_eol_conversion {
             self.target_eol_strategy
                 .convert_eol_for_update(contents)
@@ -3909,6 +3954,7 @@ impl TreeState {
         disk_path: &Path,
         contents: &[u8],
         exec_bit: ExecBit,
+        created: Option<CreatedFile<'_>>,
     ) -> Result<FileState, CheckoutError> {
         let contents = self
             .target_eol_strategy
@@ -3918,14 +3964,7 @@ impl TreeState {
                 message: "Failed to convert the EOL when writing a merge conflict".to_string(),
                 err: err.into(),
             })?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true) // Don't overwrite un-ignored file. Don't follow symlink.
-            .open(disk_path)
-            .map_err(|err| CheckoutError::Other {
-                message: format!("Failed to open file {} for writing", disk_path.display()),
-                err: err.into(),
-            })?;
+        let mut file = open_checkout_file(disk_path, created)?;
         let size = copy_async_to_sync(contents, &mut file)
             .await
             .map_err(|err| CheckoutError::Other {
@@ -4132,8 +4171,13 @@ impl TreeState {
                     remove_old_file(&disk_path)?
                 };
 
-            // If not, create temporary file to test the path validity.
-            if !present_file_deleted && !can_create_new_file(&disk_path)? {
+            // Keep a checked new file available for regular-file writes.
+            let mut created_file = if present_file_deleted {
+                None
+            } else {
+                prepare_new_file(&disk_path)?
+            };
+            if !present_file_deleted && created_file.is_none() {
                 if matches!(after, MaterializedTreeValue::GitSubmodule(_)) && disk_path.is_dir() {
                     // Failing to materialize submodule, over a directory which
                     // is presumably the submodule before it was added in a
@@ -4153,6 +4197,17 @@ impl TreeState {
                     stats.skipped_files += 1;
                     return Ok(());
                 }
+            }
+
+            let writes_file = match &after {
+                MaterializedTreeValue::File(_)
+                | MaterializedTreeValue::FileConflict(_)
+                | MaterializedTreeValue::OtherConflict { .. } => true,
+                MaterializedTreeValue::Symlink { .. } => !self.symlink_support,
+                _ => false,
+            };
+            if !writes_file && let Some(created) = created_file.take() {
+                created.remove()?;
             }
 
             // We get the previous executable bit from the file states and not
@@ -4189,16 +4244,28 @@ impl TreeState {
                     }
                     let exec_bit =
                         ExecBit::new_from_repo(file.executable, self.exec_policy(), get_prev_exec);
-                    self.write_file(&disk_path, file.reader, exec_bit, apply_eol_conversion)
-                        .await?
+                    self.write_file(
+                        &disk_path,
+                        file.reader,
+                        exec_bit,
+                        apply_eol_conversion,
+                        created_file,
+                    )
+                    .await?
                 }
                 MaterializedTreeValue::Symlink { id: _, target } => {
                     if self.symlink_support {
                         self.write_symlink(&disk_path, target)?
                     } else {
                         // The fake symlink file shouldn't be executable.
-                        self.write_file(&disk_path, target.as_bytes(), ExecBit(false), false)
-                            .await?
+                        self.write_file(
+                            &disk_path,
+                            target.as_bytes(),
+                            ExecBit(false),
+                            false,
+                            created_file,
+                        )
+                        .await?
                     }
                 }
                 MaterializedTreeValue::GitSubmodule(_) => {
@@ -4270,8 +4337,9 @@ impl TreeState {
                     } else {
                         contents
                     };
-                    let mut file_state =
-                        self.write_conflict(&disk_path, &contents, exec_bit).await?;
+                    let mut file_state = self
+                        .write_conflict(&disk_path, &contents, exec_bit, created_file)
+                        .await?;
                     file_state.materialized_conflict_data = Some(MaterializedConflictData {
                         conflict_marker_len: conflict_marker_len.try_into().unwrap_or(u32::MAX),
                     });
@@ -4282,8 +4350,13 @@ impl TreeState {
                     // better than trying to describe the merge.
                     let contents = id.describe(&labels);
                     // Since this is a dummy file, it shouldn't be executable.
-                    self.write_conflict(&disk_path, contents.as_bytes(), ExecBit(false))
-                        .await?
+                    self.write_conflict(
+                        &disk_path,
+                        contents.as_bytes(),
+                        ExecBit(false),
+                        created_file,
+                    )
+                    .await?
                 }
             };
             file_state.conversion_policy = if let Some(rules) = &eol {
@@ -5321,6 +5394,77 @@ mod tests {
             materialized_conflict_data: None,
             conversion_policy: 0,
         }
+    }
+
+    #[test]
+    fn created_file_cleanup_on_cancellation() -> testutils::TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("new-file");
+        let mut preparation = Box::pin(async {
+            let _created = prepare_new_file(&path)?.expect("new path should be available");
+            std::future::pending::<()>().await;
+            Ok::<(), CheckoutError>(())
+        });
+        let mut context = std::task::Context::from_waker(futures::task::noop_waker_ref());
+        assert!(std::future::Future::poll(preparation.as_mut(), &mut context).is_pending());
+        assert!(path.exists());
+        drop(preparation);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn created_file_cleanup_without_data_read_sharing() -> testutils::TestResult {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        const FILE_SHARE_WRITE: u32 = 0x2;
+        const FILE_SHARE_DELETE: u32 = 0x4;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("write-only-file");
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&path)?;
+        let identity = FileIdentity::from_file_ref(&file)?;
+        assert!(File::open(&path).is_err());
+        let created = CreatedFile {
+            disk_path: &path,
+            opened: Some((file, identity)),
+        };
+        drop(created);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn created_file_cleanup_preserves_replacement() -> testutils::TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("new-file");
+        let moved = directory.path().join("moved-file");
+        let created = prepare_new_file(&path)?.expect("new path should be available");
+        fs::rename(&path, &moved)?;
+        fs::write(&path, b"untracked replacement")?;
+        drop(created);
+        assert_eq!(fs::read(&path)?, b"untracked replacement");
+        assert!(moved.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn created_file_write_reuses_checked_inode() -> testutils::TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("new-file");
+        let link = directory.path().join("checked-inode");
+        let created = prepare_new_file(&path)?.expect("new path should be available");
+        fs::hard_link(&path, &link)?;
+        let mut file = open_checkout_file(&path, Some(created))?;
+        std::io::Write::write_all(&mut file, b"checked contents")?;
+        drop(file);
+        assert_eq!(fs::read(&link)?, b"checked contents");
+        assert_eq!(fs::read(&path)?, b"checked contents");
+        Ok(())
     }
 
     #[cfg(feature = "git")]

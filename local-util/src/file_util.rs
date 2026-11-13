@@ -384,9 +384,13 @@ impl FileIdentity {
     }
 
     /// Queries file identity of the given `file`.
-    // TODO: do not consume file object
     pub fn from_file(file: File) -> io::Result<Self> {
         platform::file_identity_from_file(file).map(Self)
+    }
+
+    /// Queries identity while keeping the supplied file available for I/O.
+    pub fn from_file_ref(file: &File) -> io::Result<Self> {
+        platform::file_identity_from_file_ref(file).map(Self)
     }
 }
 
@@ -513,6 +517,10 @@ mod platform {
     pub fn file_identity_from_file(file: File) -> io::Result<FileIdentity> {
         file.metadata().map(FileIdentity::from_metadata)
     }
+
+    pub fn file_identity_from_file_ref(file: &File) -> io::Result<FileIdentity> {
+        file.metadata().map(FileIdentity::from_metadata)
+    }
 }
 
 #[cfg(windows)]
@@ -571,17 +579,17 @@ mod platform {
 
     pub fn file_identity_from_symlink_path(path: &Path) -> io::Result<FileIdentity> {
         // `same_file::Handle::from_path()` follows symlinks, because it opens
-        // the path without `FILE_FLAG_OPEN_REPARSE_POINT`. Open the file the
-        // same way it does (read access, plus `FILE_FLAG_BACKUP_SEMANTICS` so a
-        // directory can be opened too), but add `FILE_FLAG_OPEN_REPARSE_POINT`
-        // so the handle refers to the symlink itself instead of its target.
-        // This matches the Unix implementation, which uses `symlink_metadata()`.
+        // without `FILE_FLAG_OPEN_REPARSE_POINT`. Query identity without data
+        // access, so checking a writable file doesn't require read permission
+        // or FILE_SHARE_READ. BACKUP_SEMANTICS permits directories, while
+        // OPEN_REPARSE_POINT refers to a symlink itself instead of its target,
+        // matching Unix `symlink_metadata()`.
         // The reparse-point flag is ignored for paths that aren't reparse
         // points, so regular files and hard links are unaffected.
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         let file = OpenOptions::new()
-            .read(true)
+            .access_mode(0)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         same_file::Handle::from_file(file)
@@ -589,6 +597,10 @@ mod platform {
 
     pub fn file_identity_from_file(file: File) -> io::Result<FileIdentity> {
         same_file::Handle::from_file(file)
+    }
+
+    pub fn file_identity_from_file_ref(file: &File) -> io::Result<FileIdentity> {
+        same_file::Handle::from_file(file.try_clone()?)
     }
 }
 
@@ -699,6 +711,20 @@ mod tests {
     use super::*;
     use crate::tests::TestResult;
     use crate::tests::new_temp_dir;
+
+    #[test]
+    fn file_identity_borrowed_file_remains_writable() -> TestResult {
+        let directory = new_temp_dir();
+        let path = directory.path().join("borrowed-file");
+        let mut file = File::create(&path)?;
+        let identity = FileIdentity::from_file_ref(&file)?;
+        assert_eq!(identity, FileIdentity::from_symlink_path(&path)?);
+        std::io::Write::write_all(&mut file, b"still writable")?;
+        assert_eq!(identity, FileIdentity::from_file_ref(&file)?);
+        drop(file);
+        assert_eq!(fs::read(&path)?, b"still writable");
+        Ok(())
+    }
 
     #[test]
     #[cfg(unix)]
