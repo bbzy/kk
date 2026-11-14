@@ -15,6 +15,7 @@
 use std::cmp::Ordering;
 use std::cmp::min;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -23,6 +24,7 @@ use jj_core::backend::CommitId;
 use jj_core::graph::GraphEdge;
 use jj_core::graph::GraphNode;
 use jj_core::revset_backend::RevsetEvaluationError;
+use smallvec::SmallVec;
 
 use super::bit_set::PositionsBitSet;
 use super::composite::CompositeCommitIndex;
@@ -35,6 +37,32 @@ use super::skeleton::Skeleton;
 
 // This can be cheaply allocated and hashed compared to `CommitId`-based type.
 type CommitGraphEdge = GraphEdge<GlobalCommitPosition>;
+
+/// Stable within one walk, assigned only when a target participates in
+/// deduplication. Missing targets use the same namespace as reachable targets.
+type TargetIds = HashMap<GlobalCommitPosition, usize>;
+
+/// Deduplicates candidate edge targets without allocating for the distance
+/// between their commit-index positions. The common small case stays inline.
+#[derive(Default)]
+struct EdgeTargetSet {
+    words: SmallVec<[u64; 2]>,
+}
+
+impl EdgeTargetSet {
+    fn get_set(&mut self, position: GlobalCommitPosition, ids: &mut TargetIds) -> bool {
+        let next_id = ids.len();
+        let id = *ids.entry(position).or_insert(next_id);
+        let word = id / u64::BITS as usize;
+        let bit = 1_u64 << (id % u64::BITS as usize);
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        let previous = self.words[word] & bit != 0;
+        self.words[word] |= bit;
+        previous
+    }
+}
 
 /// Given a `RevWalk` over some set of revisions, yields the same revisions with
 /// associated edge types.
@@ -113,6 +141,7 @@ pub(super) struct RevsetGraphWalk<'a> {
     min_position: GlobalCommitPosition,
     /// Edges for commits not in the input set.
     edges: BTreeMap<GlobalCommitPosition, Rc<[CommitGraphEdge]>>,
+    target_ids: TargetIds,
     skip_transitive_edges: bool,
     skeleton: Option<Skeleton>,
     cache_attempted: bool,
@@ -125,6 +154,7 @@ impl<'a> RevsetGraphWalk<'a> {
             look_ahead: VecDeque::new(),
             min_position: GlobalCommitPosition::MAX,
             edges: Default::default(),
+            target_ids: TargetIds::new(),
             skip_transitive_edges,
             skeleton: None,
             cache_attempted: false,
@@ -179,22 +209,20 @@ impl<'a> RevsetGraphWalk<'a> {
             }
         } else {
             let mut edges = Vec::new();
-            let mut known_ancestors = PositionsBitSet::with_max_pos(index_entry.position());
+            let mut known_ancestors = EdgeTargetSet::default();
             for parent in parent_entries {
                 let parent_position = parent.position();
                 self.consume_to(index, parent_position)?;
                 if self.look_ahead.binary_search(&parent_position).is_ok() {
                     edges.push(CommitGraphEdge::direct(parent_position));
                 } else {
-                    let parent_edges = self.edges_from_external_commit(index, parent)?;
+                    let parent_edges = self.edges_from_external_commit(index, parent)?.clone();
                     if parent_edges.iter().all(|edge| edge.is_missing()) {
                         edges.push(CommitGraphEdge::missing(parent_position));
                     } else {
-                        edges.extend(
-                            parent_edges
-                                .iter()
-                                .filter(|edge| !known_ancestors.get_set(edge.target)),
-                        );
+                        edges.extend(parent_edges.iter().filter(|edge| {
+                            !known_ancestors.get_set(edge.target, &mut self.target_ids)
+                        }));
                     }
                 }
             }
@@ -275,7 +303,7 @@ impl<'a> RevsetGraphWalk<'a> {
                 }
             } else {
                 let mut edges = Vec::new();
-                let mut known_ancestors = PositionsBitSet::with_max_pos(position);
+                let mut known_ancestors = EdgeTargetSet::default();
                 let mut parents_complete = true;
                 for parent in parent_entries {
                     let parent_position = parent.position();
@@ -283,18 +311,16 @@ impl<'a> RevsetGraphWalk<'a> {
                     if self.look_ahead.binary_search(&parent_position).is_ok() {
                         // We have found a path back into the input set. Another parent
                         // may have led to the same commit.
-                        if !known_ancestors.get_set(parent_position) {
+                        if !known_ancestors.get_set(parent_position, &mut self.target_ids) {
                             edges.push(CommitGraphEdge::indirect(parent_position));
                         }
                     } else if let Some(parent_edges) = self.edges.get(&parent_position) {
                         if parent_edges.iter().all(|edge| edge.is_missing()) {
                             edges.push(CommitGraphEdge::missing(parent_position));
                         } else {
-                            edges.extend(
-                                parent_edges
-                                    .iter()
-                                    .filter(|edge| !known_ancestors.get_set(edge.target)),
-                            );
+                            edges.extend(parent_edges.iter().filter(|edge| {
+                                !known_ancestors.get_set(edge.target, &mut self.target_ids)
+                            }));
                         }
                     } else if parent_position < self.min_position {
                         // The parent is not in the input set
