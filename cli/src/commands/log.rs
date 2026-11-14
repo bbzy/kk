@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::cmp::min;
+use std::rc::Rc;
 
 use clap_complete::ArgValueCandidates;
 use clap_complete::ArgValueCompleter;
@@ -24,11 +25,13 @@ use itertools::Itertools as _;
 use jj_lib::backend::COMMIT_METADATA_PREFETCH_BATCH_SIZE;
 use jj_lib::backend::CommitId;
 use jj_lib::commit::Commit;
+use jj_lib::config::ConfigGetResultExt as _;
 use jj_lib::graph::GraphEdge;
 use jj_lib::graph::GraphEdgeType;
 use jj_lib::graph::TopoGroupedGraph;
 use jj_lib::graph::reverse_graph;
 use jj_lib::repo::Repo as _;
+use jj_lib::revset::Revset;
 use jj_lib::revset::RevsetEvaluationError;
 use jj_lib::revset::RevsetExpression;
 use jj_lib::revset::RevsetFilterPredicate;
@@ -163,7 +166,13 @@ pub(crate) async fn cmd_log(
         expression
     };
 
-    let (revset, prefetch_metadata) = {
+    let same_prefix_scope = args.revisions.is_empty()
+        && args.paths.is_empty()
+        && settings
+            .get_string("revsets.short-prefixes")
+            .optional()?
+            .is_none();
+    let (revset, prefetch_metadata, shared_query) = {
         let resolved = revset_expression
             .resolve_revset().await
             .map_err(UserRevsetEvaluationError::Resolution)?;
@@ -174,10 +183,22 @@ pub(crate) async fn cmd_log(
                 .backend()
                 .supports_commit_metadata_prefetch()
             && resolved.is_index_only();
-        let revset = resolved
-            .evaluate()
-            .map_err(UserRevsetEvaluationError::Evaluation)?;
-        (revset, prefetch)
+        let shared_query = !args.count && resolved.is_index_only();
+        // Summary-template validation may have already enumerated this scope
+        // while constructing the workspace helper. Reuse that completed result.
+        let cached_ids = (shared_query && same_prefix_scope)
+            .then(|| workspace_command.id_prefix_context().cached_commit_ids())
+            .flatten();
+        let mut revset = match cached_ids {
+            Some(ids) => resolved.evaluate_from_commit_ids(ids),
+            None => resolved.evaluate(),
+        }
+        .map_err(UserRevsetEvaluationError::Evaluation)?;
+        if shared_query {
+            revset.enable_result_cache();
+        }
+
+        (Rc::<dyn Revset>::from(revset), prefetch, shared_query)
     };
 
     if args.count {
@@ -202,17 +223,9 @@ pub(crate) async fn cmd_log(
     let repo = workspace_command.repo();
     let matcher = fileset_expression.to_matcher();
 
-    let prio_revset = {
+    let mut prio_revset = {
         let text = settings.get_string("revsets.log-graph-prioritize")?;
-        let mut prio_revset = workspace_command.parse_revset(ui, &RevisionArg::from(text))?;
-        // Resolve the query within a separate scope so its visibility and
-        // referenced commits aren't affected by the prioritize expression:
-        // `<prio> & at_operation(@, <query>)`
-        let query_expr = revset_expression
-            .expression()
-            .within_visibility(repo.as_ref());
-        prio_revset.intersect_with(&query_expr);
-        prio_revset
+        workspace_command.parse_revset(ui, &RevisionArg::from(text))?
     };
 
     let store = repo.store();
@@ -222,10 +235,21 @@ pub(crate) async fn cmd_log(
     let use_elided_nodes = settings.get_bool("ui.log-synthetic-elided-nodes")?;
     let with_content_format = LogContentFormat::new(ui, settings)?;
 
+    let shared_prefix_context = if shared_query && same_prefix_scope {
+        Some(workspace_command.env().new_id_prefix_context())
+    } else {
+        None
+    };
     let template: TemplateRenderer<Commit>;
     let node_template: TemplateRenderer<Option<Commit>>;
     {
-        let language = workspace_command.commit_template_language();
+        let language = match &shared_prefix_context {
+            Some(context) => workspace_command
+                .env()
+                .commit_template_language(repo.as_ref(), context)
+                .with_id_prefix_revset(revset.as_ref()),
+            None => workspace_command.commit_template_language(),
+        };
         let template_string = match &args.template {
             Some(value) => value.clone(),
             None => settings.get_string("templates.log")?,
@@ -269,8 +293,45 @@ pub(crate) async fn cmd_log(
             let stream: LocalBoxStream<_> = {
                 let mut topo_order = TopoGroupedGraph::new(revset.stream_graph(), |id| id);
 
-                let mut prio_stream = prio_revset.evaluate_to_commit_ids().await?;
+                let shared_prio_stream = if shared_query {
+                    let (expression, _) = prio_revset
+                        .resolve_revset().await
+                        .map_err(UserRevsetEvaluationError::Resolution)?
+                        .into_inner();
+                    // Enumerating broad expressions such as all() before
+                    // intersecting them could do substantially more work.
+                    if matches!(
+                        expression.as_ref(),
+                        RevsetExpression::Commits(_) | RevsetExpression::None
+                    ) {
+                        Some(prio_revset.evaluate_to_commit_ids().await?)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let contains = shared_prio_stream.as_ref().map(|_| revset.containing_fn());
+                let mut prio_stream = match shared_prio_stream {
+                    Some(stream) => stream,
+                    None => {
+                        // Keep predicate pushdown and error behavior for custom
+                        // filters. The query's visibility must remain independent
+                        // of references introduced by the priority expression.
+                        let query_expr = revset_expression
+                            .expression()
+                            .within_visibility(repo.as_ref());
+                        prio_revset.intersect_with(&query_expr);
+                        prio_revset.evaluate_to_commit_ids().await?
+                    }
+                };
                 while let Some(prio) = prio_stream.try_next().await? {
+                    if let Some(contains) = &contains
+                        && !contains(&prio).await?
+                    {
+                        continue;
+                    }
+
                     topo_order.prioritize_branch(prio);
                 }
                 let forward_stream = topo_order.stream();

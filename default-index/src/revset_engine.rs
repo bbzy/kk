@@ -120,17 +120,80 @@ impl<T: InternalRevset + ?Sized> InternalRevset for Box<T> {
 pub(super) struct RevsetImpl<I> {
     inner: Box<dyn InternalRevset>,
     index: I,
+    cached_positions: Option<Rc<RefCell<SharedPositions>>>,
+}
+
+/// All readers advance one underlying walk and replay its selected positions.
+struct SharedPositions {
+    walk: Option<BoxedRevWalk<'static>>,
+    positions: Vec<GlobalCommitPosition>,
+    error: Option<Arc<RevsetEvaluationError>>,
+}
+
+struct SharedPositionsWalk {
+    shared: Rc<RefCell<SharedPositions>>,
+    offset: usize,
+    finished: bool,
+}
+
+impl RevWalk<CompositeIndex> for SharedPositionsWalk {
+    type Item = Result<GlobalCommitPosition, RevsetEvaluationError>;
+
+    fn next(&mut self, index: &CompositeIndex) -> Option<Self::Item> {
+        if self.finished {
+            return None;
+        }
+
+        let mut shared = self.shared.borrow_mut();
+        if self.offset == shared.positions.len() {
+            let next = shared.walk.as_mut().and_then(|walk| walk.next(index));
+            match next {
+                Some(Ok(position)) => shared.positions.push(position),
+                Some(Err(error)) => {
+                    shared.error = Some(Arc::new(error));
+                    shared.walk = None;
+                }
+                None => shared.walk = None,
+            }
+        }
+
+        if let Some(&position) = shared.positions.get(self.offset) {
+            self.offset += 1;
+            Some(Ok(position))
+        } else {
+            self.finished = true;
+            shared
+                .error
+                .clone()
+                .map(|error| Err(RevsetEvaluationError::Shared(error)))
+        }
+    }
 }
 
 impl<I: AsCompositeIndex + Clone> RevsetImpl<I> {
     fn new(inner: Box<dyn InternalRevset>, index: I) -> Self {
-        Self { inner, index }
+        Self {
+            inner,
+            index,
+            cached_positions: None,
+        }
+    }
+
+    fn position_walk(&self) -> BoxedRevWalk<'static> {
+        match &self.cached_positions {
+            Some(shared) => Box::new(SharedPositionsWalk {
+                shared: shared.clone(),
+                offset: 0,
+                finished: false,
+            }),
+            None => self.inner.positions(),
+        }
     }
 
     fn positions(
         &self,
     ) -> impl Iterator<Item = Result<GlobalCommitPosition, RevsetEvaluationError>> {
-        self.inner.positions().attach(self.index.as_composite())
+        self.position_walk().attach(self.index.as_composite())
     }
 
     pub fn iter_graph_impl(
@@ -138,7 +201,7 @@ impl<I: AsCompositeIndex + Clone> RevsetImpl<I> {
         skip_transitive_edges: bool,
     ) -> impl Iterator<Item = Result<GraphNode<CommitId>, RevsetEvaluationError>> + use<I> {
         let index = self.index.clone();
-        let walk = self.inner.positions();
+        let walk = self.position_walk();
         let mut graph_walk = RevsetGraphWalk::new(walk, skip_transitive_edges);
         iter::from_fn(move || graph_walk.next(index.as_composite()))
     }
@@ -154,14 +217,23 @@ impl<I> fmt::Debug for RevsetImpl<I> {
 
 #[async_trait(?Send)]
 impl<I: AsCompositeIndex + Clone> Revset for RevsetImpl<I> {
+    fn enable_result_cache(&mut self) {
+        if self.cached_positions.is_none() {
+            self.cached_positions = Some(Rc::new(RefCell::new(SharedPositions {
+                walk: Some(self.inner.positions()),
+                positions: Vec::new(),
+                error: None,
+            })));
+        }
+    }
+
     fn stream<'a>(&self) -> LocalBoxStream<'a, Result<CommitId, RevsetEvaluationError>>
     where
         Self: 'a,
     {
         let index = self.index.clone();
         let mut walk = self
-            .inner
-            .positions()
+            .position_walk()
             .map(|index, pos| Ok(index.commits().entry_by_pos(pos?).commit_id()));
         futures::stream::iter(iter::from_fn(move || walk.next(index.as_composite()))).boxed_local()
     }
@@ -173,7 +245,7 @@ impl<I: AsCompositeIndex + Clone> Revset for RevsetImpl<I> {
         Self: 'a,
     {
         let index = self.index.clone();
-        let mut walk = self.inner.positions().map(|index, pos| {
+        let mut walk = self.position_walk().map(|index, pos| {
             let entry = index.commits().entry_by_pos(pos?);
             Ok((entry.commit_id(), entry.change_id()))
         });
@@ -218,7 +290,7 @@ impl<I: AsCompositeIndex + Clone> Revset for RevsetImpl<I> {
     where
         Self: 'a,
     {
-        let positions = PositionsAccumulator::new(self.index.clone(), self.inner.positions());
+        let positions = PositionsAccumulator::new(self.index.clone(), self.position_walk());
         Box::new(move |commit_id| {
             let result = positions.contains(commit_id);
             Box::pin(ready(result))
@@ -1561,6 +1633,7 @@ async fn to_file_content(
     expect(clippy::cloned_ref_to_slice_refs, reason = "makes tests more readable")
 )]
 mod tests {
+    use futures::TryStreamExt as _;
     use indoc::indoc;
     use jj_core::files::FileMergeHunkLevel;
     use jj_core::merge::SameChange;
@@ -1580,6 +1653,121 @@ mod tests {
     fn change_id_generator() -> impl FnMut() -> ChangeId {
         let mut iter = (1_u128..).map(|n| ChangeId::new(n.to_le_bytes().into()));
         move || iter.next().unwrap()
+    }
+
+    fn counted_query(
+        fail: bool,
+    ) -> (
+        RevsetImpl<CompositeIndex>,
+        Rc<std::cell::Cell<usize>>,
+        Vec<CommitId>,
+    ) {
+        let mut index = DefaultMutableIndex::full(TEST_FIELD_LENGTHS);
+        let mut change_id = change_id_generator();
+        let ids = ["000000", "111111", "222222"]
+            .map(CommitId::from_hex)
+            .to_vec();
+        for (i, id) in ids.iter().enumerate() {
+            index.add_commit_data(id.clone(), change_id(), &ids[i.saturating_sub(1)..i]);
+        }
+
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let counter = calls.clone();
+        let candidates = EagerRevset {
+            positions: [2, 1, 0].map(GlobalCommitPosition).to_vec(),
+        };
+        let predicate = as_pure_predicate_fn(move |_, pos| {
+            counter.set(counter.get() + 1);
+            if fail && pos == GlobalCommitPosition(1) {
+                Err(RevsetEvaluationError::Other(
+                    "deferred query failure".into(),
+                ))
+            } else {
+                Ok(true)
+            }
+        });
+        let query = RevsetImpl::new(
+            Box::new(FilterRevset {
+                candidates,
+                predicate,
+            }),
+            index.as_composite().clone(),
+        );
+        (query, calls, ids)
+    }
+
+    #[test]
+    fn test_shared_query_interleaved_consumers() -> TestResult {
+        let (mut query, calls, ids) = counted_query(false);
+        let expected_graph = query.iter_graph_impl(true).collect::<Result<Vec<_>, _>>()?;
+        calls.set(0);
+        query.enable_result_cache();
+        query.enable_result_cache();
+        assert_eq!(calls.get(), 0);
+        let mut first = query.stream();
+        let mut pairs = query.commit_change_ids();
+        assert_eq!(first.next().block_on().transpose()?, Some(ids[2].clone()));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(pairs.next().block_on().transpose()?.unwrap().0, ids[2]);
+        assert_eq!(calls.get(), 1);
+        let contains = query.containing_fn();
+        assert!(contains(&ids[0]).block_on()?);
+        assert_eq!(calls.get(), 3);
+        assert_eq!(
+            first.try_collect::<Vec<_>>().block_on()?,
+            vec![ids[1].clone(), ids[0].clone()]
+        );
+        assert_eq!(pairs.try_collect::<Vec<_>>().block_on()?.len(), 2);
+        assert_eq!(
+            query.stream_graph().try_collect::<Vec<_>>().block_on()?,
+            expected_graph
+        );
+        assert_eq!(query.count_estimate().block_on()?, (3, Some(3)));
+        assert!(!query.is_empty().block_on()?);
+        assert_eq!(calls.get(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn test_shared_query_deferred_error_replay() -> TestResult {
+        let (mut query, calls, ids) = counted_query(true);
+        query.enable_result_cache();
+        let mut first = query.stream();
+        assert_eq!(first.next().block_on().transpose()?, Some(ids[2].clone()));
+        assert_eq!(calls.get(), 1);
+        let mut second = query.stream();
+        assert_eq!(second.next().block_on().transpose()?, Some(ids[2].clone()));
+        let error = second.next().block_on().unwrap().unwrap_err();
+        assert_eq!(error.to_string(), "deferred query failure");
+        assert_eq!(calls.get(), 2);
+        assert_eq!(
+            first.next().block_on().unwrap().unwrap_err().to_string(),
+            error.to_string()
+        );
+        assert!(first.next().block_on().is_none());
+        assert!(second.next().block_on().is_none());
+        assert_eq!(calls.get(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn test_shared_query_empty_and_disabled() -> TestResult {
+        let (query, calls, _) = counted_query(false);
+        query.stream().try_collect::<Vec<_>>().block_on()?;
+        query.stream().try_collect::<Vec<_>>().block_on()?;
+        assert_eq!(calls.get(), 6);
+        let mut empty = RevsetImpl::new(Box::new(EagerRevset::empty()), query.index.clone());
+        empty.enable_result_cache();
+        assert!(empty.is_empty().block_on()?);
+        assert!(
+            empty
+                .stream_graph()
+                .try_collect::<Vec<_>>()
+                .block_on()?
+                .is_empty()
+        );
+        assert_eq!(empty.count_estimate().block_on()?, (0, Some(0)));
+        Ok(())
     }
 
     fn try_collect_vec<T, E>(iter: impl IntoIterator<Item = Result<T, E>>) -> Result<Vec<T>, E> {

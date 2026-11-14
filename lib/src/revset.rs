@@ -776,6 +776,21 @@ impl ResolvedRevset<'_> {
     /// Optimizes and evaluates this expression.
     pub fn evaluate(&self) -> Result<Box<dyn Revset>, RevsetEvaluationError> {
         let expr = optimize(self.expression.clone()).to_backend_expression(self.repo);
+        self.evaluation_index()?
+            .evaluate_revset(&expr, self.repo.store())
+    }
+
+    /// Replays a previously completed result of this expression and repo view.
+    /// Keeps the merged index needed for commits from other operations.
+    pub fn evaluate_from_commit_ids(
+        &self,
+        commit_ids: Vec<CommitId>,
+    ) -> Result<Box<dyn Revset>, RevsetEvaluationError> {
+        self.evaluation_index()?
+            .evaluate_revset(&ResolvedExpression::Commits(commit_ids), self.repo.store())
+    }
+
+    fn evaluation_index(&self) -> Result<&dyn jj_core::index::Index, RevsetEvaluationError> {
         let merged_index = if self.other_repos.is_empty() {
             self.repo.index()
         } else {
@@ -784,7 +799,7 @@ impl ResolvedRevset<'_> {
                 .get_or_try_init(|| Self::merge_indexes(self.repo, &self.other_repos))?;
             merged.as_index()
         };
-        merged_index.evaluate_revset(&expr, self.repo.store())
+        Ok(merged_index)
     }
 
     /// Returns the resolved expression and all the repos brought into context

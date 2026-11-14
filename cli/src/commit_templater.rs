@@ -145,6 +145,7 @@ pub struct CommitTemplateLanguage<'repo> {
     // for example.
     revset_parse_context: RevsetParseContext<'repo>,
     id_prefix_context: &'repo IdPrefixContext,
+    id_prefix_revset: Option<&'repo dyn Revset>,
     immutable_expression: Arc<UserRevsetExpression>,
     conflict_marker_style: ConflictMarkerStyle,
     type_registry: Rc<TemplateTypeRegistry>,
@@ -187,6 +188,7 @@ impl<'repo> CommitTemplateLanguage<'repo> {
             workspace_name: workspace_name.to_owned(),
             revset_parse_context,
             id_prefix_context,
+            id_prefix_revset: None,
             immutable_expression,
             conflict_marker_style,
             type_registry: Rc::new(type_registry),
@@ -194,6 +196,12 @@ impl<'repo> CommitTemplateLanguage<'repo> {
             keyword_cache: CommitKeywordCache::default(),
             cache_extensions,
         }
+    }
+
+    /// Shares an evaluated query with the same scope as the short-ID context.
+    pub(crate) fn with_id_prefix_revset(mut self, revset: &'repo dyn Revset) -> Self {
+        self.id_prefix_revset = Some(revset);
+        self
     }
 
     fn conflict_materialize_options(&self) -> ConflictMaterializeOptions {
@@ -1780,7 +1788,13 @@ where
                 })
                 .transpose()?;
             let repo = language.repo;
-            let index = match language.id_prefix_context.populate(repo).block_on() {
+            let populated = match language.id_prefix_revset {
+                Some(revset) => language
+                    .id_prefix_context
+                    .populate_with_revset(repo, revset).block_on(),
+                None => language.id_prefix_context.populate(repo).block_on(),
+            };
+            let index = match populated {
                 Ok(index) => index,
                 Err(err @ jj_lib::id_prefix::IdPrefixIndexLoadError::Imported(_)) => {
                     return Err(TemplateParseError::expression(
