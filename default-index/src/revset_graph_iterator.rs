@@ -33,7 +33,7 @@ use super::entry::CommitIndexEntry;
 use super::entry::GlobalCommitPosition;
 use super::rev_walk::RevWalk;
 use super::revset_engine::BoxedRevWalk;
-use super::skeleton::Skeleton;
+use super::skeleton::QuerySkeleton;
 
 // This can be cheaply allocated and hashed compared to `CommitId`-based type.
 type CommitGraphEdge = GraphEdge<GlobalCommitPosition>;
@@ -143,7 +143,7 @@ pub(super) struct RevsetGraphWalk<'a> {
     edges: BTreeMap<GlobalCommitPosition, Rc<[CommitGraphEdge]>>,
     target_ids: TargetIds,
     skip_transitive_edges: bool,
-    skeleton: Option<Skeleton>,
+    skeleton: Option<QuerySkeleton>,
     cache_attempted: bool,
 }
 
@@ -243,7 +243,8 @@ impl<'a> RevsetGraphWalk<'a> {
             if index.readonly_commits().is_some() {
                 self.skeleton = index
                     .graph_cache()
-                    .and_then(|source| source.open(index.commits()));
+                    .and_then(|source| source.shared(index.commits()))
+                    .map(QuerySkeleton::new);
             }
         }
         let position = index_entry.position();

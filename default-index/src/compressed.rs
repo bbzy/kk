@@ -1,0 +1,376 @@
+// Copyright 2026 The kk Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Query-local cursors over the snapshot's shared degree-one path compression.
+//! Ordinary query heads use their original parent prefix. Only parent edges of
+//! nontrivial nodes enter compressed chains; no new ordinary-node index is needed.
+
+use std::collections::BinaryHeap;
+use std::collections::HashMap;
+
+use super::bit_set::PositionsBitSet;
+use super::composite::CompositeIndex;
+use super::entry::GlobalCommitPosition as Pos;
+use super::entry::SmallGlobalCommitPositionsVec;
+use super::rev_walk::RevWalk;
+use super::skeleton::SharedSkeleton;
+
+pub(super) fn reader(index: &CompositeIndex) -> Option<SharedSkeleton> {
+    index.readonly_commits()?;
+    index
+        .graph_cache()?
+        .existing()
+        .filter(|reader| reader.has_chains())
+}
+
+/// Lazily records whole reachable chains, rather than expanding their members.
+/// The frontier and visited sets are private to this query, even with a shared reader.
+#[derive(Clone, Debug)]
+pub(super) struct Reachability {
+    reader: Option<SharedSkeleton>,
+    heads: Vec<Pos>,
+    work: BinaryHeap<Pos>,
+    positions: Option<PositionsBitSet>,
+    #[cfg(test)]
+    point_visits: usize,
+    chains: HashMap<i64, Pos>,
+    member_hints: HashMap<Pos, i64>,
+}
+
+impl Reachability {
+    pub(super) fn new(reader: Option<SharedSkeleton>, heads: Vec<Pos>) -> Self {
+        Self {
+            reader,
+            work: BinaryHeap::from(heads.clone()),
+            heads,
+            positions: None,
+            #[cfg(test)]
+            point_visits: 0,
+            chains: HashMap::new(),
+            member_hints: HashMap::new(),
+        }
+    }
+
+    pub(super) fn add_head(&mut self, head: Pos) {
+        self.heads.push(head);
+        self.work.push(head);
+    }
+
+    pub(super) fn contains(&mut self, index: &CompositeIndex, target: Pos) -> bool {
+        if self.heads.is_empty() {
+            return false;
+        }
+        match self.try_contains(index, target) {
+            Ok(result) => result,
+            Err(_) => {
+                // Restart on authoritative parent edges after any cache error.
+                self.reader = None;
+                self.positions = None;
+                #[cfg(test)]
+                {
+                    self.point_visits = 0;
+                }
+                self.chains.clear();
+                self.member_hints.clear();
+                self.work = BinaryHeap::from(self.heads.clone());
+                self.try_contains(index, target).unwrap()
+            }
+        }
+    }
+
+    fn try_contains(&mut self, index: &CompositeIndex, target: Pos) -> rusqlite::Result<bool> {
+        while self.work.peek().is_some_and(|&pos| pos >= target) {
+            let pos = self.work.pop().unwrap();
+            if self
+                .positions
+                .get_or_insert_with(|| {
+                    PositionsBitSet::with_capacity(index.commits().num_commits())
+                })
+                .get_set(pos)
+            {
+                continue;
+            }
+            #[cfg(test)]
+            {
+                self.point_visits += 1;
+            }
+            let entry = index.commits().entry_by_pos(pos);
+            // hop() only succeeds for ordinary nodes. Query heads and their
+            // ordinary prefixes stay on the original graph until a special node.
+            if self
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.is_special(pos))
+            {
+                for parent in entry.parent_positions() {
+                    if let Some((chain, tail)) =
+                        self.reader.as_ref().and_then(|reader| reader.hop(parent))
+                    {
+                        self.chains.insert(chain, parent);
+                        self.work.push(tail);
+                    } else {
+                        self.work.push(parent);
+                    }
+                }
+            } else {
+                self.work.extend(entry.parent_positions());
+            }
+        }
+        if self
+            .positions
+            .as_ref()
+            .is_some_and(|positions| positions.get(target))
+        {
+            return Ok(true);
+        }
+        if self.chains.is_empty() {
+            return Ok(false);
+        }
+        let Some(reader) = self.reader.as_ref() else {
+            return Ok(false);
+        };
+        let chain = if let Some(chain) = self.member_hints.remove(&target) {
+            Some(chain)
+        } else {
+            reader.chain_at(target)?
+        };
+        let Some(chain) = chain else {
+            return Ok(false);
+        };
+        // Consecutive membership requests on the same ordinary path need no
+        // further SQL boundary lookups. Fork/merge endpoints stop this hint.
+        let entry = index.commits().entry_by_pos(target);
+        if entry.num_parents() == 1 {
+            let parent = entry.parent_positions()[0];
+            if !reader.is_special(parent) {
+                self.member_hints.insert(parent, chain);
+            }
+        }
+        Ok(self
+            .chains
+            .get(&chain)
+            .is_some_and(|&first| target <= first))
+    }
+}
+
+/// A chain cursor expands only as far as the consumer requests. The active run
+/// avoids re-inserting every ordinary node into the heap on a long path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Cursor {
+    pos: Pos,
+    tail: Option<Pos>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Ancestors {
+    reader: SharedSkeleton,
+    queue: BinaryHeap<Cursor>,
+    active: Option<Cursor>,
+    last: Option<Pos>,
+    excluded: Reachability,
+}
+
+impl Ancestors {
+    pub(super) fn new(reader: SharedSkeleton, heads: Vec<Pos>, roots: Vec<Pos>) -> Self {
+        Self {
+            excluded: Reachability::new(Some(reader.clone()), roots),
+            reader,
+            queue: heads
+                .into_iter()
+                .map(|pos| Cursor { pos, tail: None })
+                .collect(),
+            active: None,
+            last: None,
+        }
+    }
+
+    pub(super) fn exclude_head(&mut self, pos: Pos) {
+        self.excluded.add_head(pos);
+    }
+
+    fn pop(&mut self) -> Option<Cursor> {
+        if let Some(active) = self.active.take() {
+            if self.queue.peek().is_none_or(|next| active.pos >= next.pos) {
+                return Some(active);
+            }
+            self.queue.push(active);
+        }
+        self.queue.pop()
+    }
+}
+
+impl RevWalk<CompositeIndex> for Ancestors {
+    type Item = Pos;
+
+    fn next(&mut self, index: &CompositeIndex) -> Option<Pos> {
+        while let Some(cursor) = self.pop() {
+            let pos = cursor.pos;
+            if self.last == Some(pos) || self.excluded.contains(index, pos) {
+                // The entire remaining ancestry is already covered or excluded.
+                continue;
+            }
+            let entry = index.commits().entry_by_pos(pos);
+            let parents = entry.parent_positions();
+            if let Some(tail) = cursor.tail {
+                if parents.len() == 1 && parents[0] >= tail {
+                    self.active = Some(Cursor {
+                        pos: parents[0],
+                        tail: (parents[0] != tail).then_some(tail),
+                    });
+                } else {
+                    // Invalid disposable metadata: resume on the authoritative DAG.
+                    self.queue
+                        .extend(parents.into_iter().map(|pos| Cursor { pos, tail: None }));
+                }
+            } else {
+                let special = self.reader.is_special(pos);
+                for parent in parents {
+                    let tail = special
+                        .then(|| self.reader.hop(parent))
+                        .flatten()
+                        .map(|(_, tail)| tail);
+                    self.queue.push(Cursor { pos: parent, tail });
+                }
+            }
+            self.last = Some(pos);
+            return Some(pos);
+        }
+        None
+    }
+}
+
+/// Find maximal candidates, sharing one incremental ancestor search.
+pub(super) fn heads(index: &CompositeIndex, candidates: Vec<Pos>) -> Vec<Pos> {
+    if candidates.len() < 2 {
+        return candidates;
+    }
+    let Some(reader) = reader(index) else {
+        return index.commits().heads_pos(candidates);
+    };
+    let min_generation = candidates
+        .iter()
+        .map(|&pos| index.commits().entry_by_pos(pos).generation_number())
+        .min()
+        .unwrap();
+    let mut parents = BinaryHeap::new();
+    let mut result = Vec::new();
+    'candidate: for candidate in candidates {
+        while let Some(&parent) = parents.peek().filter(|&&parent| parent >= candidate) {
+            while parents.peek() == Some(&parent) {
+                parents.pop();
+            }
+            let entry = index.commits().entry_by_pos(parent);
+            if entry.generation_number() > min_generation {
+                if parent == candidate {
+                    parents.extend(entry.parent_positions());
+                } else {
+                    parents.extend(parents_toward(index, &reader, parent, candidate));
+                }
+            }
+            if parent == candidate {
+                continue 'candidate;
+            }
+        }
+        result.push(candidate);
+        parents.extend(index.commits().entry_by_pos(candidate).parent_positions());
+    }
+    result
+}
+
+pub(super) fn heads_from_range_and_filter<E>(
+    index: &CompositeIndex,
+    roots: Vec<Pos>,
+    heads: Vec<Pos>,
+    parents_range: &std::ops::Range<u32>,
+    mut filter: impl FnMut(Pos) -> Result<bool, E>,
+) -> Result<Vec<Pos>, E> {
+    if heads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reader = (parents_range == &jj_core::revset_backend::PARENTS_RANGE_FULL)
+        .then(|| reader(index))
+        .flatten();
+    let Some(reader) = reader else {
+        return index
+            .commits()
+            .heads_from_range_and_filter(roots, heads, parents_range, filter);
+    };
+    let mut walk = Ancestors::new(reader, heads, roots);
+    let mut result = Vec::new();
+    while let Some(pos) = walk.next(index) {
+        if filter(pos)? {
+            result.push(pos);
+            walk.exclude_head(pos);
+        }
+    }
+    Ok(result)
+}
+
+/// Jump only up to the other search frontier. A common ancestor may be an
+/// ordinary chain member, so jumping straight to its special endpoint is wrong.
+fn parents_toward(
+    index: &CompositeIndex,
+    reader: &SharedSkeleton,
+    pos: Pos,
+    limit: Pos,
+) -> SmallGlobalCommitPositionsVec {
+    index
+        .commits()
+        .entry_by_pos(pos)
+        .parent_positions()
+        .into_iter()
+        .map(|parent| {
+            if parent <= limit {
+                return parent;
+            }
+            let Some((chain, tail)) = reader.hop(parent) else {
+                return parent;
+            };
+            if tail >= limit {
+                tail
+            } else {
+                reader.floor(chain, limit, tail).unwrap_or(parent)
+            }
+        })
+        .collect()
+}
+
+pub(super) fn common_ancestors(index: &CompositeIndex, set1: Vec<Pos>, set2: Vec<Pos>) -> Vec<Pos> {
+    if set1.is_empty() || set2.is_empty() {
+        return Vec::new();
+    }
+    if set1.len() == 1 && set1 == set2 {
+        return set1;
+    }
+    let Some(reader) = reader(index) else {
+        return index.commits().common_ancestors_pos(set1, set2);
+    };
+    let mut left = BinaryHeap::from(set1);
+    let mut right = BinaryHeap::from(set2);
+    let mut result = Vec::new();
+    while let (Some(&a), Some(&b)) = (left.peek(), right.peek()) {
+        if a == b {
+            result.push(a);
+            while left.peek() == Some(&a) {
+                left.pop();
+            }
+            while right.peek() == Some(&b) {
+                right.pop();
+            }
+        } else {
+            let (queue, pos, limit) = if a > b {
+                (&mut left, a, b)
+            } else {
+                (&mut right, b, a)
+            };
+            while queue.peek() == Some(&pos) {
+                queue.pop();
+            }
+            queue.extend(parents_toward(index, &reader, pos, limit));
+        }
+    }
+    heads(index, result)
+}
+
+#[cfg(test)]
+mod tests;

@@ -12,6 +12,9 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use jj_core::object_id::ObjectId as _;
@@ -33,6 +36,7 @@ pub(super) struct GraphCacheSource {
     key: String,
     commits: u32,
     writable: bool,
+    reader: Arc<OnceLock<Option<SharedSkeleton>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +54,7 @@ struct Chain {
 
 /// Indexed positions are dense. Flags avoid hashing every nontrivial node both
 /// while loading the cache and while walking its compressed edges.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SpecialPositions {
     flags: Vec<bool>,
 }
@@ -81,14 +85,178 @@ impl SpecialPositions {
     }
 }
 
-/// The connection and its temporary lineage are private to one graph walk.
+/// The connection and its temporary lineage belong to one exact index snapshot.
 pub(super) struct Skeleton {
     connection: Connection,
     snapshot: i64,
     next_chain: i64,
-    special: SpecialPositions,
+    special: Arc<SpecialPositions>,
     hops: HashMap<u32, Option<(i64, GlobalCommitPosition)>>,
     selected_chains: HashMap<u32, Option<i64>>,
+}
+
+/// Snapshot-owned reader, shared by queries without holding a statement across yields.
+#[derive(Clone)]
+pub(super) struct SharedSkeleton(Arc<SharedGraph>);
+
+struct SharedGraph {
+    reader: Mutex<Skeleton>,
+    special: Arc<SpecialPositions>,
+    hops: HashMap<u32, Option<(i64, GlobalCommitPosition)>>,
+}
+
+impl std::fmt::Debug for SharedSkeleton {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedSkeleton").finish_non_exhaustive()
+    }
+}
+
+impl SharedSkeleton {
+    fn new(mut reader: Skeleton) -> Self {
+        let hops = std::mem::take(&mut reader.hops);
+        Self(Arc::new(SharedGraph {
+            special: reader.special.clone(),
+            reader: Mutex::new(reader),
+            hops,
+        }))
+    }
+
+    pub(super) fn has_chains(&self) -> bool {
+        !self.0.hops.is_empty()
+    }
+
+    pub(super) fn is_special(&self, pos: GlobalCommitPosition) -> bool {
+        self.0.special.contains(&pos.0)
+    }
+
+    pub(super) fn hop(&self, pos: GlobalCommitPosition) -> Option<(i64, GlobalCommitPosition)> {
+        if self.0.special.contains(&pos.0) {
+            return None;
+        }
+        if let Some(hop) = self.0.hops.get(&pos.0) {
+            return *hop;
+        }
+        self.0.reader.lock().ok()?.hop(pos)
+    }
+
+    /// Consult existing member metadata only for queried boundaries, never for every walked node.
+    pub(super) fn chain_at(&self, pos: GlobalCommitPosition) -> rusqlite::Result<Option<i64>> {
+        if self.0.special.contains(&pos.0) {
+            return Ok(None);
+        }
+        if let Some(Some((chain, _))) = self.0.hops.get(&pos.0) {
+            return Ok(Some(*chain));
+        }
+        let mut reader = self
+            .0
+            .reader
+            .lock()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        if reader.special.contains(&pos.0) {
+            return Ok(None);
+        }
+        if let Some(chain) = reader.selected_chains.get(&pos.0) {
+            return Ok(*chain);
+        }
+        let chain = reader.node(pos.0)?.chain;
+        reader.selected_chains.insert(pos.0, chain);
+        Ok(chain)
+    }
+
+    /// Last member at or below a query boundary, with sparse overlay tombstones applied.
+    pub(super) fn floor(
+        &self,
+        chain: i64,
+        limit: GlobalCommitPosition,
+        tail: GlobalCommitPosition,
+    ) -> rusqlite::Result<GlobalCommitPosition> {
+        let reader = self
+            .0
+            .reader
+            .lock()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        // Seek a predecessor independently in each immutable overlay. A global
+        // ORDER BY across all member rows sorts the entire matching chain even
+        // when the caller needs only one position.
+        let mut predecessor = reader.connection.prepare_cached(
+            "SELECT max((SELECT m.pos FROM members m
+              WHERE m.snapshot=a.snapshot AND m.chain=?1 AND m.pos<=?2 AND m.pos>?3
+              ORDER BY m.pos DESC LIMIT 1)) FROM lineage a",
+        )?;
+        let mut presence = reader.connection.prepare_cached(
+            "SELECT m.present FROM lineage a CROSS JOIN members m
+             WHERE m.snapshot=a.snapshot AND m.chain=?1 AND m.pos=?2
+             ORDER BY a.rank LIMIT 1",
+        )?;
+        let mut bound = limit.0;
+        loop {
+            let pos: Option<u32> =
+                predecessor.query_row(params![chain, bound, tail.0], |row| row.get(0))?;
+            let Some(pos) = pos else {
+                return Ok(tail);
+            };
+            if presence.query_row(params![chain, pos], |row| row.get::<_, bool>(0))? {
+                return Ok(GlobalCommitPosition(pos));
+            }
+            bound = pos - 1;
+        }
+    }
+}
+
+/// Small boundary memo owned by one graph query. Shared immutable hops do not
+/// need a lock, and repeated selected-target tests do not lock the SQL connection.
+pub(super) struct QuerySkeleton {
+    shared: SharedSkeleton,
+    selected_chains: HashMap<GlobalCommitPosition, Option<i64>>,
+}
+
+impl QuerySkeleton {
+    pub(super) fn new(shared: SharedSkeleton) -> Self {
+        Self {
+            shared,
+            selected_chains: HashMap::new(),
+        }
+    }
+
+    pub(super) fn hop(&self, pos: GlobalCommitPosition) -> Option<(i64, GlobalCommitPosition)> {
+        self.shared.hop(pos)
+    }
+
+    pub(super) fn in_chain(
+        &mut self,
+        pos: GlobalCommitPosition,
+        chain: i64,
+    ) -> rusqlite::Result<bool> {
+        if self.shared.0.special.contains(&pos.0) {
+            return Ok(false);
+        }
+        if let Some(found) = self.selected_chains.get(&pos) {
+            return Ok(*found == Some(chain));
+        }
+        let found = self.shared.chain_at(pos)?;
+        self.selected_chains.insert(pos, found);
+        Ok(found == Some(chain))
+    }
+
+    pub(super) fn next_on_chain(
+        &mut self,
+        pos: GlobalCommitPosition,
+        targets: &[GlobalCommitPosition],
+    ) -> rusqlite::Result<GlobalCommitPosition> {
+        if targets.contains(&pos) {
+            return Ok(pos);
+        }
+        let Some((chain, tail)) = self.hop(pos) else {
+            return Ok(pos);
+        };
+        let mut next = tail;
+        for &target in targets {
+            if target > next && target < pos && self.in_chain(target, chain)? {
+                next = target;
+            }
+        }
+        Ok(next)
+    }
 }
 
 impl GraphCacheSource {
@@ -103,12 +271,62 @@ impl GraphCacheSource {
             key: index.id().hex(),
             commits,
             writable,
+            reader: Arc::new(OnceLock::new()),
         }
     }
 
     pub(super) fn readonly(mut self) -> Self {
         self.writable = false;
+        self.reader = Arc::new(OnceLock::new());
         self
+    }
+
+    /// New topology consumers reuse an existing snapshot without causing a
+    /// formerly cheap non-graph command to build the entire cache on a miss.
+    pub(super) fn existing(&self) -> Option<SharedSkeleton> {
+        if let Some(reader) = self.reader.get() {
+            return reader.clone();
+        }
+        let reader = self
+            .try_existing()
+            .inspect_err(|error| {
+                tracing::debug!(%error, "compressed query cache unavailable; using parent walk");
+            })
+            .ok()?;
+        // A present snapshot with no ordinary chains is a stable negative
+        // result. A missing/locked cache is not: a graph query can build it later.
+        let shared = reader.map(SharedSkeleton::new);
+        let _already_initialized = self.reader.set(shared);
+        self.reader.get().cloned().flatten()
+    }
+
+    fn try_existing(&self) -> rusqlite::Result<Option<Skeleton>> {
+        let connection = open_database(&self.path, false)?;
+        let Some((snapshot, next_chain)) = find_snapshot(&connection, &self.key, self.commits)?
+        else {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        };
+        let mut reader = Skeleton::from_connection(connection);
+        reader.activate(snapshot, next_chain)?;
+        // An empty partial chain index proves that no ancestor path can be
+        // shortened. Avoid loading all special-node flags in that case.
+        let has_chains: bool = reader.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM lineage a CROSS JOIN chains c
+             WHERE c.snapshot=a.snapshot AND c.first!=c.tail)",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_chains {
+            return Ok(None);
+        }
+        reader.load_graph_metadata()?;
+        Ok(Some(reader))
+    }
+
+    pub(super) fn shared(&self, index: &CompositeCommitIndex) -> Option<SharedSkeleton> {
+        self.reader
+            .get_or_init(|| self.open(index).map(SharedSkeleton::new))
+            .clone()
     }
 
     pub(super) fn open(&self, index: &CompositeCommitIndex) -> Option<Skeleton> {
@@ -233,7 +451,7 @@ impl Skeleton {
             connection,
             snapshot: 0,
             next_chain: 0,
-            special: SpecialPositions::default(),
+            special: Arc::default(),
             hops: HashMap::new(),
             selected_chains: HashMap::new(),
         }
@@ -612,7 +830,7 @@ impl Skeleton {
             [self.snapshot],
             |row| row.get(0),
         )?;
-        self.special = SpecialPositions::new(commits);
+        self.special = Arc::new(SpecialPositions::new(commits));
         let mut lineage = self
             .connection
             .prepare_cached("SELECT snapshot FROM lineage ORDER BY rank DESC")?;
@@ -629,7 +847,7 @@ impl Skeleton {
             .connection
             .prepare_cached("SELECT pos FROM nodes WHERE snapshot=?1 AND chain IS NULL")?;
         for pos in special.query_map([base], |row| row.get::<_, u32>(0))? {
-            self.special.set(pos?, true)?;
+            Arc::make_mut(&mut self.special).set(pos?, true)?;
         }
         let mut nodes = self
             .connection
@@ -643,7 +861,7 @@ impl Skeleton {
                 Ok((row.get::<_, u32>(0)?, row.get::<_, Option<i64>>(1)?))
             })? {
                 let (pos, chain) = row?;
-                self.special.set(pos, chain.is_none())?;
+                Arc::make_mut(&mut self.special).set(pos, chain.is_none())?;
             }
             for row in changes.query_map([snapshot], |row| {
                 Ok((
@@ -720,41 +938,5 @@ impl Skeleton {
         let hop = result.unwrap_or(None);
         self.hops.insert(pos.0, hop);
         hop
-    }
-
-    pub(super) fn in_chain(
-        &mut self,
-        pos: GlobalCommitPosition,
-        chain: i64,
-    ) -> rusqlite::Result<bool> {
-        if self.special.contains(&pos.0) {
-            return Ok(false);
-        }
-        if let Some(found) = self.selected_chains.get(&pos.0) {
-            return Ok(*found == Some(chain));
-        }
-        let found = self.node(pos.0)?.chain;
-        self.selected_chains.insert(pos.0, found);
-        Ok(found == Some(chain))
-    }
-
-    pub(super) fn next_on_chain(
-        &mut self,
-        pos: GlobalCommitPosition,
-        targets: &[GlobalCommitPosition],
-    ) -> rusqlite::Result<GlobalCommitPosition> {
-        if targets.contains(&pos) {
-            return Ok(pos);
-        }
-        let Some((chain, tail)) = self.hop(pos) else {
-            return Ok(pos);
-        };
-        let mut next = tail;
-        for &target in targets {
-            if target > next && target < pos && self.in_chain(target, chain)? {
-                next = target;
-            }
-        }
-        Ok(next)
     }
 }

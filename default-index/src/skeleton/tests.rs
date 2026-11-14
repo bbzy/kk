@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use jj_core::backend::ChangeId;
 use jj_core::backend::CommitId;
 use tempfile::TempDir;
@@ -431,5 +429,97 @@ fn maintenance_workload() {
             assert!(rows < 12);
         }
         previous = next;
+    }
+}
+
+#[test]
+fn shared_readers_are_snapshot_scoped_and_poisoning_falls_back() {
+    use crate::compressed::Reachability;
+    let dir = TempDir::new().unwrap();
+    let base = cached_index(dir.path(), &linear(20));
+    let source = base.as_composite().graph_cache().unwrap();
+    let first = source.shared(base.as_composite().commits()).unwrap();
+    let second = source
+        .clone()
+        .shared(base.as_composite().commits())
+        .unwrap();
+    assert!(Arc::ptr_eq(&first.0, &second.0));
+    let mut next_parents = linear(20);
+    next_parents.push(vec![10]);
+    let next = cached_index(dir.path(), &next_parents);
+    let target = next.as_composite().graph_cache().unwrap();
+    source.update(target, next.as_composite().commits());
+    let next_reader = target.shared(next.as_composite().commits()).unwrap();
+    assert!(!Arc::ptr_eq(&first.0, &next_reader.0));
+    assert!(!first.is_special(GlobalCommitPosition(10)));
+    assert!(next_reader.is_special(GlobalCommitPosition(10)));
+    let mut reach = Reachability::new(Some(first.clone()), vec![GlobalCommitPosition(19)]);
+    assert!(reach.contains(base.as_composite(), GlobalCommitPosition(15)));
+    let _poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = first.0.reader.lock().unwrap();
+        panic!("injected poisoned reader");
+    }));
+    for pos in [0, 18, 4, 19] {
+        assert!(reach.contains(base.as_composite(), GlobalCommitPosition(pos)));
+    }
+}
+
+#[test]
+fn topology_queries_do_not_build_missing_caches_or_load_uncompressible_graphs() {
+    let dir = TempDir::new().unwrap();
+    let index = cached_index(dir.path(), &linear(30));
+    let source = index.as_composite().graph_cache().unwrap();
+    assert!(source.existing().is_none());
+    assert!(!dir.path().join(DATABASE_NAME).exists());
+    assert!(source.shared(index.as_composite().commits()).is_some());
+    assert!(
+        source.existing().is_some(),
+        "a miss must not prevent later graph initialization"
+    );
+
+    let dir = TempDir::new().unwrap();
+    let parents = [vec![], vec![0], vec![0], vec![1, 2], vec![1, 2]];
+    let index = cached_index(dir.path(), &parents);
+    let source = index.as_composite().graph_cache().unwrap();
+    source.open(index.as_composite().commits()).unwrap();
+    assert!(source.existing().is_none());
+    assert!(
+        matches!(source.reader.get(), Some(None)),
+        "known uncompressible snapshots should not be reopened"
+    );
+}
+
+#[test]
+fn member_predecessors_respect_split_overlays_and_sparse_positions() {
+    let dir = TempDir::new().unwrap();
+    let mut parents = linear(40);
+    let initial = cached_index(dir.path(), &parents);
+    let source = initial.as_composite().graph_cache().unwrap();
+    source.shared(initial.as_composite().commits()).unwrap();
+    for parent in [10, 20, 30] {
+        parents.push(vec![parent]);
+        let index = cached_index(dir.path(), &parents);
+        let target = index.as_composite().graph_cache().unwrap();
+        source.update(target, index.as_composite().commits());
+        let shared = target.shared(index.as_composite().commits()).unwrap();
+        let cache = target.open(index.as_composite().commits()).unwrap();
+        for pos in 0..parents.len() as u32 {
+            let Some((id, tail)) = shared.hop(GlobalCommitPosition(pos)) else {
+                continue;
+            };
+            let members = cache.members(id).unwrap();
+            for bound in tail.0..=pos {
+                let expected = members
+                    .iter()
+                    .copied()
+                    .filter(|&member| member > tail.0 && member <= bound)
+                    .max()
+                    .unwrap_or(tail.0);
+                assert_eq!(
+                    shared.floor(id, GlobalCommitPosition(bound), tail).unwrap(),
+                    GlobalCommitPosition(expected)
+                );
+            }
+        }
     }
 }

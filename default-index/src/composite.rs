@@ -683,7 +683,27 @@ impl Index for CompositeIndex {
         ancestor_id: &CommitId,
         descendant_id: &CommitId,
     ) -> IndexResult<bool> {
-        Ok(self.commits().is_ancestor(ancestor_id, descendant_id)?)
+        let commits = self.commits();
+        let ancestor = commits.commit_id_to_pos(ancestor_id)?;
+        let descendant = commits.commit_id_to_pos(descendant_id)?;
+        if ancestor >= descendant {
+            return Ok(ancestor == descendant);
+        }
+        let entry = commits.entry_by_pos(descendant);
+        if entry.parent_positions().contains(&ancestor) {
+            return Ok(true);
+        }
+        if entry.generation_number() <= commits.entry_by_pos(ancestor).generation_number() {
+            return Ok(false);
+        }
+        if let Some(reader) = super::compressed::reader(self) {
+            Ok(
+                super::compressed::Reachability::new(Some(reader), vec![descendant])
+                    .contains(self, ancestor),
+            )
+        } else {
+            Ok(commits.is_ancestor(ancestor_id, descendant_id)?)
+        }
     }
 
     async fn common_ancestors(
@@ -691,7 +711,24 @@ impl Index for CompositeIndex {
         set1: &[CommitId],
         set2: &[CommitId],
     ) -> IndexResult<Vec<CommitId>> {
-        Ok(self.commits().common_ancestors(set1, set2)?)
+        let commits = self.commits();
+        if self.graph_cache().is_none() {
+            return Ok(commits.common_ancestors(set1, set2)?);
+        }
+        let positions1 = set1
+            .iter()
+            .map(|id| commits.commit_id_to_pos(id))
+            .try_collect()?;
+        let positions2 = set2
+            .iter()
+            .map(|id| commits.commit_id_to_pos(id))
+            .try_collect()?;
+        Ok(
+            super::compressed::common_ancestors(self, positions1, positions2)
+                .into_iter()
+                .map(|pos| commits.entry_by_pos(pos).commit_id())
+                .collect(),
+        )
     }
 
     fn all_heads_for_gc(&self) -> IndexResult<Box<dyn Iterator<Item = CommitId> + '_>> {
@@ -702,7 +739,19 @@ impl Index for CompositeIndex {
         &self,
         candidate_ids: &mut (dyn Iterator<Item = &CommitId> + Send),
     ) -> IndexResult<Vec<CommitId>> {
-        Ok(self.commits().heads(candidate_ids)?)
+        let commits = self.commits();
+        if self.graph_cache().is_none() {
+            return Ok(commits.heads(candidate_ids)?);
+        }
+        let mut positions: Vec<_> = candidate_ids
+            .map(|id| commits.commit_id_to_pos(id))
+            .try_collect()?;
+        positions.sort_unstable_by(|a, b| b.cmp(a));
+        positions.dedup();
+        Ok(super::compressed::heads(self, positions)
+            .into_iter()
+            .map(|pos| commits.entry_by_pos(pos).commit_id())
+            .collect())
     }
 
     async fn changed_paths_in_commit(
