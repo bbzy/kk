@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use jj_core::backend::ChangeId;
 use jj_core::backend::CommitId;
 use tempfile::TempDir;
@@ -47,67 +49,117 @@ fn linear(count: u32) -> Vec<Vec<u32>> {
         .collect()
 }
 
+fn open(index: &DefaultReadonlyIndex) -> Skeleton {
+    index
+        .as_composite()
+        .graph_cache()
+        .unwrap()
+        .open(index.as_composite().commits())
+        .unwrap()
+}
+
 type ChainShape = Option<(u32, u32, Vec<u32>)>;
 
-fn shape(cache: &Skeleton, count: u32) -> Vec<ChainShape> {
-    (0..count)
+fn shape(cache: &Skeleton) -> Vec<ChainShape> {
+    (0..cache.commits)
         .map(|pos| {
-            cache.node(pos).unwrap().chain.map(|id| {
-                let chain = cache.chain(id).unwrap();
-                (chain.head, chain.tail, cache.members(id).unwrap())
+            cache.chain_at(pos).unwrap().map(|id| {
+                let edge = cache.edge(id as u64).unwrap();
+                (
+                    edge.head,
+                    edge.tail,
+                    cache.data.tree_values(edge.members).unwrap(),
+                )
             })
         })
         .collect()
 }
 
+fn special(cache: &Skeleton) -> Vec<u32> {
+    (0..cache.commits)
+        .filter(|&pos| cache.link(pos).unwrap() & ORDINARY == 0)
+        .collect()
+}
+
+fn reachable_blocks(data: &Storage, root: u64, found: &mut HashSet<u64>) {
+    if root == 0 || !found.insert(root) {
+        return;
+    }
+    if data.summary(root).unwrap().height != 0 {
+        for child in data.children(root).unwrap() {
+            reachable_blocks(data, child, found);
+        }
+    }
+}
+
 #[test]
 fn leaf_extension_reuses_chain_and_writes_bounded_delta() {
     let dir = TempDir::new().unwrap();
-    let mut parents = linear(10_000);
-    let initial = cached_index(dir.path(), &parents);
-    let source = initial.as_composite().graph_cache().unwrap();
-    let before = source.open(initial.as_composite().commits()).unwrap();
-    let id = before.node(1).unwrap().chain.unwrap();
-    let old_snapshot = before.snapshot;
-    assert_eq!(before.special.len(), 2);
-    assert_eq!(before.members(id).unwrap().len(), 9_998);
-    drop(before);
-
-    parents.push(vec![9_999]);
-    let updated = cached_index(dir.path(), &parents);
-    let target = updated.as_composite().graph_cache().unwrap();
-    source.update(target, updated.as_composite().commits());
+    let mut parents = linear(100_000);
+    let base = cached_index(dir.path(), &parents);
+    let before = open(&base);
+    assert_eq!(special(&before), [0, 99_999]);
+    let old = before
+        .edge(before.chain_at(99_998).unwrap().unwrap() as u64)
+        .unwrap();
+    let mut old_blocks = HashSet::new();
+    reachable_blocks(&before.data, old.members, &mut old_blocks);
+    parents.push(vec![99_999]);
+    let next = cached_index(dir.path(), &parents);
+    let source = base.as_composite().graph_cache().unwrap();
+    let target = next.as_composite().graph_cache().unwrap();
+    source.update(target, next.as_composite().commits());
     let after = target
         .clone()
         .readonly()
-        .open(updated.as_composite().commits())
+        .open(next.as_composite().commits())
         .unwrap();
-    assert_eq!(after.node(9_999).unwrap().chain, Some(id));
-    assert_eq!(
-        after.chain(id).unwrap(),
-        Chain {
-            head: 10_000,
-            first: 9_999,
-            tail: 0
-        }
-    );
-    let weight: i64 = after
-        .connection
-        .query_row(
-            "SELECT weight FROM snapshots WHERE id=?1",
-            [after.snapshot],
-            |row| row.get(0),
-        )
+    let last = after.data.segments.last().unwrap();
+    assert!(last.dag.len() < 20_000);
+    assert!(last.chains.len() < 20_000);
+    let edge = after
+        .edge(after.chain_at(99_999).unwrap().unwrap() as u64)
         .unwrap();
-    assert!(
-        weight < 12,
-        "a leaf extension must not rewrite the long chain: {weight}"
-    );
+    assert_eq!((edge.head, edge.first, edge.tail), (100_000, 99_999, 0));
+    assert_eq!(after.data.summary(edge.members).unwrap().count, 99_999);
+    let mut new_blocks = HashSet::new();
+    reachable_blocks(&after.data, edge.members, &mut new_blocks);
+    assert!(old_blocks.intersection(&new_blocks).count() > 80);
+    assert_eq!(special(&open(&base)), [0, 99_999]);
+}
 
-    let old = source.open(initial.as_composite().commits()).unwrap();
-    assert_eq!(old.snapshot, old_snapshot);
-    assert_eq!(old.chain(id).unwrap().head, 9_999);
-    assert_eq!(old.node(9_999).unwrap().chain, None);
+#[test]
+fn interior_fork_shares_both_halves_without_member_reassignment() {
+    let dir = TempDir::new().unwrap();
+    let mut parents = linear(100_000);
+    let base = cached_index(dir.path(), &parents);
+    let before = open(&base);
+    let old = before
+        .edge(before.chain_at(99_998).unwrap().unwrap() as u64)
+        .unwrap();
+    let mut old_blocks = HashSet::new();
+    reachable_blocks(&before.data, old.members, &mut old_blocks);
+    parents.push(vec![50_000]);
+    let next = cached_index(dir.path(), &parents);
+    base.as_composite().graph_cache().unwrap().update(
+        next.as_composite().graph_cache().unwrap(),
+        next.as_composite().commits(),
+    );
+    let after = open(&next);
+    assert_eq!(special(&after), [0, 50_000, 99_999, 100_000]);
+    let mut new_blocks = HashSet::new();
+    for head in [50_000, 99_999] {
+        let edge = after.edges(head).unwrap().1[0];
+        reachable_blocks(&after.data, edge.members, &mut new_blocks);
+        assert!(!after.data.tree_contains(edge.members, 50_000).unwrap());
+    }
+    assert!(old_blocks.intersection(&new_blocks).count() > 80);
+    assert!(after.data.segments.last().unwrap().chains.len() < 20_000);
+    // A member's slot retains its sole child, not a chain ID to rewrite.
+    for pos in [1, 49_999, 50_001, 99_998] {
+        assert_eq!(before.link(pos).unwrap(), after.link(pos).unwrap());
+    }
+    assert_eq!(special(&before), [0, 99_999]);
 }
 
 #[test]
@@ -115,14 +167,7 @@ fn splits_merges_multiple_roots_and_snapshot_branches_match_full_builds() {
     let dir = TempDir::new().unwrap();
     let mut parents = linear(18);
     let mut current = cached_index(dir.path(), &parents);
-    current
-        .as_composite()
-        .graph_cache()
-        .unwrap()
-        .open(current.as_composite().commits())
-        .unwrap();
-    // Fork in the middle, extend both resulting tips, merge and create another
-    // disconnected root. Each intermediate version remains independently usable.
+    open(&current);
     for added in [
         vec![8],
         vec![18],
@@ -139,27 +184,12 @@ fn splits_merges_multiple_roots_and_snapshot_branches_match_full_builds() {
             current.as_composite().graph_cache().unwrap(),
             current.as_composite().commits(),
         );
-        let cached = current
-            .as_composite()
-            .graph_cache()
-            .unwrap()
-            .open(current.as_composite().commits())
-            .unwrap();
-        let reference_dir = TempDir::new().unwrap();
-        let reference = cached_index(reference_dir.path(), &parents);
-        let rebuilt = reference
-            .as_composite()
-            .graph_cache()
-            .unwrap()
-            .open(reference.as_composite().commits())
-            .unwrap();
-        assert_eq!(
-            shape(&cached, parents.len() as u32),
-            shape(&rebuilt, parents.len() as u32)
-        );
-        assert_eq!(cached.special, rebuilt.special);
+        let cached = open(&current);
+        let reference = Skeleton::build(current.as_composite().commits()).unwrap();
+        assert_eq!(shape(&cached), shape(&reference));
+        assert_eq!(special(&cached), special(&reference));
+        assert_eq!(cached.nonempty, reference.nonempty);
     }
-    // A sibling operation has different parents at the same new position.
     let mut sibling = linear(18);
     sibling.push(vec![3]);
     let base = cached_index(dir.path(), &linear(18));
@@ -168,58 +198,153 @@ fn splits_merges_multiple_roots_and_snapshot_branches_match_full_builds() {
         branch.as_composite().graph_cache().unwrap(),
         branch.as_composite().commits(),
     );
-    let branch_cache = branch
-        .as_composite()
-        .graph_cache()
-        .unwrap()
-        .open(branch.as_composite().commits())
-        .unwrap();
-    assert!(branch_cache.special.contains(&3));
-    let current_cache = current
-        .as_composite()
-        .graph_cache()
-        .unwrap()
-        .open(current.as_composite().commits())
-        .unwrap();
-    assert!(!current_cache.special.contains(&3));
+    assert!(special(&open(&branch)).contains(&3));
+    assert!(!special(&open(&current)).contains(&3));
+}
+
+#[test]
+fn generated_incremental_topologies_match_fresh_builds() {
+    let dir = TempDir::new().unwrap();
+    let mut parents = linear(8);
+    let mut current = cached_index(dir.path(), &parents);
+    open(&current);
+    let mut random = 0x617d_482b_u64;
+    for pos in 8..180_u32 {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let first = (random >> 32) as u32 % pos;
+        let second = random as u32 % pos;
+        let added = match pos % 9 {
+            0 => vec![],
+            1 if first != second => vec![first, second],
+            _ => vec![first],
+        };
+        parents.push(added);
+        let next = cached_index(dir.path(), &parents);
+        current.as_composite().graph_cache().unwrap().update(
+            next.as_composite().graph_cache().unwrap(),
+            next.as_composite().commits(),
+        );
+        let cached = next
+            .as_composite()
+            .graph_cache()
+            .unwrap()
+            .load()
+            .expect("incremental update must publish without a full-build fallback");
+        let reference = Skeleton::build(next.as_composite().commits()).unwrap();
+        assert_eq!(shape(&cached), shape(&reference), "position {pos}");
+        assert_eq!(special(&cached), special(&reference));
+        assert_eq!(cached.nonempty, reference.nonempty);
+        current = next;
+    }
+}
+
+#[test]
+fn redundant_and_duplicate_parents_publish_incrementally_in_either_order() {
+    for added in [
+        vec![19, 10],
+        vec![10, 19],
+        vec![19, 19],
+        vec![19, 10, 5],
+        vec![10, 19, 5],
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut parents = linear(20);
+        let base = cached_index(dir.path(), &parents);
+        let before = open(&base);
+        parents.push(added.clone());
+        let next = cached_index(dir.path(), &parents);
+        let target = next.as_composite().graph_cache().unwrap();
+        base.as_composite()
+            .graph_cache()
+            .unwrap()
+            .update(target, next.as_composite().commits());
+        let cache = target
+            .load()
+            .unwrap_or_else(|error| panic!("parents {added:?}: {error}"));
+        let reference = Skeleton::build(next.as_composite().commits()).unwrap();
+        assert_eq!(shape(&cache), shape(&reference), "parents {added:?}");
+        assert_eq!(special(&cache), special(&reference));
+        assert_eq!(cache.nonempty, reference.nonempty);
+        assert_eq!(special(&before), [0, 19]);
+    }
+}
+
+#[test]
+fn high_fan_in_update_preserves_parent_order_without_quadratic_edge_writes() {
+    let dir = TempDir::new().unwrap();
+    let mut parents = vec![vec![]; 5_000];
+    let base = cached_index(dir.path(), &parents);
+    let mut cache = open(&base);
+    parents.push((0..5_000).rev().collect());
+    let next = cached_index(dir.path(), &parents);
+    cache.extend(5_000, next.as_composite().commits()).unwrap();
+    let written = cache.data.segments.last().unwrap().dag.len();
+    assert!(
+        written < 1_000_000,
+        "private builder wrote {written} bytes for 5000 edges"
+    );
+    let edges = cache.edges(5_000).unwrap().1;
+    assert_eq!(
+        edges.iter().map(|edge| edge.first).collect::<Vec<_>>(),
+        parents[5_000]
+    );
+    assert!(
+        edges
+            .iter()
+            .all(|edge| edge.first == edge.tail && edge.members == 0)
+    );
 }
 
 #[test]
 fn readonly_missing_corrupt_locked_and_wrong_versions_do_not_publish_results() {
     let dir = TempDir::new().unwrap();
-    let index = cached_index(dir.path(), &linear(20));
-    let source = index.as_composite().graph_cache().unwrap();
+    let base = cached_index(dir.path(), &linear(20));
+    let source = base.as_composite().graph_cache().unwrap();
     assert!(
         source
             .clone()
             .readonly()
-            .open(index.as_composite().commits())
+            .open(base.as_composite().commits())
             .is_none()
     );
     assert!(!source.path.exists());
-    source.open(index.as_composite().commits()).unwrap();
-    let lock = Connection::open(&source.path).unwrap();
-    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    open(&base);
+    let lock = source.lock().unwrap();
     let next = cached_index(dir.path(), &linear(21));
     let target = next.as_composite().graph_cache().unwrap();
+    source.update(target, next.as_composite().commits());
+    assert!(!target.manifest().exists());
     assert!(target.open(next.as_composite().commits()).is_none());
-    lock.execute_batch("ROLLBACK").unwrap();
-    assert!(find_snapshot(&lock, &target.key, 21).unwrap().is_none());
-    lock.pragma_update(None, "user_version", 999).unwrap();
-    assert!(source.open(index.as_composite().commits()).is_none());
-    drop(lock);
-
-    let corrupt = TempDir::new().unwrap();
-    let broken = cached_index(corrupt.path(), &linear(20));
-    std::fs::write(corrupt.path().join(DATABASE_NAME), b"broken sqlite file").unwrap();
     assert!(
-        broken
-            .as_composite()
-            .graph_cache()
-            .unwrap()
-            .open(broken.as_composite().commits())
+        source
+            .clone()
+            .readonly()
+            .open(base.as_composite().commits())
+            .is_some()
+    );
+    drop(lock);
+    source.update(target, next.as_composite().commits());
+    assert!(target.load().is_ok());
+    let good = fs::read(source.manifest()).unwrap();
+    let mut wrong = good.clone();
+    wrong[0] ^= 1;
+    fs::write(source.manifest(), wrong).unwrap();
+    assert!(
+        source
+            .clone()
+            .readonly()
+            .open(base.as_composite().commits())
             .is_none()
     );
+    fs::write(source.manifest(), &good[..good.len() - 1]).unwrap();
+    assert!(source.load().is_err());
+    fs::write(source.manifest(), good).unwrap();
+    let entry = fs::read(source.manifest()).unwrap();
+    let data_path = source
+        .path
+        .join(format!("{}.chains", hex(&entry[232..296])));
+    fs::write(data_path, b"truncated member tree").unwrap();
+    assert!(source.load().is_err());
 }
 
 #[test]
@@ -227,12 +352,7 @@ fn geometric_merging_bounds_overlay_depth() {
     let dir = TempDir::new().unwrap();
     let mut parents = linear(2);
     let mut current = cached_index(dir.path(), &parents);
-    current
-        .as_composite()
-        .graph_cache()
-        .unwrap()
-        .open(current.as_composite().commits())
-        .unwrap();
+    open(&current);
     for pos in 2..160 {
         parents.push(vec![pos - 1]);
         let next = cached_index(dir.path(), &parents);
@@ -242,66 +362,38 @@ fn geometric_merging_bounds_overlay_depth() {
         );
         current = next;
     }
-    let cache = current
-        .as_composite()
-        .graph_cache()
+    let cache = open(&current);
+    assert!(cache.data.segments.len() < 12);
+    assert_eq!(special(&cache), [0, 159]);
+    let root = cache
+        .edge(cache.chain_at(1).unwrap().unwrap() as u64)
         .unwrap()
-        .open(current.as_composite().commits())
-        .unwrap();
-    let depth: i64 = cache
-        .connection
-        .query_row("SELECT count(*) FROM lineage", [], |row| row.get(0))
-        .unwrap();
-    assert!(depth < 12, "overlay depth: {depth}");
-    assert_eq!(cache.special.len(), 2);
-    assert_eq!(
-        cache
-            .members(cache.node(1).unwrap().chain.unwrap())
-            .unwrap()
-            .len(),
-        158
-    );
+        .members;
+    assert_eq!(cache.data.tree_values(root).unwrap().len(), 158);
 }
 
 #[test]
-fn failed_incremental_transaction_preserves_old_snapshot_and_can_retry() {
+fn unpublished_data_preserves_old_snapshot_and_can_retry() {
     let dir = TempDir::new().unwrap();
     let base = cached_index(dir.path(), &linear(10));
     let source = base.as_composite().graph_cache().unwrap();
-    source.open(base.as_composite().commits()).unwrap();
-    let connection = Connection::open(&source.path).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TRIGGER reject_node BEFORE INSERT ON nodes WHEN NEW.pos=12
-         BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
-        )
+    open(&base);
+    let next = cached_index(dir.path(), &linear(16));
+    let target = next.as_composite().graph_cache().unwrap();
+    let mut unpublished = source.load().unwrap();
+    unpublished
+        .extend(10, next.as_composite().commits())
         .unwrap();
-    let updated = cached_index(dir.path(), &linear(16));
-    let target = updated.as_composite().graph_cache().unwrap();
-    source.update(target, updated.as_composite().commits());
-    assert!(
-        find_snapshot(&connection, &target.key, 16)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        source
-            .clone()
-            .readonly()
-            .open(base.as_composite().commits())
-            .is_some()
-    );
-    connection
-        .execute_batch("DROP TRIGGER reject_node")
-        .unwrap();
-    source.update(target, updated.as_composite().commits());
-    assert!(
-        target
-            .clone()
-            .readonly()
-            .open(updated.as_composite().commits())
-            .is_some()
-    );
+    // A terminated writer can leave files, but without the final root they are invisible.
+    fs::write(
+        source.path.join("unpublished.dag"),
+        &*unpublished.data.segments.last().unwrap().dag,
+    )
+    .unwrap();
+    assert!(target.load().is_err());
+    assert_eq!(special(&source.load().unwrap()), [0, 9]);
+    source.update(target, next.as_composite().commits());
+    assert_eq!(special(&target.load().unwrap()), [0, 15]);
 }
 
 #[test]
@@ -309,7 +401,7 @@ fn concurrent_sibling_updates_and_changed_parent_topology_remain_isolated() {
     let dir = TempDir::new().unwrap();
     let base = cached_index(dir.path(), &linear(100));
     let source = base.as_composite().graph_cache().unwrap();
-    source.open(base.as_composite().commits()).unwrap();
+    open(&base);
     std::thread::scope(|scope| {
         for parent in [20, 70] {
             let path = dir.path();
@@ -328,38 +420,220 @@ fn concurrent_sibling_updates_and_changed_parent_topology_remain_isolated() {
         let mut parents = linear(100);
         parents.push(vec![parent]);
         let next = cached_index(dir.path(), &parents);
-        // A contender may have fallen back on SQLITE_BUSY. A later query must
-        // recover it without changing either the old root or its sibling.
-        let cache = next
-            .as_composite()
-            .graph_cache()
-            .unwrap()
-            .open(next.as_composite().commits())
-            .unwrap();
-        assert!(cache.special.contains(&parent));
-        assert!(!cache.special.contains(&(90 - parent)));
+        let cache = open(&next);
+        assert!(special(&cache).contains(&parent));
+        assert!(!special(&cache).contains(&(90 - parent)));
     }
     let mut changed = linear(100);
     changed[40] = vec![];
-    let shallow = cached_index(dir.path(), &changed);
-    let cache = shallow
+    changed.push(vec![99]);
+    let next = cached_index(dir.path(), &changed);
+    let target = next.as_composite().graph_cache().unwrap();
+    source.update(target, next.as_composite().commits());
+    assert!(
+        target.load().is_err(),
+        "changed prefixes must not reuse old positions"
+    );
+    let cache = open(&next);
+    assert!(special(&cache).contains(&39));
+    assert!(special(&cache).contains(&40));
+    assert_eq!(special(&source.load().unwrap()), [0, 99]);
+}
+
+#[test]
+fn shared_readers_are_snapshot_scoped_and_directly_use_loaded_bytes() {
+    let dir = TempDir::new().unwrap();
+    let base = cached_index(dir.path(), &linear(20));
+    let source = base.as_composite().graph_cache().unwrap();
+    let first = source.shared(base.as_composite().commits()).unwrap();
+    let second = source
+        .clone()
+        .shared(base.as_composite().commits())
+        .unwrap();
+    assert!(Arc::ptr_eq(&first.0, &second.0));
+    let loaded = source.load().unwrap();
+    assert_eq!(loaded.data.segments.len(), first.0.data.segments.len());
+    for (a, b) in loaded.data.segments.iter().zip(&first.0.data.segments) {
+        assert_eq!(a.dag, b.dag);
+        assert_eq!(a.chains, b.chains);
+    }
+    let mut parents = linear(20);
+    parents.push(vec![10]);
+    let next = cached_index(dir.path(), &parents);
+    source.update(
+        next.as_composite().graph_cache().unwrap(),
+        next.as_composite().commits(),
+    );
+    let new = next
         .as_composite()
         .graph_cache()
         .unwrap()
-        .open(shallow.as_composite().commits())
+        .shared(next.as_composite().commits())
         .unwrap();
-    assert!(cache.special.contains(&39));
-    assert!(cache.special.contains(&40));
-    let old = source
-        .clone()
-        .readonly()
-        .open(base.as_composite().commits())
-        .unwrap();
-    assert_eq!(old.special.len(), 2);
+    assert!(!Arc::ptr_eq(&first.0, &new.0));
+    assert!(!first.is_special(Pos(10)));
+    assert!(new.is_special(Pos(10)));
 }
 
-/// Standalone diagnostic workload; fixture/index preparation is outside the
-/// measured cache operations. Run explicitly through the test harness.
+#[test]
+fn topology_queries_do_not_build_missing_caches_or_load_uncompressible_graphs() {
+    let dir = TempDir::new().unwrap();
+    let index = cached_index(dir.path(), &linear(30));
+    let source = index.as_composite().graph_cache().unwrap();
+    assert!(source.existing().is_none());
+    assert!(!source.path.exists());
+    assert!(source.shared(index.as_composite().commits()).is_some());
+    assert!(source.existing().is_some());
+    let other = TempDir::new().unwrap();
+    let index = cached_index(
+        other.path(),
+        &[vec![], vec![0], vec![0], vec![1, 2], vec![1, 2]],
+    );
+    let source = index.as_composite().graph_cache().unwrap();
+    open(&index);
+    assert!(source.existing().is_none());
+    assert!(matches!(source.reader.get(), Some(None)));
+}
+
+#[test]
+fn member_predecessors_respect_splits_and_sparse_positions() {
+    let dir = TempDir::new().unwrap();
+    let mut parents = linear(40);
+    let base = cached_index(dir.path(), &parents);
+    let source = base.as_composite().graph_cache().unwrap();
+    open(&base);
+    for parent in [10, 20, 30] {
+        parents.push(vec![parent]);
+        let index = cached_index(dir.path(), &parents);
+        source.update(
+            index.as_composite().graph_cache().unwrap(),
+            index.as_composite().commits(),
+        );
+        let cache = open(&index);
+        let shared = SharedSkeleton(Arc::new(cache.clone()));
+        for pos in 0..cache.commits {
+            let Some((id, tail)) = shared.hop(Pos(pos)) else {
+                continue;
+            };
+            let members = cache
+                .data
+                .tree_values(cache.edge(id as u64).unwrap().members)
+                .unwrap();
+            for bound in tail.0..=pos {
+                let expected = members
+                    .iter()
+                    .copied()
+                    .filter(|&member| member <= bound)
+                    .max()
+                    .unwrap_or(tail.0);
+                assert_eq!(shared.floor(id, Pos(bound), tail).unwrap(), Pos(expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn member_tree_split_join_floor_and_sharing() {
+    let mut data = Storage::default();
+    data.begin().unwrap();
+    let values = (0..1_000_000).map(|pos| pos * 3).collect::<Vec<_>>();
+    let original = data.tree_build(&values).unwrap();
+    let original_size = data.segments[0].chains.len();
+    data.begin().unwrap();
+    let mut pieces = Vec::new();
+    let mut rest = original;
+    for pivot in [0, 3, 30_000, 1_500_000, 2_999_997] {
+        let (left, right) = data.tree_split(rest, pivot).unwrap();
+        pieces.push(left);
+        pieces.push(data.tree_build(&[pivot]).unwrap());
+        rest = right;
+    }
+    pieces.push(rest);
+    let mut joined = 0;
+    for piece in pieces {
+        joined = data.tree_join(joined, piece).unwrap();
+    }
+    assert_eq!(data.tree_values(original).unwrap(), values);
+    assert_eq!(data.tree_values(joined).unwrap(), values);
+    assert!(data.segments[1].chains.len() < original_size / 10);
+    for pos in [0, 1, 2, 3, 10_001, 1_500_001, 3_000_000] {
+        assert_eq!(
+            data.tree_floor(joined, pos).unwrap(),
+            values.iter().copied().filter(|&p| p <= pos).max()
+        );
+    }
+    for iteration in 0..100 {
+        let pivot = (iteration * 7_919 % 1_000_000) * 3;
+        let (left, right) = data.tree_split(joined, pivot).unwrap();
+        let middle = data.tree_build(&[pivot]).unwrap();
+        let prefix = data.tree_join(left, middle).unwrap();
+        joined = data.tree_join(prefix, right).unwrap();
+    }
+    assert!(data.summary(joined).unwrap().height < 6);
+    assert_eq!(data.tree_values(joined).unwrap(), values);
+}
+
+#[test]
+fn directory_handles_byte_boundaries_without_a_global_array() {
+    let mut data = Storage::default();
+    data.begin().unwrap();
+    let mut root = 0;
+    let positions = [
+        0_u32,
+        255,
+        256,
+        65_535,
+        65_536,
+        16_777_215,
+        16_777_216,
+        u32::MAX,
+    ];
+    for pos in positions {
+        root = data
+            .directory_set(root, pos, ORDINARY | u64::from(pos))
+            .unwrap();
+    }
+    for pos in positions {
+        assert_eq!(
+            data.directory_get(root, pos).unwrap(),
+            ORDINARY | u64::from(pos)
+        );
+    }
+    assert!(data.directory_get(root, 100).is_err());
+    let old = root;
+    data.begin().unwrap();
+    root = data.directory_set(root, 256, ORDINARY | 999).unwrap();
+    assert_eq!(data.directory_get(old, 256).unwrap(), ORDINARY | 256);
+    assert_eq!(data.directory_get(root, 256).unwrap(), ORDINARY | 999);
+    assert!(data.segments.last().unwrap().dag.len() < 10_000);
+}
+
+#[test]
+fn collection_preserves_all_published_roots_and_loaded_readers() {
+    let dir = TempDir::new().unwrap();
+    let index = cached_index(dir.path(), &linear(100));
+    let source = index.as_composite().graph_cache().unwrap();
+    let loaded = open(&index);
+    let original = fs::read(source.manifest()).unwrap();
+    let orphan = vec![13; 4096];
+    let path = source
+        .path
+        .join(format!("{}.chains", hex(&Blake2b512::digest(&orphan))));
+    fs::write(&path, &orphan).unwrap();
+    let _lock = source.lock().unwrap();
+    source.collect_unreferenced().unwrap();
+    assert!(!path.exists());
+    assert_eq!(source.load().unwrap().root, loaded.root);
+    assert_eq!(fs::read(source.manifest()).unwrap(), original);
+    // Corrupt root metadata must prevent collection rather than drop its files.
+    fs::write(source.path.join("broken.root"), b"broken").unwrap();
+    fs::write(&path, orphan).unwrap();
+    assert!(source.collect_unreferenced().is_err());
+    assert!(path.exists());
+    assert_eq!(special(&loaded), [0, 99]);
+}
+
+/// Retains the previous SQLite maintenance workload's sizes and operations.
 #[test]
 #[ignore = "performance workload, not a correctness suite"]
 fn maintenance_workload() {
@@ -367,22 +641,20 @@ fn maintenance_workload() {
 
     let dir = TempDir::new().unwrap();
     let mut parents = linear(100_000);
-    let initial = cached_index(dir.path(), &parents);
+    let mut previous = cached_index(dir.path(), &parents);
     let started = Instant::now();
-    let built = initial
-        .as_composite()
-        .graph_cache()
-        .unwrap()
-        .open(initial.as_composite().commits())
-        .unwrap();
+    let built = open(&previous);
     println!(
-        "SKELETON_BENCH build elapsed_ms={} nodes={} chains={}",
+        "BINARY_MAINT build elapsed_ms={} bytes={}",
         started.elapsed().as_secs_f64() * 1000.0,
-        initial.num_commits(),
-        built.next_chain
+        built
+            .data
+            .segments
+            .iter()
+            .map(|s| s.dag.len() + s.chains.len())
+            .sum::<usize>()
     );
     drop(built);
-    let mut previous = initial;
     for (name, additions) in [
         ("tip_new", 1_u32),
         ("fork_new", 1),
@@ -412,114 +684,15 @@ fn maintenance_workload() {
             .unwrap()
             .clone()
             .readonly()
-            .open(next.as_composite().commits())
+            .load()
             .unwrap();
-        let rows: i64 = cache
-            .connection
-            .query_row(
-                "SELECT weight FROM snapshots WHERE id=?1",
-                [cache.snapshot],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let last = cache.data.segments.last().unwrap();
         println!(
-            "SKELETON_BENCH {name} elapsed_ms={elapsed} added_commits={additions} persisted_overlay_rows={rows}"
+            "BINARY_MAINT {name} elapsed_ms={elapsed} added_commits={additions} suffix_dag_bytes={} suffix_chain_bytes={} segments={}",
+            last.dag.len(),
+            last.chains.len(),
+            cache.data.segments.len()
         );
-        if name == "tip_new" {
-            assert!(rows < 12);
-        }
         previous = next;
-    }
-}
-
-#[test]
-fn shared_readers_are_snapshot_scoped_and_poisoning_falls_back() {
-    use crate::compressed::Reachability;
-    let dir = TempDir::new().unwrap();
-    let base = cached_index(dir.path(), &linear(20));
-    let source = base.as_composite().graph_cache().unwrap();
-    let first = source.shared(base.as_composite().commits()).unwrap();
-    let second = source
-        .clone()
-        .shared(base.as_composite().commits())
-        .unwrap();
-    assert!(Arc::ptr_eq(&first.0, &second.0));
-    let mut next_parents = linear(20);
-    next_parents.push(vec![10]);
-    let next = cached_index(dir.path(), &next_parents);
-    let target = next.as_composite().graph_cache().unwrap();
-    source.update(target, next.as_composite().commits());
-    let next_reader = target.shared(next.as_composite().commits()).unwrap();
-    assert!(!Arc::ptr_eq(&first.0, &next_reader.0));
-    assert!(!first.is_special(GlobalCommitPosition(10)));
-    assert!(next_reader.is_special(GlobalCommitPosition(10)));
-    let mut reach = Reachability::new(Some(first.clone()), vec![GlobalCommitPosition(19)]);
-    assert!(reach.contains(base.as_composite(), GlobalCommitPosition(15)));
-    let _poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = first.0.reader.lock().unwrap();
-        panic!("injected poisoned reader");
-    }));
-    for pos in [0, 18, 4, 19] {
-        assert!(reach.contains(base.as_composite(), GlobalCommitPosition(pos)));
-    }
-}
-
-#[test]
-fn topology_queries_do_not_build_missing_caches_or_load_uncompressible_graphs() {
-    let dir = TempDir::new().unwrap();
-    let index = cached_index(dir.path(), &linear(30));
-    let source = index.as_composite().graph_cache().unwrap();
-    assert!(source.existing().is_none());
-    assert!(!dir.path().join(DATABASE_NAME).exists());
-    assert!(source.shared(index.as_composite().commits()).is_some());
-    assert!(
-        source.existing().is_some(),
-        "a miss must not prevent later graph initialization"
-    );
-
-    let dir = TempDir::new().unwrap();
-    let parents = [vec![], vec![0], vec![0], vec![1, 2], vec![1, 2]];
-    let index = cached_index(dir.path(), &parents);
-    let source = index.as_composite().graph_cache().unwrap();
-    source.open(index.as_composite().commits()).unwrap();
-    assert!(source.existing().is_none());
-    assert!(
-        matches!(source.reader.get(), Some(None)),
-        "known uncompressible snapshots should not be reopened"
-    );
-}
-
-#[test]
-fn member_predecessors_respect_split_overlays_and_sparse_positions() {
-    let dir = TempDir::new().unwrap();
-    let mut parents = linear(40);
-    let initial = cached_index(dir.path(), &parents);
-    let source = initial.as_composite().graph_cache().unwrap();
-    source.shared(initial.as_composite().commits()).unwrap();
-    for parent in [10, 20, 30] {
-        parents.push(vec![parent]);
-        let index = cached_index(dir.path(), &parents);
-        let target = index.as_composite().graph_cache().unwrap();
-        source.update(target, index.as_composite().commits());
-        let shared = target.shared(index.as_composite().commits()).unwrap();
-        let cache = target.open(index.as_composite().commits()).unwrap();
-        for pos in 0..parents.len() as u32 {
-            let Some((id, tail)) = shared.hop(GlobalCommitPosition(pos)) else {
-                continue;
-            };
-            let members = cache.members(id).unwrap();
-            for bound in tail.0..=pos {
-                let expected = members
-                    .iter()
-                    .copied()
-                    .filter(|&member| member > tail.0 && member <= bound)
-                    .max()
-                    .unwrap_or(tail.0);
-                assert_eq!(
-                    shared.floor(id, GlobalCommitPosition(bound), tail).unwrap(),
-                    GlobalCommitPosition(expected)
-                );
-            }
-        }
     }
 }

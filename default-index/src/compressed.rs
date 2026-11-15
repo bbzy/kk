@@ -78,7 +78,7 @@ impl Reachability {
         }
     }
 
-    fn try_contains(&mut self, index: &CompositeIndex, target: Pos) -> rusqlite::Result<bool> {
+    fn try_contains(&mut self, index: &CompositeIndex, target: Pos) -> std::io::Result<bool> {
         while self.work.peek().is_some_and(|&pos| pos >= target) {
             let pos = self.work.pop().unwrap();
             if self
@@ -132,7 +132,7 @@ impl Reachability {
         let chain = if let Some(chain) = self.member_hints.remove(&target) {
             Some(chain)
         } else {
-            reader.chain_at(target)?
+            reader.reached_chain(target, &self.chains)?
         };
         let Some(chain) = chain else {
             return Ok(false);
