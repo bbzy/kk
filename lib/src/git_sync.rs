@@ -140,14 +140,19 @@ fn git_os(
 }
 
 /// Opens existing metadata unchanged, or initializes an independent non-bare Git repository.
+/// Returns whether this call created the repository.
 pub fn open_or_init(
     root: &Path,
     hash: gix::hash::Kind,
     progress: &mut Progress<'_>,
-) -> Result<gix::Repository, String> {
+) -> Result<(gix::Repository, bool), String> {
     let path = root.join(".git");
     match std::fs::symlink_metadata(&path) {
-        Ok(_) => return gix::open(&path).map_err(|err| err.to_string()),
+        Ok(_) => {
+            return gix::open(&path)
+                .map(|repo| (repo, false))
+                .map_err(|err| err.to_string());
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.to_string()),
     }
@@ -155,7 +160,9 @@ pub fn open_or_init(
     match std::fs::create_dir(&path) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            return gix::open(&path).map_err(|err| err.to_string());
+            return gix::open(&path)
+                .map(|repo| (repo, false))
+                .map_err(|err| err.to_string());
         }
         Err(err) => return Err(err.to_string()),
     }
@@ -177,7 +184,9 @@ pub fn open_or_init(
     )?;
     std::fs::create_dir_all(path.join("info")).map_err(|err| err.to_string())?;
     std::fs::write(path.join("info/exclude"), b"/.kk/\n/.jj/\n").map_err(|err| err.to_string())?;
-    gix::open(&path).map_err(|err| err.to_string())
+    gix::open(&path)
+        .map(|repo| (repo, true))
+        .map_err(|err| err.to_string())
 }
 
 /// Reads local branches and tags, treating annotated tags as lightweight tags.

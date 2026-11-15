@@ -141,3 +141,21 @@ fn pin_collector_skips_shared_trees_and_retries_read_errors() {
     retry.collect(&second).block_on().unwrap();
     assert_eq!(retry.into_pins(), expected);
 }
+
+#[test]
+fn managed_directory_distinguishes_legacy_view_from_independent_git() {
+    use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
+
+    let directory = tempfile::tempdir().unwrap();
+    let metadata = directory.path().join(".git");
+    std::fs::create_dir(&metadata).unwrap();
+    std::fs::write(metadata.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert!(ManagedModuleWorkingCopy::check_directory(directory.path()).is_err());
+    let marker = metadata.join("kk-virtual.toml");
+    std::fs::write(&marker, "depth = 1\n").unwrap();
+    assert!(ManagedModuleWorkingCopy::check_directory(directory.path()).is_ok());
+    assert!(metadata.join("HEAD").exists());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "depth = 1\n");
+    std::fs::remove_file(&marker).unwrap();
+    assert!(ManagedModuleWorkingCopy::check_directory(directory.path()).is_err());
+}

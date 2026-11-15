@@ -327,8 +327,6 @@ or gitlink conflicts with existing kk revision and restore commands.
 Use `kk init <name>`. Git data is stored in `.kk/repo/store/git`; the
 workspace normally has no top-level `.git` directory.
 An independent ordinary `.git` repository may coexist with `.kk`. Use
-[`kk virtual-git generate`](virtual-git.md) for a lightweight, one-way Git
-view for build tools, or
 [`kk sync-from-git` and `kk sync-to-git`](git-sync.md) for explicit offline
 exchange; initialization does not automatically import Git history.
 

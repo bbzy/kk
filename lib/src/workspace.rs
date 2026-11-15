@@ -162,12 +162,12 @@ pub struct Workspace {
     working_copy: Box<dyn WorkingCopy>,
 }
 
-/// Whether Git metadata is a marked KK compatibility view.
+/// Whether Git metadata is a legacy KK compatibility view.
 pub fn has_virtual_git(root: &Path) -> bool {
     is_virtual_git_metadata(&root.join(".git"))
 }
 
-/// Validate a generated view or its recovery directory without following symlinks.
+/// Recognize legacy views without following symlinks.
 pub fn is_virtual_git_metadata(metadata: &Path) -> bool {
     if !metadata.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return false;

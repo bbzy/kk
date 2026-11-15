@@ -24,10 +24,10 @@ fn git(root: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn git_sync_requires_selection() {
+fn git_import_requires_selection() {
     let env = TestEnvironment::default();
     env.run_jj_in(".", ["init", "repo"]).success();
-    let output = env.run_jj_in("repo", ["sync-to-git"]);
+    let output = env.run_jj_in("repo", ["sync-from-git"]);
     assert!(
         output
             .to_string()
@@ -558,7 +558,7 @@ fn export_initializes_an_ordinary_git_worktree(format: &str) {
     dir.write_file("file", "keep working contents");
     dir.run_jj(["commit", "-m", "first"]).success();
     assert!(!dir.root().join(".git").exists());
-    let output = dir.run_jj(["sync-to-git", "@-"]).success();
+    let output = dir.run_jj(["sync-to-git"]).success();
     assert!(
         output
             .stderr
@@ -584,7 +584,13 @@ fn export_initializes_an_ordinary_git_worktree(format: &str) {
         dir.root().canonicalize().unwrap()
     );
     let head = std::fs::read_to_string(dir.root().join(".git/HEAD")).unwrap();
-    assert!(head.starts_with("ref: refs/heads/"));
+    assert_eq!(head.trim(), output.stdout.raw().trim());
+    assert_eq!(git(dir.root(), &["rev-parse", "HEAD"]), head.trim());
+    assert_eq!(git(dir.root(), &["log", "-1", "--format=%s"]), "first");
+    assert_eq!(
+        git(dir.root(), &["show", "HEAD:file"]),
+        "keep working contents"
+    );
     assert!(!dir.root().join(".git/index").exists());
     let exclude = std::fs::read_to_string(dir.root().join(".git/info/exclude")).unwrap();
     assert!(exclude.contains("/.kk/"));
@@ -626,4 +632,114 @@ fn import_does_not_initialize_a_missing_git_repository() {
     let output = dir.run_jj(["sync-from-git", "--branches"]);
     assert!(!output.status.success());
     assert!(!dir.root().join(".git").exists());
+}
+
+#[test]
+fn repeated_export_preserves_head_and_index() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    dir.write_file("file", "first");
+    dir.run_jj(["commit", "-m", "first"]).success();
+    dir.run_jj(["sync-to-git"]).success();
+    git(dir.root(), &["read-tree", "HEAD"]);
+    let head = std::fs::read(dir.root().join(".git/HEAD")).unwrap();
+    let index = std::fs::read(dir.root().join(".git/index")).unwrap();
+    dir.write_file("file", "second");
+    dir.run_jj(["commit", "-m", "second"]).success();
+    let output = dir.run_jj(["sync-to-git"]).success();
+    assert_ne!(
+        output.stdout.raw().trim(),
+        String::from_utf8(head.clone()).unwrap().trim()
+    );
+    assert_eq!(std::fs::read(dir.root().join(".git/HEAD")).unwrap(), head);
+    assert_eq!(std::fs::read(dir.root().join(".git/index")).unwrap(), index);
+    assert_eq!(
+        std::fs::read_to_string(dir.root().join("file")).unwrap(),
+        "second"
+    );
+}
+
+#[test_case("sha1")]
+#[test_case("sha256")]
+fn initial_export_includes_head_with_explicit_selection(format: &str) {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "--object-hash", format, "repo"])
+        .success();
+    let dir = env.work_dir("repo");
+    dir.write_file("file", "first");
+    dir.run_jj(["commit", "-m", "first"]).success();
+    dir.run_jj(["tag", "set", "v1", "-r", "@-"]).success();
+    dir.write_file("file", "second");
+    dir.run_jj(["commit", "-m", "second"]).success();
+    dir.run_jj(["sync-to-git", "--tags"]).success();
+    assert_eq!(git(dir.root(), &["log", "-1", "--format=%s"]), "second");
+    assert_eq!(
+        git(dir.root(), &["describe", "--tags", "HEAD"]),
+        "v1-1-g".to_owned() + &git(dir.root(), &["rev-parse", "--short", "HEAD"])
+    );
+    assert!(!dir.root().join(".git/index").exists());
+}
+
+#[test_case(false)]
+#[test_case(true)]
+fn initial_export_rejects_invalid_parents(merge: bool) {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    if merge {
+        dir.write_file("first", "first");
+        dir.run_jj(["commit", "-m", "first"]).success();
+        let first = dir
+            .run_jj(["log", "-r", "@-", "--no-graph", "-T", "commit_id"])
+            .success()
+            .stdout
+            .raw()
+            .trim()
+            .to_owned();
+        dir.run_jj(["new", "root()"]).success();
+        dir.write_file("second", "second");
+        dir.run_jj(["commit", "-m", "second"]).success();
+        dir.run_jj(["new", &first, "@-"]).success();
+    }
+
+    let output = dir.run_jj(["sync-to-git"]);
+    assert!(!output.status.success());
+    assert!(output.stderr.raw().contains("one real parent"));
+    assert!(!dir.root().join(".git").exists());
+}
+
+#[test]
+fn legacy_virtual_views_are_preserved_and_rejected() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    git(dir.root(), &["init"]);
+    let marker = dir.root().join(".git/kk-virtual.toml");
+    std::fs::write(&marker, "depth = 1\n").unwrap();
+    let head = std::fs::read(dir.root().join(".git/HEAD")).unwrap();
+    for args in [
+        vec!["sync-to-git"],
+        vec!["sync-from-git", "--branches"],
+        vec!["migrate"],
+    ] {
+        let output = dir.run_jj(args);
+        assert!(!output.status.success());
+        assert!(output.stderr.raw().contains("Legacy virtual Git view"));
+        assert!(output.stderr.raw().contains("older kk version"));
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "depth = 1\n");
+        assert_eq!(std::fs::read(dir.root().join(".git/HEAD")).unwrap(), head);
+    }
+
+    dir.run_jj(["status"]).success();
+}
+
+#[test]
+fn virtual_git_command_is_removed() {
+    let env = TestEnvironment::default();
+    let help = env.run_jj_in(".", ["--help"]).success();
+    assert!(!help.stdout.raw().contains("virtual-git"));
+    let output = env.run_jj_in(".", ["virtual-git", "generate"]);
+    assert!(!output.status.success());
+    assert!(output.stderr.raw().contains("unrecognized subcommand"));
 }

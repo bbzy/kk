@@ -48,8 +48,8 @@ The executable is `kk`. Git data is stored internally in a bare repository at
 `.kk/repo/store/git`; colocation and external backing repositories are
 unsupported. An independent `.git` repository may coexist with `.kk`; use
 `kk sync-from-git` and `kk sync-to-git` for explicit offline exchange.
-For lightweight Git metadata used by build tools, use
-[`kk virtual-git generate`](docs/virtual-git.md).
+`kk sync-to-git` also creates an ordinary `.git` for build tools when absent,
+with HEAD detached at `@-`; subsequent exports preserve existing HEAD.
 Only `.kk` metadata is opened; `.jj` is foreign VCS metadata and
 remains protected against tracking and overwriting. Use `kk clone` to copy Git
 history into a separate workspace. Environment variables use `KK_*`, including

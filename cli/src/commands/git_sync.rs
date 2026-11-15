@@ -206,7 +206,8 @@ pub struct Common {
 /// Export local commits and explicitly selected references to Git, without checkout.
 ///
 /// If .git is absent, initialize an ordinary Git repository with kk's object
-/// hash algorithm. Existing Git metadata, HEAD and index are not reinitialized.
+/// hash algorithm and detach HEAD at @-. Without a commit or reference selection,
+/// export @-. Existing Git metadata, HEAD and index are not reinitialized.
 #[derive(clap::Args, Clone, Debug)]
 pub struct ToArgs {
     /// Exact kk commit selection.
@@ -317,7 +318,7 @@ pub async fn to_git(
         args.bookmarks,
         args.force_bookmarks,
         args.delete_bookmarks,
-        args.revision.is_some(),
+        true,
     )?;
     let mut feedback = Feedback::new(ui, "kk -> Git", "bookmarks");
     feedback
@@ -342,24 +343,46 @@ async fn export_git(
     let repo = helper.repo();
     let path = helper.workspace_root().join(".git");
     if jj_lib::workspace::has_virtual_git(helper.workspace_root()) {
-        return Err(user_error(
-            "Remove the virtual Git view with `kk virtual-git clean` before Git synchronization",
-        ));
+        return Err(user_error(format!(
+            "Legacy virtual Git view at {} is unsupported; use an older kk version supporting `kk \
+             virtual-git clean` to remove it before Git synchronization",
+            path.display()
+        )));
     }
     let source = jj_lib::git::get_git_repo(repo.store())?;
-    let destination =
-        git_sync::open_or_init(helper.workspace_root(), source.object_hash(), progress)
-            .map_err(user_error)?;
-    let _index_lock =
-        git_sync::GitLock::acquire(path.join("index.lock"), progress).map_err(user_error)?;
-    git_sync::check_index(&path, progress).map_err(user_error)?;
+    let initialize = match path.symlink_metadata() {
+        Ok(_) => false,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Err(err) => return Err(user_error(err.to_string())),
+    };
+    let initial_head = if initialize {
+        let parents = helper
+            .parse_revset(ui, &RevisionArg::from("@-".to_owned()))?
+            .evaluate_to_commit_ids().await?
+            .try_collect::<Vec<_>>()
+            .await?;
+        if parents.len() != 1 || parents[0] == *repo.store().root_commit_id() {
+            return Err(user_error(
+                "Initializing Git requires one real parent commit at @-",
+            ));
+        }
+
+        Some(parents[0].clone())
+    } else {
+        None
+    };
     progress(ProgressEvent::Stage(
         "Resolving kk revisions and references",
     ))
     .map_err(user_error)?;
     let refs = kk_refs(repo.as_ref(), policy)?;
     let mut ids = std::collections::BTreeSet::new();
-    if let Some(revision) = &args.revision {
+    let default_revision = RevisionArg::from("@-".to_owned());
+    let revision = args
+        .revision
+        .as_ref()
+        .or_else(|| (!args.bookmarks && !args.common.tags).then_some(&default_revision));
+    if let Some(revision) = revision {
         ids.extend(
             helper
                 .parse_revset(ui, revision)?
@@ -383,6 +406,7 @@ async fn export_git(
                 .await?,
         );
     }
+    ids.extend(initial_head.iter().cloned());
     ids.remove(repo.store().root_commit_id());
     progress(selection(ids.len(), &refs)).map_err(user_error)?;
     progress(ProgressEvent::Stage("Validating kk commits")).map_err(user_error)?;
@@ -400,6 +424,12 @@ async fn export_git(
         })
         .map_err(user_error)?;
     }
+    let (destination, initialized) =
+        git_sync::open_or_init(helper.workspace_root(), source.object_hash(), progress)
+            .map_err(user_error)?;
+    let _index_lock =
+        git_sync::GitLock::acquire(path.join("index.lock"), progress).map_err(user_error)?;
+    git_sync::check_index(&path, progress).map_err(user_error)?;
     git_sync::copy_objects(
         &source,
         &destination,
@@ -415,6 +445,19 @@ async fn export_git(
     )
     .map_err(user_error)?;
     git_sync::publish_references(&path, &refs, policy, progress).map_err(user_error)?;
+    if initialized {
+        let head = initial_head.ok_or_else(|| {
+            user_error("Git metadata disappeared during synchronization; retry the command")
+        })?;
+        git_sync::git(
+            &path,
+            &["update-ref", "--no-deref", "HEAD", &head.hex()],
+            b"",
+            progress,
+        )
+        .map_err(user_error)?;
+    }
+
     let heads = jj_lib::revset::RevsetExpression::commits(ids.into_iter().collect())
         .heads()
         .evaluate(repo.as_ref())?
@@ -486,9 +529,11 @@ async fn import_git_attempt(
     let helper = command.workspace_helper_no_snapshot(ui).await?;
     let path = helper.workspace_root().join(".git");
     if jj_lib::workspace::has_virtual_git(helper.workspace_root()) {
-        return Err(user_error(
-            "Remove the virtual Git view with `kk virtual-git clean` before Git synchronization",
-        ));
+        return Err(user_error(format!(
+            "Legacy virtual Git view at {} is unsupported; use an older kk version supporting `kk \
+             virtual-git clean` to remove it before Git synchronization",
+            path.display()
+        )));
     }
     let source = gix::open(&path).map_err(user_error)?;
     if source.object_hash() != jj_lib::git::get_git_repo(helper.repo().store())?.object_hash() {

@@ -87,8 +87,6 @@ mod undo;
 mod unsign;
 mod util;
 mod version;
-#[cfg(feature = "git")]
-mod virtual_git;
 mod workspace;
 
 use std::fmt::Debug;
@@ -219,9 +217,6 @@ enum Command {
     #[command(subcommand)]
     Util(util::UtilCommand),
     Version(version::VersionArgs),
-    #[cfg(feature = "git")]
-    #[command(subcommand)]
-    VirtualGit(virtual_git::VirtualGitCommand),
     #[command(subcommand)]
     Workspace(workspace::WorkspaceCommand),
 }
@@ -310,8 +305,6 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::SyncFromGit(args) => git_sync::from_git(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::SyncToGit(args) => git_sync::to_git(ui, command_helper, args).await,
-        #[cfg(feature = "git")]
-        Command::VirtualGit(args) => virtual_git::run(ui, command_helper, args).await,
         Command::Tag(args) => tag::cmd_tag(ui, command_helper, args).await,
         Command::Undo(args) => undo::cmd_undo(ui, command_helper, args).await,
         Command::Unsign(args) => unsign::cmd_unsign(ui, command_helper, args).await,

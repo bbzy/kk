@@ -554,6 +554,14 @@ async fn prepare_with_hook(
     }) else {
         return Ok(None);
     };
+    if crate::workspace::has_virtual_git(root) {
+        return fail(format!(
+            "Legacy virtual Git view at {} is unsupported; use an older kk version supporting `kk \
+             virtual-git clean` to remove it before migration",
+            root.join(".git").display()
+        ));
+    }
+
     let pending = root.join(".git").join(JOURNAL).exists()
         || root.join(".kk/repo/store/git").join(JOURNAL).exists();
     if !pending && (root.join(".kk").exists() || root.join(".jj").exists()) {

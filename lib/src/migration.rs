@@ -697,7 +697,11 @@ async fn inspect_with_access(
     let mut has_colocated_workspace = false;
     for root in workspaces.values() {
         if crate::workspace::has_virtual_git(root) {
-            continue;
+            return fail(format!(
+                "Legacy virtual Git view at {} is unsupported; use an older kk version supporting \
+                 `kk virtual-git clean` to remove it before migration",
+                root.join(".git").display()
+            ));
         }
         let dot_git = root.join(".git");
         let metadata = match fs::symlink_metadata(&dot_git) {
