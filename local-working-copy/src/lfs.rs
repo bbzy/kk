@@ -35,7 +35,7 @@ use jj_core::matchers::EverythingMatcher;
 use jj_core::merge::Merge;
 use jj_core::merged_tree_builder::MergedTreeBuilder;
 use crate::lfs_manifest::Manifest;
-const POINTER_LIMIT: u64 = 1024;
+use jj_core::lfs_pointer::POINTER_LIMIT;
 
 /// Reconciles the tracked LFS manifest after paths are removed from the tree.
 pub async fn reconcile_manifest(root: &Path, tree: &MergedTree) -> io::Result<MergedTree> {

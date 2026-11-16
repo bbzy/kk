@@ -474,6 +474,24 @@ impl GitBackend {
         self.base_repo.path()
     }
 
+    /// Returns a file blob's uncompressed size without reading its contents.
+    pub fn file_size(&self, id: &FileId) -> BackendResult<u64> {
+        let repo = self.git_repo();
+        let oid = validate_git_object_id(&repo, id)?;
+        let header = repo
+            .try_find_header(oid)
+            .map_err(|err| to_read_object_err(err, id))?
+            .ok_or_else(|| not_found_err(id))?;
+        if header.kind() != gix::objs::Kind::Blob {
+            return Err(to_read_object_err(
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "Expected a file blob"),
+                id,
+            ));
+        }
+
+        Ok(header.size())
+    }
+
     /// Records validated bundle metadata without walking ancestors or importing refs.
     pub fn import_bundle_metadata(&self, commits: &[(CommitId, Commit)]) -> BackendResult<()> {
         self.import_bundle_metadata_inner(commits, true)

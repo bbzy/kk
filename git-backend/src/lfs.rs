@@ -32,7 +32,7 @@ use tempfile::NamedTempFile;
 use jj_local_util::file_util;
 use crate::git_backend::GitBackend;
 
-const POINTER_LIMIT: u64 = 1024;
+use jj_core::lfs_pointer::POINTER_LIMIT;
 #[cfg(test)]
 const VERSION: &str = "https://git-lfs.github.com/spec/v1";
 

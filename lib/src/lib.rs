@@ -47,6 +47,8 @@ pub use jj_local_working_copy::eol;
 pub mod evolution;
 pub mod extensions_map;
 pub use jj_core::files;
+#[cfg(feature = "git")]
+pub mod file_object;
 pub use jj_local_util::file_util;
 pub use jj_local_util::metadata;
 pub mod fileset;

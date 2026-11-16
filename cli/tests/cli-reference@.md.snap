@@ -55,11 +55,13 @@ This document contains the help content for the `kk` command-line program.
 * [`kk file`↴](#kk-file)
 * [`kk file annotate`↴](#kk-file-annotate)
 * [`kk file chmod`↴](#kk-file-chmod)
+* [`kk file content`↴](#kk-file-content)
 * [`kk file delete`↴](#kk-file-delete)
 * [`kk file edit`↴](#kk-file-edit)
 * [`kk file list`↴](#kk-file-list)
 * [`kk file search`↴](#kk-file-search)
 * [`kk file show`↴](#kk-file-show)
+* [`kk file size`↴](#kk-file-size)
 * [`kk file track`↴](#kk-file-track)
 * [`kk file untrack`↴](#kk-file-untrack)
 * [`kk fix`↴](#kk-fix)
@@ -1442,11 +1444,13 @@ File operations
 
 * `annotate` — Show the source change for each line of the target file
 * `chmod` — Sets or removes the executable bit for paths in the repo
+* `content` — Print a file object's contents, resolving locally cached LFS payloads
 * `delete` — Delete files from the given revision
 * `edit` — Edit the contents of a file in a revision
 * `list` — List files in a revision
 * `search` — Search for content in files
 * `show` — Print contents of files in a revision
+* `size` — Print a file object's size in bytes, using the declared size for LFS files
 * `track` — Start tracking specified paths in the working copy
 * `untrack` — Stop tracking specified paths in the working copy
 
@@ -1504,6 +1508,18 @@ Unlike the POSIX `chmod`, `kk file chmod` also works on Windows, on conflicted f
 * `-r`, `--revision <REVSET>` — The revision to update
 
   Default value: `@`
+
+
+
+## `kk file content`
+
+Print a file object's contents, resolving locally cached LFS payloads
+
+**Usage:** `kk file content <ID>`
+
+###### **Arguments:**
+
+* `<ID>` — Full hexadecimal file blob ID
 
 
 
@@ -1638,6 +1654,18 @@ If the given path is a directory, files in the directory will be visited recursi
    [TreeEntry]: https://docs.jj-vcs.dev/latest/templates/#treeentry-type
 
    [templates]: https://docs.jj-vcs.dev/latest/templates/
+
+
+
+## `kk file size`
+
+Print a file object's size in bytes, using the declared size for LFS files
+
+**Usage:** `kk file size <ID>`
+
+###### **Arguments:**
+
+* `<ID>` — Full hexadecimal file blob ID
 
 
 

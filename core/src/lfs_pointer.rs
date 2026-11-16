@@ -17,7 +17,8 @@
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 
-const POINTER_LIMIT: u64 = 1024;
+/// Exclusive upper bound on the size of an LFS pointer.
+pub const POINTER_LIMIT: u64 = 1024;
 const VERSION: &str = "https://git-lfs.github.com/spec/v1";
 
 /// The content address and size described by a Git LFS pointer.
