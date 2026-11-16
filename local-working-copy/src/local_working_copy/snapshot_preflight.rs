@@ -321,7 +321,7 @@ mod tests {
     use crate::local_working_copy::LockedLocalWorkingCopy;
     use jj_config::settings::UserSettings;
     use testutils::TestResult;
-    use jj_working_copy::working_copy::WorkingCopy;
+    use jj_working_copy::working_copy::WorkingCopy as _;
 
     struct Fixture {
         _directory: tempfile::TempDir,
