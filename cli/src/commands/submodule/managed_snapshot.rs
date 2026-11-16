@@ -88,15 +88,29 @@ struct SnapshotProof {
     #[serde(default)]
     reusable_leaf: bool,
     #[serde(default)]
-    native: Option<NativeLeaf>,
+    reusable_subtree: bool,
+    #[serde(default)]
+    native: Option<NativeSnapshot>,
 }
 
 #[cfg(feature = "watchman")]
 #[derive(serde::Deserialize, serde::Serialize)]
-struct NativeLeaf {
+struct NativeSnapshot {
     state: String,
     change: Vec<u8>,
     inputs: jj_lib::submodule::managed_inputs::Inputs,
+    #[serde(default)]
+    structure: Option<String>,
+    #[serde(default)]
+    children: Vec<NativeChild>,
+}
+
+#[cfg(feature = "watchman")]
+#[derive(serde::Deserialize, serde::Serialize)]
+struct NativeChild {
+    id: Identity,
+    disk: PathBuf,
+    commit: Vec<u8>,
 }
 
 #[cfg(feature = "watchman")]
@@ -368,15 +382,13 @@ impl Observer<'_> {
         Box::pin(async move {
             let scope = self.registry.scope(id);
             #[cfg(feature = "watchman")]
-            if let Some(snapshot) = self.reuse_native_leaf(id, &disk, &scope)? {
+            if let Some(snapshot) = self.reuse_native_snapshot(id, &disk, &scope)? {
                 return Ok(snapshot);
             }
             let mut states = SubmoduleStates::load_managed(&scope)?;
             let placements: BTreeMap<_, _> = self.registry.placements(id)?.into_iter().collect();
             #[cfg(feature = "watchman")]
-            let leaf = states.modules.is_empty() && placements.is_empty();
-            #[cfg(feature = "watchman")]
-            let native_before = self.native_context.as_ref().filter(|_| leaf).and_then(|_| {
+            let native_before = self.native_context.as_ref().and_then(|_| {
                 jj_lib::submodule::managed_inputs::Prepared::new(
                     self.registry.git_store_path(id).ok()?,
                 )
@@ -391,6 +403,8 @@ impl Observer<'_> {
                 .ok_or_else(|| user_error("Managed module was unloaded during snapshot"))?;
             let current = store.get_commit_async(&current_id).await?;
             let mut updates = Vec::new();
+            #[cfg(feature = "watchman")]
+            let mut snapshot_children = Vec::new();
             if !states.modules.is_empty() {
                 for declaration in ModulesFile::load(&disk)?.modules()? {
                     let Some(state) = states
@@ -429,7 +443,15 @@ impl Observer<'_> {
                     let Some(TreeValue::GitSubmodule(expected)) = value.as_normal() else {
                         continue;
                     };
-                    let actual = self.snapshot_module(*child_id, child_disk, report).await?;
+                    let actual = self
+                        .snapshot_module(*child_id, child_disk.clone(), report)
+                        .await?;
+                    #[cfg(feature = "watchman")]
+                    snapshot_children.push(NativeChild {
+                        id: *child_id,
+                        disk: child_disk,
+                        commit: actual.id.to_bytes(),
+                    });
                     if let Some(mut state) = states
                         .modules
                         .get_mut(declaration.path.as_internal_file_string())
@@ -490,7 +512,7 @@ impl Observer<'_> {
                             &store,
                         )?;
                         proof.native = native_before.and_then(|before| {
-                            self.native_leaf(
+                            self.native_snapshot(
                                 before,
                                 &disk,
                                 &scope,
@@ -562,6 +584,13 @@ impl Observer<'_> {
                     )
                 })?;
             #[cfg(feature = "watchman")]
+            let reusable_subtree =
+                stats.untracked_paths.is_empty() && stats.invalid_utf8_paths.is_empty();
+            #[cfg(feature = "watchman")]
+            if !reusable_subtree && let Some(query) = &self.query {
+                query.mark_incomplete();
+            }
+            #[cfg(feature = "watchman")]
             let reusable_leaf = states.modules.is_empty()
                 && placements.is_empty()
                 && stats.untracked_paths.is_empty()
@@ -577,15 +606,15 @@ impl Observer<'_> {
             {
                 use jj_local_working_copy::protos::local_working_copy::watchman_clock::WatchmanClock as Clock;
                 let proof = self.query.as_ref().and_then(|query| {
-                    let clock = match module.idle_snapshot_clock()?.watchman_clock? {
-                        Clock::StringClock(clock) => clock,
-                        _ => return None,
+                    let Clock::StringClock(clock) = module.idle_snapshot_clock()?.watchman_clock?
+                    else {
+                        return None;
                     };
                     let files =
                         self.file_fingerprint(&disk, &store, &scope, Some(&options.base_ignores))?;
-                    let native = if reusable_leaf {
+                    let native = if reusable_subtree {
                         native_before.and_then(|before| {
-                            self.native_leaf(
+                            self.native_snapshot(
                                 before,
                                 &disk,
                                 &scope,
@@ -597,11 +626,16 @@ impl Observer<'_> {
                     } else {
                         None
                     };
+                    let native = native.map(|native| NativeSnapshot {
+                        children: snapshot_children,
+                        ..native
+                    });
                     Some(SnapshotProof {
                         coverage: query.coverage_clock().to_owned(),
                         clock,
                         files,
                         reusable_leaf,
+                        reusable_subtree,
                         native,
                     })
                 });
@@ -630,7 +664,7 @@ impl Observer<'_> {
     }
 
     #[cfg(feature = "watchman")]
-    fn native_leaf(
+    fn native_snapshot(
         &self,
         before: jj_lib::submodule::managed_inputs::Prepared,
         disk: &Path,
@@ -638,7 +672,7 @@ impl Observer<'_> {
         commit: &jj_lib::commit::Commit,
         ignores: &jj_lib::gitignore::GitIgnoreFile,
         files: &str,
-    ) -> Option<NativeLeaf> {
+    ) -> Option<NativeSnapshot> {
         let context = self.native_context.as_ref()?;
         if self
             .file_fingerprint(disk, commit.store(), scope, Some(ignores))?
@@ -647,10 +681,12 @@ impl Observer<'_> {
         {
             return None;
         }
-        Some(NativeLeaf {
+        Some(NativeSnapshot {
             state: self.state_fingerprint(disk, scope)?,
             change: commit.change_id().as_bytes().to_vec(),
             inputs: before.finish(context, commit.store(), ignores)?,
+            structure: self.structure_fingerprint(scope)?,
+            children: Vec::new(),
         })
     }
 
@@ -689,12 +725,45 @@ impl Observer<'_> {
     }
 
     #[cfg(feature = "watchman")]
-    fn reuse_native_leaf(
+    fn reuse_native_snapshot(
         &self,
         id: Identity,
         disk: &Path,
         scope: &jj_lib::metadata::MetadataScope,
     ) -> Result<Option<ModuleSnapshot>, CommandError> {
+        self.reuse_native_subtree(id, disk, scope, &mut HashSet::new())
+    }
+
+    #[cfg(feature = "watchman")]
+    fn structure_fingerprint(
+        &self,
+        scope: &jj_lib::metadata::MetadataScope,
+    ) -> Option<Option<String>> {
+        let inputs = NATIVE_COLLECTIONS
+            .iter()
+            .map(|kind| Some((kind.to_string(), scope.records(kind, b"").ok()?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(
+            inputs
+                .iter()
+                .any(|(_, records)| !records.is_empty())
+                .then(|| {
+                    jj_lib::hex_util::encode_hex(&jj_lib::content_hash::blake2b_hash(&inputs))
+                }),
+        )
+    }
+
+    #[cfg(feature = "watchman")]
+    fn reuse_native_subtree(
+        &self,
+        id: Identity,
+        disk: &Path,
+        scope: &jj_lib::metadata::MetadataScope,
+        visited: &mut HashSet<Identity>,
+    ) -> Result<Option<ModuleSnapshot>, CommandError> {
+        if !visited.insert(id) {
+            return Ok(None);
+        }
         let (Some(query), Some(context), jj_lib::fsmonitor::FsmonitorSettings::Watchman(config)) = (
             &self.query,
             &self.native_context,
@@ -729,9 +798,6 @@ impl Observer<'_> {
             };
             projected
         };
-        if projection.collections_nonempty.as_slice() != [false, false, false] {
-            return Ok(None);
-        }
         let [Some(encoded), Some(collection), Some(token), Some(checkout)] =
             projection.values.as_slice()
         else {
@@ -743,7 +809,7 @@ impl Observer<'_> {
         let Some(native) = proof.native.as_ref() else {
             return Ok(None);
         };
-        if !proof.reusable_leaf
+        if (!proof.reusable_leaf && !proof.reusable_subtree)
             || Some(proof.coverage.as_str()) != query.previous_clock()
             || native.change.len() != self.owner_change.as_bytes().len()
             || self.state_fingerprint_values(disk, collection, token, checkout) != native.state
@@ -752,6 +818,39 @@ impl Observer<'_> {
                 .matches(context, self.registry.git_store_path(id)?)
         {
             return Ok(None);
+        }
+        match &native.structure {
+            Some(expected)
+                if self.structure_fingerprint(scope).flatten().as_ref() != Some(expected) =>
+            {
+                return Ok(None);
+            }
+            None if projection.collections_nonempty.as_slice() != [false, false, false]
+                || !native.children.is_empty()
+                || !proof.reusable_leaf =>
+            {
+                return Ok(None);
+            }
+            _ => {}
+        }
+        // Validate descendants using their small records and external inputs.
+        // No Git stores, commit trees, or file-state collections are opened.
+        for child in &native.children {
+            if child.disk == disk || !child.disk.starts_with(disk) {
+                return Ok(None);
+            }
+            let Some(snapshot) = self.reuse_native_subtree(
+                child.id,
+                &child.disk,
+                &self.registry.scope(child.id),
+                visited,
+            )?
+            else {
+                return Ok(None);
+            };
+            if snapshot.id.as_bytes() != child.commit.as_slice() {
+                return Ok(None);
+            }
         }
         ManagedModuleWorkingCopy::check_directory(disk)?;
         let Some(current) =

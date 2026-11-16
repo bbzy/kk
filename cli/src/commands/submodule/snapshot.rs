@@ -3,6 +3,7 @@
 
 //! Conservative preflight for previously snapshotted leaf workspaces.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -46,13 +47,15 @@ pub(crate) struct SharedQuery {
     config: WatchmanConfig,
     previous_clock: Option<String>,
     clock: String,
-    result: (watchman::Clock, Option<Vec<PathBuf>>),
+    result_clock: watchman::Clock,
+    changed_paths: Option<BTreeSet<PathBuf>>,
     cache: DerivedData<Vec<String>>,
     key: Vec<u8>,
     parent_files: Option<String>,
     parent_clock: Option<String>,
     owner_managed: bool,
     parent_snapshotted: std::sync::atomic::AtomicBool,
+    complete: std::sync::atomic::AtomicBool,
 }
 
 impl SharedQuery {
@@ -64,7 +67,7 @@ impl SharedQuery {
         };
         parent.working_copy().downcast_ref::<LocalWorkingCopy>()?;
         let cache = DerivedDataStore::new(parent.repo_path().to_owned())
-            .namespace("submodule-snapshots", "watchman-shared-v1")
+            .namespace("submodule-snapshots", "watchman-shared-v2")
             .ok()?;
         let root = parent.workspace_root().to_owned();
         let canonical_root = root.canonicalize().ok()?;
@@ -107,13 +110,15 @@ impl SharedQuery {
             config,
             previous_clock,
             clock,
-            result,
+            result_clock: result.0,
+            changed_paths: result.1.map(|paths| paths.into_iter().collect()),
             cache,
             key,
             parent_files,
             parent_clock,
             owner_managed: parent.repo().loader().owner_metadata().is_some(),
             parent_snapshotted: std::sync::atomic::AtomicBool::new(false),
+            complete: std::sync::atomic::AtomicBool::new(true),
         }))
     }
 
@@ -129,9 +134,10 @@ impl SharedQuery {
         let canonical = root.canonicalize().ok()?;
         let prefix = canonical.strip_prefix(&self.canonical_root).ok()?;
         let paths = if covered {
-            self.result.1.as_ref().map(|paths| {
+            self.changed_paths.as_ref().map(|paths| {
                 paths
-                    .iter()
+                    .range(prefix.to_owned()..)
+                    .take_while(|path| path.starts_with(prefix))
                     .filter_map(|path| {
                         let relative = path.strip_prefix(prefix).ok()?;
                         // Metadata changes must not prevent a leaf snapshot cache hit.
@@ -149,7 +155,7 @@ impl SharedQuery {
         } else {
             None
         };
-        Some((self.result.0.clone(), paths))
+        Some((self.result_clock.clone(), paths))
     }
 
     pub(super) fn previous_clock(&self) -> Option<&str> {
@@ -157,7 +163,7 @@ impl SharedQuery {
     }
 
     pub(super) fn is_globally_empty(&self) -> bool {
-        self.result.1.as_ref().is_some_and(Vec::is_empty)
+        self.changed_paths.as_ref().is_some_and(BTreeSet::is_empty)
     }
 
     pub(super) fn coverage_clock(&self) -> &str {
@@ -205,7 +211,7 @@ impl SharedQuery {
                 local.prepare_shared_watchman_query(
                     None,
                     self.config.clone(),
-                    (self.result.0.clone(), None),
+                    (self.result_clock.clone(), None),
                 );
             }
         }
@@ -218,7 +224,16 @@ impl SharedQuery {
         }
     }
 
+    pub(crate) fn mark_incomplete(&self) {
+        self.complete
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
     pub(crate) async fn publish(&self, parent: &WorkspaceCommandHelper) {
+        if !self.complete.load(std::sync::atomic::Ordering::Acquire) {
+            tracing::debug!("Shared Watchman cursor not cached: incomplete snapshot diagnostics");
+            return;
+        }
         if !self
             .parent_snapshotted
             .load(std::sync::atomic::Ordering::Acquire)

@@ -1890,13 +1890,6 @@ pub(crate) struct SubmoduleObservationTask {
     managed: Option<submodule::managed::ManagedModules>,
 }
 
-#[cfg(feature = "watchman")]
-impl SubmoduleObservationTask {
-    pub(crate) fn has_candidates(&self) -> bool {
-        !self.candidates.is_empty()
-    }
-}
-
 /// Selects only already loaded children; never initializes or fetches a child.
 pub(crate) async fn prepare_submodule_observation(
     parent: &WorkspaceCommandHelper,

@@ -3659,6 +3659,198 @@ fn watchman_command(
     })
 }
 
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_root_preflight_without_modules() -> testutils::TestResult {
+    let mut env = TestEnvironment::default();
+    env.add_config(
+        "fsmonitor.backend='watchman'\nfsmonitor.watchman.register-snapshot-trigger=false\n",
+    );
+    env.add_env_var(
+        "KK_LOG",
+        "jj_lib::local_working_copy=debug,jj_lib::fsmonitor=info,jj_cli::commands::submodule=debug",
+    );
+    env.run_jj_in(".", ["init", "parent"]).success();
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    for index in 0..1056 {
+        parent.write_file(format!("file-{index:04}"), "original\n");
+    }
+    watchman_command(&parent, &["status"]).success();
+    let hit = "Reusing working-copy snapshot without loading file states";
+    let warm = watchman_command(&parent, &["status"]).success();
+    assert!(warm.stderr.raw().contains(hit), "{warm}");
+    assert_eq!(
+        warm.stderr
+            .raw()
+            .matches("Querying Watchman for changed files")
+            .count(),
+        1,
+        "{warm}"
+    );
+    parent.write_file("file-0000", "modified\n");
+    let edited = watchman_command(&parent, &["status"]).success();
+    assert!(!edited.stderr.raw().contains(hit), "{edited}");
+    assert_eq!(
+        edited
+            .stderr
+            .raw()
+            .matches("Querying Watchman for changed files")
+            .count(),
+        1,
+        "{edited}"
+    );
+    assert!(
+        watchman_command(&parent, &["status"])
+            .success()
+            .stderr
+            .raw()
+            .contains(hit)
+    );
+    assert!(
+        watchman_command(&parent, &["diff", "--git"])
+            .success()
+            .stdout
+            .raw()
+            .contains("+modified")
+    );
+
+    // Metadata changes are excluded from the root Watchman response. A missing
+    // proof still has to trigger the complete path, then become reusable again.
+    std::fs::remove_file(parent.root().join(".kk/working_copy/tree_state.snapshot"))?;
+    assert!(
+        !watchman_command(&parent, &["status"])
+            .success()
+            .stderr
+            .raw()
+            .contains(hit)
+    );
+    assert!(
+        watchman_command(&parent, &["status"])
+            .success()
+            .stderr
+            .raw()
+            .contains(hit)
+    );
+    parent.write_file("later", "not automatically tracked\n");
+    for _ in 0..2 {
+        let output = watchman_command(
+            &parent,
+            &["--config", "snapshot.auto-track='none()'", "status"],
+        )
+        .success();
+        assert!(
+            output
+                .stderr
+                .raw()
+                .contains("incomplete snapshot diagnostics"),
+            "{output}"
+        );
+        assert!(!output.stderr.raw().contains(hit), "{output}");
+    }
+    watchman_command(&parent, &["status"]).success();
+    assert!(
+        watchman_command(&parent, &["file", "list"])
+            .success()
+            .stdout
+            .raw()
+            .lines()
+            .any(|line| line == "later")
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_preflight_reuses_nested_subtree() {
+    let (mut env, url, _) = nested_fixture();
+    env.add_config(
+        "fsmonitor.backend='watchman'\nfsmonitor.watchman.register-snapshot-trigger=false\n",
+    );
+    env.add_env_var(
+        "KK_LOG",
+        "jj_cli::commands::submodule=debug,jj_lib::fsmonitor=info,jj_lib::local_working_copy=debug",
+    );
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    watchman_command(&parent, &["submodule", "add", &url, "child"]).success();
+    watchman_command(&parent, &["submodule", "load", "--recursive"]).success();
+    watchman_command(&parent, &["status"]).success();
+    let warm = watchman_command(&parent, &["status"]).success();
+    let hit = "Reusing managed module without opening Git";
+    assert_eq!(warm.stderr.raw().matches(hit).count(), 2, "{warm}");
+    assert_eq!(
+        warm.stderr
+            .raw()
+            .matches("Querying Watchman for changed files")
+            .count(),
+        1,
+        "{warm}"
+    );
+    assert!(
+        warm.stderr
+            .raw()
+            .contains("Reusing working-copy snapshot without loading file states"),
+        "{warm}"
+    );
+
+    let nested = env.work_dir("parent/child/nested");
+    nested.write_file("file", "nested change\n");
+    watchman_command(&parent, &["status"]).success();
+    assert_module_file(
+        &managed_commit(&env, "parent/child/nested"),
+        "file",
+        b"nested change\n",
+    );
+    let warm = watchman_command(&parent, &["status"]).success();
+    assert_eq!(warm.stderr.raw().matches(hit).count(), 2, "{warm}");
+
+    // A changed nested checkout must invalidate the ancestor proof even when
+    // the change is entirely inside the owner's excluded metadata directory.
+    watchman_command(&nested, &["describe", "-m", "metadata-only nested change"]).success();
+    watchman_command(&parent, &["status"]).success();
+    assert_module_file(
+        &managed_commit(&env, "parent/child/nested"),
+        "file",
+        b"nested change\n",
+    );
+    let nested_commit = managed_commit(&env, "parent/child/nested");
+    let outer = managed_commit(&env, "parent/child");
+    let value = pollster::block_on(
+        outer
+            .tree()
+            .path_value(jj_lib::repo_path::RepoPath::from_internal_string("nested").unwrap()),
+    )
+    .unwrap();
+    assert!(matches!(
+        value.as_normal(),
+        Some(jj_lib::backend::TreeValue::GitSubmodule(id)) if id == nested_commit.id()
+    ));
+    nested.write_file("later", "untracked descendant\n");
+    for _ in 0..2 {
+        let output = watchman_command(
+            &parent,
+            &["--config", "snapshot.auto-track='none()'", "status"],
+        )
+        .success();
+        assert!(
+            output
+                .stderr
+                .raw()
+                .contains("incomplete snapshot diagnostics"),
+            "{output}"
+        );
+    }
+    watchman_command(&parent, &["status"]).success();
+    assert_module_file(
+        &managed_commit(&env, "parent/child/nested"),
+        "later",
+        b"untracked descendant\n",
+    );
+}
+
 fn assert_single_owner_head(env: &TestEnvironment, directory: &str) {
     let (registry, module) = env.work_dir(directory).managed_module().unwrap();
     assert_eq!(

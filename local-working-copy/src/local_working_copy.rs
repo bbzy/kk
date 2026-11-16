@@ -148,6 +148,8 @@ mod clean;
 mod file_state_cache;
 #[cfg(feature = "git")]
 mod lfs_checkout;
+#[cfg(feature = "watchman")]
+mod snapshot_preflight;
 pub(crate) mod state_db;
 pub use state_db::revision as tree_state_revision;
 
@@ -1539,6 +1541,8 @@ pub struct TreeState {
     target_eol_strategy: TargetEolStrategy,
     configured_max_new_file_size: Option<u64>,
     conversion_fingerprint: Option<u64>,
+    #[cfg(feature = "watchman")]
+    snapshot_proof: Option<snapshot_preflight::SnapshotProof>,
     #[cfg(feature = "git")]
     pending_lfs_checkout: Option<PendingLfsCheckout>,
 }
@@ -1677,6 +1681,8 @@ impl TreeState {
             target_eol_strategy,
             configured_max_new_file_size: *max_new_file_size,
             conversion_fingerprint: None,
+            #[cfg(feature = "watchman")]
+            snapshot_proof: None,
             #[cfg(feature = "git")]
             pending_lfs_checkout: Some(PendingLfsCheckout::default()),
         }
@@ -1833,6 +1839,10 @@ impl TreeState {
         new_tree: &MergedTree,
         attribute_rules_unchanged: bool,
     ) -> Result<(), BackendError> {
+        #[cfg(feature = "watchman")]
+        {
+            self.snapshot_proof = None;
+        }
         #[cfg(feature = "git")]
         if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
             crate::lfs::state::reconcile_snapshot(
@@ -2088,6 +2098,8 @@ impl TreeState {
                 .restore_encoded(proto.pending_lfs_checkout.take().unwrap());
         }
         result?;
+        #[cfg(feature = "watchman")]
+        self.save_snapshot_proof();
         #[cfg(feature = "git")]
         if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
             crate::lfs::state::flush(backend);
@@ -2097,6 +2109,10 @@ impl TreeState {
 
     fn reset_watchman(&mut self) {
         self.watchman_clock.take();
+        #[cfg(feature = "watchman")]
+        {
+            self.snapshot_proof = None;
+        }
     }
 
     /// Installs the root owner's query after it validates coverage for this module.
@@ -2137,31 +2153,15 @@ impl TreeState {
         &self,
         config: &WatchmanConfig,
     ) -> Result<(watchman::Clock, Option<Vec<PathBuf>>), TreeStateError> {
-        let prepared = self.prepared_watchman_query.lock().unwrap().take();
-        if let Some(mut prepared) = prepared
-            && &prepared.config == config
-        {
-            let sources_match =
-                watchman_query_sources(&self.state_path, self.owner_metadata.as_ref()).as_ref()
-                    == Some(&prepared.sources);
-            if prepared.shared {
-                // The shared query predates this snapshot. If the working-copy
-                // state changed, crawl again, retaining that earlier safe anchor.
-                if !sources_match
-                    || prepared.previous_clock.as_ref() != self.watchman_clock.as_ref()
-                {
-                    prepared.result.1 = None;
-                }
-                return Ok(prepared.result);
-            }
-            if prepared.previous_clock.as_ref() == self.watchman_clock.as_ref() && sources_match {
-                return Ok(prepared.result);
-            }
-        }
-        let previous_clock = self.watchman_clock.clone().map(watchman::Clock::from);
-        watchman::query_changed_files(&self.working_copy_path, config, previous_clock)
-            .await
-            .map_err(TreeStateError::Fsmonitor)
+        snapshot_preflight::query_watchman(
+            &self.working_copy_path,
+            &self.state_path,
+            self.owner_metadata.as_ref(),
+            self.watchman_clock.as_ref(),
+            &self.prepared_watchman_query,
+            config,
+        )
+        .await
     }
 
     /// Returns whether a Watchman trigger is registered for the working copy.
@@ -2207,6 +2207,10 @@ impl TreeState {
         &mut self,
         options: &SnapshotOptions<'_>,
     ) -> Result<(bool, SnapshotStats), SnapshotError> {
+        #[cfg(feature = "watchman")]
+        {
+            self.snapshot_proof = None;
+        }
         self.snapshot_boundary_needed
             .store(false, AtomicOrdering::Relaxed);
         if self.owner_metadata.is_some() {
@@ -2267,6 +2271,13 @@ impl TreeState {
                 source,
                 self.file_states.snapshot_validated,
             );
+        }
+        #[cfg(feature = "watchman")]
+        {
+            self.record_snapshot_proof(options, &stats);
+            if !is_dirty {
+                self.save_snapshot_proof();
+            }
         }
         Ok((is_dirty, stats))
     }
@@ -2841,14 +2852,26 @@ impl TreeState {
         let matcher: Option<Box<dyn Matcher>> = match changed_files {
             None => None,
             Some(changed_files) => {
+                let Ok(paths) = changed_files
+                    .iter()
+                    .map(|path| RepoPathBuf::from_relative_path(path))
+                    .collect::<Result<Vec<_>, _>>()
+                else {
+                    // An unrepresentable notification still denotes a change.
+                    // Scan it to preserve invalid-filename diagnostics.
+                    return Ok(FsmonitorMatcher {
+                        matcher: None,
+                        watchman_clock,
+                        should_update_watchman_clock,
+                    });
+                };
                 let submodules = PrefixMatcher::new(submodule_updates.iter().map(|(path, _)| path));
                 let submodule_roots: HashSet<_> =
                     submodule_updates.iter().map(|(path, _)| path).collect();
                 let (repo_paths, rule_prefixes) = trace_span!("processing fsmonitor paths")
                     .in_scope(|| {
-                        let repo_paths = changed_files
-                            .iter()
-                            .filter_map(|path| RepoPathBuf::from_relative_path(path).ok())
+                        let repo_paths = paths
+                            .into_iter()
                             .filter(|path| {
                                 !submodules.matches(path) || submodule_roots.contains(path)
                             })
@@ -4012,6 +4035,10 @@ impl TreeState {
         &mut self,
         sparse_patterns: Vec<RepoPathBuf>,
     ) -> Result<CheckoutStats, CheckoutError> {
+        #[cfg(feature = "watchman")]
+        {
+            self.snapshot_proof = None;
+        }
         let tree = self.tree.clone();
         let old_matcher = PrefixMatcher::new(&self.sparse_patterns);
         let new_matcher = PrefixMatcher::new(&sparse_patterns);
@@ -4661,6 +4688,8 @@ pub struct LocalWorkingCopy {
     checkout_state: CheckoutState,
     owner_metadata: Option<MetadataScope>,
     tree_state: OnceCell<TreeState>,
+    #[cfg(feature = "watchman")]
+    tree_metadata: OnceCell<snapshot_preflight::TreeMetadata>,
     sparse_patterns: OnceCell<Vec<RepoPathBuf>>,
     tree_state_settings: TreeStateSettings,
     #[cfg(feature = "watchman")]
@@ -4673,7 +4702,7 @@ struct PreparedWatchmanQuery {
     previous_clock: Option<crate::protos::local_working_copy::WatchmanClock>,
     config: WatchmanConfig,
     shared: bool,
-    result: (watchman::Clock, Option<Vec<PathBuf>>),
+    result: Result<(watchman::Clock, Option<Vec<PathBuf>>), TreeStateError>,
 }
 
 #[cfg(feature = "watchman")]
@@ -4694,7 +4723,7 @@ impl PreparedWatchmanQuery {
             previous_clock,
             config,
             shared: true,
-            result,
+            result: Ok(result),
         }
     }
 }
@@ -4748,6 +4777,15 @@ impl WorkingCopy for LocalWorkingCopy {
     }
 
     fn tree(&self) -> Result<&MergedTree, WorkingCopyStateError> {
+        #[cfg(feature = "watchman")]
+        if self.tree_state.get().is_none()
+            && matches!(
+                self.tree_state_settings.fsmonitor_settings,
+                FsmonitorSettings::Watchman(_)
+            )
+        {
+            return Ok(&self.tree_metadata()?.tree);
+        }
         Ok(self.tree_state()?.current_tree())
     }
 
@@ -4781,6 +4819,8 @@ impl WorkingCopy for LocalWorkingCopy {
             // TODO: It's expensive to reload the whole tree. We should copy it from `self` if it
             // hasn't changed.
             tree_state: OnceCell::new(),
+            #[cfg(feature = "watchman")]
+            tree_metadata: OnceCell::new(),
             sparse_patterns: OnceCell::new(),
             tree_state_settings: self.tree_state_settings.clone(),
             #[cfg(feature = "watchman")]
@@ -4896,6 +4936,8 @@ impl LocalWorkingCopy {
             checkout_state,
             owner_metadata: Some(scope),
             tree_state: OnceCell::new(),
+            #[cfg(feature = "watchman")]
+            tree_metadata: OnceCell::new(),
             sparse_patterns: OnceCell::new(),
             tree_state_settings,
             #[cfg(feature = "watchman")]
@@ -4943,6 +4985,8 @@ impl LocalWorkingCopy {
             checkout_state,
             owner_metadata: None,
             tree_state: OnceCell::with_value(tree_state),
+            #[cfg(feature = "watchman")]
+            tree_metadata: OnceCell::new(),
             sparse_patterns: OnceCell::new(),
             tree_state_settings,
             #[cfg(feature = "watchman")]
@@ -4970,6 +5014,8 @@ impl LocalWorkingCopy {
             checkout_state,
             owner_metadata: None,
             tree_state: OnceCell::new(),
+            #[cfg(feature = "watchman")]
+            tree_metadata: OnceCell::new(),
             sparse_patterns: OnceCell::new(),
             tree_state_settings,
             #[cfg(feature = "watchman")]
@@ -5082,7 +5128,7 @@ impl LocalWorkingCopy {
                 previous_clock: Some(previous_clock),
                 config,
                 shared: false,
-                result,
+                result: Ok(result),
             });
         }
     }
@@ -5118,8 +5164,14 @@ impl LocalWorkingCopy {
         let local = locked
             .downcast_ref::<LockedLocalWorkingCopy>()
             .expect("local working copy");
-        let state = local.wc.tree_state()?;
-        Ok(state.idle_snapshot_clock())
+        if let Some(state) = local.wc.tree_state.get() {
+            return Ok(state.idle_snapshot_clock());
+        }
+        let metadata = local.wc.tree_metadata()?;
+        Ok(metadata
+            .idle()
+            .then(|| metadata.proto.watchman_clock.clone())
+            .flatten())
     }
 
     fn tree_state_mut(&mut self) -> Result<&mut TreeState, WorkingCopyStateError> {
@@ -5257,6 +5309,12 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
         &mut self,
         options: &SnapshotOptions,
     ) -> Result<(MergedTree, SnapshotStats), SnapshotError> {
+        #[cfg(feature = "watchman")]
+        if self.wc.tree_state.get().is_none()
+            && let Some(tree) = self.wc.snapshot_unchanged(options).await?
+        {
+            return Ok((tree, SnapshotStats::default()));
+        }
         let tree_state = self.wc.tree_state_mut()?;
         let (is_dirty, stats) = tree_state.snapshot(options).await?;
         self.tree_state_dirty |= is_dirty;

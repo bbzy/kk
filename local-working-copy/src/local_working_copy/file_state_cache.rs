@@ -111,6 +111,50 @@ pub(super) fn source_signature(path: &Path) -> Option<Signature> {
     }
 }
 
+#[cfg(feature = "watchman")]
+pub(super) fn snapshot_proof(
+    directory: &Path,
+    source: Signature,
+) -> Option<super::snapshot_preflight::SnapshotProof> {
+    let file = File::open(directory.join("tree_state.snapshot")).ok()?;
+    let mut bytes = Vec::new();
+    file.take(4097).read_to_end(&mut bytes).ok()?;
+    if bytes.len() < 68
+        || bytes.len() > 4096
+        || &bytes[..8] != b"KKSNP002"
+        || bytes[8..64] != source.0
+        || crc32fast::hash(&bytes[..bytes.len() - 4]) != u32_at(&bytes, bytes.len() - 4)
+    {
+        return None;
+    }
+    serde_json::from_slice(&bytes[64..bytes.len() - 4]).ok()
+}
+
+#[cfg(feature = "watchman")]
+pub(super) fn save_snapshot_proof(
+    directory: &Path,
+    source: Signature,
+    proof: &super::snapshot_preflight::SnapshotProof,
+) {
+    let Ok(body) = serde_json::to_vec(proof) else {
+        return;
+    };
+    let mut bytes = b"KKSNP002".to_vec();
+    bytes.extend(source.0);
+    bytes.extend(body);
+    bytes.extend(crc32fast::hash(&bytes).to_le_bytes());
+    if fs::read(directory.join("tree_state.snapshot"))
+        .ok()
+        .as_deref()
+        == Some(bytes.as_slice())
+    {
+        return;
+    }
+    if let Err(err) = write_named_cache(directory, "tree_state.snapshot", &bytes) {
+        tracing::debug!(%err, "could not cache snapshot proof");
+    }
+}
+
 // The boundary is derived from a completed scan of these exact file-state rows.
 // Losing it only makes the next scan recheck files with racy timestamps.
 pub(super) fn snapshot_mtime(
