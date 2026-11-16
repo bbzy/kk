@@ -319,7 +319,7 @@ fn test_owned_unshallow_restores_authority(interrupted: bool, publication_failur
         .history_state()
         .unwrap()
         .clone();
-    assert!(state.discarded.is_empty());
+    assert!(!serde_json::to_string(&state).unwrap().contains("discarded"));
     assert!(state.graph.unwrap().missing.is_empty());
     drop(loader);
     drop(factories);
@@ -376,6 +376,7 @@ fn test_owned_shallow_collects_module_history(
             )]
             .into_iter()
             .collect(),
+            &Default::default(),
         )
         .unwrap();
     owner.commit().unwrap();
@@ -1342,7 +1343,7 @@ fn test_fetch_unshallow_restores_collected_history_and_removes_protection() {
     );
     assert!(git::open(work.git_dir()).find_blob(fixture.blob).is_ok());
     let state = history_state(&work.root().join(".kk/repo"));
-    assert!(state.discarded.is_empty());
+    assert!(!serde_json::to_string(&state).unwrap().contains("discarded"));
     assert!(!work.root().join(".kk/repo/unshallow-journal").exists());
 
     set_ref(&fixture.remote, "refs/heads/restored", fixture.discarded);
@@ -1429,20 +1430,15 @@ fn test_fetch_unshallow_preserves_protection_for_unrestored_history() {
     .unwrap();
     work.run_jj(["fetch", "--unshallow", "--branch", "master"])
         .success();
-    let state = history_state(&work.root().join(".kk/repo"));
     assert!(
-        state
-            .discarded
-            .contains(&jj_lib::backend::CommitId::from_bytes(
-                old.commit_id.as_bytes()
-            ))
+        git::open(work.git_dir())
+            .find_commit(old.commit_id)
+            .is_err()
     );
     assert!(
-        !state
-            .discarded
-            .contains(&jj_lib::backend::CommitId::from_bytes(
-                fixture.discarded.as_bytes()
-            ))
+        git::open(work.git_dir())
+            .find_commit(fixture.discarded)
+            .is_ok()
     );
     set_ref(&fixture.remote, "refs/heads/still-discarded", old.commit_id);
     work.run_jj(["fetch"]).success();
@@ -1602,7 +1598,11 @@ fn test_fetch_unshallow_recovers_changed_boundaries_and_failed_reindex() {
         target(&work, &fixture.discarded.to_string()),
         fixture.discarded.to_string()
     );
-    assert!(history_state(&repo_path).discarded.is_empty());
+    assert!(
+        !serde_json::to_string(&history_state(&repo_path))
+            .unwrap()
+            .contains("discarded")
+    );
     assert!(!repo_path.join("unshallow-journal").exists());
 }
 
@@ -1748,12 +1748,7 @@ fn test_fetch_unshallow_since_only_extends_history(object_hash: &str, collected:
         .success();
     assert_eq!(dated_history(&work), "day 30\nday 20\n");
     assert!(git::open(work.git_dir()).find_commit(commits[1]).is_err());
-    assert!(
-        history_state(&work.root().join(".kk/repo"))
-            .discarded
-            .iter()
-            .all(|id| id.as_bytes() != commits[2].as_bytes())
-    );
+    assert!(git::open(work.git_dir()).find_commit(commits[2]).is_ok());
     work.run_jj(["fetch", "--unshallow", "--since", "2001-01-29"])
         .success();
     assert_eq!(dated_history(&work), "day 30\nday 20\n");
@@ -2194,4 +2189,50 @@ fn test_shallow_rebuilds_missing_index_without_restoring_pruned_history() {
     assert_eq!(current(&work), expected);
     let git = gix::open(work.git_dir()).unwrap();
     assert!(git.find_object(fixture.discarded).is_err());
+}
+
+#[test]
+fn test_legacy_discarded_layout_upgrade_is_atomic_and_readonly_safe() {
+    use jj_lib::metadata::{MetadataStore, ROOT};
+    let env = TestEnvironment::default();
+    let _fixture = setup_format(&env, true);
+    let work = env.work_dir("repo");
+    let repository = work.root().join(".kk/repo");
+    let before = current(&work);
+    let database = MetadataStore::load(&repository.join("metadata.db"), true).unwrap();
+    let owner = database.session().unwrap();
+    owner.begin().unwrap();
+    let original =
+        serde_json::to_vec(&serde_json::json!({"discarded":vec!["a".repeat(40);4096]})).unwrap();
+    owner
+        .scope(ROOT, ROOT)
+        .set_record("history", b"layout", None)
+        .unwrap();
+    owner
+        .scope(ROOT, ROOT)
+        .set_record("history", b"state", Some(original.clone()))
+        .unwrap();
+    owner.commit().unwrap();
+    let failed = work.run_jj(["--ignore-working-copy", "log", "--no-graph", "-r", "@"]);
+    assert!(!failed.status.success());
+    assert!(failed.stderr.raw().contains("kk status"));
+    assert_eq!(
+        database
+            .snapshot()
+            .unwrap()
+            .record(ROOT, ROOT, "history", b"state")
+            .unwrap(),
+        Some(original)
+    );
+    work.run_jj(["status"]).success();
+    assert_eq!(current(&work), before);
+    let state = database
+        .snapshot()
+        .unwrap()
+        .record(ROOT, ROOT, "history", b"state")
+        .unwrap()
+        .unwrap();
+    assert_eq!(state, b"{}");
+    work.run_jj(["--ignore-working-copy", "log", "--no-graph", "-r", "@"])
+        .success();
 }

@@ -631,9 +631,6 @@ pub(super) async fn missing(
             let mut present = false;
             if let Some((module_id, store, _)) = target {
                 let id = CommitId::from_bytes(oid.as_bytes());
-                if backend.unwrap().history_state()?.discarded.contains(&id) {
-                    return Err(invalid("Sync would restore discarded module history"));
-                }
                 if registry
                     .repository_scope(*module_id)
                     .object("git-extra", id.as_bytes())
@@ -957,10 +954,6 @@ fn install_impl(
             )
             .map_err(|err| invalid(err.to_string()))?;
         let backend = get_git_backend(&store).map_err(|err| invalid(err.to_string()))?;
-        let discarded = &backend.history_state()?.discarded;
-        if commits.iter().any(|(id, _)| discarded.contains(id)) {
-            return Err(invalid("Bundle would restore discarded module history"));
-        }
         let retained = retained_parents(&registry.repository_scope(module.id), backend, commits)?;
         super::import_pack(
             &directory.join(format!("module-{source}.pack")),
@@ -1105,7 +1098,6 @@ fn retained_parents(
     commits: &[(CommitId, crate::backend::Commit)],
 ) -> Result<BTreeSet<CommitId>> {
     let selected: BTreeSet<_> = commits.iter().map(|(id, _)| id).collect();
-    let state = backend.history_state()?;
     let git = backend.git_repo();
     let mut retained = BTreeSet::new();
     for (_, commit) in commits {
@@ -1113,7 +1105,6 @@ fn retained_parents(
             if selected.contains(parent)
                 || retained.contains(parent)
                 || parent.as_bytes().iter().all(|byte| *byte == 0)
-                || state.discarded.contains(parent)
                 || scope
                     .object("git-extra", parent.as_bytes())
                     .map_err(io::Error::other)?

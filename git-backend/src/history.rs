@@ -14,15 +14,13 @@ use jj_core::object_id::ObjectId as _;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::git_backend::GitBackend;
+/// Published parent-edge projection. Removed OIDs belong only to maintenance intent.
+pub const HISTORY_FORMAT: &[u8] = b"graph-only-v1";
 
-/// Repository-wide record of history deliberately removed by this command.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// Repository-wide projection of currently unavailable parent edges.
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShallowState {
-    /// The union of commits removed by completed or recovering shallow operations.
-    #[serde(with = "commit_ids")]
-    pub discarded: BTreeSet<CommitId>,
     /// Version two records independently missing parent edges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<HistoryGraph>,
@@ -40,51 +38,24 @@ pub struct HistoryGraph {
     pub missing: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// A validated snapshot that defers constructing maintenance-only IDs.
-pub(crate) struct HistoryView {
-    pub(crate) graph: Option<HistoryGraph>,
-    source: Option<Vec<u8>>,
-}
-
 #[derive(Deserialize)]
-#[serde(rename = "ShallowState", deny_unknown_fields)]
-struct GraphRecord {
-    #[serde(rename = "discarded", deserialize_with = "commit_ids::validate_only")]
-    _discarded: (),
+#[serde(deny_unknown_fields)]
+struct HistoryRecord {
+    #[serde(default, rename = "discarded")]
+    _legacy_discarded: serde::de::IgnoredAny,
     #[serde(default)]
     graph: Option<HistoryGraph>,
 }
 
-impl HistoryView {
-    pub(crate) fn from_source(source: Option<Vec<u8>>) -> io::Result<Self> {
-        let graph = source
-            .as_ref()
-            .map(|bytes| {
-                let record: GraphRecord =
-                    serde_json::from_slice(bytes).map_err(io::Error::other)?;
-                if let Some(graph) = &record.graph {
-                    graph.validate()?;
-                }
-                Ok::<_, io::Error>(record.graph)
-            })
-            .transpose()?
-            .flatten();
-        Ok(Self { graph, source })
-    }
-
-    pub(crate) fn load(repo_path: &Path) -> io::Result<Self> {
-        match fs::read(repo_path.join("shallow-state")) {
-            Ok(bytes) => Self::from_source(Some(bytes)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Self::from_source(None),
-            Err(err) => Err(err),
+impl<'de> Deserialize<'de> for ShallowState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let record = HistoryRecord::deserialize(deserializer)?;
+        if let Some(graph) = &record.graph {
+            graph.validate().map_err(serde::de::Error::custom)?;
         }
-    }
-
-    pub(crate) fn full_state(&self) -> io::Result<ShallowState> {
-        match &self.source {
-            Some(bytes) => serde_json::from_slice(bytes).map_err(io::Error::other),
-            None => Ok(ShallowState::default()),
-        }
+        Ok(Self {
+            graph: record.graph,
+        })
     }
 }
 
@@ -151,6 +122,62 @@ impl ShallowState {
         atomic_write(&repo_path.join("shallow-state"), &serde_json::to_vec(self)?)
     }
 
+    /// Reconciles an explicit unshallow fetch with the current native boundaries.
+    ///
+    /// Only history reachable from retained boundaries or Git references is
+    /// admitted. Incidental objects outside that history do not restore edges.
+    pub fn reconcile_native_history(
+        &mut self,
+        backend: &crate::git_backend::GitBackend,
+    ) -> BackendResult<bool> {
+        let Some(graph) = &self.graph else {
+            return Ok(false);
+        };
+        let git = backend.git_repo();
+        let boundaries: BTreeSet<_> = backend.shallow_boundary_ids()?.into_iter().collect();
+        let mut pending: Vec<_> = graph
+            .missing
+            .keys()
+            .map(|id| CommitId::try_from_hex(id).unwrap())
+            .collect();
+        let references = git
+            .references()
+            .map_err(|err| BackendError::Other(err.into()))?;
+        for reference in references
+            .all()
+            .map_err(|err| BackendError::Other(err.into()))?
+        {
+            let mut reference = reference.map_err(|err| BackendError::Other(err.into()))?;
+            if let Ok(commit) = reference.peel_to_commit() {
+                pending.push(CommitId::from_bytes(commit.id.as_bytes()));
+            }
+        }
+        let mut retained = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !retained.insert(id.clone()) {
+                continue;
+            }
+            let commit = git
+                .find_commit(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
+                .map_err(|err| BackendError::Other(err.into()))?;
+            let missing = graph.missing.get(&id.hex());
+            for parent in commit.parent_ids() {
+                let parent = CommitId::from_bytes(parent.as_bytes());
+                // Native Git cuts every parent at a boundary. Preserve the
+                // independently known parents of an existing partial merge.
+                if !boundaries.contains(&id)
+                    || missing.is_some_and(|missing| !missing.contains(&parent.hex()))
+                {
+                    pending.push(parent);
+                }
+            }
+        }
+        backend.validate_snapshots(&retained)?;
+        let previous = graph.missing.clone();
+        self.set_retained(&git, &retained)?;
+        Ok(self.graph.as_ref().unwrap().missing != previous)
+    }
+
     /// Derives missing edges solely from validated retained snapshots.
     pub fn set_retained(
         &mut self,
@@ -199,64 +226,6 @@ impl ShallowState {
         }
         Ok(())
     }
-
-    /// Stops protecting commits whose complete snapshots have been restored.
-    pub fn reconcile_restored(&mut self, backend: &GitBackend) -> BackendResult<bool> {
-        let git_repo = backend.git_repo();
-        let mut restored = BTreeSet::new();
-        for id in &self.discarded {
-            let oid = gix::ObjectId::from_bytes_or_panic(id.as_bytes());
-            if git_repo
-                .try_find_object(oid)
-                .map_err(|err| jj_core::backend::BackendError::Other(err.into()))?
-                .is_some()
-            {
-                restored.insert(id.clone());
-            }
-        }
-        if restored.is_empty() {
-            return Ok(false);
-        }
-        backend.validate_snapshots(&restored)?;
-        self.discarded.retain(|id| !restored.contains(id));
-        if self.graph.is_some() {
-            let mut retained = restored.clone();
-            let references = git_repo
-                .references()
-                .map_err(|err| BackendError::Other(err.into()))?;
-            let mut pending: Vec<CommitId> = restored.into_iter().collect();
-            for reference in references
-                .all()
-                .map_err(|err| BackendError::Other(err.into()))?
-            {
-                let mut reference = reference.map_err(|err| BackendError::Other(err.into()))?;
-                if let Ok(commit) = reference.peel_to_commit() {
-                    pending.push(CommitId::from_bytes(commit.id.as_bytes()));
-                }
-            }
-            let mut seen = BTreeSet::new();
-            while let Some(id) = pending.pop() {
-                if !seen.insert(id.clone()) || self.discarded.contains(&id) {
-                    continue;
-                }
-                let Ok(commit) =
-                    git_repo.find_commit(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
-                else {
-                    continue;
-                };
-                retained.insert(id);
-                pending.extend(
-                    commit
-                        .parent_ids()
-                        .map(|id| CommitId::from_bytes(id.as_bytes())),
-                );
-            }
-            backend.validate_snapshots(&retained)?;
-            self.set_retained(&git_repo, &retained)?;
-        }
-
-        Ok(true)
-    }
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -281,48 +250,6 @@ pub mod commit_ids {
     use serde::Deserialize as _;
     use serde::Serialize as _;
 
-    /// Checks the same ID syntax as `deserialize` without retaining the IDs.
-    pub(super) fn validate_only<'de, D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<(), D::Error> {
-        struct ValidatedId;
-        impl<'de> serde::Deserialize<'de> for ValidatedId {
-            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                struct IdVisitor;
-                impl serde::de::Visitor<'_> for IdVisitor {
-                    type Value = ValidatedId;
-                    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                        formatter.write_str("a string")
-                    }
-                    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                        if matches!(value.len(), 40 | 64)
-                            && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        {
-                            Ok(ValidatedId)
-                        } else {
-                            Err(E::custom("invalid shallow commit ID"))
-                        }
-                    }
-                }
-                deserializer.deserialize_str(IdVisitor)
-            }
-        }
-        struct IdsVisitor;
-        impl<'de> serde::de::Visitor<'de> for IdsVisitor {
-            type Value = ();
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("a sequence")
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut sequence: A,
-            ) -> Result<(), A::Error> {
-                while sequence.next_element::<ValidatedId>()?.is_some() {}
-                Ok(())
-            }
-        }
-        deserializer.deserialize_seq(IdsVisitor)
-    }
     /// Serializes commit IDs as hexadecimal strings.
     pub fn serialize<S: serde::Serializer>(
         ids: &BTreeSet<CommitId>,
@@ -351,43 +278,21 @@ pub mod commit_ids {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git_backend::GitBackend;
 
     #[test]
-    fn graph_view_preserves_validation_and_full_state() -> io::Result<()> {
-        let temp = crate::tests::new_temp_dir();
-        let valid_graph = serde_json::json!({"version": 2, "generation": 1, "missing": {("a".repeat(40)): ["b".repeat(40)]}});
-        let inputs = [
-            serde_json::json!({"discarded": []}),
-            serde_json::json!({"discarded": ["A".repeat(40), "a".repeat(40), "0".repeat(64)], "graph": valid_graph}),
-            serde_json::json!({"discarded": ["g".repeat(40)]}),
-            serde_json::json!({"discarded": ["a".repeat(39)]}),
-            serde_json::json!({"discarded": ["a".repeat(42)]}),
-            serde_json::json!({"discarded": [1]}),
-            serde_json::json!({"discarded": null}),
-            serde_json::json!({}),
-            serde_json::json!({"discarded": [], "unexpected": true}),
-            serde_json::json!({"discarded": [], "graph": {"version": 3, "generation": 0, "missing": {}}}),
-            serde_json::json!({"discarded": [], "graph": {"version": 2, "generation": 0, "missing": {("a".repeat(40)): ["a".repeat(40)]}}}),
-        ];
-        for input in inputs {
-            fs::write(
-                temp.path().join("shallow-state"),
-                serde_json::to_vec(&input)?,
-            )?;
-            let full = ShallowState::load(temp.path());
-            let view = HistoryView::load(temp.path());
-            assert_eq!(full.is_ok(), view.is_ok(), "{input}");
-            if let (Ok(full), Ok(view)) = (full, view) {
-                assert_eq!(
-                    serde_json::to_value(&full.graph)?,
-                    serde_json::to_value(&view.graph)?
-                );
-                assert_eq!(
-                    serde_json::to_value(full)?,
-                    serde_json::to_value(view.full_state()?)?
-                );
-            }
-        }
+    fn legacy_discard_history_is_ignored_and_never_serialized() -> io::Result<()> {
+        let state: ShallowState =
+            serde_json::from_str(r#"{"discarded":["old-id",42],"graph":null}"#)?;
+        assert!(state.graph.is_none());
+        assert_eq!(serde_json::to_value(state)?, serde_json::json!({}));
+        assert!(
+            serde_json::from_str::<ShallowState>(
+                r#"{"graph":{"version":99,"generation":0,"missing":{}}}"#
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_str::<ShallowState>(r#"{"unexpected":true}"#).is_err());
         Ok(())
     }
 
@@ -409,7 +314,6 @@ mod tests {
                 gix::hash::Kind::Sha1,
             )?);
             let mut state = ShallowState {
-                discarded: BTreeSet::from([CommitId::try_from_hex("a".repeat(40)).unwrap()]),
                 graph: Some(HistoryGraph {
                     version: 2,
                     generation: 1,
@@ -424,13 +328,10 @@ mod tests {
                 backend.history_graph()?;
             }
             state.graph.as_mut().unwrap().generation = 2;
-            state.discarded.clear();
             state.save(temp.path())?;
             assert_eq!(backend.history_graph()?.unwrap().generation, 1);
-            assert_eq!(backend.history_state()?.discarded.len(), 1);
             let fresh = GitBackend::load(&settings, &store)?;
             assert_eq!(fresh.history_graph()?.unwrap().generation, 2);
-            assert!(fresh.history_state()?.discarded.is_empty());
         }
         Ok(())
     }

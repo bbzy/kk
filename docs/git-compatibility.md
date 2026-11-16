@@ -72,8 +72,8 @@ a comparison with Git, including how workflows are different, see the
   Add `--since "7 days ago"` or `--since 2026-10-01` to restore only history
   since that date while preserving existing older history.
   This also restores commits removed by `kk shallow`, but not its discarded
-  operation history. Ordinary fetch keeps the existing shallow boundaries and
-  discarded-history protection. If the source is shallow, some history remains
+  operation history. Ordinary fetch keeps the existing shallow boundaries. Previously pruned
+  objects may be fetched again; there is no historical OID blacklist. If the source is shallow, some history remains
   unavailable. Existing complete repositories are fetched normally.
   Interrupted restoration can be resumed by repeating the same fetch selection
   with `--unshallow` and the same `--since` expression, if used. Relative dates

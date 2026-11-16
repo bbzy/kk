@@ -93,7 +93,6 @@ fn test_owner_migration_preserves_partial_history() -> testutils::TestResult {
             generation: 17,
             ..Default::default()
         }),
-        ..Default::default()
     };
     state.save(&root_repository)?;
     state.save(&child_repository)?;
@@ -2500,12 +2499,13 @@ fn test_gc_retains_restored_submodule_history_after_shallow() {
         let scope = registry.repository_scope(id);
         let bytes = scope.record("history", b"state").unwrap().unwrap();
         let history: jj_lib::shallow::ShallowState = serde_json::from_slice(&bytes).unwrap();
-        assert!(history.discarded.contains(&jj_lib::backend::CommitId::from_bytes(old_id.as_bytes())));
+        assert!(history.graph.unwrap().missing.get(&tip.to_string()).unwrap().contains(&old));
+        assert!(!String::from_utf8(bytes).unwrap().contains("discarded"));
         assert!(scope.object("git-extra", old_id.as_bytes()).unwrap().is_some());
     }
 
     // Restore an old native object without adding a saved checkout or Git ref.
-    // The historical discard record deliberately remains in owner metadata.
+    // Its missing-parent edge remains in owner metadata until explicitly restored.
     let fetched = std::process::Command::new("git")
         .arg("--git-dir").arg(&native)
         .args(["fetch", "--no-write-fetch-head", &url, &old])

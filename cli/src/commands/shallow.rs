@@ -31,9 +31,9 @@ use crate::ui::Ui;
 /// Remove eligible published immutable history
 ///
 /// Keeps complete boundary snapshots and all mutable or unpublished commits.
-/// Resets old operation history and protects ordinary fetches from restoring
-/// the discarded commits. Use `kk fetch --unshallow` to restore available remote
-/// history explicitly. Recursively processes initialized submodules, including
+/// Resets old operation history. Native Git fetches and verified snapshot imports
+/// may restore previously pruned commits. Use `kk fetch --unshallow` to deepen
+/// the current shallow boundaries explicitly. Recursively processes initialized submodules, including
 /// cached working copies, with the same options. Does not remove LFS payloads.
 #[derive(clap::Args, Clone, Debug)]
 pub struct ShallowArgs {
@@ -234,7 +234,7 @@ async fn shallow_at_impl(
             .cloned()
             .collect();
         let plan = ShallowPlan::calculate(&history, &immutable, &covered, &pinned, cutoff);
-        if plan.discarded.is_empty() {
+        if plan.to_prune.is_empty() {
             writeln!(ui.status(), "No history can be removed.")?;
             return Ok(());
         }
@@ -255,7 +255,7 @@ async fn shallow_at_impl(
             writeln!(
                 ui.status(),
                 "Would remove {} commits; retain {} commits and {} shallow boundaries.",
-                plan.discarded.len(),
+                plan.to_prune.len(),
                 plan.retained.len(),
                 boundaries.len()
             )?;
@@ -288,7 +288,7 @@ async fn shallow_at_impl(
             new_operation,
             boundaries,
             retained: plan.retained,
-            discarded: plan.discarded,
+            to_prune: plan.to_prune,
             workspaces: records,
             bytes_before: shallow::storage_bytes(&git_path.join("objects"))?,
         };
@@ -353,10 +353,10 @@ async fn shallow_at_impl(
         locked_workspaces.push(locked);
     }
     let mut state = backend.history_state()?.clone();
-    state.discarded.extend(journal.discarded.iter().cloned());
+
     state.set_retained(&backend.git_repo(), &journal.retained)?;
     backend.save_history_state(&state)?;
-    backend.discard_legacy_history_roots(&journal.discarded)?;
+    backend.discard_legacy_history_roots(&journal.to_prune)?;
     let mut boundaries = journal
         .boundaries
         .iter()
@@ -397,17 +397,13 @@ async fn shallow_at_impl(
         .op_store()
         .gc(std::slice::from_ref(&journal.new_operation), keep_newer)
         .await?;
-    git::get_git_backend(fresh.store())?.gc_after_shallow(
-        fresh.index(),
-        fresh.view(),
-        &journal.discarded,
-    ).await?;
+    git::get_git_backend(fresh.store())?.gc_after_shallow(fresh.index(), &journal.to_prune).await?;
     let bytes_after = shallow::storage_bytes(&git_path.join("objects"))?;
     fs::remove_file(repo_path.join("shallow-journal"))?;
     writeln!(
         ui.status(),
         "Removed {} commits; retained {} commits and {} shallow boundaries.",
-        journal.discarded.len(),
+        journal.to_prune.len(),
         journal.retained.len(),
         journal.boundaries.len()
     )?;

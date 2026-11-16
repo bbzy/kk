@@ -22,7 +22,6 @@ use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::rewrite::CommitRewriter;
 use jj_lib::rewrite::merge_commit_trees;
-use jj_lib::shallow::ShallowState;
 use pollster::FutureExt as _;
 use testutils::CommitBuilderExt as _;
 use testutils::TestRepo;
@@ -342,7 +341,7 @@ fn test_snapshot_recovery_after_boundary_update_and_publication() -> TestResult 
 }
 
 #[test]
-fn test_snapshot_rejects_missing_dependencies_corruption_and_discarded_history() -> TestResult {
+fn test_snapshot_rejects_missing_dependencies_and_corruption() -> TestResult {
     let source = TestRepo::init_with_backend(TestRepoBackend::Git);
     let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
     let empty = TestRepo::init_with_backend(TestRepoBackend::Git);
@@ -370,14 +369,6 @@ fn test_snapshot_rejects_missing_dependencies_corruption_and_discarded_history()
             .is_err()
     );
     assert!(!empty.repo_path().join(bundle::snapshot::JOURNAL).exists());
-    let mut state = ShallowState::default();
-    state.discarded.insert(b.id().clone());
-    state.save(receiver.repo_path())?;
-    let error = bundle::snapshot::stage(&target, &file, options(), None)
-        .block_on()
-        .err()
-        .unwrap();
-    assert!(error.to_string().contains("discarded history"));
     let mut bytes = fs::read(&file)?;
     bytes[20] ^= 1;
     fs::write(&file, bytes)?;
@@ -631,7 +622,7 @@ fn test_bundle_conflict_lfs_base_and_missing_payload() -> TestResult {
 }
 
 #[test]
-fn test_bundle_rejects_invalid_selection_corruption_and_discarded_history() -> TestResult {
+fn test_bundle_checks_integrity_and_allows_previously_pruned_history() -> TestResult {
     let source = TestRepo::init_with_backend(TestRepoBackend::Git);
     let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
     let root = source.repo.store().root_commit().block_on();
@@ -680,17 +671,12 @@ fn test_bundle_rejects_invalid_selection_corruption_and_discarded_history() -> T
             .is_err()
     );
     assert!(!target_tx.repo().has_changes());
-    ShallowState {
-        discarded: [a.id().clone()].into(),
-        ..Default::default()
-    }
-    .save(receiver.repo_path())?;
-    let error = bundle::apply(target_tx.repo_mut(), &file, None, options())
-        .block_on()
-        .err()
-        .unwrap();
-    assert!(error.to_string().contains("discarded history"));
-    assert!(!target_tx.repo().has_changes());
+    fs::write(
+        receiver.repo_path().join("shallow-state"),
+        format!("{{\"discarded\":[\"{}\"]}}", a.id().hex()),
+    )?;
+    bundle::apply(target_tx.repo_mut(), &file, None, options()).block_on()?;
+    assert!(target_tx.repo().has_changes());
     Ok(())
 }
 

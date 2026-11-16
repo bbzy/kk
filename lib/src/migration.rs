@@ -14,6 +14,8 @@
 
 //! In-place migration of Git and colocated Jujutsu repositories.
 
+#[cfg(feature = "git")]
+pub mod history;
 mod git_cleanup;
 mod journal_bytes;
 #[cfg(feature = "git")]

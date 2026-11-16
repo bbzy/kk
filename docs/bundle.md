@@ -77,8 +77,8 @@ content caches remain available.
 
 Source and destination must use the same Git object hash algorithm (SHA-1 or
 SHA-256). Replayable `bundle pack` rejects selected shallow boundaries; snapshot
-synchronization below supports them. All bundle versions reject restoring
-deliberately discarded commits; use `kk fetch --unshallow` for that recovery.
+synchronization below supports them. Previously pruned OIDs are not blacklisted. Bundle import checks the current
+selection, available dependencies and snapshot integrity.
 An existing external parent may itself be a shallow boundary, provided its
 snapshot is available. Replay onto another available parent does not restore
 the source's omitted ancestors.
@@ -161,8 +161,9 @@ Use `-r 'all()' --no-edit` for all visible history. Previously transferred objec
 are reused. Once all parents of a boundary are available, kk reconnects its
 original edges and rebuilds the commit index. A merge remains shallow until all
 parents are available. Shallow source repositories can also send their available
-snapshots. History deliberately discarded by `kk shallow` remains protected;
-restore it with `kk fetch --unshallow` before importing those commits.
+snapshots. Snapshots previously removed by `kk shallow` can be imported again when their
+required objects and contents are complete. Incidental pack objects do not
+automatically reconnect existing shallow edges.
 
 Missing or empty destination directories are initialized as kk workspaces with
 the source's hash algorithm. Existing nonempty directories without `.kk` are

@@ -116,6 +116,8 @@ pub struct GitBackendSettings {
 
 #[derive(Debug, Error)]
 pub enum GitBackendInitError {
+    #[error("Failed to initialize history layout")]
+    HistoryLayout(#[source] jj_local_util::metadata::MetadataError),
     #[error("Failed to initialize git repository")]
     InitRepository(#[source] gix::Error),
     #[error(transparent)]
@@ -184,7 +186,6 @@ pub struct GitBackend {
     empty_tree_id: TreeId,
     shallow_root_ids: OnceLock<Vec<CommitId>>,
     history_state: OnceLock<crate::history::ShallowState>,
-    history_view: OnceLock<crate::history::HistoryView>,
     extra_metadata_store: TableStore,
     owner_metadata: Option<MetadataScope>,
     prefetched_extra_metadata:
@@ -296,7 +297,6 @@ impl GitBackend {
             empty_tree_id,
             shallow_root_ids: OnceLock::new(),
             history_state: OnceLock::new(),
-            history_view: OnceLock::new(),
             extra_metadata_store,
             owner_metadata: None,
             prefetched_extra_metadata: OnceLock::new(),
@@ -454,6 +454,15 @@ impl GitBackend {
             .map_err(GitBackendInitError::Path)?;
         // This legacy handle is never used in managed mode and creates no files.
         let table = TableStore::load(store_path.join("extra"), object_hash.len_in_bytes());
+        if scope.module_id() == jj_local_util::metadata::ROOT {
+            scope
+                .set_record(
+                    "history",
+                    b"layout",
+                    Some(crate::history::HISTORY_FORMAT.to_vec()),
+                )
+                .map_err(GitBackendInitError::HistoryLayout)?;
+        }
         let mut backend = Self::new(repo, table, settings);
         backend.owner_metadata = Some(scope);
         Ok(backend)
@@ -560,16 +569,13 @@ impl GitBackend {
 
     /// Returns this store's consistent view of independently missing edges.
     pub fn history_state(&self) -> BackendResult<&crate::history::ShallowState> {
-        self.history_state.get_or_try_init(|| {
-            self.history_view()?
-                .full_state()
-                .map_err(|err| BackendError::Other(err.into()))
-        })
+        self.history_state
+            .get_or_try_init(|| self.load_history_state())
     }
 
     /// Returns the parent projection without constructing maintenance-only IDs.
     pub fn history_graph(&self) -> BackendResult<Option<&crate::history::HistoryGraph>> {
-        Ok(self.history_view()?.graph.as_ref())
+        Ok(self.history_state()?.graph.as_ref())
     }
 
     /// Prepares history completeness in the owner transaction, retaining the
@@ -596,32 +602,34 @@ impl GitBackend {
         }
     }
 
-    fn history_view(&self) -> BackendResult<&crate::history::HistoryView> {
-        self.history_view.get_or_try_init(|| {
-            if let Some(scope) = &self.owner_metadata {
-                let source = scope
-                    .record("history", b"state")
-                    .map_err(|err| BackendError::Other(err.into()))?;
-                if source.is_none()
-                    && scope
-                        .record("history", b"required")
-                        .map_err(|err| BackendError::Other(err.into()))?
-                        .is_some()
-                {
-                    return Err(BackendError::Other(
-                        "Partial history state is missing".into(),
-                    ));
-                }
-                return crate::history::HistoryView::from_source(source)
-                    .map_err(|err| BackendError::Other(err.into()));
+    fn load_history_state(&self) -> BackendResult<crate::history::ShallowState> {
+        if let Some(scope) = &self.owner_metadata {
+            let source = scope
+                .record("history", b"state")
+                .map_err(|err| BackendError::Other(err.into()))?;
+            if source.is_none()
+                && scope
+                    .record("history", b"required")
+                    .map_err(|err| BackendError::Other(err.into()))?
+                    .is_some()
+            {
+                return Err(BackendError::Other(
+                    "Partial history state is missing".into(),
+                ));
             }
-            self.load_legacy_history_view()
-        })
+            return source
+                .map(|bytes| {
+                    serde_json::from_slice(&bytes).map_err(|err| BackendError::Other(err.into()))
+                })
+                .transpose()
+                .map(Option::unwrap_or_default);
+        }
+        self.load_legacy_history_state()
     }
 
-    fn load_legacy_history_view(&self) -> BackendResult<crate::history::HistoryView> {
+    fn load_legacy_history_state(&self) -> BackendResult<crate::history::ShallowState> {
         let path = self.git_repo_path().parent().unwrap().parent().unwrap();
-        let state = crate::history::HistoryView::load(path)
+        let state = crate::history::ShallowState::load(path)
             .map_err(|err| BackendError::Other(err.into()))?;
         if state.graph.is_none()
             && fs::read(path.join("store/type")).ok().as_deref()
@@ -830,10 +838,16 @@ impl GitBackend {
         }
         // Prior writes on this backend can leave the query cache describing an
         // older graph. Migration must read the current authority under the lock.
-        let state = self
-            .load_legacy_history_view()?
-            .full_state()
-            .map_err(|err| BackendError::Other(err.into()))?;
+        if scope.module_id() == jj_local_util::metadata::ROOT {
+            scope
+                .set_record(
+                    "history",
+                    b"layout",
+                    Some(crate::history::HISTORY_FORMAT.to_vec()),
+                )
+                .map_err(|err| BackendError::Other(err.into()))?;
+        }
+        let state = self.load_legacy_history_state()?;
         let bytes = serde_json::to_vec(&state).map_err(|err| BackendError::Other(err.into()))?;
         if state.graph.is_some() {
             scope
@@ -868,21 +882,20 @@ impl GitBackend {
     }
 
     /// Retains imported view roots and their predecessor metadata. The owner
-    /// aborts the whole import if any unexpected object is missing. Deliberately
-    /// discarded missing commits are not resurrected as GC roots.
+    /// aborts the whole import if an active root is missing. Unavailable
+    /// archive-only commits are not resurrected as GC roots.
     pub fn retain_legacy_history_roots(
         &self,
         roots: &std::collections::BTreeSet<CommitId>,
+        required_roots: &std::collections::BTreeSet<CommitId>,
     ) -> BackendResult<()> {
         let scope = self.owner_metadata.as_ref().ok_or_else(|| {
             BackendError::Other("History import requires an owner backend".into())
         })?;
         let git = self.git_repo();
-        let discarded = &self.history_state()?.discarded;
         let mut pending = roots
-            .iter()
-            .cloned()
-            .map(|id| (id, true))
+            .union(required_roots)
+            .map(|id| (id.clone(), required_roots.contains(id)))
             .collect::<Vec<_>>();
         let mut seen = HashSet::new();
         while let Some((id, required)) = pending.pop() {
@@ -896,12 +909,17 @@ impl GitBackend {
             // Rewritten commits can mention predecessors never transferred to
             // this repository. Preserve those that exist without requiring an
             // otherwise valid clone to manufacture unavailable objects.
-            if present.is_none() && (!required || discarded.contains(&id)) {
+            if present.is_none() && !required {
                 continue;
             }
             let commit = self.read_commit_impl(&id)?;
             seen.insert(id.clone());
-            pending.extend(commit.predecessors.into_iter().map(|id| (id, false)));
+            pending.extend(
+                commit
+                    .predecessors
+                    .into_iter()
+                    .map(|id| (id.clone(), required_roots.contains(&id))),
+            );
             scope
                 .set_record("legacy-history-roots-v1", id.as_bytes(), Some(Vec::new()))
                 .map_err(|err| BackendError::Other(err.into()))?;
@@ -2499,9 +2517,6 @@ mod tests {
             legacy.save_extra_metadata_table(update, &lock)?;
         }
         let state = crate::history::ShallowState {
-            discarded: [CommitId::from_bytes(&vec![3; object_hash.len_in_bytes()])]
-                .into_iter()
-                .collect(),
             graph: Some(crate::history::HistoryGraph {
                 version: 2,
                 generation: 7,
@@ -2539,7 +2554,10 @@ mod tests {
         let managed = GitBackend::load_managed(&settings, &store_path, scope.clone())?;
         assert_eq!(managed.read_commit(&id).block_on()?, written);
         assert_eq!(scope.object("git-extra", id.as_bytes())?, Some(original));
-        assert_eq!(managed.history_state()?.discarded, state.discarded);
+        assert_eq!(
+            serde_json::to_value(managed.history_state()?)?,
+            serde_json::to_value(&state)?
+        );
         assert_eq!(
             managed.history_state()?.graph.as_ref().unwrap().generation,
             7
@@ -2548,10 +2566,16 @@ mod tests {
         assert!(managed.stage_legacy_metadata(&scope).is_err());
 
         owner.begin()?;
-        let mut roots = state.discarded.clone();
+        let mut roots = std::collections::BTreeSet::from([CommitId::from_bytes(&vec![
+            3;
+            object_hash
+                .len_in_bytes(
+                )
+        ])]);
         roots.insert(id.clone());
         roots.insert(managed.root_commit_id.clone());
-        managed.retain_legacy_history_roots(&roots)?;
+        managed
+            .retain_legacy_history_roots(&roots, &std::collections::BTreeSet::from([id.clone()]))?;
         owner.commit()?;
         assert_eq!(
             managed.legacy_history_roots()?,
@@ -2561,7 +2585,10 @@ mod tests {
         let missing = CommitId::from_bytes(&vec![4; object_hash.len_in_bytes()]);
         assert!(
             managed
-                .retain_legacy_history_roots(&[missing].into_iter().collect())
+                .retain_legacy_history_roots(
+                    &[missing.clone()].into_iter().collect(),
+                    &[missing].into_iter().collect()
+                )
                 .is_err()
         );
         owner.abort();
@@ -2871,7 +2898,6 @@ mod tests {
             owner.scope([1; 16], ROOT),
         )?;
         let state = crate::history::ShallowState {
-            discarded: [CommitId::from_bytes(&[3; 20])].into_iter().collect(),
             graph: Some(crate::history::HistoryGraph {
                 version: 2,
                 generation: 1,
@@ -2882,7 +2908,7 @@ mod tests {
         backend.save_history_state(&state)?;
         let staged =
             GitBackend::load_managed(&backend_settings(), &path, owner.scope([1; 16], ROOT))?;
-        assert_eq!(staged.history_state()?.discarded, state.discarded);
+        assert_eq!(staged.history_graph()?.unwrap().generation, 1);
         assert!(
             metadata
                 .snapshot()?
@@ -2892,13 +2918,13 @@ mod tests {
         owner.abort();
         let aborted =
             GitBackend::load_managed(&backend_settings(), &path, owner.scope([1; 16], ROOT))?;
-        assert!(aborted.history_state()?.discarded.is_empty());
+        assert!(aborted.history_graph()?.is_none());
         owner.begin()?;
         backend.save_history_state(&state)?;
         owner.commit()?;
         let committed =
             GitBackend::load_managed(&backend_settings(), &path, owner.scope([1; 16], ROOT))?;
-        assert_eq!(committed.history_state()?.discarded, state.discarded);
+        assert_eq!(committed.history_graph()?.unwrap().generation, 1);
         assert!(!path.join("shallow-state").exists());
         assert!(!directory.path().join("shallow-state").exists());
         owner.begin()?;
@@ -2930,8 +2956,12 @@ mod tests {
         fs::create_dir(&path)?;
         let settings = backend_settings();
         let scope = owner.scope([1; 16], ROOT);
-        let backend = GitBackend::init_managed(&settings, &path, gix::hash::Kind::Sha1, scope.clone())?;
-        let mut contents = make_root_commit(ChangeId::from_bytes(&[1; 16]), backend.empty_tree_id.clone());
+        let backend =
+            GitBackend::init_managed(&settings, &path, gix::hash::Kind::Sha1, scope.clone())?;
+        let mut contents = make_root_commit(
+            ChangeId::from_bytes(&[1; 16]),
+            backend.empty_tree_id.clone(),
+        );
         contents.parents.push(backend.root_commit_id.clone());
         contents.author.name = GIT_USER.to_owned();
         contents.author.email = GIT_EMAIL.to_owned();
@@ -2947,9 +2977,14 @@ mod tests {
         scope.insert_object("git-extra", id.as_bytes(), Vec::new())?;
         owner.commit()?;
         assert_eq!(backend.managed_commit_change_ids().block_on()?.len(), 1);
-        backend.gc(&[], SystemTime::now() + std::time::Duration::from_secs(1)).block_on()?;
+        backend
+            .gc(&[], SystemTime::now() + std::time::Duration::from_secs(1))
+            .block_on()?;
         let reopened = GitBackend::load_managed(&settings, &path, scope.clone())?;
-        assert!(matches!(reopened.read_commit(&id).block_on(), Err(BackendError::ObjectNotFound { .. })));
+        assert!(matches!(
+            reopened.read_commit(&id).block_on(),
+            Err(BackendError::ObjectNotFound { .. })
+        ));
         assert_eq!(scope.object("git-extra", id.as_bytes())?, Some(Vec::new()));
         assert!(reopened.managed_commit_change_ids().block_on()?.is_empty());
         owner.begin()?;

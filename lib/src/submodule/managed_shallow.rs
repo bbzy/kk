@@ -32,7 +32,8 @@ use crate::shallow::ShallowPlan;
 struct Entry {
     module: Identity,
     retained: Vec<String>,
-    discarded: Vec<String>,
+    #[serde(alias = "discarded")]
+    to_prune: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -195,23 +196,23 @@ pub fn collect(
                     .validate_snapshots(&plan.retained)
                     .map_err(io::Error::other)?;
                 objects.insert(id, RetainedObjects::scan(backend)?);
-                if !plan.discarded.is_empty() {
+                if !plan.to_prune.is_empty() {
                     let mut state = backend.history_state().map_err(io::Error::other)?.clone();
-                    state.discarded.extend(plan.discarded.iter().cloned());
+
                     state
                         .set_retained(&git, &plan.retained)
                         .map_err(io::Error::other)?;
                     let entry = Entry {
                         module: id,
                         retained: plan.retained.iter().map(|id| id.hex()).collect(),
-                        discarded: plan.discarded.iter().map(|id| id.hex()).collect(),
+                        to_prune: plan.to_prune.iter().map(|id| id.hex()).collect(),
                     };
-                    plans.push((store.clone(), state, plan.discarded, entry));
+                    plans.push((store.clone(), state, plan.to_prune, entry));
                 }
             }
         }
         let mut entries = Vec::new();
-        for (store, state, discarded, entry) in plans {
+        for (store, state, to_prune, entry) in plans {
             if !dry_run {
                 get_git_backend(&store)
                     .map_err(io::Error::other)?
@@ -219,7 +220,7 @@ pub fn collect(
                     .map_err(io::Error::other)?;
                 get_git_backend(&store)
                     .map_err(io::Error::other)?
-                    .discard_legacy_history_roots(&discarded)
+                    .discard_legacy_history_roots(&to_prune)
                     .map_err(io::Error::other)?;
             }
             entries.push(entry);
@@ -240,7 +241,7 @@ pub fn collect(
     let removed = journal
         .entries
         .iter()
-        .map(|entry| entry.discarded.len())
+        .map(|entry| entry.to_prune.len())
         .sum();
     if !dry_run {
         for entry in &journal.entries {
@@ -258,7 +259,7 @@ pub fn collect(
                     .collect::<io::Result<BTreeSet<_>>>()
             };
             let retained = parse(&entry.retained)?;
-            let discarded = parse(&entry.discarded)?;
+            let to_prune = parse(&entry.to_prune)?;
             backend
                 .validate_snapshots(&retained)
                 .map_err(io::Error::other)?;
@@ -276,7 +277,7 @@ pub fn collect(
             {
                 let mut reference = reference.map_err(io::Error::other)?;
                 let commit = reference.peel_to_commit().map_err(io::Error::other)?;
-                if discarded.contains(&CommitId::from_bytes(commit.id.as_bytes())) {
+                if to_prune.contains(&CommitId::from_bytes(commit.id.as_bytes())) {
                     reference.delete().map_err(io::Error::other)?;
                 }
             }
@@ -305,7 +306,7 @@ fn history(
     let mut pending = seeds.into_iter().collect::<Vec<_>>();
     let mut history = BTreeMap::new();
     while let Some(id) = pending.pop() {
-        // A later fetch can restore a formerly discarded commit and a checkout
+        // A later fetch can restore a previously pruned commit and a checkout
         // can pin it again. Only missing edges, not historical discard records,
         // determine which available parents participate in this plan.
         if history.contains_key(&id) {
@@ -333,4 +334,29 @@ fn history(
         history.insert(id, HistoryEntry { parents, timestamp });
     }
     Ok(history)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_module_prune_journal_remains_recoverable() {
+        let value = serde_json::json!({
+            "kind": "shallow-modules", "version": 1,
+            "entries": [{
+                "module": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+                "retained": ["03".repeat(20)],
+                "discarded": ["04".repeat(20)]
+            }]
+        });
+        let journal: Journal = serde_json::from_value(value).unwrap();
+        assert_eq!(journal.entries[0].to_prune, vec!["04".repeat(20)]);
+        let output = serde_json::to_value(&journal).unwrap();
+        assert!(output["entries"][0].get("discarded").is_none());
+        assert_eq!(
+            output["entries"][0]["to_prune"],
+            serde_json::json!(["04".repeat(20)])
+        );
+    }
 }

@@ -411,8 +411,8 @@ fn inspect(repository: &Path) -> Result<Journal> {
         // otherwise empty store can contain only that lock, including on retry.
         let lock_only = match fs::symlink_metadata(&storage) {
             Ok(metadata) if metadata.is_dir() => {
-                let entries = fs::read_dir(&storage)?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let entries =
+                    fs::read_dir(&storage)?.collect::<std::result::Result<Vec<_>, _>>()?;
                 entries.len() == 1
                     && entries[0].file_name() == "bindings.lock"
                     && entries[0].file_type()?.is_file()
@@ -958,9 +958,10 @@ async fn stage(
         let backend = GitBackend::load_managed(
             &crate::default_backend_factories::git_backend_settings(&settings)?,
             &repo.path.join("store"),
-            scope,
+            scope.clone(),
         )?;
-        backend.retain_legacy_history_roots(&history.commit_roots)?;
+        let required = super::owner_history::required_roots(&scope, &history.operation_heads)?;
+        backend.retain_legacy_history_roots(&history.commit_roots, &required)?;
         stores.push(Store::new(
             Box::new(backend),
             crate::signing_factory::signer_from_settings(settings)?,

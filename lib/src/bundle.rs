@@ -37,7 +37,6 @@ use crate::object_id::ObjectId as _;
 use crate::repo::MutableRepo;
 use crate::repo::Repo;
 use crate::rewrite::merge_commit_trees;
-use crate::shallow::ShallowState;
 use crate::store::Store;
 
 mod modules;
@@ -788,35 +787,6 @@ async fn apply_inner(
             return Err(invalid(format!("Missing bundle dependency {}", id.hex())));
         }
         store.get_commit_async(&id).await?;
-    }
-    let repo_path = backend
-        .git_repo_path()
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| invalid("Invalid internal Git repository path"))?;
-    let shallow = ShallowState::load(repo_path)?;
-    if destination
-        .as_ref()
-        .is_some_and(|c| shallow.discarded.contains(c.id()))
-        || manifest
-            .prerequisites
-            .iter()
-            .chain(&manifest.lfs_sources)
-            .any(|id| {
-                shallow
-                    .discarded
-                    .contains(&CommitId::try_from_hex(id).expect("validated bundle ID"))
-            })
-        || (restore
-            && manifest.commits.iter().any(|c| {
-                shallow
-                    .discarded
-                    .contains(&CommitId::try_from_hex(&c.id).expect("validated bundle ID"))
-            }))
-    {
-        return Err(invalid(
-            "Bundle would restore discarded history; use fetch --unshallow first",
-        ));
     }
     if restore
         && let Some(boundaries) = backend

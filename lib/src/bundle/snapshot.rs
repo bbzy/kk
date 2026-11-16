@@ -334,17 +334,6 @@ async fn stage_impl(
             "Snapshot bundle does not match the negotiated selection",
         ));
     }
-    let state = if repo.loader().owner_metadata().is_some() {
-        backend.history_state()?.clone()
-    } else {
-        ShallowState::load(repo_path)?
-    };
-    let discarded = &state.discarded;
-    if ids.iter().any(|id| discarded.contains(id)) {
-        return Err(invalid(
-            "Bundle would restore discarded history; use fetch --unshallow first",
-        ));
-    }
     let pack_size = read_u64(&mut file)?;
     let payload_size = manifest
         .payloads
@@ -705,7 +694,6 @@ pub async fn stage_fetch(
     } else {
         ShallowState::load(repo_path)?
     };
-    state.discarded.retain(|id| !selected.contains(id));
     let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
     retained.extend(selected.iter().cloned());
     backend.validate_snapshots(&selected)?;
@@ -791,7 +779,6 @@ pub async fn stage_local_git(
     } else {
         ShallowState::load(repo_path)?
     };
-    state.discarded.retain(|id| !selected.contains(id));
     let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
     retained.extend(selected.iter().cloned());
     progress(crate::git_sync::ProgressEvent::Stage(

@@ -370,7 +370,7 @@ pub async fn cmd_fetch(
         workspace_command = command.workspace_helper_no_snapshot(ui).await?;
         let backend = get_git_backend(workspace_command.repo().store())?;
         let mut state = backend.history_state()?.clone();
-        if state.reconcile_restored(backend)? {
+        if state.reconcile_native_history(backend)? {
             backend.save_history_state(&state)?;
             reindex_unshallow(command)?;
             workspace_command = command.workspace_helper_no_snapshot(ui).await?;

@@ -517,6 +517,23 @@ impl CommandHelper {
                     )?));
         #[cfg(not(feature = "git"))]
         let owner_migration = false;
+        #[cfg(feature = "git")]
+        let history_upgrade = !owner_migration
+            && !workspace_maintenance
+            && !jj_lib::migration::owner::pending(&path)
+            && jj_lib::migration::history::needs_upgrade(&path)
+                .map_err(|error| user_error_with_message("Cannot inspect history layout", error))?
+            && !jj_lib::migration::owner::maintenance_pending(&path).map_err(|error| {
+                user_error_with_message("Cannot inspect pending history maintenance", error)
+            })?;
+        #[cfg(not(feature = "git"))]
+        let history_upgrade = false;
+        #[cfg(feature = "git")]
+        if history_upgrade && (read_only || !self.owner_write_intent()) {
+            return Err(user_error(
+                "History metadata needs upgrading; run `kk status` once.",
+            ));
+        }
         let mut locks = self.data.repository_locks.borrow_mut();
         let new_phase = !locks.contains_key(&path);
         if new_phase {
@@ -546,6 +563,7 @@ impl CommandHelper {
                 || snapshot_import
                 || gc
                 || owner_migration
+                || history_upgrade
             {
                 lock.try_lock()
             } else {
@@ -598,6 +616,23 @@ impl CommandHelper {
             return Err(user_error(
                 "Owner metadata migration is incomplete; run a writing command such as `kk status` to resume.",
             ));
+        }
+        #[cfg(feature = "git")]
+        if history_upgrade {
+            locks
+                .get(&path)
+                .expect("repository lock was acquired")
+                .try_lock()
+                .map_err(|error| user_error_with_message("Cannot lock history migration", error))?;
+            jj_lib::migration::history::upgrade(&path).map_err(|error| {
+                user_error_with_message("Cannot upgrade history metadata", error)
+            })?;
+            self.data
+                .store_factories
+                .refresh_owner_session(&path)
+                .map_err(|error| {
+                    user_error_with_message("Cannot refresh upgraded history metadata", error)
+                })?;
         }
         if !read_only {
             self.lock_owner_workspace(&path)?;
@@ -3930,10 +3965,12 @@ fn invoking_workspace_loader(
 ) -> Result<Box<dyn WorkspaceLoader>, WorkspaceLoadError> {
     #[cfg(feature = "git")]
     {
-        let alias_error = |source| WorkspaceLoadError::Path(jj_lib::file_util::PathError {
-            path: root.join(".kk/managed-module"),
-            source,
-        });
+        let alias_error = |source| {
+            WorkspaceLoadError::Path(jj_lib::file_util::PathError {
+                path: root.join(".kk/managed-module"),
+                source,
+            })
+        };
         if let Some(alias) = jj_lib::submodule::managed_adoption::alias::ModuleAlias::read(root)
             .map_err(alias_error)?
         {

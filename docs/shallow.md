@@ -124,8 +124,25 @@ further. A remote that cannot satisfy a date request reports an error without
 falling back to full restoration.
 
 Restoration honors the usual remote, branch, tag, and `--tracked` selections.
-Verified restored commits are removed from discarded-history bookkeeping. Commit
+No permanent list of pruned OIDs is maintained. The current shallow boundary
+and verified snapshots determine the available graph. Commit
 IDs, local work, and existing operation history are preserved; previously
 discarded operations cannot be restored. Interrupted restoration requires the
 same selection and `--since` expression on retry. Relative dates keep the
 absolute cutoff recorded by the first attempt.
+
+## History metadata upgrade
+
+Current parent-edge projections are stored separately from temporary maintenance
+intent. There is no permanent list of all commits removed by earlier operations.
+An in-progress shallow journal retains its `to_prune` list for collection checks
+and restart recovery; successful maintenance removes that journal.
+
+The first regular writing command upgrades older owner databases under the
+exclusive maintenance lock. Run `kk status` once if a read-only command reports
+that an upgrade is required. Root and managed-module records are converted in
+one transaction, preserving their graph projections. Pending maintenance must
+finish first. Old-format recovery journals remain readable, but downgrade to an
+older kk executable after upgrading is not supported. Existing immutable source
+archives keep their original bytes; active imported history records are normalized.
+The obsolete payload is removed logically; this upgrade does not run SQLite VACUUM.

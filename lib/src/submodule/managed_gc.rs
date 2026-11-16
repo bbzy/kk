@@ -469,7 +469,7 @@ async fn unpublished_roots(
 
     // A saved checkout is only the latest module revision. Hidden local commits
     // must survive owner operation pruning. Successful shallow maintenance removes
-    // discarded native objects; cumulative discard records can outlive a later fetch.
+    // pruned native objects; a later import can restore them as unpublished roots.
     let git = backend.git_repo();
     let mut roots = BTreeSet::new();
     for bytes in scope

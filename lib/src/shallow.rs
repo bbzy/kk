@@ -36,7 +36,7 @@ pub struct HistoryEntry {
 #[derive(Clone, Debug, Default)]
 pub struct ShallowPlan {
     /// Commits whose objects may be removed.
-    pub discarded: BTreeSet<CommitId>,
+    pub to_prune: BTreeSet<CommitId>,
     /// Commits whose snapshots must survive collection.
     pub retained: BTreeSet<CommitId>,
     /// Retained commits whose parents are cut.
@@ -92,13 +92,13 @@ impl ShallowPlan {
             })
             .cloned()
             .collect();
-        let discarded = history
+        let to_prune = history
             .keys()
             .filter(|id| !retained.contains(*id))
             .cloned()
             .collect();
         Self {
-            discarded,
+            to_prune,
             retained,
             boundaries,
         }
@@ -323,7 +323,8 @@ pub struct ShallowJournal {
     pub retained: BTreeSet<CommitId>,
     /// Commits removed by this maintenance operation.
     #[serde(with = "commit_ids")]
-    pub discarded: BTreeSet<CommitId>,
+    #[serde(alias = "discarded")]
+    pub to_prune: BTreeSet<CommitId>,
     /// All registered workspaces.
     pub workspaces: Vec<ShallowWorkspace>,
     /// Object storage bytes before collection.
@@ -490,7 +491,7 @@ mod tests {
         ]);
         let all = history.keys().cloned().collect();
         let plan = ShallowPlan::calculate(&history, &all, &all, &BTreeSet::from([id(4)]), None);
-        assert_eq!(plan.discarded, BTreeSet::from([id(1), id(2), id(3)]));
+        assert_eq!(plan.to_prune, BTreeSet::from([id(1), id(2), id(3)]));
         assert_eq!(plan.boundaries, BTreeSet::from([id(4)]));
     }
 
@@ -530,7 +531,7 @@ mod tests {
         let covered = BTreeSet::from([id(1), id(2)]);
         let plan =
             ShallowPlan::calculate(&history, &immutable, &covered, &BTreeSet::new(), Some(100));
-        assert!(plan.discarded.is_empty());
+        assert!(plan.to_prune.is_empty());
         assert_eq!(plan.retained.len(), 4);
     }
 
@@ -582,7 +583,7 @@ mod tests {
         ]);
         let all = history.keys().cloned().collect();
         let plan = ShallowPlan::calculate(&history, &all, &all, &BTreeSet::new(), Some(100));
-        assert_eq!(plan.discarded, BTreeSet::from([id(2), id(4), id(5)]));
+        assert_eq!(plan.to_prune, BTreeSet::from([id(2), id(4), id(5)]));
         assert_eq!(plan.boundaries, BTreeSet::from([id(3), id(6)]));
         assert!(plan.retained.contains(&id(1)));
     }
@@ -611,7 +612,7 @@ mod tests {
         let immutable = (1..=5).map(id).collect();
         let pinned = BTreeSet::from([id(1)]);
         let plan = ShallowPlan::calculate(&history, &immutable, &immutable, &pinned, None);
-        assert_eq!(plan.discarded, BTreeSet::from([id(2)]));
+        assert_eq!(plan.to_prune, BTreeSet::from([id(2)]));
         assert_eq!(plan.boundaries, BTreeSet::from([id(3), id(5)]));
         assert!(plan.retained.contains(&id(4)));
         assert!(plan.retained.contains(&id(6)));
@@ -641,7 +642,7 @@ mod tests {
         let pinned = BTreeSet::from([id(2), id(4)]);
         let plan = ShallowPlan::calculate(&history, &all, &all, &pinned, None);
         assert!(!plan.retained.contains(&id(3)));
-        assert_eq!(plan.discarded, BTreeSet::from([id(1), id(3)]));
+        assert_eq!(plan.to_prune, BTreeSet::from([id(1), id(3)]));
         assert_eq!(plan.boundaries, BTreeSet::from([id(2), id(4)]));
     }
 
@@ -698,6 +699,59 @@ mod tests {
     }
 
     #[test]
+    fn native_reconciliation_preserves_partial_merge_and_ignores_incidental_parent() {
+        use testutils::git;
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        fs::create_dir(&store).unwrap();
+        let settings = crate::git_backend::GitBackendSettings {
+            git_executable: "git".into(),
+            write_change_id_header: false,
+            user_name: "Test".into(),
+            user_email: "test@example.com".into(),
+        };
+        drop(GitBackend::init_internal(&settings, &store, gix::hash::Kind::Sha1).unwrap());
+        let git = git::open(store.join("git"));
+        let p = git::add_commit(&git, "refs/heads/p", "p", b"p", "p", &[]);
+        let q = git::add_commit(&git, "refs/heads/q", "q", b"q", "q", &[]);
+        let m = git::add_commit(
+            &git,
+            "refs/heads/m",
+            "m",
+            b"m",
+            "m",
+            &[p.commit_id, q.commit_id],
+        );
+        git.find_reference("refs/heads/p")
+            .unwrap()
+            .delete()
+            .unwrap();
+        git.find_reference("refs/heads/q")
+            .unwrap()
+            .delete()
+            .unwrap();
+        let retained = BTreeSet::from([
+            CommitId::from_bytes(p.commit_id.as_bytes()),
+            CommitId::from_bytes(m.commit_id.as_bytes()),
+        ]);
+        let mut state = ShallowState::default();
+        state.set_retained(&git, &retained).unwrap();
+        state.save(dir.path()).unwrap();
+        state.write_git_boundaries(git.path()).unwrap();
+        let original = state.graph.as_ref().unwrap().missing.clone();
+        let backend = GitBackend::load(&settings, &store).unwrap();
+        assert!(!state.reconcile_native_history(&backend).unwrap());
+        assert_eq!(state.graph.as_ref().unwrap().missing, original);
+
+        // A successful native unshallow removes the boundary. Only then may the
+        // formerly missing parent join the independently validated graph.
+        fs::remove_file(git.path().join("shallow")).unwrap();
+        let fresh = GitBackend::load(&settings, &store).unwrap();
+        assert!(state.reconcile_native_history(&fresh).unwrap());
+        assert!(state.graph.as_ref().unwrap().missing.is_empty());
+    }
+
+    #[test]
     fn graph_rejects_unknown_versions_and_invalid_edges() {
         let mut graph = HistoryGraph {
             version: 3,
@@ -717,22 +771,44 @@ mod tests {
     }
 
     #[test]
-    fn state_is_cumulative_and_malformed_state_fails_closed() {
+    fn old_prune_journal_remains_recoverable() {
+        let value = serde_json::json!({
+            "old_operation": "01".repeat(64),
+            "new_operation": "02".repeat(64),
+            "boundaries": ["03".repeat(20)],
+            "retained": ["03".repeat(20)],
+            "discarded": ["04".repeat(20)],
+            "workspaces": [],
+            "bytes_before": 4096
+        });
+        let journal: ShallowJournal = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            journal.to_prune,
+            BTreeSet::from([CommitId::from_bytes(&[4; 20])])
+        );
+        let output = serde_json::to_value(&journal).unwrap();
+        assert!(output.get("discarded").is_none());
+        assert_eq!(output["to_prune"], serde_json::json!(["04".repeat(20)]));
+    }
+
+    #[test]
+    fn old_discard_records_are_not_preserved() {
         let dir = tempfile::tempdir().unwrap();
-        let mut state = ShallowState::load(dir.path()).unwrap();
-        assert!(state.discarded.is_empty());
-        state.discarded.insert(id(1));
-        state.save(dir.path()).unwrap();
-        let mut state = ShallowState::load(dir.path()).unwrap();
-        state.discarded.insert(id(2));
+        fs::write(
+            dir.path().join("shallow-state"),
+            br#"{"discarded":["obsolete"],"graph":null}"#,
+        )
+        .unwrap();
+        let state = ShallowState::load(dir.path()).unwrap();
+        assert!(state.graph.is_none());
         state.save(dir.path()).unwrap();
         assert_eq!(
-            ShallowState::load(dir.path()).unwrap().discarded,
-            BTreeSet::from([id(1), id(2)])
+            fs::read_to_string(dir.path().join("shallow-state")).unwrap(),
+            "{}"
         );
         fs::write(
             dir.path().join("shallow-state"),
-            br#"{"discarded":["invalid"]}"#,
+            br#"{"graph":{"version":99,"generation":0,"missing":{}}}"#,
         )
         .unwrap();
         assert!(ShallowState::load(dir.path()).is_err());

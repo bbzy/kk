@@ -78,6 +78,10 @@ pub fn stage(
         let mut key = record.key.clone();
         let mut value = record.value.clone();
         match record.kind.as_str() {
+            "history" if key == b"state" => {
+                let state: crate::shallow::ShallowState = serde_json::from_slice(&value)?;
+                value = serde_json::to_vec(&state)?;
+            }
             "module-paths" => key = translated_module(&key, mapping)?.to_vec(),
             "placements" => value = translated_module(&value, mapping)?.to_vec(),
             "tree-metadata" if key.is_empty() => {
@@ -179,6 +183,39 @@ mod tests {
             modules: BTreeMap::from([(ROOT, [4; 16]), ([3; 16], [5; 16])]),
             workspaces: BTreeMap::from([(ROOT, ROOT), ([2; 16], [6; 16])]),
         }
+    }
+
+    #[test]
+    fn adopting_old_history_normalizes_active_record_without_changing_source()
+    -> testutils::TestResult {
+        let directory = tempfile::tempdir()?;
+        let source_file = tempfile::NamedTempFile::new_in(directory.path())?;
+        let target_file = tempfile::NamedTempFile::new_in(directory.path())?;
+        let source = MetadataStore::initialize(source_file.path())?;
+        let target = MetadataStore::initialize(target_file.path())?;
+        let old = br#"{"discarded":["previously-pruned"],"graph":null}"#.to_vec();
+        let owner = source.session()?;
+        owner.begin()?;
+        owner
+            .scope(ROOT, ROOT)
+            .set_record("history", b"state", Some(old.clone()))?;
+        owner.commit()?;
+        let export = source.snapshot()?.export()?;
+        let receiver = target.session()?;
+        receiver.begin()?;
+        stage(&receiver, &export, &mapping(), [7; 16])?;
+        receiver.commit()?;
+        assert_eq!(
+            target
+                .snapshot()?
+                .record([4; 16], ROOT, "history", b"state")?,
+            Some(b"{}".to_vec())
+        );
+        assert_eq!(
+            source.snapshot()?.record(ROOT, ROOT, "history", b"state")?,
+            Some(old)
+        );
+        Ok(())
     }
 
     #[test]

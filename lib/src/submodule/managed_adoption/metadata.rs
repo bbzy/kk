@@ -65,8 +65,10 @@ pub async fn stage(
         )
         .map_err(io::Error::other)?;
         let history = owner_history::inspect_managed(&scope).map_err(io::Error::other)?;
+        let required = owner_history::required_roots(&scope, &history.operation_heads)
+            .map_err(io::Error::other)?;
         backend
-            .retain_legacy_history_roots(&history.commit_roots)
+            .retain_legacy_history_roots(&history.commit_roots, &required)
             .map_err(io::Error::other)?;
         let store = Store::new(
             Box::new(backend),

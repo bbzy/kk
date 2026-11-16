@@ -40,6 +40,39 @@ pub struct ImportedHistory {
     pub object_count: usize,
 }
 
+/// Roots of the active views remain mandatory, unlike unavailable archive history.
+pub(crate) fn required_roots(
+    scope: &MetadataScope,
+    heads: &[OperationId],
+) -> Result<BTreeSet<CommitId>> {
+    let inspect = || -> std::result::Result<_, Box<dyn std::error::Error>> {
+        let mut roots = BTreeSet::new();
+        for id in heads {
+            if id.as_bytes().iter().all(|byte| *byte == 0) {
+                continue;
+            }
+            let bytes = scope
+                .object("operation", id.as_bytes())?
+                .ok_or("Missing current operation")?;
+            let operation = operation_from_proto(proto::Operation::decode(bytes.as_slice())?)?;
+            if operation.view_id.as_bytes().iter().all(|byte| *byte == 0) {
+                continue;
+            }
+            let bytes = scope
+                .object("view", operation.view_id.as_bytes())?
+                .ok_or("Missing current view")?;
+            let view = view_from_proto(proto::View::decode(bytes.as_slice())?)?;
+            roots.extend(
+                crate::view::View::new(view, false)
+                    .all_referenced_commit_ids()
+                    .cloned(),
+            );
+        }
+        Ok(roots)
+    };
+    inspect().map_err(|err| MigrationError(format!("Current history roots: {err}")))
+}
+
 struct HistoryObject {
     kind: &'static str,
     id: Vec<u8>,
