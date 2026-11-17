@@ -274,6 +274,10 @@ impl Revisions {
         };
         self.loading = true;
         self.error = None;
+        self.refresh_ticket()
+    }
+
+    pub fn refresh_ticket(&self) -> Ticket {
         Ticket {
             workspace: self.workspace.clone(),
             generation: self.reload.generation,

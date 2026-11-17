@@ -79,6 +79,11 @@ enum Mutation {
     Action(Effect),
 }
 
+struct SuccessfulCommand {
+    id: u64,
+    text: String,
+}
+
 pub struct Session {
     input: super::terminal::input::Reader,
     askpass: Option<(
@@ -95,7 +100,6 @@ pub struct Session {
     snapshots: std::collections::BTreeSet<u64>,
     history_cancel: Cancellation,
     history_control: Option<(super::history::Ticket, tokio::sync::mpsc::Sender<()>)>,
-    ready_streams: std::collections::BTreeSet<u64>,
     preview_cancel: Cancellation,
     completion_cancel: Cancellation,
     mutation: Option<u64>,
@@ -104,6 +108,7 @@ pub struct Session {
     read_jobs: std::collections::BTreeSet<u64>,
     stale_reads: std::collections::BTreeSet<u64>,
     interaction_locked: bool,
+    successful_commands: Vec<SuccessfulCommand>,
     quitting: bool,
 }
 
@@ -178,7 +183,6 @@ impl Session {
                 snapshots: std::collections::BTreeSet::new(),
                 history_cancel: Cancellation::default(),
                 history_control: None,
-                ready_streams: std::collections::BTreeSet::new(),
                 preview_cancel: Cancellation::default(),
                 completion_cancel: Cancellation::default(),
                 mutation: None,
@@ -187,6 +191,7 @@ impl Session {
                 read_jobs: Default::default(),
                 stale_reads: Default::default(),
                 interaction_locked: false,
+                successful_commands: Vec::new(),
                 quitting: false,
             },
             app,
@@ -242,17 +247,7 @@ impl Session {
             self.process_effects(app, screen)?;
             dirty |= self.drive_mutations(app, screen)?;
             self.process_effects(app, screen)?;
-            if self.interaction_locked
-                && self.mutation.is_none()
-                && self.pending_mutations.is_empty()
-                && self.snapshots.is_empty()
-                && !app.has_pending_effects()
-                && self
-                    .read_jobs
-                    .iter()
-                    .all(|id| self.ready_streams.contains(id))
-            {
-                self.interaction_locked = false;
+            if self.finish_interaction(app) {
                 next_refresh = Instant::now() + Duration::from_secs(interval);
                 dirty = true;
             }
@@ -377,6 +372,26 @@ impl Session {
     fn update_activity(&self, app: &mut App) {
         app.write_busy = self.interaction_locked;
         app.executing = self.mutation.is_some();
+    }
+
+    fn finish_interaction(&mut self, app: &mut App) -> bool {
+        if !self.interaction_locked
+            || self.mutation.is_some()
+            || !self.pending_mutations.is_empty()
+            || app.has_pending_effects()
+            || app.revisions.loading
+            || app.opening_details()
+        {
+            return false;
+        }
+
+        self.interaction_locked = false;
+        for command in self.successful_commands.drain(..) {
+            app.flash.finished(command.id, Ok(command.text));
+        }
+
+        self.update_activity(app);
+        true
     }
 
     fn begin_write(&mut self, app: &mut App) {
@@ -790,19 +805,16 @@ impl Session {
             ) {
                 self.stale_reads.remove(&completed.id);
                 self.jobs.remove(&completed.id);
-                self.ready_streams.remove(&completed.id);
             }
             return;
         }
 
         let completed = match completed {
             Completed {
-                id,
                 message: Message::HistoryBatch { ticket, batch },
+                ..
             } => {
-                if app.history_batch(&ticket, batch) {
-                    self.ready_streams.insert(id);
-                }
+                app.history_batch(&ticket, batch);
                 return;
             }
             Completed {
@@ -817,12 +829,12 @@ impl Session {
             completed => completed,
         };
         let mutated = self.mutation == Some(completed.id);
+        let previous_refresh = app.revisions.refresh_ticket();
         if mutated {
             self.invalidate_reads();
         }
         self.jobs.remove(&completed.id);
         self.read_jobs.remove(&completed.id);
-        self.ready_streams.remove(&completed.id);
         self.snapshots.remove(&completed.id);
         if self.mutation == Some(completed.id) {
             self.mutation = None;
@@ -840,7 +852,16 @@ impl Session {
                         );
                     }
                 }
-                app.flash.finished(completed.id, feedback);
+                match feedback {
+                    Ok(text) if self.interaction_locked => {
+                        self.successful_commands.push(SuccessfulCommand {
+                            id: completed.id,
+                            text,
+                        });
+                    }
+                    feedback => app.flash.finished(completed.id, feedback),
+                }
+
                 (*message, true)
             }
             message => (message, false),
@@ -866,7 +887,7 @@ impl Session {
             #[cfg(test)]
             Message::Recorded(_) => {}
         }
-        if mutated {
+        if mutated && app.revisions.accepts(&previous_refresh) {
             app.refresh(false);
         }
     }
@@ -1092,6 +1113,8 @@ fn read_clipboard() -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    mod interaction;
+
     use super::*;
 
     fn session() -> (Session, App) {
@@ -1136,7 +1159,6 @@ mod tests {
                 snapshots: Default::default(),
                 history_cancel: Default::default(),
                 history_control: None,
-                ready_streams: Default::default(),
                 preview_cancel: Default::default(),
                 completion_cancel: Default::default(),
                 mutation: None,
@@ -1145,6 +1167,7 @@ mod tests {
                 read_jobs: Default::default(),
                 stale_reads: Default::default(),
                 interaction_locked: false,
+                successful_commands: Vec::new(),
                 quitting: false,
             },
             app,
