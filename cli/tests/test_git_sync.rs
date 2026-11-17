@@ -122,6 +122,64 @@ fn exact_selection_remains_shallow_and_can_deepen(format: &str) {
     assert!(git(dir.root(), &["for-each-ref"]).is_empty());
 }
 
+#[test_case("sha1")]
+#[test_case("sha256")]
+fn export_preserves_unselected_shallow_entries(format: &str) {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "--object-hash", format, "repo"])
+        .success();
+    let dir = env.work_dir("repo");
+    git(dir.root(), &["init", &format!("--object-format={format}")]);
+    dir.write_file("file", "first");
+    dir.run_jj(["commit", "-m", "first"]).success();
+    let first = dir
+        .run_jj(["log", "-r", "@-", "--no-graph", "-T", "commit_id"])
+        .success()
+        .stdout
+        .raw()
+        .trim()
+        .to_owned();
+    dir.write_file("file", "second");
+    dir.run_jj(["commit", "-m", "second"]).success();
+    let second = dir
+        .run_jj(["log", "-r", "@-", "--no-graph", "-T", "commit_id"])
+        .success()
+        .stdout
+        .raw()
+        .trim()
+        .to_owned();
+    dir.write_file("file", "third");
+    dir.run_jj(["commit", "-m", "third"]).success();
+    dir.run_jj(["sync-to-git", "@-"]).success();
+    let third = std::fs::read_to_string(dir.root().join(".git/shallow")).unwrap();
+
+    // The first commit exists only in kk. The unrelated third commit exists in Git
+    // and will have its parent after this export, but its boundary must stay put.
+    let unknown = "1".repeat(first.len());
+    let shallow_path = dir.root().join(".git/shallow");
+    let old_entries = format!("{first}\n{unknown}\n{third}");
+    std::fs::write(&shallow_path, &old_entries).unwrap();
+    for _ in 0..2 {
+        dir.run_jj(["sync-to-git", "@--"]).success();
+        let entries = std::fs::read_to_string(&shallow_path).unwrap();
+        for entry in old_entries.lines() {
+            assert!(entries.lines().any(|line| line == entry));
+        }
+
+        let missing = Command::new("git")
+            .arg("-C")
+            .arg(dir.root())
+            .args(["cat-file", "-e", &first])
+            .output()
+            .unwrap();
+        assert!(!missing.status.success());
+        assert_eq!(
+            git(dir.root(), &["show", &format!("{second}:file")]),
+            "second"
+        );
+    }
+}
+
 #[test]
 fn branch_rewrite_requires_force_and_tag_selection_is_independent() {
     let env = TestEnvironment::default();

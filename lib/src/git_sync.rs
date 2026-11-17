@@ -437,7 +437,7 @@ impl Drop for GitLock {
     }
 }
 
-/// Recomputes affected shallow boundaries without following missing parent edges.
+/// Recomputes exported commits' boundaries, preserving unrelated Git shallow entries.
 pub fn update_boundaries(
     path: &Path,
     repository: &gix::Repository,
@@ -446,26 +446,46 @@ pub fn update_boundaries(
 ) -> Result<(), String> {
     progress(ProgressEvent::Stage("Updating shallow boundaries"))?;
     let _lock = GitLock::acquire(path.join("shallow.lock"), progress)?;
-    let mut candidates = BTreeSet::new();
+    let mut boundaries = BTreeSet::new();
     match std::fs::read_to_string(path.join("shallow")) {
-        Ok(value) => candidates.extend(value.lines().map(str::to_owned)),
+        Ok(value) => boundaries.extend(value.lines().map(str::to_owned)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.to_string()),
     }
-    candidates.extend(ids.iter().cloned());
-    let mut boundaries = String::new();
-    for hex in candidates {
+    for hex in ids {
         let id = gix::ObjectId::from_hex(hex.as_bytes()).map_err(|err| err.to_string())?;
         let commit = repository.find_commit(id).map_err(|err| err.to_string())?;
-        if commit
-            .parent_ids()
-            .any(|parent| repository.find_commit(parent.detach()).is_err())
-        {
-            boundaries.push_str(&hex);
-            boundaries.push('\n');
+        let mut missing_parent = false;
+        for parent in commit.decode().map_err(|err| err.to_string())?.parents() {
+            match repository
+                .try_find_object(parent)
+                .map_err(|err| err.to_string())?
+            {
+                Some(object) => {
+                    object
+                        .try_into_commit()
+                        .map_err(|err| err.to_string())?
+                        .decode()
+                        .map_err(|err| err.to_string())?;
+                }
+                None => missing_parent = true,
+            }
+        }
+
+        if missing_parent {
+            boundaries.insert(hex.clone());
+        } else {
+            boundaries.remove(hex);
         }
     }
-    crate::shallow::atomic_write(&path.join("shallow"), boundaries.as_bytes())
+
+    let mut contents = String::new();
+    for hex in boundaries {
+        contents.push_str(&hex);
+        contents.push('\n');
+    }
+
+    crate::shallow::atomic_write(&path.join("shallow"), contents.as_bytes())
         .map_err(|err| err.to_string())
 }
 
@@ -610,5 +630,64 @@ pub fn reference_progress(
         created,
         updated,
         deleted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gix::objs::Write as _;
+    use test_case::test_case;
+
+    use super::update_boundaries;
+
+    #[test_case("missing")]
+    #[test_case("wrong-type")]
+    #[test_case("malformed")]
+    #[test_case("corrupt")]
+    fn boundary_errors_preserve_shallow(contents: &str) {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = gix::init_bare(directory.path()).unwrap();
+        let parent = match contents {
+            "wrong-type" => repository.write_blob(b"not a commit").unwrap().detach(),
+            "malformed" => repository
+                .objects
+                .write_buf(gix::objs::Kind::Commit, b"not a commit")
+                .unwrap(),
+            _ => gix::ObjectId::from_hex(b"1111111111111111111111111111111111111111").unwrap(),
+        };
+        if contents == "corrupt" {
+            let hex = parent.to_string();
+            let path = directory.path().join("objects").join(&hex[..2]);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join(&hex[2..]), b"not compressed object data").unwrap();
+        }
+
+        let selected = if contents == "missing" {
+            parent
+        } else {
+            let commit = format!(
+                "tree {parent}\nparent {parent}\nauthor Tester <test@example.com> 0 \
+                 +0000\ncommitter Tester <test@example.com> 0 +0000\n\ntest\n"
+            );
+            repository
+                .objects
+                .write_buf(gix::objs::Kind::Commit, commit.as_bytes())
+                .unwrap()
+        };
+        let shallow_path = directory.path().join("shallow");
+        let original = format!("{selected}\n");
+        std::fs::write(&shallow_path, &original).unwrap();
+
+        assert!(
+            update_boundaries(
+                directory.path(),
+                &repository,
+                &[selected.to_string()],
+                &mut |_| Ok(()),
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(shallow_path).unwrap(), original);
+        assert!(!directory.path().join("shallow.lock").exists());
     }
 }

@@ -37,6 +37,9 @@ Annotated and signed tags become lightweight tags; annotations and signatures
 are not preserved. Remote-tracking references and remote configuration are not
 synchronized. Unresolved index conflicts and selected kk conflicts are rejected.
 Missing parents remain shallow; missing required snapshot objects are errors.
+Export updates shallow boundaries only for the exported commits. Existing shallow
+entries for other commits are preserved without requiring their objects to exist
+in Git or kk.
 Git locks are waited for and reference publication checks previous values.
 
 The currently checked-out Git branch may be moved or deleted. Git HEAD may then
