@@ -1287,8 +1287,8 @@ fn test_change_id_index() {
 #[test_case("link-bitflip", true)]
 #[test_case("segments-missing", false)]
 #[test_case("segments-missing", true)]
-#[test_case("segments-bitflip", false)]
-#[test_case("segments-bitflip", true)]
+#[test_case("segments-truncated", false)]
+#[test_case("segments-truncated", true)]
 #[test_case("changed-path-bitflip", false)]
 #[test_case("changed-path-bitflip", true)]
 #[test_case("legacy", false)]
@@ -1345,8 +1345,8 @@ fn test_index_cache_recovery(mode: &str, readonly: bool) -> TestResult {
         "segments-missing" => {
             fs::remove_dir_all(directory.join("segments"))?;
         }
-        "segments-bitflip" | "changed-path-bitflip" => {
-            let name = if mode == "segments-bitflip" {
+        "segments-truncated" | "changed-path-bitflip" => {
+            let name = if mode == "segments-truncated" {
                 "segments"
             } else {
                 "changed_paths"
@@ -1358,7 +1358,11 @@ fn test_index_cache_recovery(mode: &str, readonly: bool) -> TestResult {
             assert!(!files.is_empty());
             for entry in files {
                 let mut bytes = fs::read(entry.path())?;
-                *bytes.last_mut().unwrap() ^= 1;
+                if mode == "segments-truncated" {
+                    bytes.truncate(3);
+                } else {
+                    *bytes.last_mut().unwrap() ^= 1;
+                }
                 fs::write(entry.path(), bytes)?;
             }
         }

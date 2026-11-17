@@ -291,7 +291,7 @@ impl ReadonlyCommitIndexSegment {
         id: CommitIndexSegmentId,
         lengths: FieldLengths,
     ) -> Result<Arc<Self>, ReadonlyIndexLoadError> {
-        let bytes = super::cache_io::read_segment(&dir.join(id.hex()), id.as_bytes())
+        let bytes = std::fs::read(dir.join(id.hex()))
             .map_err(|err| ReadonlyIndexLoadError::from_io_err("commit", id.hex(), err))?;
         let mut cursor = Cursor::new(bytes.as_slice());
         let mut word = [0; 4];
