@@ -422,22 +422,24 @@ impl App {
                 MouseAction::CommandHistory,
             );
         }
-        if (self.write_busy || self.opening_details() || self.refresh_failed)
-            && self.password.is_none()
-            && footer.status.height > 0
+        let activity = if self.executing {
+            Some("Executing…")
+        } else if self.write_busy || self.opening_details() || self.revisions.loading {
+            Some("Refreshing…")
+        } else if self.revisions.syncing() {
+            Some("Syncing working copy…")
+        } else if self.refresh_failed {
+            Some("Refresh failed: displayed data may be stale")
+        } else {
+            None
+        };
+        if let Some(activity) =
+            activity.filter(|_| self.password.is_none() && footer.status.height > 0)
         {
             let style = self.theme.style("status", "", "text", false);
             self.display.fill(footer.status, " ", style, 0);
-            self.display.text(
-                footer.status,
-                Text::from(if self.write_busy || self.opening_details() {
-                    "Executing / refreshing…"
-                } else {
-                    "Refresh failed: displayed data may be stale"
-                }),
-                0,
-                true,
-            );
+            self.display
+                .text(footer.status, Text::from(activity), 0, true);
         }
         self.display.render(buffer)
     }
@@ -616,26 +618,6 @@ impl App {
         }
         self.display
             .interact(area, 0, false, true, Some(MouseAction::HistoryScroll));
-        if self.revisions.syncing()
-            && area.width >= 20
-            && area.height > 0
-            && self.ace_jump.is_none()
-            && !matches!(
-                self.operation,
-                Some(Operation::Describe(_) | Operation::SetBookmark(_) | Operation::Details(_))
-            )
-            && !matches!(self.overlay, Some(Overlay::Picker(_)))
-        {
-            self.display.text(
-                Rect::new(area.right() - 20, area.y, 20, 1),
-                Text::styled(
-                    "syncing working copy",
-                    self.theme.style("revisions", "", "dimmed", false),
-                ),
-                1,
-                false,
-            );
-        }
     }
 
     fn compose_row(&mut self, index: usize, width: u16, render_height: Option<usize>) -> Row {

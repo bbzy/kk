@@ -256,7 +256,7 @@ impl Session {
                 next_refresh = Instant::now() + Duration::from_secs(interval);
                 dirty = true;
             }
-            app.write_busy = self.interaction_locked;
+            self.update_activity(app);
             if self.quitting {
                 break;
             }
@@ -372,6 +372,11 @@ impl Session {
         self.history_control.take();
         self.preview_cancel.cancel_current();
         self.completion_cancel.cancel_current();
+    }
+
+    fn update_activity(&self, app: &mut App) {
+        app.write_busy = self.interaction_locked;
+        app.executing = self.mutation.is_some();
     }
 
     fn begin_write(&mut self, app: &mut App) {
@@ -1216,6 +1221,8 @@ mod tests {
         let (mut session, mut app) = session();
         session.begin_write(&mut app);
         session.mutation = Some(1);
+        session.update_activity(&mut app);
+        assert!(app.executing);
         session.complete(
             &mut app,
             Completed {
@@ -1225,6 +1232,8 @@ mod tests {
         );
         assert!(session.mutation.is_none());
         assert!(session.interaction_locked);
+        session.update_activity(&mut app);
+        assert!(!app.executing);
         assert!(app.write_busy);
     }
 

@@ -12,6 +12,7 @@ use super::*;
 use crate::tui::config::ConfigPaths;
 
 mod action_catalog;
+mod activity;
 
 const LOG: &str = "@  _PREFIX:one_PREFIX:aaa \x1b[35mone\x1b[0m author aaa\n│  first \
                    description\n○  _PREFIX:two_PREFIX:bbb \x1b[35mtwo\x1b[0m author bbb\n│  \
@@ -524,6 +525,7 @@ fn password_owns_input_masks_wide_characters_and_retains_underlying_drafts() {
     assert_eq!(app.scopes().len(), 1);
     assert_eq!(app.scopes()[0].name, "password");
     app.write_busy = true;
+    app.executing = true;
     key(&mut app, KeyCode::Char('q'), KeyModifiers::empty());
     app.event(Event::Paste("密码".into()));
     let mut buffer = Buffer::empty(app.size);
@@ -534,6 +536,7 @@ fn password_owns_input_masks_wide_characters_and_retains_underlying_drafts() {
         .map(|cell| cell.symbol())
         .collect::<String>();
     assert!(rendered.contains("Password: *****"));
+    assert!(!rendered.contains("Executing…"));
     assert!(!rendered.contains("密码"));
     assert_eq!(app.prompt.as_ref().unwrap().input.value(), "draft");
     assert!(
@@ -2393,13 +2396,10 @@ fn frame_preserves_graph_colors_selection_elisions_and_reference_layout() {
             .to_owned()
     };
     assert_eq!(line(&buffer, 0), "revset: all()");
-    assert_eq!(
-        line(&buffer, 1),
-        format!("{:<80}syncing working copy", "@  one author aaa")
-    );
+    assert_eq!(line(&buffer, 1), "@  one author aaa");
     assert_eq!(line(&buffer, 2), "│  first description");
     assert_eq!(buffer[(3, 1)].fg, Color::Magenta);
-    assert!(line(&buffer, 29).starts_with(" revisions "));
+    assert_eq!(line(&buffer, 29), "Syncing working copy…");
     let selected_background = buffer[(30, 1)].bg;
     assert_ne!(selected_background, buffer[(30, 3)].bg);
     key(&mut app, KeyCode::Char('j'), KeyModifiers::empty());
