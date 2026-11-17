@@ -1449,3 +1449,47 @@ scopes = ["revisions"]
 [[actions]]
 name = "revisions.evolog.split"
 scopes = ["revisions.evolog"]
+
+[[actions]]
+name = "ui.open_workspaces"
+scopes = ["revisions"]
+
+[[actions]]
+name = "workspaces.cancel"
+scopes = ["workspaces", "workspaces.confirmation"]
+
+[[actions]]
+name = "workspaces.prev"
+scopes = ["workspaces", "workspaces.confirmation"]
+
+[[actions]]
+name = "workspaces.next"
+scopes = ["workspaces", "workspaces.confirmation"]
+
+[[actions]]
+name = "workspaces.refresh"
+scopes = ["workspaces"]
+
+[[actions]]
+name = "workspaces.remove"
+scopes = ["workspaces"]
+
+[[actions]]
+name = "workspaces.forget"
+scopes = ["workspaces"]
+
+[[actions]]
+name = "workspaces.prune"
+scopes = ["workspaces"]
+
+[[actions]]
+name = "workspaces.apply"
+scopes = ["workspaces.confirmation"]
+
+[[actions]]
+name = "workspaces.page_up"
+scopes = ["workspaces", "workspaces.confirmation"]
+
+[[actions]]
+name = "workspaces.page_down"
+scopes = ["workspaces", "workspaces.confirmation"]

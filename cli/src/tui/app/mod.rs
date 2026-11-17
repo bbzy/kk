@@ -54,9 +54,11 @@ mod revset_actions;
 #[cfg(test)]
 mod tests;
 mod view;
+mod workspace_actions;
 
 #[derive(Clone, Debug)]
 pub enum Read {
+    Workspaces(u64),
     RevsetSource {
         generation: u64,
         source: revset::Source,
@@ -782,6 +784,7 @@ impl App {
 
     fn overlay_outcome(&mut self, outcome: overlay::Outcome) -> bool {
         match outcome {
+            overlay::Outcome::RefreshWorkspaces => self.refresh_workspaces(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             overlay::Outcome::Build(request) => {
                 self.finish_overlay(None);
@@ -1151,6 +1154,14 @@ impl App {
                 if workspace != self.revisions.workspace {
                     return;
                 }
+                if let Some(Overlay::Workspaces(dialog)) = &mut self.overlay
+                    && dialog.id == id
+                {
+                    dialog.completed(result);
+                    self.refresh_workspaces();
+                    self.refresh(false);
+                    return;
+                }
                 if matches!(&self.overlay, Some(Overlay::Menu(menu)) if menu.id == id) {
                     self.finish_overlay(None);
                     self.last_closed_applied = true;
@@ -1309,6 +1320,14 @@ impl App {
                     self.flash
                         .error(format!("Cannot read startup operation: {error}"));
                 }
+            }
+            return;
+        }
+        if let Read::Workspaces(id) = kind {
+            if let Some(Overlay::Workspaces(dialog)) = &mut self.overlay
+                && dialog.id == id
+            {
+                dialog.received(result);
             }
             return;
         }
@@ -1472,6 +1491,7 @@ impl App {
                         .batch_confirmation("track", selection, default);
                 }
             }
+            Read::Workspaces(_) => unreachable!("workspace reads are handled above"),
             Read::Confirmation(_) => {
                 if let Some(Overlay::Confirmation(dialog)) = &mut self.overlay {
                     match bytes.into_text() {

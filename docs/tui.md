@@ -34,6 +34,7 @@ detected asynchronously, with a dark fallback until the terminal replies.
 | `p` | Toggle the preview |
 | Shift+L | Edit the revset |
 | Ctrl+R | Refresh |
+| `w` | Manage workspaces |
 | `?` | Expand help for the current context |
 | Escape | Cancel the active operation |
 | `q` | Close the active view or quit |
@@ -124,3 +125,30 @@ historical revision in the TUI does not change the build source. Execution hands
 the terminal to the build so its logs remain visible. After success, failure or
 Ctrl+C, **press any key to return to the TUI**; mouse and resize events do not
 dismiss the output.
+
+## Workspaces
+
+Press `w` in the revision view to open the workspace list
+(`ui.open_workspaces`). It shows registered workspace names, absolute paths,
+working revisions and descriptions, and marks the current workspace.
+Use `j`/`k` or Up/Down to select, Ctrl+R to refresh, and Esc or `q` to close.
+
+- `d`: delete the selected workspace with `kk workspace remove`. This removes
+  the directory and its contents. Tracked changes are snapshotted according to
+  the CLI's rules; ignored files are lost and undo cannot restore deleted files.
+- `f`: stop tracking the selected workspace with `kk workspace forget`, keeping
+  its files on disk.
+- `p`: run `kk workspace prune` for the whole repository, clearing registrations
+  and path records for missing directories or missing `.kk` directories. Make
+  temporarily unmounted workspaces accessible first. Existing files are preserved.
+
+Each operation requires confirmation, initially set to Cancel. Left/Right or Tab
+changes the choice; Enter applies it. PgUp/PgDn scrolls long confirmation text.
+Esc returns to the list. The current
+workspace cannot be deleted or forgotten from this dialog, and the CLI prevents
+deletion of a workspace containing repository storage. Workspace operations keep
+the dialog open and refresh both the list and revision history after completion,
+including failures. Warnings and command output remain in command history.
+
+Bindings in the `workspaces` and `workspaces.confirmation` scopes can be
+customized through the normal binding configuration.

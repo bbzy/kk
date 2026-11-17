@@ -1,6 +1,7 @@
 mod details_opening;
 mod search;
 mod startup;
+mod workspaces;
 
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;

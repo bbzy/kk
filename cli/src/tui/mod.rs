@@ -46,6 +46,7 @@ mod selection;
 mod suggestions;
 mod terminal;
 mod theme;
+mod workspaces;
 
 pub(crate) use askpass::subprocess as askpass_subprocess;
 

@@ -33,6 +33,10 @@ impl App {
             self.open_rbuild();
             return true;
         }
+        if name == "ui.open_workspaces" {
+            self.open_workspaces();
+            return true;
+        }
         if name == "ui.change_theme" {
             if let Err(error) = self.set_theme(args["name"].as_str().unwrap()) {
                 self.flash.error(error);

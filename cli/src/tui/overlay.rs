@@ -71,6 +71,7 @@ pub struct Confirmation {
 
 #[derive(Clone, Debug)]
 pub enum Overlay {
+    Workspaces(super::workspaces::Dialog),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Rbuild(super::rbuild::Dialog),
     Picker(super::picker::Picker),
@@ -83,6 +84,7 @@ pub enum Overlay {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
+    RefreshWorkspaces,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Build(Request),
     Pick {
@@ -103,6 +105,7 @@ pub enum Outcome {
 impl Overlay {
     pub fn id(&self) -> Option<u64> {
         match self {
+            Self::Workspaces(_) => None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Rbuild(_) => None,
             Self::Input(dialog) => Some(dialog.id),
@@ -116,6 +119,7 @@ impl Overlay {
             return menu.scopes();
         }
         let (name, filtering, leak) = match self {
+            Self::Workspaces(dialog) => (dialog.scope(), false, Leak::None),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Rbuild(_) => ("rbuild", false, Leak::None),
             Self::Picker(_) => ("revisions.target_picker", false, Leak::None),
@@ -150,6 +154,7 @@ impl Overlay {
 
     pub fn action(&mut self, action: &str) -> Outcome {
         match self {
+            Self::Workspaces(dialog) => return dialog.action(action),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Rbuild(_) => {
                 return if action == "ui.cancel" {
@@ -355,6 +360,7 @@ impl Overlay {
     ) {
         display.cursor = None;
         match self {
+            Self::Workspaces(dialog) => dialog.render(display, area, theme),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Rbuild(dialog) => dialog.render(display, area, theme),
             Self::Picker(picker) => {

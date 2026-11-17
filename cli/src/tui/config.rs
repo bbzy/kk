@@ -399,9 +399,9 @@ mod tests {
         assert_eq!(
             catalog.len(),
             if cfg!(any(target_os = "linux", target_os = "macos")) {
-                363
+                374
             } else {
-                362
+                373
             }
         );
         assert!(catalog.values().all(|action| !action.scopes.is_empty()));
