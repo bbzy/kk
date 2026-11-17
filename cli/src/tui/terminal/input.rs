@@ -1,7 +1,5 @@
 use std::collections::VecDeque;
 use std::io;
-use std::io::IsTerminal as _;
-use std::io::Write as _;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -256,42 +254,6 @@ impl Reader {
                 .push_back(Input::Event(crossterm::event::read()?));
         }
         Ok(())
-    }
-
-    pub fn detect_background(&mut self) -> io::Result<bool> {
-        if !cfg!(unix) || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-            return Ok(true);
-        }
-        let was_raw = crossterm::terminal::is_raw_mode_enabled()?;
-        if !was_raw {
-            crossterm::terminal::enable_raw_mode()?;
-        }
-        let mut pending = VecDeque::new();
-        let result = (|| {
-            io::stdout().write_all(b"\x1b]11;?\x07")?;
-            io::stdout().flush()?;
-            let deadline = Instant::now() + Duration::from_millis(150);
-            while Instant::now() < deadline {
-                let mut background = None;
-                for event in self.read(deadline.saturating_duration_since(Instant::now()))? {
-                    if let Input::Appearance(Appearance::Background(color)) = &event {
-                        background = Some(*color);
-                    }
-                    pending.push_back(event);
-                }
-                if let Some(color) = background {
-                    return Ok(color.is_dark());
-                }
-            }
-            Ok(true)
-        })();
-        self.decoder.events.extend(pending);
-        let restored = if was_raw {
-            Ok(())
-        } else {
-            crossterm::terminal::disable_raw_mode()
-        };
-        result.and_then(|dark| restored.map(|()| dark))
     }
 }
 

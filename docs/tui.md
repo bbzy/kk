@@ -17,6 +17,11 @@ running `kk` executable for repository commands, including external editor
 handoff and credential prompts. No separate kkui installation or Go runtime is
 needed.
 
+Startup displays recorded history while the working copy is snapshotted in the
+background. An unchanged operation keeps the initial history query; changes
+trigger a refresh while preserving selection and drafts. Terminal appearance is
+detected asynchronously, with a dark fallback until the terminal replies.
+
 ## Common shortcuts
 
 | Key | Action |

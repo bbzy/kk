@@ -145,12 +145,9 @@ impl Session {
             ConfigPaths::from_environment(&environment),
             &runner.workspace,
         )?;
-        let mut input = super::terminal::input::Reader::default();
-        let dark = input
-            .detect_background()
-            .map_err(|error| error.to_string())?;
+        let input = super::terminal::input::Reader::default();
         let mut app =
-            App::initialize_with_dark_mode(runner.workspace.clone(), config, dark, revset)?;
+            App::initialize_with_dark_mode(runner.workspace.clone(), config, true, revset)?;
         app.working_directory = working_directory;
         let askpass = if app
             .config
@@ -1113,7 +1110,12 @@ mod tests {
             history: "unused-history".into(),
         })
         .unwrap();
-        let app = App::initialize(backend.workspace.clone(), config).unwrap();
+        let mut app = App::initialize(backend.workspace.clone(), config).unwrap();
+        app.reply(Reply::Read {
+            kind: Read::StartupOperation,
+            workspace: app.revisions.workspace.clone(),
+            result: Ok(b"initial-operation".to_vec()),
+        });
         let (sender, receiver) = mpsc::channel();
         (
             Session {

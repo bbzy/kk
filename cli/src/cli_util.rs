@@ -822,9 +822,27 @@ impl CommandHelper {
         &self,
         ui: &Ui,
     ) -> Result<(WorkspaceCommandHelper, SnapshotStats, bool), CommandError> {
+        self.workspace_helper_with_stats_impl(ui, false).await
+    }
+
+    /// Snapshots without preparing presentation templates that this command never renders.
+    pub(crate) async fn workspace_helper_for_snapshot(
+        &self,
+        ui: &Ui,
+    ) -> Result<(WorkspaceCommandHelper, SnapshotStats, bool), CommandError> {
+        self.workspace_helper_with_stats_impl(ui, true).await
+    }
+
+    async fn workspace_helper_with_stats_impl(
+        &self,
+        ui: &Ui,
+        snapshot_only: bool,
+    ) -> Result<(WorkspaceCommandHelper, SnapshotStats, bool), CommandError> {
         let workspace = self.load_workspace()?;
         let env = self.workspace_environment(ui, &workspace)?;
-        let mut workspace_command = self.load_from_workspace(ui, workspace, env).await?;
+        let mut workspace_command = self
+            .load_from_workspace_impl(ui, workspace, env, snapshot_only)
+            .await?;
         if !self.is_working_copy_writable() {
             return Ok((workspace_command, SnapshotStats::default(), false));
         }
@@ -914,7 +932,18 @@ impl CommandHelper {
         &self,
         ui: &Ui,
         workspace: Workspace,
+        env: WorkspaceCommandEnvironment,
+    ) -> Result<WorkspaceCommandHelper, CommandError> {
+        self.load_from_workspace_impl(ui, workspace, env, false)
+            .await
+    }
+
+    async fn load_from_workspace_impl(
+        &self,
+        ui: &Ui,
+        workspace: Workspace,
         mut env: WorkspaceCommandEnvironment,
+        snapshot_only: bool,
     ) -> Result<WorkspaceCommandHelper, CommandError> {
         let op_head =
             self.resolve_operation(ui, workspace.repo_loader(), workspace.workspace_name())?;
@@ -950,6 +979,15 @@ impl CommandHelper {
             base_env.reload_revset_expressions(&mut WorkspaceEnvironmentDiagnostics::new())?;
         }
         let may_snapshot_working_copy = self.is_working_copy_writable();
+        if snapshot_only {
+            return WorkspaceCommandHelper::new_for_snapshot(
+                workspace,
+                repo,
+                env,
+                self.runner_options(),
+                may_snapshot_working_copy,
+            );
+        }
         WorkspaceCommandHelper::new(
             ui,
             workspace,

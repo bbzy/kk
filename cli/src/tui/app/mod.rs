@@ -71,6 +71,7 @@ pub enum Read {
         kind: annotation::Read,
     },
     Config,
+    StartupOperation,
     History(Ticket),
     Preview(u64),
     Description(u64),
@@ -451,7 +452,15 @@ struct PendingSearch {
     backwards: bool,
 }
 
+enum Startup {
+    ReadingOperation,
+    Failed,
+    Ready(String),
+    Complete,
+}
+
 pub struct App {
+    startup: Startup,
     pub working_directory: PathBuf,
     files: Option<super::file_search::Files>,
     pub config: Configuration,
@@ -556,6 +565,7 @@ impl App {
             .unwrap_or("")
             .to_owned();
         let mut app = Self {
+            startup: Startup::ReadingOperation,
             affected_changes: Vec::new(),
             flash: super::flash::Flash::new(std::time::Duration::from_secs(
                 config
@@ -623,7 +633,7 @@ impl App {
             next_dialog: 0,
         };
         app.read(Read::Config, backend::config());
-        app.snapshot();
+        app.read(Read::StartupOperation, backend::operation_id());
         Ok(app)
     }
 
@@ -884,6 +894,9 @@ impl App {
     }
 
     fn snapshot(&mut self) {
+        if matches!(self.startup, Startup::ReadingOperation | Startup::Failed) {
+            return;
+        }
         if let Some(ticket) = self.revisions.request_snapshot() {
             self.effects.push(Effect::Snapshot(ticket));
         }
@@ -895,20 +908,26 @@ impl App {
 
     fn refresh_with_minimum(&mut self, snapshot: bool, minimum_rows: usize) {
         self.pending_search = None;
+        if matches!(self.startup, Startup::Failed) {
+            self.startup = Startup::ReadingOperation;
+            self.read(Read::StartupOperation, backend::operation_id());
+        }
         self.request_bookmark_pane();
         if self.oplog.is_some() {
             self.request_oplog();
         }
-        if !self.log_template.is_empty() {
-            let ticket = self.revisions.request_recorded_with_minimum(minimum_rows);
-            self.read(
-                Read::History(ticket),
-                backend::log(
-                    &self.revisions.revset,
-                    self.maximum_log_count,
-                    &self.log_template,
-                ),
+        if !self.log_template.is_empty() && !matches!(self.startup, Startup::ReadingOperation) {
+            let mut request = backend::log(
+                &self.revisions.revset,
+                self.maximum_log_count,
+                &self.log_template,
             );
+            if let Startup::Ready(operation) = &self.startup {
+                request.global_args = vec!["--at-operation".into(), operation.into()];
+            }
+            self.startup = Startup::Complete;
+            let ticket = self.revisions.request_recorded_with_minimum(minimum_rows);
+            self.read(Read::History(ticket), request);
         }
         if snapshot {
             self.snapshot();
@@ -1148,6 +1167,11 @@ impl App {
                 cancelled,
             } => {
                 let valid = self.revisions.accepts_snapshot(&ticket);
+                if valid
+                    && let (Startup::Ready(operation), Ok(latest)) = (&mut self.startup, &result)
+                {
+                    operation.clone_from(latest);
+                }
                 let failed = result.is_err() && !cancelled;
                 let completion = self.revisions.complete_snapshot(&ticket, result, cancelled);
                 let opening = valid
@@ -1259,6 +1283,33 @@ impl App {
     }
 
     fn complete_read(&mut self, kind: Read, result: Result<Vec<u8>, String>) {
+        if matches!(kind, Read::StartupOperation) {
+            if !matches!(self.startup, Startup::ReadingOperation) {
+                return;
+            }
+            let result = result.and_then(|bytes| {
+                let operation = String::from_utf8_lossy(&bytes).trim().to_owned();
+                if operation.is_empty() {
+                    Err("Empty operation ID".into())
+                } else {
+                    Ok(operation)
+                }
+            });
+            match result {
+                Ok(operation) => {
+                    self.revisions.initialize_operation(operation.clone());
+                    self.startup = Startup::Ready(operation);
+                    self.refresh(false);
+                    self.snapshot();
+                }
+                Err(error) => {
+                    self.startup = Startup::Failed;
+                    self.flash
+                        .error(format!("Cannot read startup operation: {error}"));
+                }
+            }
+            return;
+        }
         if self.write_busy && result.is_err() {
             self.refresh_failed = true;
         }
@@ -1608,6 +1659,7 @@ impl App {
             }
             Read::Diff | Read::DiffSummary(_) => unreachable!(),
             Read::History(_)
+            | Read::StartupOperation
             | Read::Annotation { .. }
             | Read::CommandCompletion { .. }
             | Read::RevsetSource { .. }

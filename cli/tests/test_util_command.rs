@@ -482,3 +482,83 @@ fn test_util_snapshot_nothing_changed() {
     [EOF]
     ");
 }
+
+#[test]
+fn test_util_snapshot_does_not_prepare_summary_templates() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+    work_dir.write_file("foo", "content\n");
+
+    work_dir
+        .run_jj([
+            "--config",
+            "templates.commit_summary='invalid_template()'",
+            "--config",
+            "templates.op_summary='invalid_template()'",
+            "util",
+            "snapshot",
+        ])
+        .success();
+    let recorded = work_dir
+        .run_jj(["--ignore-working-copy", "file", "show", "foo"])
+        .success();
+    assert_eq!(recorded.stdout.raw(), "content\n");
+
+    work_dir.write_file("foo", "unsnapshotted\n");
+    work_dir
+        .run_jj(["--ignore-working-copy", "util", "snapshot"])
+        .success();
+    let recorded = work_dir
+        .run_jj(["--ignore-working-copy", "file", "show", "foo"])
+        .success();
+    assert_eq!(recorded.stdout.raw(), "content\n");
+}
+
+#[test]
+#[ignore = "creates a large disposable working copy for snapshot profiling"]
+fn large_snapshot_profile() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    let entries: usize = 229901;
+    for directory in 0..entries.div_ceil(1024) {
+        fs::create_dir(work.root().join(format!("dir-{directory}"))).unwrap();
+    }
+    for index in 0..entries {
+        work.write_file(
+            format!("dir-{}/file-{index}", index / 1024),
+            "small tracked file\n",
+        );
+    }
+
+    let started = std::time::Instant::now();
+    work.run_jj(["util", "snapshot"]).success();
+    let initial_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let recorded = work
+        .run_jj(["--ignore-working-copy", "file", "list"])
+        .success();
+    assert_eq!(recorded.stdout.raw().lines().count(), entries);
+    let mut samples = Vec::new();
+    for iteration in 0..3 {
+        for changed in [false, true] {
+            if changed {
+                work.write_file("dir-0/file-0", format!("changed {iteration}\n"));
+            }
+            let started = std::time::Instant::now();
+            work.run_jj(["util", "snapshot"]).success();
+            samples.push(serde_json::json!({
+                "iteration": iteration, "changed": changed,
+                "milliseconds": started.elapsed().as_secs_f64() * 1000.0,
+            }));
+        }
+    }
+    let recorded = work
+        .run_jj(["--ignore-working-copy", "file", "show", "dir-0/file-0"])
+        .success();
+    assert_eq!(recorded.stdout.raw(), "changed 2\n");
+    eprintln!(
+        "LARGE_SNAPSHOT_PROFILE {}",
+        serde_json::json!({"entries": entries, "initial_ms": initial_ms, "samples": samples})
+    );
+}

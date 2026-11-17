@@ -87,7 +87,7 @@ pub async fn cmd_util_snapshot(
     _args: &UtilSnapshotArgs,
 ) -> Result<(), CommandError> {
     let (workspace_command, stats, was_snapshot_taken) =
-        command.workspace_helper_with_stats(ui).await?;
+        command.workspace_helper_for_snapshot(ui).await?;
     print_snapshot_stats(ui, &stats, workspace_command.env().path_converter())?;
     if was_snapshot_taken {
         writeln!(ui.status(), "Snapshot complete.")?;

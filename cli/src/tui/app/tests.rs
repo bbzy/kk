@@ -1,5 +1,6 @@
 mod details_opening;
 mod search;
+mod startup;
 
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -27,6 +28,13 @@ fn app() -> App {
 }
 
 fn finish_config(app: &mut App) {
+    if matches!(app.startup, Startup::ReadingOperation) {
+        app.reply(Reply::Read {
+            kind: Read::StartupOperation,
+            workspace: app.revisions.workspace.clone(),
+            result: Ok(b"initial-operation".to_vec()),
+        });
+    }
     app.reply(Reply::Read {
         kind: Read::Config,
         workspace: app.revisions.workspace.clone(),

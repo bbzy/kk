@@ -414,6 +414,10 @@ impl Revisions {
         true
     }
 
+    pub fn initialize_operation(&mut self, operation: String) {
+        self.snapshot.operation = operation;
+    }
+
     pub fn request_snapshot(&mut self) -> Option<Ticket> {
         if self.snapshot.running {
             self.snapshot.pending = true;

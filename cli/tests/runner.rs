@@ -96,6 +96,8 @@ mod test_status_command;
 mod test_submodule_command;
 mod test_tag_command;
 mod test_templater;
+#[cfg(unix)]
+mod test_tui_startup;
 mod test_undo_redo_commands;
 mod test_util_command;
 mod test_working_copy;

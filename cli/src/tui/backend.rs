@@ -72,7 +72,7 @@ pub fn status(revision: &str) -> Request {
 }
 
 pub fn snapshot() -> Request {
-    Request::new("debug", ["snapshot"])
+    Request::new("util", ["snapshot"])
 }
 
 pub fn operation_id() -> Request {
