@@ -243,18 +243,6 @@ impl Overlay {
         }
         if let Self::Choose(dialog) = self {
             if let Some(failure) = &mut dialog.command_failure {
-                if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    let all = key.code == KeyCode::Char('a');
-                    if all || key.code == KeyCode::Char('c') {
-                        return (
-                            failure
-                                .copy_text(all)
-                                .map(input::Effect::Copy)
-                                .unwrap_or(input::Effect::None),
-                            Outcome::Changed,
-                        );
-                    }
-                }
                 match key.code {
                     KeyCode::PageUp => failure.scroll = failure.scroll.saturating_sub(10),
                     KeyCode::PageDown => failure.scroll = failure.scroll.saturating_add(10),

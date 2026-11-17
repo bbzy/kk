@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use ansi_to_tui::IntoText as _;
 
 use super::*;
+use crate::tui::render::wrap;
 
 #[derive(Clone, Debug)]
 pub struct CommandFailure {
@@ -10,33 +11,27 @@ pub struct CommandFailure {
     pub retry: Option<Request>,
     pub retry_label: &'static str,
     retry_flag: &'static str,
-    pub(super) message: String,
+    message: Text<'static>,
     pub(super) scroll: usize,
-    body: Rect,
-    rows: Vec<(usize, usize)>,
-    selection: Option<(usize, usize)>,
-    dragging: bool,
-    pub(crate) feedback: String,
 }
 
 impl CommandFailure {
     pub fn dialog(id: u64, workspace: PathBuf, request: Request, error: &str) -> Option<Overlay> {
-        let plain = error
+        let message = error
             .as_bytes()
             .into_text()
-            .map(|text| {
-                text.lines
+            .unwrap_or_else(|_| Text::raw(error.to_owned()));
+        let plain = message
+            .lines
+            .iter()
+            .map(|line| {
+                line.spans
                     .iter()
-                    .map(|line| {
-                        line.spans
-                            .iter()
-                            .map(|span| span.content.as_ref())
-                            .collect::<String>()
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
             })
-            .unwrap_or_else(|_| error.to_owned());
+            .collect::<Vec<_>>()
+            .join("\n");
         let error = plain.as_str();
         let rejection = error.lines().find_map(|line| {
             line.strip_prefix("Error: Won't push commit ")
@@ -108,67 +103,10 @@ impl CommandFailure {
                 retry,
                 retry_label,
                 retry_flag,
-                message: error.into(),
+                message,
                 scroll: 0,
-                body: Rect::default(),
-                rows: Vec::new(),
-                selection: None,
-                dragging: false,
-                feedback: String::new(),
             }),
         }))
-    }
-    pub(crate) fn copy_text(&self, all: bool) -> Option<String> {
-        if all {
-            return Some(self.message.clone());
-        }
-        let (a, b) = self.selection?;
-        (a != b).then(|| self.message[a.min(b)..a.max(b)].to_owned())
-    }
-
-    fn position(&self, x: u16, y: u16) -> usize {
-        let row = usize::from(y.saturating_sub(self.body.y))
-            .min(usize::from(self.body.height.saturating_sub(1)))
-            + self.scroll;
-        let Some(&(start, end)) = self.rows.get(row) else {
-            return self.message.len();
-        };
-        let column = usize::from(x.saturating_sub(self.body.x));
-        let mut width = 0;
-        for (offset, ch) in self.message[start..end].char_indices() {
-            width += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-            if width > column {
-                return start + offset;
-            }
-        }
-        end
-    }
-
-    pub(crate) fn mouse_event(&mut self, event: crossterm::event::MouseEvent) -> bool {
-        use crossterm::event::MouseButton;
-        use crossterm::event::MouseEventKind;
-        match event.kind {
-            MouseEventKind::Down(MouseButton::Left)
-                if self.body.contains((event.column, event.row).into()) =>
-            {
-                let offset = self.position(event.column, event.row);
-                self.selection = Some((offset, offset));
-                self.dragging = true;
-                true
-            }
-            MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
-                let offset = self.position(event.column, event.row);
-                if let Some((_, end)) = &mut self.selection {
-                    *end = offset;
-                }
-                true
-            }
-            MouseEventKind::Up(MouseButton::Left) if self.dragging => {
-                self.dragging = false;
-                true
-            }
-            _ => false,
-        }
     }
 }
 
@@ -187,10 +125,7 @@ impl Choice {
         let title = theme.style("choose", "", "title", false);
         display.text(
             Rect::new(content.x, content.y, content.width, 1),
-            Text::styled(
-                format!("{}  [Ctrl+C: selection / Ctrl+A: all]", self.title),
-                title,
-            ),
+            Text::styled(self.title.clone(), title),
             211,
             false,
         );
@@ -200,63 +135,24 @@ impl Choice {
             content.width,
             content.height.saturating_sub(self.options.len() as u16 + 2),
         );
-        failure.body = body;
-        failure.rows.clear();
-        let mut start = 0;
-        let mut width = 0;
-        for (offset, ch) in failure.message.char_indices() {
-            if ch == '\n' {
-                failure.rows.push((start, offset));
-                start = offset + 1;
-                width = 0;
-                continue;
-            }
-            let next = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-            if width + next > usize::from(body.width.max(1)) && offset > start {
-                failure.rows.push((start, offset));
-                start = offset;
-                width = 0;
-            }
-            width += next;
-        }
-        failure.rows.push((start, failure.message.len()));
-        let lines: Vec<Line<'static>> = failure
-            .rows
+        let lines: Vec<_> = failure
+            .message
+            .lines
             .iter()
-            .map(|&(start, end)| {
-                Line::from(
-                    failure.message[start..end]
-                        .char_indices()
-                        .map(|(offset, ch)| {
-                            let selected = failure.selection.is_some_and(|(a, b)| {
-                                (a.min(b)..a.max(b)).contains(&(start + offset))
-                            });
-                            Span::styled(
-                                ch.to_string(),
-                                if selected {
-                                    style.add_modifier(ratatui::style::Modifier::REVERSED)
-                                } else {
-                                    style
-                                },
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            })
+            .cloned()
+            .flat_map(|line| wrap(line, usize::from(body.width.max(1))))
             .collect();
         failure.scroll = failure
             .scroll
             .min(lines.len().saturating_sub(usize::from(body.height)));
         display.text(
             body,
-            Text::from(lines.into_iter().skip(failure.scroll).collect::<Vec<_>>()),
+            Text::from(lines.into_iter().skip(failure.scroll).collect::<Vec<_>>()).style(style),
             211,
             false,
         );
-        display.interact(body, 212, true, true, Some(message(Hit::Scroll)));
-        let footer = if !failure.feedback.is_empty() {
-            failure.feedback.clone()
-        } else if failure.retry.is_some() {
+        display.interact(body, 212, false, true, Some(message(Hit::Scroll)));
+        let footer = if failure.retry.is_some() {
             format!("Add {} and retry?", failure.retry_flag)
         } else {
             String::new()
@@ -286,60 +182,113 @@ impl Choice {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::buffer::Buffer;
+    use ratatui::style::Color;
+
     use super::*;
+    use crate::tui::render::MouseKind;
+    use crate::tui::render::MouseResult;
 
     #[test]
-    fn selection_uses_plain_text_offsets_and_preserves_newlines() {
-        let Overlay::Choose(mut dialog) = CommandFailure::dialog(
+    fn colored_errors_keep_retry_detection_and_styles_after_wrapping_and_scrolling() {
+        let error = format!(
+            "\x1b[31mError:\x1b[0m Won't push commit abc since it has no \
+             description\n\x1b[33m{}\x1b[0m\n\x1b[34mHint: describe the commit\x1b[0m",
+            "中文 long diagnostic ".repeat(100),
+        );
+        let mut overlay = CommandFailure::dialog(
             1,
             PathBuf::new(),
             Request::new("push", [] as [&str; 0]),
-            "\x1b[31mError: 中文\x1b[0m\nsecond line",
+            &error,
         )
-        .unwrap() else {
+        .unwrap();
+        let theme = Theme::parse("text = { fg = 'white' }", true).unwrap();
+        let area = Rect::new(0, 0, 60, 30);
+        let mut display = Display::default();
+        overlay.render(&mut display, area, &theme, |hit| hit);
+        let mut buffer = Buffer::empty(area);
+        display.render(&mut buffer).unwrap();
+        let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("Push failed"));
+        assert!(text.contains("Allow empty descriptions and retry"));
+        assert!(!text.contains("Ctrl+C"));
+        assert!(!text.contains("Ctrl+A"));
+        assert!(
+            buffer
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == "E" && cell.fg == Color::Red)
+        );
+        assert!(
+            buffer
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == "中" && cell.fg == Color::Yellow)
+        );
+
+        let index = buffer
+            .content
+            .iter()
+            .position(|cell| cell.symbol() == "中")
+            .unwrap();
+        let x = index as u16 % area.width;
+        let y = index as u16 / area.width;
+        assert!(matches!(
+            display.mouse(x, y, MouseKind::Scroll),
+            MouseResult::Message(Hit::Scroll)
+        ));
+        assert!(!matches!(
+            display.mouse(x, y, MouseKind::Click),
+            MouseResult::Message(_)
+        ));
+        assert!(matches!(
+            overlay.mouse(Hit::Scroll, 10_000),
+            Outcome::Changed
+        ));
+        let mut display = Display::default();
+        overlay.render(&mut display, area, &theme, |hit| hit);
+        let mut buffer = Buffer::empty(area);
+        display.render(&mut buffer).unwrap();
+        let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("Hint: describe the commit"));
+        assert!(
+            buffer
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == "H" && cell.fg == Color::Blue)
+        );
+        let Overlay::Choose(dialog) = &overlay else {
             panic!("expected failure dialog")
         };
-        let failure = dialog.command_failure.as_mut().unwrap();
-        assert_eq!(failure.copy_text(true).unwrap(), "Error: 中文\nsecond line");
-        assert_eq!(failure.copy_text(false), None);
-        failure.selection = Some(("Error: 中文\nsecond".len(), "Error: ".len()));
-        assert_eq!(failure.copy_text(false).unwrap(), "中文\nsecond");
-        failure.selection = Some((0, 0));
-        assert_eq!(failure.copy_text(false), None);
+        assert!(dialog.command_failure.as_ref().unwrap().scroll > 0);
+        assert!(
+            matches!(overlay.mouse(Hit::Choice(1), 0), Outcome::Close(Some(label)) if label == "Allow empty descriptions and retry")
+        );
     }
 
     #[test]
-    fn mouse_positions_respect_wide_characters_and_scroll() {
-        let Overlay::Choose(mut dialog) = CommandFailure::dialog(
+    fn failure_dialog_leaves_copy_keys_to_the_terminal() {
+        let mut overlay = CommandFailure::dialog(
             1,
             PathBuf::new(),
             Request::new("push", [] as [&str; 0]),
-            "中a\nbc",
+            "Error: push failed",
         )
-        .unwrap() else {
+        .unwrap();
+        for character in ['a', 'c'] {
+            let (effect, outcome) = overlay.key(
+                KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL),
+                80,
+            );
+            assert_eq!(effect, input::Effect::None);
+            assert!(matches!(outcome, Outcome::Unhandled));
+        }
+        let (_, outcome) = overlay.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), 80);
+        assert!(matches!(outcome, Outcome::Changed));
+        let Overlay::Choose(dialog) = &overlay else {
             panic!("expected failure dialog")
         };
-        let failure = dialog.command_failure.as_mut().unwrap();
-        failure.body = Rect::new(10, 5, 5, 2);
-        failure.rows = vec![(0, 4), (5, 7)];
-        assert_eq!(failure.position(11, 5), 0);
-        assert_eq!(failure.position(12, 5), 3);
-        assert_eq!(failure.position(11, 6), 6);
-        use crossterm::event::MouseButton;
-        use crossterm::event::MouseEvent;
-        use crossterm::event::MouseEventKind;
-        let mouse = |kind, column, row| MouseEvent {
-            kind,
-            column,
-            row,
-            modifiers: KeyModifiers::empty(),
-        };
-        assert!(failure.mouse_event(mouse(MouseEventKind::Down(MouseButton::Left), 11, 6)));
-        assert!(failure.mouse_event(mouse(MouseEventKind::Drag(MouseButton::Left), 10, 5)));
-        assert_eq!(failure.copy_text(false).unwrap(), "中a\nb");
-        assert!(failure.mouse_event(mouse(MouseEventKind::Up(MouseButton::Left), 10, 5)));
-        assert!(!failure.mouse_event(mouse(MouseEventKind::Down(MouseButton::Left), 1, 1)));
-        failure.scroll = 1;
-        assert_eq!(failure.position(10, 5), 5);
+        assert_eq!(dialog.command_failure.as_ref().unwrap().scroll, 10);
     }
 }

@@ -2162,12 +2162,6 @@ impl App {
                 {
                     return;
                 }
-                if let Some(Overlay::Choose(dialog)) = &mut self.overlay
-                    && let Some(failure) = &mut dialog.command_failure
-                    && failure.mouse_event(event)
-                {
-                    return;
-                }
                 match event.kind {
                     MouseEventKind::Up(_) => self.dragging = None,
                     MouseEventKind::Drag(MouseButton::Left) => {
