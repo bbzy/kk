@@ -1,5 +1,7 @@
+use ansi_to_tui::IntoText as _;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
+use ratatui::text::Span;
 use ratatui::text::Text;
 
 use super::command::Request;
@@ -8,14 +10,12 @@ use super::overlay::Outcome;
 use super::render::Display;
 use super::theme::Theme;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct Workspace {
     name: String,
     root: Option<String>,
     current: bool,
-    change: String,
-    commit: String,
-    description: String,
+    display: Text<'static>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -44,38 +44,58 @@ pub struct Dialog {
     status: String,
 }
 
-pub fn list() -> Request {
-    let template = r#""[" ++ json(name) ++ "," ++ json(root) ++ "," ++ json(current_workspace) ++ "," ++ json(stringify(target.change_id().shortest())) ++ "," ++ json(target.commit_id().short()) ++ "," ++ json(target.description().first_line()) ++ "]\n""#;
+pub fn list(template: &str) -> Request {
+    let template = format!(
+        r#"json(name) ++ "\0" ++ json(root) ++ "\0" ++ json(current_workspace) ++ "\0" ++ ({template}) ++ "\0""#,
+    );
     Request::new(
         "workspace",
         [
             "list",
             "--ignore-working-copy",
             "--color",
-            "never",
+            "always",
             "--template",
-            template,
+            &template,
         ],
     )
 }
 
 fn parse(bytes: &[u8]) -> Result<Vec<Workspace>, String> {
     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-    text.lines()
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let (name, root, current, change, commit, description) =
-                serde_json::from_str::<(String, Option<String>, bool, String, String, String)>(
-                    line,
-                )
-                .map_err(|error| format!("Cannot read workspace list: {error}"))?;
+    let fields: Vec<_> = text.split_terminator('\0').collect();
+    if fields.len() % 4 != 0 || (!text.is_empty() && !text.ends_with('\0')) {
+        return Err("Cannot read workspace list: incomplete entry".into());
+    }
+
+    fields
+        .chunks_exact(4)
+        .map(|fields| {
+            let plain = |value: &str| {
+                value
+                    .into_text()
+                    .map(|text| text.to_string())
+                    .map_err(|error| error.to_string())
+            };
+            let mut display = fields[3]
+                .as_bytes()
+                .into_text()
+                .map_err(|error| error.to_string())?;
+            while display.lines.last().is_some_and(|line| line.width() == 0) {
+                display.lines.pop();
+            }
+            if display.lines.is_empty() {
+                display.lines.push(Line::default());
+            }
+
             Ok(Workspace {
-                name,
-                root,
-                current,
-                change,
-                commit,
-                description,
+                name: serde_json::from_str(&plain(fields[0])?)
+                    .map_err(|error| format!("Cannot read workspace name: {error}"))?,
+                root: serde_json::from_str(&plain(fields[1])?)
+                    .map_err(|error| format!("Cannot read workspace path: {error}"))?,
+                current: serde_json::from_str(&plain(fields[2])?)
+                    .map_err(|error| format!("Cannot read workspace marker: {error}"))?,
+                display,
             })
         })
         .collect()
@@ -245,11 +265,30 @@ impl Dialog {
     }
 
     pub fn render<M: Clone>(&self, display: &mut Display<M>, area: Rect, theme: &Theme) {
-        let frame = overlay::center(
-            area,
-            110,
-            usize::from(area.height.saturating_sub(4)).min(26),
-        );
+        let height = if self.confirmation.is_some() {
+            usize::from(area.height.saturating_sub(4)).min(26)
+        } else {
+            (self
+                .rows
+                .iter()
+                .map(|row| row.display.height().max(1))
+                .sum::<usize>()
+                + 4)
+            .max(5)
+            .min(usize::from(area.height.saturating_sub(4)))
+        };
+        let width = if self.confirmation.is_some() {
+            110
+        } else {
+            self.rows
+                .iter()
+                .map(|row| row.display.width() + 4)
+                .max()
+                .unwrap_or(40)
+                .max(40)
+                .min(usize::from(area.width.saturating_sub(4)))
+        };
+        let frame = overlay::center(area, width, height);
         let content = overlay::border(display, area, frame, "workspaces", theme, 150, true);
         let normal = theme.style("workspaces", "picker", "text", false);
         let dimmed = theme.style("workspaces", "picker", "dimmed", false);
@@ -284,46 +323,56 @@ impl Dialog {
                 dimmed,
             ));
         } else {
-            lines.push(Line::styled(
-                "j/k: select · d: delete · f: forget · p: prune · Ctrl+R: refresh · Esc/q: close",
-                dimmed,
-            ));
-            let available = usize::from(content.height).saturating_sub(4) / 3;
-            let start = self.cursor.saturating_sub(available.saturating_sub(1));
-            for (index, row) in self.rows.iter().enumerate().skip(start).take(available) {
+            let available = usize::from(content.height).saturating_sub(2);
+            let mut start = self.cursor;
+            let mut used = self
+                .rows
+                .get(self.cursor)
+                .map_or(0, |row| row.display.height().max(1));
+            while start > 0 && used + self.rows[start - 1].display.height().max(1) <= available {
+                start -= 1;
+                used += self.rows[start].display.height().max(1);
+            }
+            for (index, row) in self.rows.iter().enumerate().skip(start) {
+                if lines.len() > available {
+                    break;
+                }
                 let style = if index == self.cursor {
                     selected
                 } else {
                     normal
                 };
-                lines.push(Line::styled(
-                    format!(
-                        "{} {}{}",
-                        if index == self.cursor { ">" } else { " " },
-                        row.name.escape_debug(),
-                        if row.current { " (current)" } else { "" }
-                    ),
-                    style,
-                ));
-                lines.push(Line::styled(
-                    format!(
-                        "  {}",
-                        row.root
-                            .as_deref()
-                            .unwrap_or("(unknown path)")
-                            .escape_debug()
-                    ),
-                    dimmed,
-                ));
-                lines.push(Line::styled(
-                    format!(
-                        "  {} {} {}",
-                        row.change,
-                        row.commit,
-                        row.description.escape_debug()
-                    ),
-                    style,
-                ));
+                for (offset, line) in row.display.lines.iter().enumerate() {
+                    if lines.len() > available {
+                        break;
+                    }
+                    let mut spans = vec![Span::styled(
+                        if index == self.cursor && offset == 0 {
+                            "> "
+                        } else {
+                            "  "
+                        },
+                        style,
+                    )];
+                    spans.extend(line.spans.iter().cloned().map(|mut span| {
+                        span.style = super::render::inherit_ansi(style, span.style);
+                        span
+                    }));
+                    if index == self.cursor {
+                        display.fill(
+                            Rect::new(
+                                content.x,
+                                content.y.saturating_add(lines.len() as u16),
+                                content.width,
+                                1,
+                            ),
+                            " ",
+                            selected,
+                            151,
+                        );
+                    }
+                    lines.push(Line::from(spans).style(style));
+                }
             }
             if self.rows.is_empty() && self.loaded {
                 lines.push(Line::styled("No registered workspaces.", dimmed));

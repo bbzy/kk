@@ -2751,24 +2751,39 @@ fn test_workspace_tui_list_template_and_explicit_remove_target() {
     let main = env.work_dir("main");
     main.run_jj(["workspace", "add", "../other", "--name=-other"])
         .success();
-    // Keep this query aligned with tui::workspaces::list. Exercise actual
-    // template types, including stringify() for shortest change IDs.
-    let template = r#""[" ++ json(name) ++ "," ++ json(root) ++ "," ++ json(current_workspace) ++ "," ++ json(stringify(target.change_id().shortest())) ++ "," ++ json(target.commit_id().short()) ++ "," ++ json(target.description().first_line()) ++ "]\n""#;
+    // Metadata is separate from the unmodified normal workspace-list rendering.
+    let template = r#"json(name) ++ "\0" ++ json(root) ++ "\0" ++ json(current_workspace) ++ "\0" ++ (builtin_workspace_list) ++ "\0""#;
     let output = main
-        .run_jj(["workspace", "list", "--ignore-working-copy", "-T", template])
+        .run_jj([
+            "workspace",
+            "list",
+            "--ignore-working-copy",
+            "--color",
+            "always",
+            "-T",
+            template,
+        ])
         .success();
-    let rows: Vec<(String, Option<String>, bool, String, String, String)> = output
-        .stdout
-        .raw()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].0, "-other");
-    assert!(rows[0].1.as_ref().unwrap().ends_with("/other"));
-    assert!(!rows[0].2);
-    assert!(!rows[0].3.is_empty());
-    assert!(rows[1].2);
+    let fields: Vec<_> = output.stdout.raw().split_terminator('\0').collect();
+    assert_eq!(fields.len(), 8);
+    assert_eq!(serde_json::from_str::<String>(fields[0]).unwrap(), "-other");
+    assert!(
+        serde_json::from_str::<String>(fields[1])
+            .unwrap()
+            .ends_with("/other")
+    );
+    assert_eq!(fields[2], "false");
+    assert_eq!(fields[6], "true");
+    let default = main
+        .run_jj([
+            "workspace",
+            "list",
+            "--ignore-working-copy",
+            "--color",
+            "always",
+        ])
+        .success();
+    assert_eq!(format!("{}{}", fields[3], fields[7]), default.stdout.raw());
     main.run_jj(["workspace", "remove", "--", "-other"])
         .success();
     assert!(!env.work_dir("other").root().exists());

@@ -129,8 +129,9 @@ dismiss the output.
 ## Workspaces
 
 Press `w` in the revision view to open the workspace list
-(`ui.open_workspaces`). It shows registered workspace names, absolute paths,
-working revisions and descriptions, and marks the current workspace.
+(`ui.open_workspaces`). Rows reuse the normal `kk workspace list` template and
+colors, including the configured `templates.workspace_list`. The default shows
+one line per workspace. The popup shrinks to fit the list.
 Use `j`/`k` or Up/Down to select, Ctrl+R to refresh, and Esc or `q` to close.
 
 - `d`: delete the selected workspace with `kk workspace remove`. This removes

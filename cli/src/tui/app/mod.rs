@@ -501,6 +501,7 @@ pub struct App {
     dispatcher: Dispatcher,
     effects: Vec<Effect>,
     log_template: String,
+    workspace_template: String,
     default_revset: String,
     revset_aliases: std::collections::BTreeMap<String, String>,
     revset_history: Vec<String>,
@@ -616,6 +617,7 @@ impl App {
             display: Display::default(),
             effects: Vec::new(),
             log_template: String::new(),
+            workspace_template: "builtin_workspace_list".into(),
             default_revset: revset,
             revset_aliases: std::collections::BTreeMap::new(),
             revset_history: Vec::new(),
@@ -1567,6 +1569,9 @@ impl App {
                         .and_then(|value| value.get(key))
                         .and_then(toml::Value::as_str)
                 };
+                self.workspace_template = get("templates", "workspace_list")
+                    .unwrap_or("builtin_workspace_list")
+                    .to_owned();
                 self.revset_aliases = document
                     .get("revset-aliases")
                     .and_then(toml::Value::as_table)
@@ -1598,6 +1603,7 @@ impl App {
                     Err(error) => self.flash.error(error),
                 }
                 self.refresh(false);
+                self.refresh_workspaces();
             }
             Read::Preview(_) => {
                 if let Err(error) = self.preview.set(&bytes) {

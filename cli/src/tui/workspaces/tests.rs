@@ -1,21 +1,52 @@
 use super::*;
 
+fn entry(name: &str, root: Option<&str>, current: bool, display: &str) -> Vec<u8> {
+    format!(
+        "{}\0{}\0{current}\0{display}\0",
+        serde_json::to_string(name).unwrap(),
+        serde_json::to_string(&root).unwrap()
+    )
+    .into_bytes()
+}
+
 fn dialog() -> Dialog {
     let mut dialog = Dialog::new(1);
-    dialog.received(Ok(br#"["main","/main",true,"aaa","111","first"]
-["-other","/tmp/other",false,"bbb","222","second"]
-["third",null,false,"ccc","333","third"]
-"#
-    .to_vec()));
+    let rows = [
+        entry(
+            "main",
+            Some("/main"),
+            true,
+            "main (current): /main aaa 111 first\n",
+        ),
+        entry(
+            "-other",
+            Some("/tmp/other"),
+            false,
+            "-other: /tmp/other bbb 222 second\n",
+        ),
+        entry("third", None, false, "third: ccc 333 third\n"),
+    ]
+    .concat();
+    dialog.received(Ok(rows));
     dialog
 }
 
 #[test]
-fn parses_json_fields_and_rejects_partial_or_invalid_results() {
-    let rows = parse(br#"["quote\"\nname","/a\tb",false,"id","hash","hello\nworld"]"#).unwrap();
+fn parses_metadata_without_interpreting_the_cli_display() {
+    let rows = parse(&entry(
+        "quote\"\nname",
+        Some("/a\tb"),
+        false,
+        "\x1b[32mcustom display\x1b[0m\n",
+    ))
+    .unwrap();
     assert_eq!(rows[0].name, "quote\"\nname");
     assert_eq!(rows[0].root.as_deref(), Some("/a\tb"));
-    assert_eq!(rows[0].description, "hello\nworld");
+    assert_eq!(rows[0].display.lines[0].to_string(), "custom display");
+    assert_eq!(
+        rows[0].display.lines[0].spans[0].style.fg,
+        Some(ratatui::style::Color::Green)
+    );
     assert!(parse(b"[bad]").is_err());
     assert!(parse(&[255]).is_err());
     assert!(parse(b"").unwrap().is_empty());
@@ -92,9 +123,12 @@ fn refresh_preserves_selection_and_clamps_after_removal_or_empty_results() {
     assert_eq!(dialog.id, 2);
     dialog.action("workspaces.remove");
     assert!(dialog.confirmation.is_none());
-    dialog.received(Ok(
-        br#"["-other","/tmp/other",false,"bbb","222","second"]"#.to_vec()
-    ));
+    dialog.received(Ok(entry(
+        "-other",
+        Some("/tmp/other"),
+        false,
+        "-other: /tmp/other bbb 222 second\n",
+    )));
     assert_eq!(dialog.cursor, 0);
     dialog.received(Ok(vec![]));
     assert_eq!(dialog.cursor, 0);
@@ -129,14 +163,23 @@ fn screen(dialog: &Dialog, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn selection_scrolls_into_view_and_unknown_paths_are_visible() {
+fn rows_use_the_cli_line_without_extra_path_or_log_rows() {
+    let dialog = dialog();
+    let rendered = screen(&dialog, 120, 24);
+    assert!(rendered.contains("main (current): /main aaa 111 first"));
+    assert!(rendered.contains("-other: /tmp/other bbb 222 second"));
+    assert!(!rendered.contains("j/k: select"));
+    assert_eq!(rendered.matches("/tmp/other").count(), 1);
+}
+
+#[test]
+fn selection_scrolls_into_view_in_a_small_terminal() {
     let mut dialog = dialog();
     for _ in 0..10 {
         dialog.action("workspaces.next");
     }
-    let rendered = screen(&dialog, 80, 18);
-    assert!(rendered.contains("> third"));
-    assert!(rendered.contains("(unknown path)"));
+    let rendered = screen(&dialog, 80, 10);
+    assert!(rendered.contains("> third:"));
     assert!(!rendered.contains("first"));
 }
 
@@ -167,4 +210,24 @@ fn confirmation_scroll_reveals_warnings_after_long_path() {
     let rendered = screen(&dialog, 80, 24);
     assert!(rendered.contains("Ignored files are lost"));
     assert!(rendered.contains("[ Cancel ]"));
+}
+
+#[test]
+fn a_short_list_does_not_fill_the_terminal_with_an_empty_box() {
+    let dialog = dialog();
+    let area = Rect::new(0, 0, 120, 30);
+    let mut display: Display<()> = Display::default();
+    let theme = Theme::parse(include_str!("../assets/default.toml"), true).unwrap();
+    dialog.render(&mut display, area, &theme);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    display.render(&mut buffer).unwrap();
+    let occupied = buffer
+        .content
+        .chunks(120)
+        .filter(|row| row.iter().any(|cell| cell.symbol() != " "))
+        .count();
+    assert!(
+        occupied <= 8,
+        "short workspace list occupied {occupied} rows"
+    );
 }

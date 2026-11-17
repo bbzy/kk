@@ -9,7 +9,10 @@ fn list_read(app: &mut App) -> (u64, PathBuf) {
                 workspace,
                 request,
             } => {
-                assert_eq!(request, crate::tui::workspaces::list());
+                assert_eq!(
+                    request,
+                    crate::tui::workspaces::list(&app.workspace_template)
+                );
                 Some((id, workspace))
             }
             _ => None,
@@ -25,9 +28,7 @@ fn finish_list(app: &mut App, id: u64, workspace: PathBuf, rows: &[u8]) {
     });
 }
 
-const ROWS: &[u8] = br#"["main","/main",true,"aaa","111","main"]
-["other","/other",false,"bbb","222","other"]
-"#;
+const ROWS: &[u8] = b"\"main\"\0\"/main\"\0true\0main (current): /main aaa 111 main\n\0\"other\"\0\"/other\"\0false\0other: /other bbb 222 other\n\0";
 
 #[test]
 fn shortcut_opens_list_cancel_returns_to_list_and_q_only_closes_dialog() {
@@ -131,4 +132,33 @@ fn stale_workspace_failure_cannot_mark_a_new_refresh_failed() {
         result: Err("stale failure".into()),
     });
     assert!(!app.refresh_failed);
+}
+
+#[test]
+fn configured_workspace_list_template_is_reused() {
+    let mut app = loaded();
+    app.reply(Reply::Read {
+        kind: Read::Config,
+        workspace: app.revisions.workspace.clone(),
+        result: Ok(b"[templates]\nworkspace_list = 'name ++ \" custom\\n\"'\nlog = 'builtin_log_compact'\n".to_vec()),
+    });
+    app.open_workspaces();
+    let request = app
+        .drain_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Read {
+                kind: Read::Workspaces(_),
+                request,
+                ..
+            } => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        request
+            .arguments
+            .iter()
+            .any(|argument| argument.to_string_lossy().contains(" custom"))
+    );
 }

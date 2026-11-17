@@ -17,7 +17,10 @@ impl App {
         if let Some(Overlay::Workspaces(dialog)) = &mut self.overlay {
             self.next_dialog = self.next_dialog.wrapping_add(1);
             dialog.loading(self.next_dialog);
-            self.read(Read::Workspaces(self.next_dialog), workspaces::list());
+            self.read(
+                Read::Workspaces(self.next_dialog),
+                workspaces::list(&self.workspace_template),
+            );
         }
     }
 }
