@@ -19,10 +19,17 @@ struct History {
     selected: usize,
 }
 
+struct DeferredFeedback {
+    command: String,
+    result: Result<String, String>,
+    show: bool,
+}
+
 pub struct Flash {
     live: Vec<Entry>,
     completed: Vec<Entry>,
     pending: BTreeMap<u64, String>,
+    deferred: Vec<DeferredFeedback>,
     history: Option<History>,
     next_id: u64,
     duration: Duration,
@@ -36,6 +43,7 @@ impl Flash {
             live: Vec::new(),
             completed: Vec::new(),
             pending: BTreeMap::new(),
+            deferred: Vec::new(),
             history: None,
             next_id: 0,
             duration,
@@ -51,11 +59,19 @@ impl Flash {
             Some(error.into()),
             true,
             Instant::now(),
+            true,
         );
     }
 
     pub fn message(&mut self, text: impl Into<String>, sticky: bool) {
-        self.add(text.into(), String::new(), None, sticky, Instant::now());
+        self.add(
+            text.into(),
+            String::new(),
+            None,
+            sticky,
+            Instant::now(),
+            true,
+        );
     }
 
     fn add(
@@ -65,6 +81,7 @@ impl Flash {
         error: Option<String>,
         sticky: bool,
         now: Instant,
+        show: bool,
     ) {
         let text = text.trim().to_owned();
         if text.is_empty() && command.is_empty() && error.is_none() {
@@ -86,7 +103,9 @@ impl Flash {
                 self.completed.remove(0);
             }
         }
-        self.live.push(entry);
+        if show {
+            self.live.push(entry);
+        }
     }
 
     pub fn running(&mut self, id: u64, command: String) {
@@ -94,14 +113,48 @@ impl Flash {
     }
 
     pub fn finished(&mut self, id: u64, result: Result<String, String>) {
-        let Some(command) = self.pending.remove(&id) else {
-            return;
-        };
+        if let Some(command) = self.pending.remove(&id) {
+            self.publish(command, result, Instant::now(), true);
+        }
+    }
+
+    pub fn defer_finished(&mut self, id: u64, result: Result<String, String>) {
+        if let Some(command) = self.pending.remove(&id) {
+            self.deferred.push(DeferredFeedback {
+                command,
+                result,
+                show: true,
+            });
+        }
+    }
+
+    pub fn defer_error(&mut self, error: String) {
+        self.deferred.push(DeferredFeedback {
+            command: String::new(),
+            result: Err(error),
+            show: true,
+        });
+    }
+
+    pub fn publish_deferred(&mut self) {
+        let now = Instant::now();
+        for feedback in std::mem::take(&mut self.deferred) {
+            self.publish(feedback.command, feedback.result, now, feedback.show);
+        }
+    }
+
+    fn publish(
+        &mut self,
+        command: String,
+        result: Result<String, String>,
+        now: Instant,
+        show: bool,
+    ) {
         let (text, error) = match result {
             Ok(text) => (text, None),
             Err(error) => (String::new(), Some(error)),
         };
-        self.add(text, command, error, false, Instant::now());
+        self.add(text, command, error, false, now, show);
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
@@ -120,6 +173,18 @@ impl Flash {
     }
 
     pub fn dismiss_error(&mut self, error: &str) {
+        if let Some(command) = self.deferred.iter_mut().rev().find(|command| {
+            command.show
+                && command
+                    .result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|text| text == error)
+        }) {
+            command.show = false;
+            return;
+        }
+
         if let Some(index) = self
             .live
             .iter()
@@ -265,6 +330,32 @@ mod tests {
 #[cfg(test)]
 mod failure_feedback_tests {
     use super::*;
+
+    #[test]
+    fn deferred_results_stop_running_and_publish_in_completion_order() {
+        let mut flash = Flash::new(Duration::from_secs(3));
+        flash.running(1, "kk rebase".into());
+        flash.running(2, "kk push".into());
+        flash.defer_finished(2, Err("push failed".into()));
+        flash.dismiss_error("push failed");
+        flash.defer_error("foreground command failed".into());
+        flash.defer_finished(1, Ok("rebased".into()));
+
+        assert!(flash.pending.is_empty());
+        assert!(flash.is_empty());
+        assert!(flash.completed.is_empty());
+
+        flash.publish_deferred();
+        assert_eq!(flash.completed[0].command, "kk push");
+        assert_eq!(flash.completed[0].error.as_deref(), Some("push failed"));
+        assert_eq!(flash.completed[1].command, "kk rebase");
+        assert_eq!(flash.live.len(), 2);
+        assert_eq!(
+            flash.live[0].error.as_deref(),
+            Some("foreground command failed")
+        );
+        assert_eq!(flash.last_text(), Some("rebased"));
+    }
 
     #[test]
     fn dialog_suppresses_only_matching_live_feedback_and_keeps_history() {

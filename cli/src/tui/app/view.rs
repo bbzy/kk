@@ -404,7 +404,10 @@ impl App {
                 MouseAction::BookmarkPane,
             );
         }
-        if let Some(overlay) = &mut self.overlay {
+        if let Some(overlay) = &mut self.overlay
+            && !(self.write_busy
+                && matches!(overlay, Overlay::Choose(dialog) if dialog.command_failure.is_some()))
+        {
             overlay.render(
                 &mut self.display,
                 footer.content,

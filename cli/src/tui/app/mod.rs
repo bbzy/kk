@@ -1078,6 +1078,14 @@ impl App {
         self.complete_reply(reply, true);
     }
 
+    pub fn command_error(&mut self, error: String) {
+        if self.write_busy {
+            self.flash.defer_error(error);
+        } else {
+            self.flash.error(error);
+        }
+    }
+
     fn command_failed(&mut self, request: &Request, error: &str) -> bool {
         let Some(dialog) = overlay::CommandFailure::dialog(
             self.next_dialog.wrapping_add(1),
@@ -1137,7 +1145,7 @@ impl App {
                         .as_ref()
                         .is_some_and(|request| self.command_failed(request, &error));
                     if report_error && !handled {
-                        self.flash.error(error);
+                        self.command_error(error);
                     }
                     if handled {
                         return;
@@ -1171,7 +1179,7 @@ impl App {
                 if let Err(error) = result {
                     let handled = self.command_failed(&request, &error);
                     if report_error && !handled {
-                        self.flash.error(error);
+                        self.command_error(error);
                     }
                 }
                 self.refresh(false);
@@ -1279,7 +1287,7 @@ impl App {
                         self.refresh(false);
                         let handled = self.command_failed(&applied.request, &error);
                         if report_error && !handled {
-                            self.flash.error(error);
+                            self.command_error(error);
                         }
                     }
                 }

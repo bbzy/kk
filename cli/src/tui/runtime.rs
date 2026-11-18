@@ -79,11 +79,6 @@ enum Mutation {
     Action(Effect),
 }
 
-struct SuccessfulCommand {
-    id: u64,
-    text: String,
-}
-
 pub struct Session {
     input: super::terminal::input::Reader,
     askpass: Option<(
@@ -108,7 +103,6 @@ pub struct Session {
     read_jobs: std::collections::BTreeSet<u64>,
     stale_reads: std::collections::BTreeSet<u64>,
     interaction_locked: bool,
-    successful_commands: Vec<SuccessfulCommand>,
     quitting: bool,
 }
 
@@ -191,7 +185,6 @@ impl Session {
                 read_jobs: Default::default(),
                 stale_reads: Default::default(),
                 interaction_locked: false,
-                successful_commands: Vec::new(),
                 quitting: false,
             },
             app,
@@ -247,24 +240,25 @@ impl Session {
             self.process_effects(app, screen)?;
             dirty |= self.drive_mutations(app, screen)?;
             self.process_effects(app, screen)?;
-            if self.finish_interaction(app) {
+            let unlocked = self.finish_interaction(app);
+            if unlocked {
                 next_refresh = Instant::now() + Duration::from_secs(interval);
-                dirty = true;
             }
             self.update_activity(app);
             if self.quitting {
                 break;
             }
-            if dirty && last_frame.elapsed() >= Duration::from_millis(8) {
-                screen.draw(app).map_err(|error| error.to_string())?;
+            if draw_before_input(app, unlocked, dirty, last_frame.elapsed(), |app| {
+                screen.draw(app).map_err(|error| error.to_string())
+            })? {
                 last_frame = Instant::now();
                 dirty = false;
             }
-            for event in self
+            let events = self
                 .input
                 .read(Duration::from_millis(8))
-                .map_err(|error| error.to_string())?
-            {
+                .map_err(|error| error.to_string())?;
+            for event in events {
                 use super::terminal::input::Appearance;
                 use super::terminal::input::Input;
                 match event {
@@ -298,6 +292,9 @@ impl Session {
                 }
                 dirty = true;
                 self.process_effects(app, screen)?;
+            }
+            if self.interaction_locked && !app.password_active() {
+                self.input.discard_partial_event();
             }
         }
         self.close();
@@ -386,11 +383,8 @@ impl Session {
         }
 
         self.interaction_locked = false;
-        for command in self.successful_commands.drain(..) {
-            app.flash.finished(command.id, Ok(command.text));
-        }
-
         self.update_activity(app);
+        app.flash.publish_deferred();
         true
     }
 
@@ -629,7 +623,7 @@ impl Session {
                 let mut command = external_process(&runner, &request);
                 if let Err(error) = command_result(screen.build_command(&mut command), "kk rbuild")
                 {
-                    app.flash.error(error);
+                    app.command_error(error);
                 }
                 app.refresh(false);
                 Ok(None)
@@ -711,7 +705,7 @@ impl Session {
             Effect::Shell { command, workspace } => {
                 self.snapshot_cancel.cancel_current();
                 if let Err(error) = external_shell(screen, &workspace, &command) {
-                    app.flash.error(error);
+                    app.command_error(error);
                 }
                 app.refresh(false);
                 Ok(None)
@@ -852,14 +846,10 @@ impl Session {
                         );
                     }
                 }
-                match feedback {
-                    Ok(text) if self.interaction_locked => {
-                        self.successful_commands.push(SuccessfulCommand {
-                            id: completed.id,
-                            text,
-                        });
-                    }
-                    feedback => app.flash.finished(completed.id, feedback),
+                if self.interaction_locked {
+                    app.flash.defer_finished(completed.id, feedback);
+                } else {
+                    app.flash.finished(completed.id, feedback);
                 }
 
                 (*message, true)
@@ -987,6 +977,21 @@ fn external_process(runner: &Runner, request: &Request) -> Command {
         .env("KKUI", "1")
         .envs(runner.environment.iter().map(|(key, value)| (key, value)));
     command
+}
+
+fn draw_before_input(
+    app: &mut App,
+    unlocked: bool,
+    dirty: bool,
+    frame_age: Duration,
+    draw: impl FnOnce(&mut App) -> Result<(), String>,
+) -> Result<bool, String> {
+    if unlocked || (dirty && frame_age >= Duration::from_millis(8)) {
+        draw(app)?;
+        return Ok(true);
+    }
+
+    Ok(false)
 }
 
 fn command_result(
@@ -1167,7 +1172,6 @@ mod tests {
                 read_jobs: Default::default(),
                 stale_reads: Default::default(),
                 interaction_locked: false,
-                successful_commands: Vec::new(),
                 quitting: false,
             },
             app,

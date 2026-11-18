@@ -33,12 +33,17 @@ pub enum Input {
 #[derive(Default)]
 pub struct Decoder {
     pending: Vec<u8>,
+    discard_pending_event: bool,
     pub events: VecDeque<Input>,
 }
 
 impl Decoder {
     pub fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
+            if self.discard_pending_event && byte == b'\x1b' && self.escape_pending() {
+                self.clear_pending();
+            }
+
             self.pending.push(byte);
             if self.pending.starts_with(b"\x1b]") || self.pending.starts_with(b"\x9d") {
                 let terminated = matches!(byte, 7 | 0x9c) || self.pending.ends_with(b"\x1b\\");
@@ -49,9 +54,9 @@ impl Decoder {
                         self.events
                             .extend(osc(content).into_iter().map(Input::Appearance));
                     }
-                    self.pending.clear();
+                    self.clear_pending();
                 } else if self.pending.len() > 4096 {
-                    self.pending.clear();
+                    self.clear_pending();
                 }
                 continue;
             }
@@ -75,29 +80,45 @@ impl Decoder {
                                 .push_back(Input::Appearance(Appearance::Dark(mode == "1")));
                         }
                     }
-                    self.pending.clear();
+                    self.clear_pending();
                 } else if self.pending.len() > 4096 {
-                    self.pending.clear();
+                    self.clear_pending();
                 }
                 continue;
             }
             match super::keys::parse_event(&self.pending, true) {
                 Ok(Some(InternalEvent::Event(event))) => {
-                    self.events.push_back(Input::Event(event));
-                    self.pending.clear();
+                    self.push_event(event);
+                    self.clear_pending();
                 }
                 Ok(Some(InternalEvent::CursorPosition(x, y))) => {
                     let _ = (x, y);
-                    self.pending.clear();
+                    self.clear_pending();
                 }
                 Ok(Some(InternalEvent::KeyboardEnhancementFlags(flags))) => {
                     let _ = flags;
-                    self.pending.clear();
+                    self.clear_pending();
                 }
-                Ok(Some(InternalEvent::PrimaryDeviceAttributes)) | Err(_) => self.pending.clear(),
+                Ok(Some(InternalEvent::PrimaryDeviceAttributes)) | Err(_) => self.clear_pending(),
                 Ok(None) => {}
             }
         }
+    }
+
+    fn push_event(&mut self, event: Event) {
+        if !self.discard_pending_event {
+            self.events.push_back(Input::Event(event));
+        }
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending.clear();
+        self.discard_pending_event = false;
+    }
+
+    fn discard_partial_event(&mut self) {
+        // Consume the rest of the sequence before accepting another input event.
+        self.discard_pending_event |= !self.pending.is_empty();
     }
 
     pub fn escape_pending(&self) -> bool {
@@ -109,9 +130,9 @@ impl Decoder {
             if let Ok(Some(InternalEvent::Event(event))) =
                 super::keys::parse_event(&self.pending, false)
             {
-                self.events.push_back(Input::Event(event));
+                self.push_event(event);
             }
-            self.pending.clear();
+            self.clear_pending();
         }
     }
 }
@@ -182,6 +203,10 @@ pub struct Reader {
 }
 
 impl Reader {
+    pub fn discard_partial_event(&mut self) {
+        self.decoder.discard_partial_event();
+    }
+
     pub fn read(&mut self, timeout: Duration) -> io::Result<Vec<Input>> {
         if self.decoder.events.is_empty() {
             self.poll(timeout)?;
@@ -233,6 +258,8 @@ impl Reader {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
             self.decoder.feed(&bytes[..count]);
+            // If a lone Esc remains, it started in this read.
+            self.escape_since = None;
         }
         if self.decoder.escape_pending() {
             let since = self.escape_since.get_or_insert_with(Instant::now);
@@ -320,6 +347,58 @@ mod tests {
                 .map(|(code, modifiers)| Input::Event(Event::Key(KeyEvent::new(code, modifiers))))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn partial_events_received_during_a_write_are_dropped_after_unlock() {
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b");
+        decoder.discard_partial_event();
+        decoder.flush_escape();
+        assert!(decoder.events.is_empty());
+
+        decoder.feed(b"\x1b[");
+        decoder.discard_partial_event();
+        decoder.feed(b"Af");
+        assert_eq!(
+            decoder.events.pop_front(),
+            Some(Input::Event(Event::Key(KeyCode::Char('f').into())))
+        );
+        assert!(decoder.events.is_empty());
+
+        decoder.feed(b"\x1b]11;");
+        decoder.discard_partial_event();
+        decoder.feed(b"rgb:00/00/00\x07\x1b");
+        decoder.flush_escape();
+        assert_eq!(
+            decoder.events.into_iter().collect::<Vec<_>>(),
+            [
+                Input::Appearance(Appearance::Background(Rgb([0; 3]))),
+                Input::Event(Event::Key(KeyCode::Esc.into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn discarded_escape_preserves_the_next_escape_prefixed_key() {
+        for (bytes, expected) in [
+            (b"\x1b[A".as_slice(), KeyCode::Up),
+            (b"\x1b".as_slice(), KeyCode::Esc),
+        ] {
+            let mut decoder = Decoder::default();
+            decoder.feed(b"\x1b");
+            decoder.discard_partial_event();
+
+            for byte in bytes {
+                decoder.feed(std::slice::from_ref(byte));
+            }
+            decoder.flush_escape();
+
+            assert_eq!(
+                decoder.events.into_iter().collect::<Vec<_>>(),
+                [Input::Event(Event::Key(expected.into()))]
+            );
+        }
     }
 
     #[test]

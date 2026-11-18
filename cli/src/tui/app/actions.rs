@@ -638,6 +638,8 @@ impl App {
                             self.read(Read::Highlights(self.operation_generation), query);
                         } else {
                             operation.highlighted = operation.from.iter().cloned().collect();
+                            self.operation_query_generation =
+                                self.operation_query_generation.wrapping_add(1);
                         }
                     }
                 }

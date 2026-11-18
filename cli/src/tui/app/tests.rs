@@ -1732,6 +1732,43 @@ fn rebase_keyboard_flow_captures_source_and_submits_current_target() {
     assert!(app.revisions.loading);
 }
 
+#[test]
+fn rebase_revision_source_ignores_late_highlights_from_another_source() {
+    for (source, modifiers) in [('B', KeyModifiers::SHIFT), ('s', KeyModifiers::empty())] {
+        let mut app = loaded();
+        key(&mut app, KeyCode::Char('r'), KeyModifiers::empty());
+        key(&mut app, KeyCode::Char(source), modifiers);
+        let kind = app
+            .drain_effects()
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Read {
+                    kind: kind @ Read::Highlights(_),
+                    ..
+                } => Some(kind),
+                _ => None,
+            })
+            .unwrap();
+        key(&mut app, KeyCode::Char('r'), KeyModifiers::empty());
+        app.reply(Reply::Read {
+            kind,
+            workspace: app.revisions.workspace.clone(),
+            result: Ok(b"one\ntwo\n".to_vec()),
+        });
+        let Some(Operation::Rewrite(operation)) = &app.operation else {
+            panic!("must still be in Rebase");
+        };
+        assert_eq!(operation.highlighted, ["one".to_owned()].into());
+        key(&mut app, KeyCode::Char('j'), KeyModifiers::empty());
+        key(&mut app, KeyCode::Enter, KeyModifiers::empty());
+        assert!(app.drain_effects().iter().any(|effect| {
+            matches!(effect, Effect::Execute { applied, .. }
+                if applied.request.command == "rebase"
+                    && applied.request.arguments == ["--revisions", "one", "--onto", "two"])
+        }));
+    }
+}
+
 fn finish_details(app: &mut App, summary: &str) -> Read {
     if app.opening_details() && app.revisions.syncing() {
         app.reply(Reply::Snapshot {

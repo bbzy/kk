@@ -97,9 +97,19 @@ fn complete_command(
         "revisions.edit",
         result.as_ref().map(|_| Vec::new()).map_err(Clone::clone),
     );
+    complete_recorded_command(session, app, reply, "kk edit", result)
+}
+
+fn complete_recorded_command(
+    session: &mut Session,
+    app: &mut App,
+    reply: Reply,
+    command: &str,
+    result: Result<String, String>,
+) -> Ticket {
     session.begin_write(app);
     session.mutation = Some(1);
-    app.flash.running(1, "kk edit".into());
+    app.flash.running(1, command.into());
     session.complete(
         app,
         Completed {
@@ -246,11 +256,141 @@ fn refresh_failure_retains_rows_and_releases_successful_command() {
 }
 
 #[test]
-fn failed_commands_keep_one_error_and_unlock_after_refresh() {
+fn rebase_feedback_and_escape_follow_the_published_history() {
+    for result in [Ok("rebased".into()), Err("rebase failed".into())] {
+        let (mut session, mut app) = ready();
+        app.action("revisions.open_rebase", &toml::Table::new(), true);
+        app.event(Event::Key(KeyCode::Down.into()));
+        let reply = command_reply(
+            &mut app,
+            "revisions.rebase.apply",
+            result.as_ref().map(|_| Vec::new()).map_err(Clone::clone),
+        );
+        let ticket =
+            complete_recorded_command(&mut session, &mut app, reply, "kk rebase", result.clone());
+        assert!(app.write_busy);
+        assert!(app.flash.is_empty());
+        app.event(Event::Key(KeyCode::Esc.into()));
+        assert_eq!(app.operation.is_some(), result.is_err());
+        assert!(!app.has_pending_effects());
+
+        publish(
+            &mut session,
+            &mut app,
+            ticket,
+            Ok(UPDATED.as_bytes().to_vec()),
+        );
+        assert!(session.finish_interaction(&mut app));
+        assert_eq!(
+            app.flash.last_text(),
+            Some(result.as_ref().unwrap_or_else(|error| error).as_str())
+        );
+        if result.is_ok() {
+            assert_eq!(app.revisions.cursor, 0);
+        } else {
+            app.event(Event::Key(KeyCode::Esc.into()));
+            assert!(app.operation.is_none());
+            assert!(!app.flash.is_empty());
+        }
+        app.event(Event::Key(KeyCode::Esc.into()));
+        assert!(app.flash.is_empty());
+        assert!(!app.has_pending_effects());
+        assert!(session.pending_mutations.is_empty());
+    }
+}
+
+#[test]
+fn push_failure_dialog_is_displayed_once_after_unlock_and_can_retry() {
     let (mut session, mut app) = ready();
-    let ticket = complete_command(&mut session, &mut app, Err("edit failed".into()));
-    assert_eq!(app.flash.last_text(), Some("edit failed"));
-    assert!(session.successful_commands.is_empty());
+    let request = Request::new("push", ["--bookmark", "topic"]);
+    let error = "Error: Won't push commit abc since it has no description";
+    let reply = Reply::Menu {
+        id: 9,
+        workspace: app.revisions.workspace.clone(),
+        request,
+        result: Err(error.into()),
+    };
+    let ticket = complete_recorded_command(
+        &mut session,
+        &mut app,
+        reply,
+        "kk push --bookmark topic",
+        Err(error.into()),
+    );
+    let mut buffer = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 100, 30));
+    app.render(&mut buffer).unwrap();
+    assert!(
+        !buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .contains("Push failed")
+    );
+    assert!(app.flash.is_empty());
+
+    publish(
+        &mut session,
+        &mut app,
+        ticket,
+        Ok(UPDATED.as_bytes().to_vec()),
+    );
+    let unlocked = session.finish_interaction(&mut app);
+    assert!(unlocked);
+    assert!(
+        draw_before_input(&mut app, unlocked, true, Duration::ZERO, |app| {
+            app.render(&mut buffer)
+        })
+        .unwrap()
+    );
+    assert!(
+        buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .contains("Push failed")
+    );
+    assert!(app.flash.is_empty());
+
+    app.event(Event::Key(KeyCode::Down.into()));
+    app.event(Event::Key(KeyCode::Enter.into()));
+    let effects = app.drain_effects();
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Execute { applied, .. }]
+            if applied.request.command == "push"
+                && applied.request.arguments == ["--bookmark", "topic", "--allow-empty-description"]
+    ));
+}
+
+#[test]
+fn foreground_command_error_waits_for_refresh_before_escape_can_dismiss_it() {
+    let (mut session, mut app) = ready();
+    app.action("ui.exec_jj", &toml::Table::new(), true);
+    app.event(Event::Paste("fetch".into()));
+    app.event(Event::Key(KeyCode::Enter.into()));
+    let command = app
+        .drain_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::PromptCommand(command) => Some(command),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(command.request.as_ref().unwrap().command, "fetch");
+
+    session.begin_write(&mut app);
+    app.reply(Reply::PromptCommand {
+        command,
+        result: Err("kk exited with exit status: 1".into()),
+    });
+    let ticket = take_history(&mut app);
+    assert!(app.flash.is_empty());
+    assert!(!session.finish_interaction(&mut app));
+    app.event(Event::Key(KeyCode::Esc.into()));
+    assert!(app.flash.is_empty());
+
     publish(
         &mut session,
         &mut app,
@@ -258,7 +398,11 @@ fn failed_commands_keep_one_error_and_unlock_after_refresh() {
         Ok(UPDATED.as_bytes().to_vec()),
     );
     assert!(session.finish_interaction(&mut app));
-    assert_eq!(app.flash.last_text(), Some("edit failed"));
+    assert_eq!(app.flash.last_text(), Some("kk exited with exit status: 1"));
+    app.event(Event::Key(KeyCode::Esc.into()));
+    app.event(Event::Key(KeyCode::Esc.into()));
+    assert!(app.flash.is_empty());
+    assert!(!app.has_pending_effects());
 }
 
 #[test]
