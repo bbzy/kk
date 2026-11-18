@@ -196,10 +196,11 @@ fn selection_scrolls_into_view_in_a_small_terminal() {
 }
 
 #[test]
-fn confirmation_highlights_the_question_warnings_and_focused_button() {
+fn remove_confirmation_shows_target_and_highlights_focused_button() {
     let mut dialog = dialog();
     dialog.action("workspaces.next");
     dialog.action("workspaces.remove");
+    assert_eq!(dialog.confirmation.as_ref().unwrap().message.len(), 2);
     for (focused, unfocused) in [("[ Cancel ]", "Confirm"), ("[ Confirm ]", "Cancel")] {
         let buffer = render_buffer(&dialog, 80, 24);
         let cells = |text: &str| {
@@ -222,11 +223,6 @@ fn confirmation_highlights_the_question_warnings_and_focused_button() {
                 .all(|cell| cell.fg == Color::Magenta && cell.modifier.contains(Modifier::BOLD))
         );
         assert_eq!(cells("/tmp/other")[0].fg, Color::Reset);
-        assert_eq!(
-            cells("The entire directory will be deleted.")[0].fg,
-            Color::Red
-        );
-        assert_eq!(cells("Ignored files are lost")[0].fg, Color::Red);
         assert!(cells(focused).iter().all(|cell| cell.bg == Color::Blue));
         assert!(cells(unfocused).iter().all(|cell| cell.bg == Color::Reset));
 
@@ -262,16 +258,17 @@ fn confirmation_controls_remain_visible_with_long_paths_or_small_terminal() {
 }
 
 #[test]
-fn confirmation_scroll_reveals_warnings_after_long_path() {
+fn confirmation_scroll_reveals_end_of_long_path() {
     let mut dialog = dialog();
     dialog.cursor = 1;
-    dialog.rows[1].root = Some(format!("/{}", "long/path/".repeat(100)));
+    dialog.rows[1].root = Some(format!("/{}end-of-path", "long/path/".repeat(100)));
     dialog.action("workspaces.remove");
+    assert!(!screen(&dialog, 80, 10).contains("end-of-path"));
     for _ in 0..100 {
         dialog.action("workspaces.page_down");
     }
-    let rendered = screen(&dialog, 80, 24);
-    assert!(rendered.contains("Ignored files are lost"));
+    let rendered = screen(&dialog, 80, 10);
+    assert!(rendered.contains("end-of-path"));
     assert!(rendered.contains("[ Cancel ]"));
 }
 

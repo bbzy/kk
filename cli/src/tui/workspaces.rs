@@ -238,22 +238,7 @@ impl Dialog {
                 }
 
                 let (command, explanation) = match action {
-                    Action::Remove => (
-                        "remove",
-                        vec![
-                            ("error", "The entire directory will be deleted.".into()),
-                            (
-                                "",
-                                "Tracked changes are snapshotted according to kk workspace remove \
-                                 rules."
-                                    .into(),
-                            ),
-                            (
-                                "error",
-                                "Ignored files are lost; undo cannot restore deleted files.".into(),
-                            ),
-                        ],
-                    ),
+                    Action::Remove => ("remove", Vec::new()),
                     Action::Forget => (
                         "forget",
                         vec![
