@@ -28,7 +28,7 @@ enum Action {
 #[derive(Clone, Debug)]
 struct Confirmation {
     request: Request,
-    message: Vec<String>,
+    message: Vec<(&'static str, String)>,
     confirm: bool,
     scroll: usize,
 }
@@ -213,10 +213,19 @@ impl Dialog {
             Action::Prune => (
                 Request::new("workspace", ["prune"]),
                 vec![
-                    "Prune registrations for all missing workspaces?".into(),
-                    "Missing directories or .kk directories qualify.".into(),
-                    "Temporarily unmounted workspaces may appear missing.".into(),
-                    "Existing files are preserved; cleared paths cannot be undone.".into(),
+                    (
+                        "text",
+                        "Prune registrations for all missing workspaces?".into(),
+                    ),
+                    ("", "Missing directories or .kk directories qualify.".into()),
+                    (
+                        "",
+                        "Temporarily unmounted workspaces may appear missing.".into(),
+                    ),
+                    (
+                        "error",
+                        "Existing files are preserved; cleared paths cannot be undone.".into(),
+                    ),
                 ],
             ),
             Action::Remove | Action::Forget => {
@@ -229,24 +238,44 @@ impl Dialog {
                 }
 
                 let (command, explanation) = match action {
-                    Action::Remove => ("remove", vec![
-                        "The entire directory will be deleted.".into(),
-                        "Tracked changes are snapshotted according to kk workspace remove rules.".into(),
-                        "Ignored files are lost; undo cannot restore deleted files.".into(),
-                    ]),
-                    Action::Forget => ("forget", vec![
-                        "Stop tracking this workspace's working-copy commit.".into(),
-                        "Files on disk are preserved.".into(),
-                    ]),
+                    Action::Remove => (
+                        "remove",
+                        vec![
+                            ("error", "The entire directory will be deleted.".into()),
+                            (
+                                "",
+                                "Tracked changes are snapshotted according to kk workspace remove \
+                                 rules."
+                                    .into(),
+                            ),
+                            (
+                                "error",
+                                "Ignored files are lost; undo cannot restore deleted files.".into(),
+                            ),
+                        ],
+                    ),
+                    Action::Forget => (
+                        "forget",
+                        vec![
+                            (
+                                "",
+                                "Stop tracking this workspace's working-copy commit.".into(),
+                            ),
+                            ("", "Files on disk are preserved.".into()),
+                        ],
+                    ),
                     Action::Prune => unreachable!(),
                 };
                 let mut message = vec![
-                    format!("{command} workspace {:?}?", row.name),
-                    row.root
-                        .as_deref()
-                        .unwrap_or("(unknown path)")
-                        .escape_debug()
-                        .to_string(),
+                    ("text", format!("{command} workspace {:?}?", row.name)),
+                    (
+                        "",
+                        row.root
+                            .as_deref()
+                            .unwrap_or("(unknown path)")
+                            .escape_debug()
+                            .to_string(),
+                    ),
                 ];
                 message.extend(explanation);
                 (
@@ -297,27 +326,29 @@ impl Dialog {
         let mut lines = vec![Line::styled("Workspaces", title)];
         if let Some(confirmation) = &self.confirmation {
             let mut message = Vec::new();
-            for line in &confirmation.message {
-                for part in line.lines() {
-                    message.extend(super::render::wrap(
-                        Line::styled(part.to_owned(), normal),
-                        usize::from(content.width).max(1),
-                    ));
-                }
+            for (role, line) in &confirmation.message {
+                let style = theme.style("workspaces", "confirmation", role, false);
+                message.extend(super::render::wrap(
+                    Line::styled(line.clone(), style),
+                    usize::from(content.width).max(1),
+                ));
             }
             let available = usize::from(content.height).saturating_sub(3);
             let start = confirmation
                 .scroll
                 .min(message.len().saturating_sub(available));
             lines.extend(message.into_iter().skip(start).take(available));
-            lines.push(Line::styled(
-                if confirmation.confirm {
-                    "  [ Confirm ]    Cancel"
-                } else {
-                    "    Confirm    [ Cancel ]"
-                },
-                selected,
-            ));
+            let button = |selected, focused, unfocused| {
+                let role = if selected { "" } else { "dimmed" };
+                let style = theme.selection("workspaces", "confirmation", role, selected);
+                Span::styled(if selected { focused } else { unfocused }, style)
+            };
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                button(confirmation.confirm, "[ Confirm ]", "  Confirm  "),
+                Span::raw("  "),
+                button(!confirmation.confirm, "[ Cancel ]", "  Cancel  "),
+            ]));
             lines.push(Line::styled(
                 "←/→: choose · Enter: apply · Esc: cancel · PgUp/PgDn: scroll",
                 dimmed,

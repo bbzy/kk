@@ -1,3 +1,7 @@
+use ratatui::buffer::Buffer;
+use ratatui::style::Color;
+use ratatui::style::Modifier;
+
 use super::*;
 
 fn entry(name: &str, root: Option<&str>, current: bool, display: &str) -> Vec<u8> {
@@ -106,7 +110,7 @@ fn prune_is_repository_wide_and_requires_confirmation() {
         confirmation
             .message
             .iter()
-            .any(|line| line.contains("unmounted"))
+            .any(|(_, line)| line.contains("unmounted"))
     );
     dialog.action("workspaces.next");
     assert!(matches!(
@@ -152,14 +156,22 @@ fn read_failure_retains_rows_but_disables_destructive_actions() {
     assert_eq!(dialog.status, "partial removal");
 }
 
-fn screen(dialog: &Dialog, width: u16, height: u16) -> String {
+fn render_buffer(dialog: &Dialog, width: u16, height: u16) -> Buffer {
     let area = Rect::new(0, 0, width, height);
     let mut display: Display<()> = Display::default();
     let theme = Theme::parse(include_str!("../assets/default.toml"), true).unwrap();
     dialog.render(&mut display, area, &theme);
-    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    let mut buffer = Buffer::empty(area);
     display.render(&mut buffer).unwrap();
-    buffer.content.iter().map(|cell| cell.symbol()).collect()
+    buffer
+}
+
+fn screen(dialog: &Dialog, width: u16, height: u16) -> String {
+    render_buffer(dialog, width, height)
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
 }
 
 #[test]
@@ -181,6 +193,57 @@ fn selection_scrolls_into_view_in_a_small_terminal() {
     let rendered = screen(&dialog, 80, 10);
     assert!(rendered.contains("> third:"));
     assert!(!rendered.contains("first"));
+}
+
+#[test]
+fn confirmation_highlights_the_question_warnings_and_focused_button() {
+    let mut dialog = dialog();
+    dialog.action("workspaces.next");
+    dialog.action("workspaces.remove");
+    for (focused, unfocused) in [("[ Cancel ]", "Confirm"), ("[ Confirm ]", "Cancel")] {
+        let buffer = render_buffer(&dialog, 80, 24);
+        let cells = |text: &str| {
+            buffer
+                .content
+                .chunks(80)
+                .flat_map(|row| row.windows(text.len()))
+                .find(|cells| {
+                    cells
+                        .iter()
+                        .map(|cell| cell.symbol())
+                        .eq(text.split("").filter(|part| !part.is_empty()))
+                })
+                .unwrap_or_else(|| panic!("Missing rendered text {text:?}"))
+        };
+        let question = cells(r#"remove workspace "-other"?"#);
+        assert!(
+            question
+                .iter()
+                .all(|cell| cell.fg == Color::Magenta && cell.modifier.contains(Modifier::BOLD))
+        );
+        assert_eq!(cells("/tmp/other")[0].fg, Color::Reset);
+        assert_eq!(
+            cells("The entire directory will be deleted.")[0].fg,
+            Color::Red
+        );
+        assert_eq!(cells("Ignored files are lost")[0].fg, Color::Red);
+        assert!(cells(focused).iter().all(|cell| cell.bg == Color::Blue));
+        assert!(cells(unfocused).iter().all(|cell| cell.bg == Color::Reset));
+
+        let button_row = cells(if focused == "[ Cancel ]" {
+            "Confirm    [ Cancel ]"
+        } else {
+            "[ Confirm ]    Cancel"
+        });
+        assert_eq!(
+            button_row
+                .iter()
+                .filter(|cell| cell.bg == Color::Blue)
+                .count(),
+            focused.len()
+        );
+        dialog.action("workspaces.next");
+    }
 }
 
 #[test]
