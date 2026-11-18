@@ -5,16 +5,29 @@ use ratatui::style::Modifier;
 use super::*;
 
 fn entry(name: &str, root: Option<&str>, current: bool, display: &str) -> Vec<u8> {
+    entry_with_commit(name, root, current, "", &[], display)
+}
+
+fn entry_with_commit(
+    name: &str,
+    root: Option<&str>,
+    current: bool,
+    commit: &str,
+    parents: &[&str],
+    display: &str,
+) -> Vec<u8> {
     format!(
-        "{}\0{}\0{current}\0{display}\0",
+        "{}\0{}\0{current}\0{}\0{}\0{display}\0",
         serde_json::to_string(name).unwrap(),
-        serde_json::to_string(&root).unwrap()
+        serde_json::to_string(&root).unwrap(),
+        serde_json::to_string(commit).unwrap(),
+        serde_json::to_string(parents).unwrap(),
     )
     .into_bytes()
 }
 
 fn dialog() -> Dialog {
-    let mut dialog = Dialog::new(1);
+    let mut dialog = Dialog::new(1, None);
     let rows = [
         entry(
             "main",
@@ -290,4 +303,37 @@ fn a_short_list_does_not_fill_the_terminal_with_an_empty_box() {
         occupied <= 8,
         "short workspace list occupied {occupied} rows"
     );
+}
+
+#[test]
+fn cursor_commit_prioritizes_working_copy_then_direct_parent_and_keeps_selection() {
+    let mut dialog = Dialog::new(1, Some("selected".into()));
+    let unrelated = entry_with_commit("unrelated", None, false, "other", &[], "custom");
+    let parent = entry_with_commit(
+        "parent",
+        None,
+        false,
+        "child",
+        &["other", "selected"],
+        "custom",
+    );
+    let exact = entry_with_commit("exact", None, false, "selected", &[], "custom");
+    dialog.received(Ok([unrelated.clone(), parent.clone(), exact].concat()));
+    assert_eq!(
+        dialog
+            .rows
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        ["exact", "parent", "unrelated"]
+    );
+    assert_eq!(dialog.cursor, 0);
+
+    dialog.action("workspaces.next");
+    let replacement = entry_with_commit("replacement", None, false, "selected", &[], "custom");
+    let another = entry_with_commit("another", None, false, "selected", &[], "custom");
+    dialog.loading(2);
+    dialog.received(Ok([unrelated, replacement, parent, another].concat()));
+    assert_eq!(dialog.cursor, 2);
+    assert_eq!(dialog.rows[dialog.cursor].name, "parent");
 }

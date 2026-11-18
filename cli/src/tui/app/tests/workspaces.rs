@@ -28,7 +28,7 @@ fn finish_list(app: &mut App, id: u64, workspace: PathBuf, rows: &[u8]) {
     });
 }
 
-const ROWS: &[u8] = b"\"main\"\0\"/main\"\0true\0main (current): /main aaa 111 main\n\0\"other\"\0\"/other\"\0false\0other: /other bbb 222 other\n\0";
+const ROWS: &[u8] = b"\"main\"\0\"/main\"\0true\0\"aaa\"\0[]\0main (current): /main aaa 111 main\n\0\"other\"\0\"/other\"\0false\0\"bbb\"\0[]\0other: /other bbb 222 other\n\0";
 
 #[test]
 fn shortcut_opens_list_cancel_returns_to_list_and_q_only_closes_dialog() {

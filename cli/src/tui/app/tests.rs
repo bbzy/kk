@@ -3166,3 +3166,59 @@ fn default_selection_toggles_then_requests_parent() {
         }
     )));
 }
+
+#[test]
+fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
+    let mut app = loaded();
+    app.revisions.rows[0].identity = Some(("full-change".into(), "full-commit".into()));
+    key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+
+    for effect in app.drain_effects() {
+        let Effect::Read {
+            kind: kind @ Read::Menu { kind: read, .. },
+            workspace,
+            request,
+        } = effect
+        else {
+            continue;
+        };
+
+        let data = match read {
+            crate::tui::menu::Read::Bookmarks => {
+                assert_eq!(request, bookmarks::at_commit("full-commit"));
+                concat!(
+                    "\"feature*\"\t\"origin\"\ttrue\tfalse\tfalse\tfalse\t\"aaa\"\t",
+                    "[\"full-commit\"]\n",
+                    "\"feature*\"\t\"backup\"\ttrue\tfalse\tfalse\tfalse\t\"aaa\"\t",
+                    "[\"aaa-other\"]\n",
+                    "\"elsewhere\"\t\"origin\"\ttrue\tfalse\tfalse\tfalse\t\"bbb\"\t",
+                    "[\"other\"]\n",
+                )
+            }
+            crate::tui::menu::Read::Movable => "",
+            _ => panic!("bookmark operations do not request remote tabs"),
+        };
+        app.reply(Reply::Read {
+            kind,
+            workspace,
+            result: Ok(data.as_bytes().to_vec()),
+        });
+    }
+
+    key(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+    assert!(app.drain_effects().is_empty());
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
+    app.render(&mut buffer).unwrap();
+    let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(text.contains("track 'feature*@origin'"));
+    assert!(!text.contains("feature*@backup"));
+    assert!(!text.contains("elsewhere@origin"));
+    assert!(!text.contains("Remotes:"));
+
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.drain_effects().iter().any(|effect| matches!(
+        effect,
+        Effect::Menu { request, .. }
+            if request.arguments == ["track", "exact:\"feature*\"", "--remote", "exact:\"origin\""]
+    )));
+}

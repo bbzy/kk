@@ -21,6 +21,14 @@ pub struct Revision {
     pub lines: Vec<Line<'static>>,
 }
 
+impl Revision {
+    pub fn full_commit_id(&self) -> &str {
+        self.identity
+            .as_ref()
+            .map_or(&self.commit_id, |(_, commit)| commit)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Evolution {
     pub revision: super::operations::Revision,

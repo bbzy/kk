@@ -21,14 +21,18 @@ impl App {
             {
                 return self.pane_action("ui.toggle_bookmark_pane");
             }
-            if let Some(revision) = self.current() {
+            if let Some(row) = self.revisions.selected() {
+                let revision = operations::Revision {
+                    change: row.change_id.clone(),
+                    commit: row.full_commit_id().to_owned(),
+                };
                 self.finish_overlay(None);
                 self.next_dialog = self.next_dialog.wrapping_add(1);
                 let commits = self
                     .revisions
                     .rows
                     .iter()
-                    .map(|revision| revision.commit_id.clone())
+                    .map(|row| row.full_commit_id().to_owned())
                     .collect::<Vec<_>>();
                 let menu = if name == "ui.open_git" {
                     super::super::menu::Menu::new_git(

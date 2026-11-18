@@ -7,8 +7,15 @@ use super::operations::Revision;
 pub struct Remote {
     pub name: String,
     pub commit: String,
+    pub targets: Vec<String>,
     pub present: bool,
     pub tracked: bool,
+}
+
+impl Remote {
+    pub fn points_to(&self, commit: &str) -> bool {
+        self.present && self.targets.iter().any(|target| target == commit)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +29,14 @@ pub struct Bookmark {
 
 // JSON fields preserve legal names containing quotes, semicolons or tabs.
 pub fn list(revision: Option<&str>, movable: bool) -> Request {
+    list_with_target(revision, movable, None)
+}
+
+pub fn at_commit(commit: &str) -> Request {
+    list_with_target(None, false, Some(commit))
+}
+
+fn list_with_target(revision: Option<&str>, movable: bool, commit: Option<&str>) -> Request {
     let backwards = if movable {
         format!(
             "if(normal_target, normal_target.contained_in({}), false)",
@@ -31,7 +46,11 @@ pub fn list(revision: Option<&str>, movable: bool) -> Request {
         "false".into()
     };
     let mut template = format!(
-        r#"json(name) ++ "\t" ++ json(if(remote, remote, ".")) ++ "\t" ++ present ++ "\t" ++ tracked ++ "\t" ++ conflict ++ "\t" ++ {backwards} ++ "\t" ++ if(normal_target, json(normal_target.commit_id().shortest(1)), json("")) ++ "\n""#
+        r#"json(name) ++ "\t" ++ json(if(remote, remote, ".")) ++ "\t" ++ present
+            ++ "\t" ++ tracked ++ "\t" ++ conflict ++ "\t" ++ {backwards}
+            ++ "\t" ++ if(normal_target, json(normal_target.commit_id().shortest(1)), json(""))
+            ++ "\t" ++ json(added_targets.filter(|target| target).map(|target| stringify(target.commit_id())))
+            ++ "\n""#
     );
     if movable {
         if let Some(revision) = revision {
@@ -42,6 +61,14 @@ pub fn list(revision: Option<&str>, movable: bool) -> Request {
             );
         }
     }
+    if let Some(commit) = commit {
+        let commit = serde_json::to_string(commit).unwrap();
+        template = format!(
+            "if(added_targets.any(|target| target && stringify(target.commit_id()) == {commit}), \
+             {template})"
+        );
+    }
+
     let mut request = Request::new(
         "bookmark",
         [
@@ -66,7 +93,7 @@ pub fn parse(text: &str) -> Vec<Bookmark> {
     let mut bookmarks: Vec<Bookmark> = Vec::new();
     for line in text.lines() {
         let fields: Vec<_> = line.split('\t').collect();
-        if fields.len() != 7 {
+        if !(7..=8).contains(&fields.len()) {
             continue;
         }
         let (Ok(name), Ok(remote), Ok(commit)) = (
@@ -87,6 +114,14 @@ pub fn parse(text: &str) -> Vec<Bookmark> {
             },
             _ => continue,
         };
+        let targets = match fields.get(7) {
+            Some(value) => match serde_json::from_str::<Vec<String>>(value) {
+                Ok(targets) => targets,
+                Err(_) => continue,
+            },
+            None if !commit.is_empty() => vec![commit.clone()],
+            None => Vec::new(),
+        };
         let index = bookmarks
             .iter()
             .position(|bookmark| bookmark.name == name)
@@ -106,6 +141,7 @@ pub fn parse(text: &str) -> Vec<Bookmark> {
         let remote = Remote {
             name: remote,
             commit,
+            targets,
             present: fields[2] == "true",
             tracked: fields[3] == "true",
         };

@@ -74,7 +74,6 @@ struct Item {
     title: String,
     category: Category,
     distance: isize,
-    remote: Option<String>,
     request: Request,
     shortcut: &'static str,
     description: Option<String>,
@@ -113,7 +112,6 @@ impl Menu {
     pub fn new_git(id: u64, revision: Revision, selected: Vec<Revision>) -> Self {
         let mut menu = Self::new(id, revision, &[]);
         menu.git = Some(git::Git::new(selected));
-        menu.remotes.clear();
         menu.rebuild();
         menu
     }
@@ -131,7 +129,7 @@ impl Menu {
                 .enumerate()
                 .map(|(i, commit)| (commit.clone(), i as isize - position))
                 .collect(),
-            remotes: vec!["local".into()],
+            remotes: Vec::new(),
             remote: 0,
             bookmarks: Vec::new(),
             movable: Vec::new(),
@@ -152,11 +150,7 @@ impl Menu {
             return git.requests();
         }
         vec![
-            (
-                Read::Remotes,
-                Request::new("remote", ["list", "--ignore-working-copy"]),
-            ),
-            (Read::Bookmarks, bookmarks::list(None, false)),
+            (Read::Bookmarks, bookmarks::at_commit(&self.revision.commit)),
             (
                 Read::Movable,
                 bookmarks::list(Some(&self.revision.change), true),
@@ -167,16 +161,10 @@ impl Menu {
     pub fn loaded(&mut self, kind: Read, text: &str) {
         match kind {
             Read::Remotes => {
-                self.remotes = self
-                    .git
-                    .is_none()
-                    .then(|| "local".into())
-                    .into_iter()
-                    .chain(
-                        text.lines()
-                            .filter_map(|line| line.split_whitespace().next())
-                            .map(str::to_owned),
-                    )
+                self.remotes = text
+                    .lines()
+                    .filter_map(|line| line.split_whitespace().next())
+                    .map(str::to_owned)
                     .collect();
                 self.remote = self.remote.min(self.remotes.len().saturating_sub(1));
             }
@@ -210,7 +198,8 @@ impl Menu {
             bookmark
                 .local
                 .as_ref()
-                .and_then(|local| self.distances.get(&local.commit))
+                .and_then(|local| local.targets.first())
+                .and_then(|target| self.distances.get(target))
                 .copied()
                 .unwrap_or(isize::MIN)
         };
@@ -218,7 +207,7 @@ impl Menu {
             let Some(local) = &bookmark.local else {
                 continue;
             };
-            if !local.present || (!bookmark.conflict && local.commit == self.revision.commit) {
+            if !local.present || (!bookmark.conflict && local.points_to(&self.revision.commit)) {
                 continue;
             }
             let name = &bookmark.name;
@@ -234,7 +223,6 @@ impl Menu {
                 title,
                 category: Category::Move,
                 distance: distance(bookmark),
-                remote: None,
                 request: bookmarks::move_to(
                     &self.revision.change,
                     name,
@@ -247,7 +235,6 @@ impl Menu {
                 },
             });
         }
-        let default_remote = self.remotes.get(1).map_or("origin", String::as_str);
         for bookmark in &self.bookmarks {
             let mut add = |category: Category, remote: Option<&str>| {
                 let label = remote.map_or_else(
@@ -258,9 +245,7 @@ impl Menu {
                     "bookmark",
                     [category.name(), &backend::exact_pattern(&bookmark.name)],
                 );
-                if let Some(remote) =
-                    remote.or((category == Category::Track).then_some(default_remote))
-                {
+                if let Some(remote) = remote {
                     request = request.args(["--remote", &backend::exact_pattern(remote)]);
                 }
                 items.push(Item {
@@ -268,34 +253,31 @@ impl Menu {
                     title: format!("{} '{label}'", category.name()),
                     category,
                     distance: distance(bookmark),
-                    remote: remote.map(str::to_owned),
                     request,
                     shortcut: "",
                 });
             };
-            let present = bookmark.local.as_ref().is_some_and(|local| local.present);
-            if present {
+            if bookmark
+                .local
+                .as_ref()
+                .is_some_and(|local| local.points_to(&self.revision.commit))
+            {
                 add(Category::Delete, None);
-            }
-            if !bookmark.name.is_empty() {
                 add(Category::Forget, None);
             }
-            if present && bookmark.remotes.is_empty() {
-                add(Category::Track, None);
-            }
+
             for remote in &bookmark.remotes {
-                if !remote.name.is_empty() {
-                    add(
-                        if remote.tracked {
-                            Category::Untrack
-                        } else {
-                            Category::Track
-                        },
-                        Some(&remote.name),
-                    );
+                if remote.points_to(&self.revision.commit) {
+                    let category = if remote.tracked {
+                        Category::Untrack
+                    } else {
+                        Category::Track
+                    };
+                    add(category, Some(&remote.name));
                 }
             }
         }
+
         items.sort_by(|a, b| {
             a.category.cmp(&b.category).then_with(|| {
                 if a.distance == b.distance {
@@ -312,26 +294,13 @@ impl Menu {
     }
 
     fn filter(&mut self, reset: bool) {
-        let remote = self.remotes.get(self.remote).map_or("", String::as_str);
         let query = self.input.value().trim().to_lowercase();
         self.visible = self
             .items
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                let local = matches!(
-                    item.category,
-                    Category::Move | Category::Delete | Category::Forget
-                ) || (item.category == Category::Track && item.remote.is_none())
-                    || item.category == Category::Untrack;
-                (if self.git.is_some() {
-                    true
-                } else if remote == "local" {
-                    local
-                } else {
-                    item.remote.as_deref() == Some(remote)
-                }) && self
-                    .category
+                self.category
                     .is_none_or(|category| item.category == category)
                     && item.title.to_lowercase().contains(&query)
             })
@@ -561,55 +530,59 @@ impl Menu {
             101,
             false,
         );
-        let remote_y = content.y + 2;
-        let remote_text = theme.style(scope, "remote", "text", false);
-        let mut spans = vec![
-            Span::styled(" ", remote_text),
-            Span::styled("Remotes: ", theme.style(scope, "remote", "title", false)),
-        ];
-        let mut x = content.x + 9;
-        if self.remotes.is_empty() {
-            spans.push(Span::styled(
-                "NO REMOTE FOUND",
-                theme.style(scope, "remote", "error", false),
-            ));
+        if self.git.is_some() {
+            let remote_y = content.y + 2;
+            let remote_text = theme.style(scope, "remote", "text", false);
+            let mut spans = vec![
+                Span::styled(" ", remote_text),
+                Span::styled("Remotes: ", theme.style(scope, "remote", "title", false)),
+            ];
+            let mut x = content.x + 9;
+            if self.remotes.is_empty() {
+                spans.push(Span::styled(
+                    "NO REMOTE FOUND",
+                    theme.style(scope, "remote", "error", false),
+                ));
+            }
+            for (index, remote) in self.remotes.iter().enumerate() {
+                spans.push(Span::styled(
+                    remote.clone(),
+                    theme.selection(
+                        scope,
+                        "remote",
+                        if index == self.remote { "" } else { "dimmed" },
+                        index == self.remote,
+                    ),
+                ));
+                spans.push(Span::styled(" ", remote_text));
+                display.interact(
+                    Rect::new(x, remote_y, remote.width() as u16, 1),
+                    102,
+                    true,
+                    false,
+                    Some(message(Hit::Remote(index))),
+                );
+                x = x.saturating_add(remote.width() as u16 + 1);
+            }
+            if remote_y < content.bottom() {
+                display.fill(
+                    Rect::new(content.x, remote_y, content.width, 1),
+                    " ",
+                    remote_text,
+                    101,
+                );
+                let line = Line::from(spans);
+                display.text(
+                    Rect::new(content.x, remote_y, line.width() as u16, 1),
+                    Text::from(line),
+                    102,
+                    false,
+                );
+            }
         }
-        for (index, remote) in self.remotes.iter().enumerate() {
-            spans.push(Span::styled(
-                remote.clone(),
-                theme.selection(
-                    scope,
-                    "remote",
-                    if index == self.remote { "" } else { "dimmed" },
-                    index == self.remote,
-                ),
-            ));
-            spans.push(Span::styled(" ", remote_text));
-            display.interact(
-                Rect::new(x, remote_y, remote.width() as u16, 1),
-                102,
-                true,
-                false,
-                Some(message(Hit::Remote(index))),
-            );
-            x = x.saturating_add(remote.width() as u16 + 1);
-        }
-        if remote_y < content.bottom() {
-            display.fill(
-                Rect::new(content.x, remote_y, content.width, 1),
-                " ",
-                remote_text,
-                101,
-            );
-            let line = Line::from(spans);
-            display.text(
-                Rect::new(content.x, remote_y, line.width() as u16, 1),
-                Text::from(line),
-                102,
-                false,
-            );
-        }
-        let filter_y = content.y + 4;
+
+        let filter_offset = if self.git.is_some() { 4 } else { 2 };
+        let filter_y = content.y + filter_offset;
         let matched = theme.style(scope, "", "matched", false);
         let filter = if self.editing {
             let (lines, cursor) = self
@@ -639,15 +612,6 @@ impl Menu {
             let mut spans = vec![
                 Span::styled(" Showing: ", plain),
                 Span::styled(self.category.map_or("all actions", Category::name), matched),
-                Span::styled(" for ", plain),
-                Span::styled(
-                    self.remotes
-                        .get(self.remote)
-                        .cloned()
-                        .unwrap_or_else(|| "all remotes".into()),
-                    matched,
-                ),
-                Span::styled(" remote ", plain),
             ];
             if !self.input.value().trim().is_empty() {
                 spans.push(Span::styled(" containing ", plain));
@@ -672,11 +636,12 @@ impl Menu {
             101,
             false,
         );
+        let list_offset = filter_offset + 2;
         let list = Rect::new(
             content.x,
-            content.y + 6,
+            content.y + list_offset,
             content.width,
-            content.height.saturating_sub(6),
+            content.height.saturating_sub(list_offset),
         )
         .intersection(content);
         self.list.layout(

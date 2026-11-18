@@ -15,6 +15,8 @@ struct Workspace {
     name: String,
     root: Option<String>,
     current: bool,
+    commit: String,
+    parents: Vec<String>,
     display: Text<'static>,
 }
 
@@ -37,6 +39,7 @@ struct Confirmation {
 pub struct Dialog {
     pub id: u64,
     rows: Vec<Workspace>,
+    selected_commit: Option<String>,
     cursor: usize,
     loaded: bool,
     busy: bool,
@@ -46,7 +49,10 @@ pub struct Dialog {
 
 pub fn list(template: &str) -> Request {
     let template = format!(
-        r#"json(name) ++ "\0" ++ json(root) ++ "\0" ++ json(current_workspace) ++ "\0" ++ ({template}) ++ "\0""#,
+        r#"json(name) ++ "\0" ++ json(root) ++ "\0" ++ json(current_workspace)
+            ++ "\0" ++ json(target.commit_id())
+            ++ "\0" ++ json(target.parents().map(|parent| stringify(parent.commit_id())))
+            ++ "\0" ++ ({template}) ++ "\0""#
     );
     Request::new(
         "workspace",
@@ -64,12 +70,12 @@ pub fn list(template: &str) -> Request {
 fn parse(bytes: &[u8]) -> Result<Vec<Workspace>, String> {
     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     let fields: Vec<_> = text.split_terminator('\0').collect();
-    if fields.len() % 4 != 0 || (!text.is_empty() && !text.ends_with('\0')) {
+    if fields.len() % 6 != 0 || (!text.is_empty() && !text.ends_with('\0')) {
         return Err("Cannot read workspace list: incomplete entry".into());
     }
 
     fields
-        .chunks_exact(4)
+        .chunks_exact(6)
         .map(|fields| {
             let plain = |value: &str| {
                 value
@@ -77,7 +83,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<Workspace>, String> {
                     .map(|text| text.to_string())
                     .map_err(|error| error.to_string())
             };
-            let mut display = fields[3]
+            let mut display = fields[5]
                 .as_bytes()
                 .into_text()
                 .map_err(|error| error.to_string())?;
@@ -95,6 +101,10 @@ fn parse(bytes: &[u8]) -> Result<Vec<Workspace>, String> {
                     .map_err(|error| format!("Cannot read workspace path: {error}"))?,
                 current: serde_json::from_str(&plain(fields[2])?)
                     .map_err(|error| format!("Cannot read workspace marker: {error}"))?,
+                commit: serde_json::from_str(&plain(fields[3])?)
+                    .map_err(|error| format!("Cannot read workspace commit: {error}"))?,
+                parents: serde_json::from_str(&plain(fields[4])?)
+                    .map_err(|error| format!("Cannot read workspace parents: {error}"))?,
                 display,
             })
         })
@@ -102,10 +112,11 @@ fn parse(bytes: &[u8]) -> Result<Vec<Workspace>, String> {
 }
 
 impl Dialog {
-    pub fn new(id: u64) -> Self {
+    pub fn new(id: u64, selected_commit: Option<String>) -> Self {
         Self {
             id,
             rows: Vec::new(),
+            selected_commit,
             cursor: 0,
             loaded: false,
             busy: false,
@@ -129,7 +140,19 @@ impl Dialog {
 
     pub fn received(&mut self, result: Result<Vec<u8>, String>) {
         match result.and_then(|bytes| parse(&bytes)) {
-            Ok(rows) => {
+            Ok(mut rows) => {
+                if let Some(commit) = &self.selected_commit {
+                    rows.sort_by_key(|row| {
+                        if &row.commit == commit {
+                            0
+                        } else if row.parents.contains(commit) {
+                            1
+                        } else {
+                            2
+                        }
+                    });
+                }
+
                 let selected = self.rows.get(self.cursor).map(|row| &row.name);
                 self.cursor = selected
                     .and_then(|name| rows.iter().position(|row| &row.name == name))

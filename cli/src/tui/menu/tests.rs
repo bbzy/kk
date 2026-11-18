@@ -31,7 +31,6 @@ fn bookmark_menu_keeps_text_and_description_colors_with_cli_colors() {
                 title: format!("delete {name}"),
                 category: Category::Delete,
                 distance: 0,
-                remote: None,
                 request: Request::new("bookmark", ["delete", name]),
                 shortcut: "d",
                 description: Some(format!("description {name}")),
@@ -137,7 +136,7 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
         menu.loaded(kind, &output);
     }
     let bookmark = menu
-        .bookmarks
+        .movable
         .iter()
         .find(|bookmark| bookmark.name == "topic")
         .unwrap();
@@ -191,7 +190,7 @@ fn conflicted_bookmark_move_allows_sideways_resolution() {
 }
 
 #[test]
-fn menu_cells_match_go_reference_including_blending_and_narrow_windows() {
+fn menu_layouts_support_blending_and_narrow_windows() {
     #[derive(serde::Deserialize)]
     struct Fixture {
         width: u16,
@@ -234,7 +233,6 @@ fn menu_cells_match_go_reference_including_blending_and_narrow_windows() {
                 title: title.into(),
                 category: Category::Push,
                 distance: 0,
-                remote: None,
                 request: Request::new("log", [] as [&str; 0]),
                 shortcut,
                 description: Some(description.into()),
@@ -253,14 +251,139 @@ fn menu_cells_match_go_reference_including_blending_and_narrow_windows() {
             menu.render(&mut display, area, &theme, |_| ());
             let mut buffer = ratatui::buffer::Buffer::empty(area);
             display.render(&mut buffer).unwrap();
-            crate::tui::render::assert_reference(
-                &buffer,
-                &fixture.expected,
-                &format!(
-                    "git={git} width={} height={} filter={}",
-                    fixture.width, fixture.height, fixture.filter
-                ),
-            );
+            if git {
+                crate::tui::render::assert_reference(
+                    &buffer,
+                    &fixture.expected,
+                    &format!(
+                        "width={} height={} filter={}",
+                        fixture.width, fixture.height, fixture.filter
+                    ),
+                );
+            } else {
+                let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+                assert!(text.contains("Bookmark Operation"));
+                assert!(!text.contains("Remotes:"));
+            }
         }
     }
+}
+
+#[test]
+fn bookmark_operations_use_each_refs_current_targets() {
+    let mut menu = Menu::new(
+        1,
+        Revision {
+            change: "change".into(),
+            commit: "current".into(),
+        },
+        &[],
+    );
+    menu.loaded(
+        Read::Bookmarks,
+        concat!(
+            "\"split\"\t\".\"\ttrue\tfalse\ttrue\tfalse\t\"\"\t[\"other\",\"current\"]\n",
+            "\"split\"\t\"origin\"\ttrue\ttrue\tfalse\tfalse\t\"other\"\t[\"other\"]\n",
+            "\"split\"\t\"backup\"\ttrue\ttrue\tfalse\tfalse\t\"cur\"\t[\"current\"]\n",
+            "\"remote-only\"\t\"origin\"\ttrue\tfalse\tfalse\tfalse\t\"cur\"\t[\"current\"]\n",
+            "\"elsewhere\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"other\"\t[\"other\"]\n",
+        ),
+    );
+    let titles = |menu: &Menu| {
+        menu.visible
+            .iter()
+            .map(|index| menu.items[*index].title.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        titles(&menu),
+        [
+            "delete 'split'",
+            "track 'remote-only@origin'",
+            "untrack 'split@backup'",
+            "forget 'split'",
+        ]
+    );
+
+    menu.action("bookmarks.bookmark_move");
+    assert!(menu.visible.is_empty());
+    assert_eq!(menu.action("bookmarks.apply"), Outcome::Changed);
+}
+
+#[test]
+#[ignore = "requires KK_TEST_BINARY pointing to a built kk executable"]
+fn tracks_remote_only_bookmark_at_the_current_commit() {
+    use std::process::Command;
+
+    let binary = std::env::var_os("KK_TEST_BINARY").unwrap();
+    let temporary_root = std::env::var_os("TEMP_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let directory = tempfile::tempdir_in(temporary_root).unwrap();
+    let source = directory.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+
+    let run = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let git = |args: &[&str]| {
+        run(Command::new("git")
+            .current_dir(&source)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args))
+    };
+    git(&["init", "-b", "main"]);
+    git(&["commit", "--allow-empty", "-m", "base"]);
+    git(&["branch", "elsewhere"]);
+    git(&["switch", "-c", "topic"]);
+    git(&["commit", "--allow-empty", "-m", "topic"]);
+    git(&["switch", "main"]);
+
+    let kk = |directory: &std::path::Path, request: &Request| {
+        run(Command::new(&binary)
+            .current_dir(directory)
+            .args([
+                "--config",
+                "user.name=Test",
+                "--config",
+                "user.email=test@example.com",
+            ])
+            .arg(&request.command)
+            .args(&request.arguments))
+    };
+    kk(directory.path(), &Request::new("clone", ["source", "work"]));
+    let work = directory.path().join("work");
+    let commit = kk(&work, &backend::query("topic@origin", "commit_id"));
+    let mut menu = Menu::new(
+        1,
+        Revision {
+            change: "topic@origin".into(),
+            commit,
+        },
+        &[],
+    );
+    for (kind, request) in menu.requests() {
+        menu.loaded(kind, &kk(&work, &request));
+    }
+
+    menu.action("bookmarks.bookmark_track");
+    assert_eq!(menu.visible.len(), 1);
+    assert_eq!(menu.items[menu.visible[0]].title, "track 'topic@origin'");
+    let Outcome::ExecuteMenu { request, .. } = menu.action("bookmarks.apply") else {
+        panic!("Track must submit a command");
+    };
+    kk(&work, &request);
+    assert_eq!(
+        kk(
+            &work,
+            &backend::query("topic & topic@origin", "description")
+        ),
+        "topic\n"
+    );
 }

@@ -368,8 +368,6 @@ bindings = [
     { key = "t", action = "bookmarks.bookmark_track", scope = "bookmarks", desc = "track" },
     { key = "u", action = "bookmarks.bookmark_untrack", scope = "bookmarks", desc = "untrack" },
     { key = "/", action = "bookmarks.filter", scope = "bookmarks", desc = "filter" },
-    { key = "tab", action = "bookmarks.cycle_remotes", scope = "bookmarks", desc = "next remote" },
-    { key = "shift+tab", action = "bookmarks.cycle_remotes_back", scope = "bookmarks", desc = "prev remote" },
     { key = ["up", "k"], action = "bookmarks.move_up", scope = "bookmarks", desc = "up" },
     { key = ["down", "j"], action = "bookmarks.move_down", scope = "bookmarks", desc = "down" },
     { key = "pgup", action = "bookmarks.page_up", scope = "bookmarks", desc = "pgup" },

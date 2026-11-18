@@ -24,14 +24,15 @@ impl App {
 
     pub(super) fn sync_bookmark_pane(&mut self) {
         let current = self
-            .current()
-            .map(|revision| revision.commit)
+            .revisions
+            .selected()
+            .map(|row| row.full_commit_id().to_owned())
             .unwrap_or_default();
         let visible = self
             .revisions
             .rows
             .iter()
-            .map(|row| row.commit_id.clone())
+            .map(|row| row.full_commit_id().to_owned())
             .collect();
         self.bookmark_pane.sync_context(&current, visible);
     }

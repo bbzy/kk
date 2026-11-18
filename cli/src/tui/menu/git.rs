@@ -7,7 +7,6 @@ use super::*;
 struct Deletion {
     name: String,
     remote: String,
-    change: String,
     commit: String,
 }
 
@@ -41,7 +40,7 @@ impl Git {
                         "list",
                         "-a",
                         "--template",
-                        r#"if(remote && present && tracked && !tracking_present && !conflict, json(name) ++ "\t" ++ json(remote) ++ "\t" ++ json(normal_target.change_id()) ++ "\t" ++ json(normal_target.commit_id()) ++ "\n")"#,
+                        r#"if(remote && present && tracked && !tracking_present && !conflict, json(name) ++ "\t" ++ json(remote) ++ "\t" ++ json(normal_target.commit_id()) ++ "\n")"#,
                         "--color",
                         "never",
                         "--ignore-working-copy",
@@ -67,11 +66,10 @@ impl Git {
                     .map(serde_json::from_str)
                     .collect::<Result<_, _>>()
                     .ok()?;
-                let [name, remote, change, commit]: [String; 4] = values.try_into().ok()?;
+                let [name, remote, commit]: [String; 3] = values.try_into().ok()?;
                 Some(Deletion {
                     name,
                     remote,
-                    change,
                     commit,
                 })
             })
@@ -80,25 +78,45 @@ impl Git {
 
     pub fn items(&self, remote: &str, current: &Revision) -> Vec<Item> {
         let mut items = Vec::new();
-        let mut add = |category, title: String, description: String, request, shortcut| {
-            items.push(Item {
+        let mut related_items = Vec::new();
+        let mut add = |category, title: String, description: String, request, shortcut, related| {
+            let item = Item {
                 category,
                 title,
                 description: Some(description),
                 request,
                 shortcut,
                 distance: 0,
-                remote: None,
-            });
+            };
+            if related {
+                related_items.push(item);
+            } else {
+                items.push(item);
+            }
         };
         let mut names = Vec::new();
         let mut seen = HashSet::new();
+        let mut related_fetches = HashSet::new();
         for bookmarks in self.bookmarks.values() {
             for bookmark in bookmarks {
+                let name = &bookmark.name;
+                let local_matches = bookmark
+                    .local
+                    .as_ref()
+                    .is_some_and(|local| local.points_to(&current.commit));
+                if local_matches
+                    || bookmark
+                        .remotes
+                        .iter()
+                        .any(|item| item.name == remote && item.points_to(&current.commit))
+                {
+                    related_fetches.insert(name);
+                }
+
                 if bookmark.conflict {
                     continue;
                 }
-                let name = &bookmark.name;
+
                 if bookmark.local.is_some()
                     && (bookmark.remotes.is_empty()
                         || bookmark
@@ -116,6 +134,7 @@ impl Git {
                         format!("Git push bookmark {name} to {}", item.name),
                         push_bookmarks(std::slice::from_ref(name), &item.name),
                         "",
+                        local_matches,
                     );
                 }
             }
@@ -126,6 +145,7 @@ impl Git {
             "Push tracking bookmarks in the current revset".into(),
             Request::new("push", ["--remote", remote]),
             "p",
+            false,
         );
         add(
             Category::Push,
@@ -133,6 +153,7 @@ impl Git {
             "Push all bookmarks (including new and deleted bookmarks)".into(),
             Request::new("push", ["--all", "--deleted", "--remote", remote]),
             "a",
+            false,
         );
         if self.selected.len() > 1 {
             let mut request = Request::new("push", ["--remote", remote]);
@@ -157,6 +178,7 @@ impl Git {
                 format!("Push selected changes ({ids})"),
                 request,
                 "c",
+                false,
             );
         }
         if !names.is_empty() {
@@ -174,6 +196,7 @@ impl Git {
                 ),
                 push_bookmarks(&names, remote),
                 "b",
+                false,
             );
         }
         for revision in &self.selected {
@@ -184,12 +207,10 @@ impl Git {
                 format!("Push the current change ({change})"),
                 Request::new("push", ["--change", change, "--remote", remote]),
                 if self.selected.len() > 1 { "" } else { "c" },
+                revision.change == current.change,
             );
         }
-        let is_current = |deletion: &Deletion| {
-            id_matches(&deletion.change, &current.change)
-                || id_matches(&deletion.commit, &current.commit)
-        };
+        let is_current = |deletion: &Deletion| deletion.commit == current.commit;
         let mut deletions: Vec<_> = self
             .deletions
             .iter()
@@ -211,6 +232,7 @@ impl Git {
                 ),
                 push_bookmarks(std::slice::from_ref(name), remote),
                 "",
+                is_current(deletion),
             );
         }
         if !deletions.is_empty() {
@@ -229,6 +251,7 @@ impl Git {
                 "Push all deleted bookmarks".into(),
                 push_bookmarks(&names, remote),
                 "a",
+                false,
             );
         }
         add(
@@ -237,6 +260,7 @@ impl Git {
             "Push all tracked bookmarks".into(),
             Request::new("push", ["--tracked", "--remote", remote]),
             "t",
+            false,
         );
         let mut fetch_names = HashSet::new();
         for bookmarks in self.bookmarks.values() {
@@ -259,6 +283,7 @@ impl Git {
                         ],
                     ),
                     "",
+                    related_fetches.contains(name),
                 );
             }
         }
@@ -268,6 +293,7 @@ impl Git {
             "Fetch from remote".into(),
             Request::new("fetch", ["--remote", remote]),
             "f",
+            false,
         );
         add(
             Category::Fetch,
@@ -275,6 +301,7 @@ impl Git {
             "Fetch from remote".into(),
             Request::new("fetch", ["--tracked", "--remote", remote]),
             "t",
+            false,
         );
         add(
             Category::Fetch,
@@ -282,8 +309,10 @@ impl Git {
             "Fetch from all remotes".into(),
             Request::new("fetch", ["--all-remotes"]),
             "a",
+            false,
         );
-        items
+        related_items.extend(items);
+        related_items
     }
 }
 
@@ -295,16 +324,70 @@ fn push_bookmarks(names: &[String], remote: &str) -> Request {
     request.args(["--remote", remote])
 }
 
-fn id_matches(full: &str, selected: &str) -> bool {
-    let selected = selected.split('/').next().unwrap_or("");
-    !full.is_empty()
-        && !selected.is_empty()
-        && (full.starts_with(selected) || selected.starts_with(full))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_related_items_are_first_and_batch_shortcuts_still_use_checked_changes() {
+        let current = Revision {
+            change: "current".into(),
+            commit: "current-commit".into(),
+        };
+        let other = Revision {
+            change: "other".into(),
+            commit: "other-commit".into(),
+        };
+        let mut menu = Menu::new_git(9, current.clone(), vec![other, current]);
+        menu.loaded(Read::Remotes, "origin url\n");
+        menu.loaded(
+            Read::Selected(0),
+            "\"other\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"other-commit\"\n",
+        );
+        menu.loaded(
+            Read::Selected(1),
+            "\"current\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"current-commit\"\n",
+        );
+
+        menu.action("git.fetch");
+        assert_eq!(
+            menu.items[menu.visible[0]].title,
+            "fetch --branch current --remote origin"
+        );
+        assert_eq!(
+            menu.items[menu.visible[1]].title,
+            "fetch --branch other --remote origin"
+        );
+        assert_eq!(
+            menu.action("git.fetch"),
+            Outcome::ExecuteMenu {
+                request: Request::new("fetch", ["--remote", "origin"]),
+                id: 9,
+                close: true,
+            }
+        );
+
+        menu.running = false;
+        menu.action("git.push");
+        assert_eq!(
+            menu.items[menu.visible[0]].title,
+            "push --change current --remote origin"
+        );
+        assert_eq!(
+            menu.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), 80)
+                .1,
+            Outcome::ExecuteMenu {
+                request: Request::new(
+                    "push",
+                    [
+                        "--remote", "origin", "--change", "other", "--change", "current"
+                    ],
+                ),
+                id: 9,
+                close: true,
+            }
+        );
+    }
 
     #[test]
     fn fetch_suggestions_follow_selected_bookmarks_and_remote() {
@@ -355,8 +438,8 @@ mod tests {
             )),
         );
         git.load_deletions(concat!(
-            "\"old*\"\t\"origin\"\t\"change\"\t\"abcdef\"\n",
-            "\"other\"\t\"backup\"\t\"else\"\t\"def\"\n",
+            "\"old*\"\t\"origin\"\t\"abc\"\n",
+            "\"other\"\t\"backup\"\t\"def\"\n",
         ));
         let origin = git.items("origin", &current);
         assert!(origin.iter().any(|item| item.shortcut == "b"));
@@ -407,10 +490,7 @@ mod tests {
             Read::Remotes,
             "origin https://example.invalid/repo\nbackup https://example.invalid/backup\n",
         );
-        menu.loaded(
-            Read::Deletions,
-            "\"old\"\t\"origin\"\t\"change\"\t\"abc\"\n",
-        );
+        menu.loaded(Read::Deletions, "\"old\"\t\"origin\"\t\"abc\"\n");
         assert_eq!(menu.action("git.delete"), Outcome::Changed);
         assert_eq!(menu.action("git.delete"), Outcome::Changed);
         assert!(!menu.running);

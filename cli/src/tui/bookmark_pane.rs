@@ -196,11 +196,12 @@ impl Pane {
             None => 2,
         };
         let distance = |bookmark: &Bookmark| {
-            let index = bookmark.local.as_ref().and_then(|local| {
-                self.visible_commits
-                    .iter()
-                    .position(|id| id == &local.commit)
-            });
+            let index = bookmark
+                .local
+                .as_ref()
+                .filter(|local| !local.commit.is_empty())
+                .and_then(|local| local.targets.first())
+                .and_then(|target| self.visible_commits.iter().position(|id| id == target));
             match index.filter(|_| !self.current_commit.is_empty()) {
                 Some(index) => index as i64 - position.map_or(-1, |index| index as i64),
                 None => i64::from(i32::MIN),
@@ -364,6 +365,27 @@ impl Pane {
                 }
             }
         }
+        let current = &self.current_commit;
+        let bookmarks = &self.bookmarks;
+        self.rows.sort_by_key(|row| {
+            let bookmark = &bookmarks[row.bookmark];
+            let related = if filter == "all" && bookmark.local.is_some() {
+                bookmark
+                    .local
+                    .iter()
+                    .chain(&bookmark.remotes)
+                    .any(|reference| reference.points_to(current))
+            } else if let Some(index) = row.remote {
+                bookmark.remotes[index].points_to(current)
+            } else {
+                bookmark
+                    .local
+                    .as_ref()
+                    .is_some_and(|local| local.points_to(current))
+            };
+            !related
+        });
+
         if self.cursor >= self.rows.len() {
             self.cursor = 0;
         }

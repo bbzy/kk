@@ -187,3 +187,22 @@ fn bookmark_colors_survive_selection_in_light_and_dark_themes() {
         }
     }
 }
+
+#[test]
+fn prioritizes_remote_matches_and_uses_the_active_remote_target() {
+    let mut pane = Pane::new();
+    pane.show();
+    pane.sync_context("a", vec!["a".into(), "b".into(), "c".into()]);
+    pane.load(&fixture());
+
+    assert_eq!(pane.selected().unwrap().target(), "topic*");
+    assert_eq!(pane.row_node(&pane.rows[1]).target(), "remote-only@origin");
+    let origin = pane
+        .remotes
+        .iter()
+        .position(|name| name == "origin")
+        .unwrap();
+    pane.set_remote(origin);
+    assert_eq!(pane.selected().unwrap().target(), "remote-only@origin");
+    assert_eq!(pane.row_node(&pane.rows[1]).target(), "topic*@origin");
+}
