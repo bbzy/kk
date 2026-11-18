@@ -5158,20 +5158,42 @@ impl LocalWorkingCopy {
         &self,
     ) -> Result<Option<crate::protos::local_working_copy::WatchmanClock>, WorkingCopyStateError>
     {
+        self.snapshot_clock(true).await
+    }
+
+    /// Returns file coverage for the shared Watchman query. LFS discovery and
+    /// restoration are separate from paths reported by that query.
+    #[cfg(all(feature = "watchman", feature = "git"))]
+    pub async fn snapshot_coverage_clock(
+        &self,
+    ) -> Result<Option<crate::protos::local_working_copy::WatchmanClock>, WorkingCopyStateError>
+    {
+        self.snapshot_clock(false).await
+    }
+
+    #[cfg(all(feature = "watchman", feature = "git"))]
+    async fn snapshot_clock(
+        &self,
+        require_idle: bool,
+    ) -> Result<Option<crate::protos::local_working_copy::WatchmanClock>, WorkingCopyStateError>
+    {
         // The helper can outlive its snapshot lock. Reload under a new lock so
-        // a concurrent snapshot cannot publish stale pending-LFS information.
+        // a concurrent snapshot cannot publish stale clock or LFS information.
         let locked = self.start_mutation().await?;
         let local = locked
             .downcast_ref::<LockedLocalWorkingCopy>()
             .expect("local working copy");
         if let Some(state) = local.wc.tree_state.get() {
-            return Ok(state.idle_snapshot_clock());
+            if require_idle {
+                return Ok(state.idle_snapshot_clock());
+            }
+            return Ok(state.watchman_clock.clone());
         }
         let metadata = local.wc.tree_metadata()?;
-        Ok(metadata
-            .idle()
-            .then(|| metadata.proto.watchman_clock.clone())
-            .flatten())
+        if require_idle && !metadata.idle() {
+            return Ok(None);
+        }
+        Ok(metadata.proto.watchman_clock.clone())
     }
 
     fn tree_state_mut(&mut self) -> Result<&mut TreeState, WorkingCopyStateError> {

@@ -4930,6 +4930,94 @@ fn test_watchman_snapshot_preflight_reuses_and_invalidates_leaf_results() {
 #[test]
 #[cfg(feature = "watchman")]
 #[ignore = "requires an installed Watchman service"]
+fn test_watchman_parent_pending_lfs_preserves_shared_coverage() -> testutils::TestResult {
+    use sha2::Digest as _;
+
+    let (mut env, url, _) = fixture();
+    env.add_config(
+        "fsmonitor.backend = 'watchman'\nfsmonitor.watchman.register-snapshot-trigger = false\n",
+    );
+    env.add_env_var(
+        "KK_LOG",
+        "jj_cli::commands::submodule=debug,jj_lib::fsmonitor=info,jj_lib::local_working_copy=debug",
+    );
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    watchman_command(&parent, &["submodule", "add", &url, "child"]).success();
+
+    parent.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    parent.write_file("ordinary", "original\n");
+    // Cross the file-state cache threshold so only the cache records pending LFS.
+    for index in 0..1024 {
+        parent.write_file(&format!("ordinary-{index}"), "unchanged\n");
+    }
+    let payload = b"late payload";
+    let oid = format!("{:x}", sha2::Sha256::digest(payload));
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
+        payload.len()
+    );
+    for name in ["restore.bin", "edit.bin", "delete.bin"] {
+        parent.write_file(name, &pointer);
+    }
+    watchman_command(&parent, &["status"]).success();
+    let objects = parent.git_dir().join("lfs/objects");
+    assert!(!objects.exists());
+
+    let hit = "Reusing working-copy snapshot using cached LFS metadata";
+    let child_hit = "Reusing managed module without opening Git";
+    let warm = watchman_command(&parent, &["status"]).success();
+    assert!(warm.stderr.raw().contains("Some(Clock("), "{warm}");
+    assert!(warm.stderr.raw().contains(hit), "{warm}");
+    assert!(warm.stderr.raw().contains(child_hit), "{warm}");
+
+    parent.write_file("ordinary", "parent edit\n");
+    let child = env.work_dir("parent/child");
+    child.write_file("file", "child edit\n");
+    parent.write_file("edit.bin", "keep the user edit\n");
+    std::fs::remove_file(parent.root().join("delete.bin"))?;
+    watchman_command(&parent, &["status"]).success();
+    let parent_file = watchman_command(
+        &parent,
+        &["--ignore-working-copy", "file", "show", "-r", "@", "ordinary"],
+    )
+    .success();
+    assert_eq!(parent_file.stdout.raw(), "parent edit\n");
+    assert_module_file(
+        &managed_commit(&env, "parent/child"),
+        "file",
+        b"child edit\n",
+    );
+
+    let object = objects.join(&oid[..2]).join(&oid[2..4]).join(&oid);
+    std::fs::create_dir_all(object.parent().unwrap())?;
+    let still_pending = watchman_command(&parent, &["status"]).success();
+    assert!(
+        still_pending.stderr.raw().contains("Some(Clock("),
+        "{still_pending}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(parent.root().join("restore.bin"))?,
+        pointer
+    );
+    std::fs::write(object, payload)?;
+    let restored = watchman_command(&parent, &["status"]).success();
+    assert!(
+        restored.stderr.raw().contains("Some(Clock("),
+        "{restored}"
+    );
+    assert_eq!(std::fs::read(parent.root().join("restore.bin"))?, payload);
+    assert_eq!(
+        std::fs::read(parent.root().join("edit.bin"))?,
+        b"keep the user edit\n"
+    );
+    assert!(!parent.root().join("delete.bin").exists());
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
 fn test_watchman_snapshot_preflight_keeps_pending_lfs_and_nested_work() {
     use sha2::Digest as _;
 

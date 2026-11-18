@@ -21,6 +21,7 @@ include = [
 [dependencies]
 rusqlite = { workspace = true }
 crc32fast = { workspace = true }
+rkyv = { workspace = true }
 clru = { workspace = true }
 toml_edit = { workspace = true, optional = true }
 gix-parallel = { workspace = true }
@@ -44,6 +45,7 @@ prost = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true }
 rand = { workspace = true }
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, optional = true }

@@ -25,8 +25,6 @@ use super::PreparedWatchmanQuery;
 use super::TreeState;
 use super::TreeStateError;
 use super::file_state_cache;
-#[cfg(feature = "git")]
-use super::lfs_checkout::PendingLfsCheckout;
 use super::state_db;
 use super::watchman_query_sources;
 use crate::eol::TargetEolStrategy;
@@ -128,15 +126,12 @@ impl TreeMetadata {
         })
     }
 
+    #[cfg(feature = "git")]
     pub(super) fn idle(&self) -> bool {
-        #[cfg(feature = "git")]
-        return self
-            .proto
+        self.proto
             .pending_lfs_checkout
             .as_ref()
-            .is_some_and(Vec::is_empty);
-        #[cfg(not(feature = "git"))]
-        true
+            .is_some_and(Vec::is_empty)
     }
 }
 
@@ -149,13 +144,6 @@ impl TreeState {
         if !matches!(self.fsmonitor_settings, FsmonitorSettings::Watchman(_)) {
             return;
         }
-        #[cfg(feature = "git")]
-        let idle = self
-            .pending_lfs_checkout
-            .as_ref()
-            .is_some_and(PendingLfsCheckout::is_empty);
-        #[cfg(not(feature = "git"))]
-        let idle = true;
         self.snapshot_proof = Some(SnapshotProof {
             inputs: inputs(
                 self.target_eol_strategy.fingerprint(),
@@ -163,8 +151,7 @@ impl TreeState {
                 self.conflict_marker_style,
                 options,
             ),
-            reusable: idle
-                && self.watchman_clock.is_some()
+            reusable: self.watchman_clock.is_some()
                 && stats.untracked_paths.is_empty()
                 && stats.invalid_utf8_paths.is_empty()
                 && options
@@ -192,6 +179,40 @@ impl LocalWorkingCopy {
     pub(super) fn tree_metadata(&self) -> Result<&TreeMetadata, WorkingCopyStateError> {
         self.tree_metadata
             .get_or_try_init(|| TreeMetadata::read(self))
+    }
+
+    fn can_skip_lfs_restore(&self, metadata: &TreeMetadata) -> bool {
+        #[cfg(feature = "git")]
+        {
+            if metadata.idle() {
+                return true;
+            }
+            // External clients can populate the shared cache without touching the
+            // worktree. Only a missing objects directory rules out a restore.
+            let objects_exist = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>()
+                .and_then(|backend| crate::lfs::Cache::from_backend(backend).ok())
+                .and_then(|cache| cache.objects_directory_exists().ok());
+            if objects_exist != Some(false) {
+                return false;
+            }
+            if metadata.proto.pending_lfs_checkout.is_some() {
+                return true;
+            }
+            // Large reconstructible records may live only in the current file-state
+            // cache. Missing or invalid cache data still requires discovery.
+            if self.owner_metadata.is_none() && !state_db::cache_safe(&self.state_path) {
+                return false;
+            }
+            let Some(source) = metadata.sources.as_ref().and_then(|sources| sources[0]) else {
+                return false;
+            };
+            file_state_cache::has_offloaded_pending(&self.state_path, source)
+        }
+        #[cfg(not(feature = "git"))]
+        {
+            let _ = metadata;
+            true
+        }
     }
 
     pub(super) async fn snapshot_unchanged(
@@ -248,15 +269,21 @@ impl LocalWorkingCopy {
         if stable
             && matches
             && proof.as_ref().is_some_and(|proof| proof.reusable)
-            && metadata.idle()
             && options.submodule_updates.is_empty()
             && options
                 .force_tracking_matcher
                 .visit(RepoPath::root())
                 .is_nothing()
             && result.1.as_ref().is_some_and(Vec::is_empty)
+            && self.can_skip_lfs_restore(&metadata)
         {
-            tracing::debug!("Reusing working-copy snapshot without loading file states");
+            let from_file_state_cache =
+                cfg!(feature = "git") && metadata.proto.pending_lfs_checkout.is_none();
+            if from_file_state_cache {
+                tracing::debug!("Reusing working-copy snapshot using cached LFS metadata");
+            } else {
+                tracing::debug!("Reusing working-copy snapshot without loading file states");
+            }
             return Ok(Some(metadata.tree.clone()));
         }
         // External ignore/config changes do not necessarily produce Watchman

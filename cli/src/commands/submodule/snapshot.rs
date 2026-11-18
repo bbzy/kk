@@ -259,9 +259,9 @@ impl SharedQuery {
         };
         let Some(WatchmanClock {
             watchman_clock: Some(ClockValue::StringClock(state_clock)),
-        }) = local.idle_snapshot_clock().await.ok().flatten()
+        }) = local.snapshot_coverage_clock().await.ok().flatten()
         else {
-            tracing::debug!("Shared Watchman cursor not cached: LFS or clock not idle");
+            tracing::debug!("Shared Watchman cursor not cached: missing snapshot coverage");
             return;
         };
         if file_fingerprint(

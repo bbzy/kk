@@ -16,33 +16,36 @@ use std::path::Path;
 use std::sync::Arc;
 
 use prost::Message as _;
+use rkyv::rancor::Error as ArchiveError;
+use rkyv::util::AlignedVec;
+use rkyv::with::InlineAsBox;
 
 use super::FileStateEntries;
 use super::FileStatesMap;
 use super::SparseTreeState;
 use crate::protos::local_working_copy as proto;
 
-const MAGIC: &[u8; 8] = b"KKSTC003";
-const HEADER: usize = 108;
+const MAGIC: &[u8; 8] = b"KKSTC004";
+const PREFIX_LEN: usize = 16;
+const MAX_HEADER_BYTES: usize = 1024 * 1024;
 const ROW: usize = 48;
 const NAME: &str = "tree_state.cache";
 const SPARSE_NAME: &str = "tree_state.sparse";
 const SPARSE_MAGIC: &[u8; 8] = b"KKSPC001";
 const SPARSE_HEADER: usize = 72;
 const DELTA_NAME: &str = "tree_state.delta";
-const DELTA_MAGIC: &[u8; 8] = b"KKSTD001";
-const DELTA_HEADER: usize = 192;
+const DELTA_MAGIC: &[u8; 8] = b"KKSTD002";
 const MAX_DELTA_ROWS: usize = 1024;
 const MAX_DELTA_BYTES: usize = 1024 * 1024;
 pub(super) const MIN_FILES: usize = 1024;
 
 #[derive(Clone)]
 pub(super) struct CachedFileStates {
-    bytes: Arc<Vec<u8>>,
+    bytes: Arc<AlignedVec>,
     paths: Arc<String>,
     row_start: usize,
     count: usize,
-    base_header: [u8; HEADER],
+    base_id: [u8; 16],
     base_pending_len: Option<usize>,
     changes: BTreeMap<usize, [u8; 32]>,
 }
@@ -68,10 +71,41 @@ impl Signature {
     }
 }
 
-struct Delta {
-    metadata: proto::TreeState,
-    changes: BTreeMap<usize, [u8; 32]>,
+#[derive(rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
+struct CacheHeader {
+    source: [u8; 56],
+    file_count: u64,
+    body_len: u64,
+    body_crc: u32,
+    schema_crc: u32,
+    pending_len: Option<u64>,
     snapshot_validated: bool,
+    metadata: Vec<u8>,
+}
+
+#[derive(rkyv::Archive, rkyv::Serialize)]
+struct CacheBody<'a> {
+    #[rkyv(with = InlineAsBox)]
+    rows: &'a [u8],
+    #[rkyv(with = InlineAsBox)]
+    paths: &'a str,
+    #[rkyv(with = InlineAsBox)]
+    pending: &'a [u8],
+}
+
+#[derive(rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
+struct Delta {
+    source: [u8; 56],
+    base_id: [u8; 16],
+    snapshot_validated: bool,
+    metadata: Vec<u8>,
+    changes: Vec<(u64, [u8; 32])>,
+}
+
+struct BaseCache {
+    header: CacheHeader,
+    id: [u8; 16],
+    file: File,
 }
 
 pub(super) fn signature(metadata: &Metadata) -> Option<Signature> {
@@ -215,75 +249,125 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-fn read_delta(directory: &Path) -> io::Result<Vec<u8>> {
-    let file = File::open(directory.join(DELTA_NAME))?;
-    if file.metadata()?.len() > MAX_DELTA_BYTES as u64 {
+fn archive_prefix(magic: &[u8; 8], bytes: &[u8]) -> io::Result<[u8; PREFIX_LEN]> {
+    let len = u32::try_from(bytes.len()).map_err(|_| invalid())?;
+    let mut prefix = [0; PREFIX_LEN];
+    prefix[..8].copy_from_slice(magic);
+    prefix[8..12].copy_from_slice(&len.to_le_bytes());
+    prefix[12..].copy_from_slice(&crc32fast::hash(bytes).to_le_bytes());
+    Ok(prefix)
+}
+
+fn read_exact_aligned(reader: &mut impl io::Read, len: usize) -> io::Result<AlignedVec> {
+    let mut bytes = AlignedVec::new();
+    bytes.resize(len, 0);
+    reader.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_archive(
+    reader: &mut impl io::Read,
+    magic: &[u8; 8],
+    max_len: usize,
+) -> io::Result<AlignedVec> {
+    let mut prefix = [0; PREFIX_LEN];
+    reader.read_exact(&mut prefix)?;
+    let len = u32_at(&prefix, 8) as usize;
+    if &prefix[..8] != magic || len > max_len {
         return Err(invalid());
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_DELTA_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_DELTA_BYTES {
+    let bytes = read_exact_aligned(reader, len)?;
+    if crc32fast::hash(&bytes) != u32_at(&prefix, 12) {
         return Err(invalid());
     }
     Ok(bytes)
 }
 
-fn decode_delta(
-    bytes: &[u8],
-    base: &[u8; HEADER],
-    source: Signature,
-    count: usize,
-) -> io::Result<Delta> {
-    if bytes.len() < DELTA_HEADER + 4
-        || bytes.len() > MAX_DELTA_BYTES
-        || bytes.get(..8) != Some(DELTA_MAGIC)
-        || bytes[8..64] != source.0
-        || bytes[64..172] != base[..]
-        || u32_at(bytes, 188) > 1
-        || crc32fast::hash(&bytes[..bytes.len() - 4]) != u32_at(bytes, bytes.len() - 4)
-    {
-        return Err(invalid());
-    }
-    let meta_len = usize_at(bytes, 172)?;
-    let changes_len = usize_at(bytes, 180)?;
-    if changes_len > MAX_DELTA_ROWS {
-        return Err(invalid());
-    }
-    let records_start = DELTA_HEADER.checked_add(meta_len).ok_or_else(invalid)?;
-    let end = changes_len
-        .checked_mul(40)
-        .and_then(|len| records_start.checked_add(len))
-        .and_then(|end| end.checked_add(4))
-        .ok_or_else(invalid)?;
-    if end != bytes.len() {
-        return Err(invalid());
-    }
-    let metadata =
-        proto::TreeState::decode(&bytes[DELTA_HEADER..records_start]).map_err(|_| invalid())?;
+fn schema_crc() -> u32 {
+    crc32fast::hash(include_bytes!("../protos/local_working_copy.proto"))
+}
+
+fn decode_metadata(bytes: &[u8]) -> io::Result<proto::TreeState> {
+    let metadata = proto::TreeState::decode(bytes).map_err(|_| invalid())?;
     if !metadata.file_states.is_empty() || metadata.pending_lfs_checkout.is_some() {
         return Err(invalid());
     }
-    let mut changes = BTreeMap::new();
-    let mut previous = None;
-    for row in bytes[records_start..end - 4].chunks_exact(40) {
-        let index = usize_at(row, 0)?;
-        let state = &row[8..];
-        if index >= count
-            || previous.is_some_and(|old| index <= old)
-            || u32_at(state, 28) & !3 != 0
-            || u32_at(state, 28) == 1
-        {
-            return Err(invalid());
-        }
-        changes.insert(index, state.try_into().unwrap());
-        previous = Some(index);
+    Ok(metadata)
+}
+
+fn encode_metadata(metadata: &mut proto::TreeState) -> Vec<u8> {
+    debug_assert!(metadata.file_states.is_empty());
+    let pending = metadata.pending_lfs_checkout.take();
+    let bytes = metadata.encode_to_vec();
+    metadata.pending_lfs_checkout = pending;
+    bytes
+}
+
+fn read_header(reader: &mut impl io::Read, file_len: u64) -> io::Result<(CacheHeader, [u8; 16])> {
+    let bytes = read_archive(reader, MAGIC, MAX_HEADER_BYTES)?;
+    let header = rkyv::from_bytes::<CacheHeader, ArchiveError>(&bytes).map_err(|_| invalid())?;
+    let prefix_len = (PREFIX_LEN + bytes.len()) as u64;
+    if header.schema_crc != schema_crc()
+        || prefix_len.checked_add(header.body_len) != Some(file_len)
+        || header
+            .file_count
+            .checked_mul(ROW as u64)
+            .and_then(|len| len.checked_add(header.pending_len.unwrap_or_default()))
+            .is_none_or(|len| len > header.body_len)
+    {
+        return Err(invalid());
     }
-    Ok(Delta {
-        metadata,
-        changes,
-        snapshot_validated: u32_at(bytes, 188) == 1,
-    })
+    let hash = jj_core::content_hash::blake2b_hash(bytes.as_slice());
+    Ok((header, hash[..16].try_into().unwrap()))
+}
+
+impl BaseCache {
+    fn open(directory: &Path) -> io::Result<Self> {
+        let mut file = File::open(directory.join(NAME))?;
+        let len = file.metadata()?.len();
+        let (header, id) = read_header(&mut file, len)?;
+        Ok(Self { header, id, file })
+    }
+}
+
+fn valid_state(row: &[u8]) -> bool {
+    matches!(u32_at(row, 28), 0 | 2 | 3)
+}
+
+fn read_delta(
+    directory: &Path,
+    base_id: [u8; 16],
+    source: Signature,
+    count: u64,
+) -> io::Result<Delta> {
+    let mut file = File::open(directory.join(DELTA_NAME))?;
+    let bytes = read_archive(&mut file, DELTA_MAGIC, MAX_DELTA_BYTES - PREFIX_LEN)?;
+    if file.read(&mut [0])? != 0 {
+        return Err(invalid());
+    }
+    let delta = rkyv::from_bytes::<Delta, ArchiveError>(&bytes).map_err(|_| invalid())?;
+    if delta.base_id != base_id
+        || delta.source != source.0
+        || delta.changes.len() > MAX_DELTA_ROWS
+        || !delta.changes.is_sorted_by(|left, right| left.0 < right.0)
+        || delta
+            .changes
+            .iter()
+            .any(|(index, state)| *index >= count || !valid_state(state))
+    {
+        return Err(invalid());
+    }
+    Ok(delta)
+}
+
+fn write_delta(directory: &Path, delta: &Delta) -> io::Result<bool> {
+    let bytes = rkyv::to_bytes::<ArchiveError>(delta).map_err(io::Error::other)?;
+    if bytes.len() > MAX_DELTA_BYTES - PREFIX_LEN {
+        return Ok(false);
+    }
+    let prefix = archive_prefix(DELTA_MAGIC, &bytes)?;
+    write_cache_parts(directory, DELTA_NAME, &[&prefix, &bytes])?;
+    Ok(true)
 }
 
 fn save_delta(
@@ -315,50 +399,22 @@ fn save_delta(
     if !pending_matches {
         return Ok(false);
     }
-    let mut header = [0; HEADER];
-    File::open(directory.join(NAME))?.read_exact(&mut header)?;
-    if header != cached.base_header {
+    let base = BaseCache::open(directory)?;
+    if base.id != cached.base_id {
         return Ok(false);
     }
-    let pending = metadata.pending_lfs_checkout.take();
-    let encoded = metadata.encode_to_vec();
-    metadata.pending_lfs_checkout = pending;
-    if DELTA_HEADER + encoded.len() + cached.changes.len() * 40 + 4 > MAX_DELTA_BYTES {
-        return Ok(false);
-    }
-    let mut bytes = Vec::new();
-    bytes.extend(DELTA_MAGIC);
-    bytes.extend(source.0);
-    bytes.extend(cached.base_header);
-    bytes.extend((encoded.len() as u64).to_le_bytes());
-    bytes.extend((cached.changes.len() as u64).to_le_bytes());
-    bytes.extend(u32::from(snapshot_validated).to_le_bytes());
-    bytes.extend(encoded);
-    for (index, state) in &cached.changes {
-        bytes.extend((*index as u64).to_le_bytes());
-        bytes.extend(state);
-    }
-    bytes.extend(crc32fast::hash(&bytes).to_le_bytes());
-    write_named_cache(directory, DELTA_NAME, &bytes)?;
-    Ok(true)
-}
-
-fn header(bytes: &[u8], expected: Signature) -> io::Result<(usize, usize, usize)> {
-    if bytes.len() < HEADER
-        || bytes.get(..8) != Some(MAGIC)
-        || bytes[8..64] != expected.0
-        || crc32fast::hash(include_bytes!("../protos/local_working_copy.proto"))
-            != u32_at(bytes, 96)
-        || u32_at(bytes, 100) > 1
-        || crc32fast::hash(&bytes[..104]) != u32_at(bytes, 104)
-    {
-        return Err(invalid());
-    }
-    Ok((
-        usize_at(bytes, 64)?,
-        usize_at(bytes, 72)?,
-        usize_at(bytes, 80)?,
-    ))
+    let delta = Delta {
+        source: source.0,
+        base_id: cached.base_id,
+        snapshot_validated,
+        metadata: encode_metadata(metadata),
+        changes: cached
+            .changes
+            .iter()
+            .map(|(&index, &state)| (index as u64, state))
+            .collect(),
+    };
+    write_delta(directory, &delta)
 }
 
 impl CachedFileStates {
@@ -371,7 +427,9 @@ impl CachedFileStates {
     }
 
     pub(super) fn rows(&self, range: Range<usize>) -> &[[u8; ROW]] {
-        &self.bytes[self.row_start..].as_chunks::<ROW>().0[range]
+        &self.bytes[self.row_start..self.row_start + self.count * ROW]
+            .as_chunks::<ROW>()
+            .0[range]
     }
 
     pub(super) fn entry_from_row<'a>(&'a self, row: &'a [u8; ROW]) -> (&'a str, &'a [u8]) {
@@ -474,78 +532,51 @@ pub(super) fn state(row: &[u8]) -> Option<proto::FileState> {
 
 #[cfg(test)]
 fn decode(bytes: Vec<u8>, expected: Signature) -> io::Result<(proto::TreeState, CachedFileStates)> {
-    let length = bytes.len();
-    read_cache(io::Cursor::new(bytes), length, expected, None)
-        .map(|(metadata, cached, _)| (metadata, cached))
+    let len = bytes.len() as u64;
+    let mut reader = io::Cursor::new(bytes);
+    let (header, id) = read_header(&mut reader, len)?;
+    if header.source != expected.0 {
+        return Err(invalid());
+    }
+    read_cache(reader, header, id, None).map(|(metadata, cached, _)| (metadata, cached))
+}
+
+fn read_body(reader: &mut impl io::Read, header: &CacheHeader) -> io::Result<AlignedVec> {
+    let len = usize::try_from(header.body_len).map_err(|_| invalid())?;
+    if len > isize::MAX as usize {
+        return Err(invalid());
+    }
+    let bytes = read_exact_aligned(reader, len)?;
+    if reader.read(&mut [0])? != 0 || crc32fast::hash(&bytes) != header.body_crc {
+        return Err(invalid());
+    }
+    Ok(bytes)
 }
 
 fn read_cache(
     mut reader: impl io::Read,
-    length: usize,
-    expected: Signature,
-    delta_bytes: Option<&[u8]>,
+    header: CacheHeader,
+    base_id: [u8; 16],
+    delta: Option<Delta>,
 ) -> io::Result<(proto::TreeState, CachedFileStates, bool)> {
-    let mut bytes = [0; HEADER];
-    reader.read_exact(&mut bytes)?;
-    let base_source = Signature(bytes[8..64].try_into().unwrap());
-    let (count, meta_len, path_len) = header(&bytes, base_source)?;
-    let delta = if base_source == expected {
-        None
-    } else {
-        Some(decode_delta(
-            delta_bytes.ok_or_else(invalid)?,
-            &bytes,
-            expected,
-            count,
-        )?)
-    };
-    let row_len = count.checked_mul(ROW).ok_or_else(invalid)?;
-    let fixed_len = HEADER
-        .checked_add(meta_len)
-        .and_then(|length| length.checked_add(row_len))
-        .and_then(|length| length.checked_add(path_len))
-        .ok_or_else(invalid)?;
-    let pending_len = length.checked_sub(fixed_len).ok_or_else(invalid)?;
-    let mut crc = crc32fast::Hasher::new();
-    let (metadata, mut rows, paths, pending) = {
-        let mut read_part = |length: usize| -> io::Result<Vec<u8>> {
-            let mut part = Vec::with_capacity(length);
-            reader.by_ref().take(length as u64).read_to_end(&mut part)?;
-            if part.len() != length {
-                return Err(invalid());
-            }
-            crc.update(&part);
-            Ok(part)
-        };
-        (
-            read_part(meta_len)?,
-            read_part(row_len)?,
-            read_part(path_len)?,
-            read_part(pending_len)?,
-        )
-    };
-    if reader.read(&mut [0])? != 0
-        || crc.finalize() != u32_at(&bytes, 88)
-        || crc32fast::hash(&metadata) != u32_at(&bytes, 92)
+    let mut bytes = read_body(&mut reader, &header)?;
+    let body =
+        rkyv::access::<ArchivedCacheBody<'_>, ArchiveError>(&bytes).map_err(|_| invalid())?;
+    let rows = body.rows.as_ref();
+    let paths = body.paths.as_ref();
+    let pending = body.pending.as_ref();
+    let count = usize::try_from(header.file_count).map_err(|_| invalid())?;
+    if rows.len() % ROW != 0
+        || rows.len() / ROW != count
+        || pending.len() as u64 != header.pending_len.unwrap_or_default()
     {
         return Err(invalid());
     }
-    let mut metadata = proto::TreeState::decode(metadata.as_slice()).map_err(|_| invalid())?;
-    if !metadata.file_states.is_empty() {
-        return Err(invalid());
-    }
-    match metadata.pending_lfs_checkout.as_mut() {
-        Some(marker) if marker.is_empty() => *marker = pending,
-        None if pending.is_empty() => {}
-        _ => return Err(invalid()),
-    }
-    let base_pending_len = metadata.pending_lfs_checkout.as_ref().map(Vec::len);
-    let paths = String::from_utf8(paths).map_err(|_| invalid())?;
     let mut end = 0;
     for row in rows.chunks_exact(ROW) {
         let start = usize_at(row, 32)?;
         let length = usize_at(row, 40)?;
-        if start != end || u32_at(row, 28) & !3 != 0 || u32_at(row, 28) == 1 {
+        if start != end || !valid_state(row) {
             return Err(invalid());
         }
         end = start.checked_add(length).ok_or_else(invalid)?;
@@ -554,26 +585,38 @@ fn read_cache(
     if end != paths.len() {
         return Err(invalid());
     }
+    let row_start = if rows.is_empty() {
+        0
+    } else {
+        rows.as_ptr().addr() - bytes.as_ptr().addr()
+    };
+    let paths = Arc::new(paths.to_owned());
+    let base_pending_len = header.pending_len.map(|_| pending.len());
+    let mut metadata =
+        decode_metadata(delta.as_ref().map_or(header.metadata.as_slice(), |delta| {
+            delta.metadata.as_slice()
+        }))?;
+    metadata.pending_lfs_checkout = base_pending_len.map(|_| pending.to_vec());
+
     let mut changes = BTreeMap::new();
-    let mut snapshot_validated = u32_at(&bytes, 100) == 1;
+    let mut snapshot_validated = header.snapshot_validated;
     if let Some(delta) = delta {
-        let pending = metadata.pending_lfs_checkout.take();
-        metadata = delta.metadata;
-        metadata.pending_lfs_checkout = pending;
-        changes = delta.changes;
         snapshot_validated = delta.snapshot_validated;
-        for (index, state) in &changes {
-            rows[index * ROW..index * ROW + 32].copy_from_slice(state);
+        for (index, state) in delta.changes {
+            let index = index as usize;
+            let start = row_start + index * ROW;
+            bytes[start..start + 32].copy_from_slice(&state);
+            changes.insert(index, state);
         }
     }
     Ok((
         metadata,
         CachedFileStates {
-            bytes: Arc::new(rows),
-            paths: Arc::new(paths),
-            row_start: 0,
+            bytes: Arc::new(bytes),
+            paths,
+            row_start,
             count,
-            base_header: bytes,
+            base_id,
             base_pending_len,
             changes,
         },
@@ -581,15 +624,34 @@ fn read_cache(
     ))
 }
 
+#[cfg(all(feature = "watchman", feature = "git"))]
+pub(super) fn has_offloaded_pending(directory: &Path, expected: Signature) -> bool {
+    let check =
+        || -> io::Result<bool> {
+            let base = BaseCache::open(directory)?;
+            let metadata = if base.header.source == expected.0 {
+                base.header.metadata
+            } else {
+                read_delta(directory, base.id, expected, base.header.file_count)?.metadata
+            };
+            Ok(base.header.pending_len.is_some_and(|len| len > 0)
+                && decode_metadata(&metadata).is_ok())
+        };
+    check().unwrap_or(false)
+}
+
 pub(super) fn load(
     directory: &Path,
     expected: Signature,
 ) -> Option<(proto::TreeState, FileStatesMap)> {
-    let file = File::open(directory.join(NAME)).ok()?;
-    let length = usize::try_from(file.metadata().ok()?.len()).ok()?;
-    let delta = read_delta(directory).ok();
+    let base = BaseCache::open(directory).ok()?;
+    let delta = if base.header.source == expected.0 {
+        None
+    } else {
+        Some(read_delta(directory, base.id, expected, base.header.file_count).ok()?)
+    };
     let (metadata, cached, snapshot_validated) =
-        read_cache(file, length, expected, delta.as_deref()).ok()?;
+        read_cache(base.file, base.header, base.id, delta).ok()?;
     Some((
         metadata,
         FileStatesMap {
@@ -609,20 +671,11 @@ pub(super) fn sparse(directory: &Path, expected: Signature) -> Option<SparseTree
     {
         return Some(cached);
     }
-    let mut file = File::open(directory.join(NAME)).ok()?;
-    let mut bytes = vec![0; HEADER];
-    file.read_exact(&mut bytes).ok()?;
-    let (_, meta_len, _) = header(&bytes, expected).ok()?;
-    let end = HEADER.checked_add(meta_len)?;
-    if u64::try_from(end).ok()? > file.metadata().ok()?.len() {
+    let base = BaseCache::open(directory).ok()?;
+    if base.header.source != expected.0 {
         return None;
     }
-    bytes.resize(end, 0);
-    file.read_exact(&mut bytes[HEADER..]).ok()?;
-    if crc32fast::hash(&bytes[HEADER..]) != u32_at(&bytes, 92) {
-        return None;
-    }
-    let sparse = SparseTreeState::decode(&bytes[HEADER..]).ok()?;
+    let sparse = SparseTreeState::decode(base.header.metadata.as_slice()).ok()?;
     save_sparse(directory, &sparse, expected);
     Some(sparse)
 }
@@ -655,66 +708,75 @@ fn save_sparse(directory: &Path, sparse: &SparseTreeState, source: Signature) {
     }
 }
 
-fn encode(
+fn encode_body(
     metadata: &mut proto::TreeState,
     entries: FileStateEntries<'_>,
     source: Signature,
     snapshot_validated: bool,
-) -> Vec<u8> {
-    debug_assert!(metadata.file_states.is_empty());
-    // Keep the presence marker in protobuf metadata, and the opaque pending
-    // bytes in their own segment so reads can transfer their buffer directly.
-    let pending = metadata.pending_lfs_checkout.take();
-    metadata.pending_lfs_checkout = pending.as_ref().map(|_| Vec::new());
-    let encoded_metadata = metadata.encode_to_vec();
-    metadata.pending_lfs_checkout = pending;
-    let pending = metadata.pending_lfs_checkout.as_deref().unwrap_or_default();
-    let metadata = encoded_metadata;
-    let (rows, paths): (Cow<'_, [u8]>, Cow<'_, [u8]>) = match entries.source {
+) -> io::Result<(CacheHeader, AlignedVec)> {
+    let (rows, paths): (Cow<'_, [u8]>, Cow<'_, str>) = match entries.source {
         super::FileStateSource::Cached(cached)
             if entries.start == 0 && entries.end == cached.count =>
         {
+            let end = cached.row_start + cached.count * ROW;
             (
-                Cow::Borrowed(&cached.bytes[cached.row_start..]),
-                Cow::Borrowed(cached.paths.as_bytes()),
+                Cow::Borrowed(&cached.bytes[cached.row_start..end]),
+                Cow::Borrowed(&cached.paths),
             )
         }
         _ => {
             let mut rows = Vec::with_capacity(entries.len() * ROW);
-            let mut paths = Vec::new();
+            let mut paths = String::new();
             for entry in entries.iter() {
                 let mut row = [0; ROW];
                 write_state(&mut row, entry.proto_state());
                 row[32..40].copy_from_slice(&(paths.len() as u64).to_le_bytes());
                 row[40..48].copy_from_slice(&(entry.path.len() as u64).to_le_bytes());
                 rows.extend(row);
-                paths.extend_from_slice(entry.path.as_bytes());
+                paths.push_str(entry.path);
             }
             (Cow::Owned(rows), Cow::Owned(paths))
         }
     };
-    let mut bytes =
-        Vec::with_capacity(HEADER + metadata.len() + rows.len() + paths.len() + pending.len());
-    bytes.extend(MAGIC);
-    bytes.extend(source.0);
-    bytes.extend((entries.len() as u64).to_le_bytes());
-    bytes.extend((metadata.len() as u64).to_le_bytes());
-    bytes.extend((paths.len() as u64).to_le_bytes());
-    bytes.extend([0; 20]);
-    bytes.extend(&metadata);
-    bytes.extend_from_slice(&rows);
-    bytes.extend_from_slice(&paths);
-    bytes.extend(pending);
-    let body_crc = crc32fast::hash(&bytes[HEADER..]);
-    bytes[88..92].copy_from_slice(&body_crc.to_le_bytes());
-    bytes[92..96].copy_from_slice(&crc32fast::hash(&metadata).to_le_bytes());
-    bytes[96..100].copy_from_slice(
-        &crc32fast::hash(include_bytes!("../protos/local_working_copy.proto")).to_le_bytes(),
-    );
-    bytes[100..104].copy_from_slice(&u32::from(snapshot_validated).to_le_bytes());
-    let header_crc = crc32fast::hash(&bytes[..104]);
-    bytes[104..108].copy_from_slice(&header_crc.to_le_bytes());
-    bytes
+    let pending = metadata.pending_lfs_checkout.as_deref();
+    let pending_len = pending.map(|bytes| bytes.len() as u64);
+    let body = rkyv::to_bytes::<ArchiveError>(&CacheBody {
+        rows: &rows,
+        paths: &paths,
+        pending: pending.unwrap_or_default(),
+    })
+    .map_err(io::Error::other)?;
+    let header = CacheHeader {
+        source: source.0,
+        file_count: entries.len() as u64,
+        body_len: body.len() as u64,
+        body_crc: crc32fast::hash(&body),
+        schema_crc: schema_crc(),
+        pending_len,
+        snapshot_validated,
+        metadata: encode_metadata(metadata),
+    };
+    Ok((header, body))
+}
+
+fn encode_header(header: &CacheHeader) -> io::Result<([u8; PREFIX_LEN], AlignedVec)> {
+    let bytes = rkyv::to_bytes::<ArchiveError>(header).map_err(io::Error::other)?;
+    if bytes.len() > MAX_HEADER_BYTES {
+        return Err(invalid());
+    }
+    Ok((archive_prefix(MAGIC, &bytes)?, bytes))
+}
+
+#[cfg(test)]
+fn encode(
+    metadata: &mut proto::TreeState,
+    entries: FileStateEntries<'_>,
+    source: Signature,
+    snapshot_validated: bool,
+) -> Vec<u8> {
+    let (header, body) = encode_body(metadata, entries, source, snapshot_validated).unwrap();
+    let (prefix, bytes) = encode_header(&header).unwrap();
+    [&prefix[..], &bytes[..], &body[..]].concat()
 }
 
 pub(super) fn save(
@@ -740,10 +802,8 @@ pub(super) fn save(
     {
         Ok(())
     } else {
-        write_cache(
-            directory,
-            &encode(metadata, entries, source, snapshot_validated),
-        )
+        encode_body(metadata, entries, source, snapshot_validated)
+            .and_then(|(header, body)| write_base(directory, &header, &body))
     };
     if let Err(err) = result {
         tracing::debug!(%err, "could not persist file-state cache");
@@ -757,13 +817,20 @@ pub(super) fn save(
     );
 }
 
-fn write_cache(directory: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_named_cache(directory, NAME, bytes)
+fn write_base(directory: &Path, header: &CacheHeader, body: &[u8]) -> io::Result<()> {
+    let (prefix, bytes) = encode_header(header)?;
+    write_cache_parts(directory, NAME, &[&prefix, &bytes, body])
 }
 
 fn write_named_cache(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    write_cache_parts(directory, name, &[bytes])
+}
+
+fn write_cache_parts(directory: &Path, name: &str, parts: &[&[u8]]) -> io::Result<()> {
     let mut file = super::new_temp_file_with_default_permissions(directory)?;
-    file.write_all(bytes)?;
+    for part in parts {
+        file.write_all(part)?;
+    }
     // These files are rebuildable and checked against durable tree_state.
     // Publish atomically, but let crash loss or damage become a cache miss
     // rather than synchronizing the disk again for each derived file.
@@ -774,32 +841,23 @@ fn write_named_cache(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<(
 
 pub(super) fn update_validation(directory: &Path, source: Signature, validated: bool) {
     let result = (|| -> io::Result<()> {
-        let mut bytes = fs::read(directory.join(NAME))?;
-        if header(&bytes, source).is_err() {
-            if bytes.len() < HEADER {
-                return Err(invalid());
+        let mut base = BaseCache::open(directory)?;
+        if base.header.source != source.0 {
+            let mut delta = read_delta(directory, base.id, source, base.header.file_count)?;
+            if delta.snapshot_validated != validated {
+                delta.snapshot_validated = validated;
+                if !write_delta(directory, &delta)? {
+                    return Err(invalid());
+                }
             }
-            let base: &[u8; HEADER] = bytes[..HEADER].try_into().unwrap();
-            let base_source = Signature(base[8..64].try_into().unwrap());
-            let (count, _, _) = header(base, base_source)?;
-            let mut bytes = read_delta(directory)?;
-            let delta = decode_delta(&bytes, base, source, count)?;
-            if delta.snapshot_validated == validated {
-                return Ok(());
-            }
-            bytes[188..192].copy_from_slice(&u32::from(validated).to_le_bytes());
-            let end = bytes.len() - 4;
-            let crc = crc32fast::hash(&bytes[..end]);
-            bytes[end..].copy_from_slice(&crc.to_le_bytes());
-            return write_named_cache(directory, DELTA_NAME, &bytes);
-        }
-        if u32_at(&bytes, 100) == u32::from(validated) {
             return Ok(());
         }
-        bytes[100..104].copy_from_slice(&u32::from(validated).to_le_bytes());
-        let crc = crc32fast::hash(&bytes[..104]);
-        bytes[104..108].copy_from_slice(&crc.to_le_bytes());
-        write_cache(directory, &bytes)
+        if base.header.snapshot_validated == validated {
+            return Ok(());
+        }
+        let body = read_body(&mut base.file, &base.header)?;
+        base.header.snapshot_validated = validated;
+        write_base(directory, &base.header, &body)
     })();
     if let Err(err) = result {
         tracing::debug!(%err, "could not update file-state cache validation");
@@ -978,29 +1036,66 @@ mod tests {
     }
 
     #[test]
-    fn segmented_cache_rejects_overflow_and_unexpected_pending_data() {
+    fn cache_rejects_invalid_archived_layout() {
         let map = fixtures(4);
         let source = Signature([0; 56]);
-        let bytes = encode(
+        let (mut header, body) = encode_body(
             &mut proto::TreeState::default(),
             map.all().data,
             source,
             false,
-        );
-        for offset in [64, 72, 80] {
-            let mut corrupted = bytes.clone();
-            corrupted[offset..offset + 8].copy_from_slice(&u64::MAX.to_le_bytes());
-            let crc = crc32fast::hash(&corrupted[..104]);
-            corrupted[104..108].copy_from_slice(&crc.to_le_bytes());
-            assert!(decode(corrupted, source).is_err());
+        )
+        .unwrap();
+        header.file_count = u64::MAX;
+        let (prefix, metadata) = encode_header(&header).unwrap();
+        let damaged = [&prefix[..], &metadata[..], &body[..]].concat();
+        assert!(decode(damaged, source).is_err());
+
+        header.file_count = 4;
+        let mut damaged_body = body.to_vec();
+        // A valid checksum alone does not make the archived root valid.
+        let start = damaged_body.len() - std::mem::size_of::<ArchivedCacheBody<'_>>();
+        damaged_body[start..].fill(0xff);
+        header.body_crc = crc32fast::hash(&damaged_body);
+        let (prefix, metadata) = encode_header(&header).unwrap();
+        assert!(decode([&prefix[..], &metadata[..], &damaged_body].concat(), source).is_err());
+    }
+
+    #[cfg(all(feature = "watchman", feature = "git"))]
+    #[test]
+    fn pending_probe_checks_metadata_and_length_without_loading_the_body() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let map = fixtures(4);
+        let source = Signature([0; 56]);
+        let path = root.path().join(NAME);
+        assert!(!has_offloaded_pending(root.path(), source));
+        for pending in [None, Some(Vec::new()), Some(vec![42; 128])] {
+            let expected = pending.as_ref().is_some_and(|data| !data.is_empty());
+            let mut metadata = proto::TreeState {
+                pending_lfs_checkout: pending,
+                ..Default::default()
+            };
+            fs::write(&path, encode(&mut metadata, map.all().data, source, false))?;
+            assert_eq!(has_offloaded_pending(root.path(), source), expected);
         }
-        let mut corrupted = bytes;
-        corrupted.push(0xff);
-        let body_crc = crc32fast::hash(&corrupted[HEADER..]);
-        corrupted[88..92].copy_from_slice(&body_crc.to_le_bytes());
-        let header_crc = crc32fast::hash(&corrupted[..104]);
-        corrupted[104..108].copy_from_slice(&header_crc.to_le_bytes());
-        assert!(decode(corrupted, source).is_err());
+        let original = fs::read(&path)?;
+        assert!(!has_offloaded_pending(root.path(), Signature([1; 56])));
+        fs::write(&path, &original[..original.len() - 1])?;
+        assert!(!has_offloaded_pending(root.path(), source));
+        let mut damaged = original.clone();
+        damaged[PREFIX_LEN] ^= 1;
+        fs::write(&path, &damaged)?;
+        assert!(!has_offloaded_pending(root.path(), source));
+        let mut damaged = original;
+        *damaged.last_mut().unwrap() ^= 1;
+        fs::write(&path, &damaged)?;
+        assert!(has_offloaded_pending(root.path(), source));
+        assert!(load(root.path(), source).is_none());
+        damaged[..8].copy_from_slice(b"KKSTC003");
+        fs::write(&path, &damaged)?;
+        assert!(!has_offloaded_pending(root.path(), source));
+        assert!(load(root.path(), source).is_none());
+        Ok(())
     }
 
     #[test]
@@ -1014,10 +1109,10 @@ mod tests {
             false,
         );
         assert!(decode(bytes.clone(), Signature([1; 56])).is_err());
-        for length in [0, HEADER - 1, bytes.len() - 1] {
+        for length in [0, PREFIX_LEN - 1, bytes.len() - 1] {
             assert!(decode(bytes[..length].to_vec(), signature).is_err());
         }
-        for offset in [0, 64, 88, 96, HEADER, bytes.len() - 1] {
+        for offset in [0, 8, 12, PREFIX_LEN, bytes.len() - 1] {
             let mut corrupted = bytes.clone();
             corrupted[offset] ^= 1;
             assert!(decode(corrupted, signature).is_err());
@@ -1128,6 +1223,8 @@ mod tests {
             );
             assert_eq!(fs::read(root.path().join(NAME))?, base);
             assert!(fs::metadata(root.path().join(DELTA_NAME))?.len() < 1024);
+            #[cfg(all(feature = "watchman", feature = "git"))]
+            assert!(has_offloaded_pending(root.path(), source));
             let (actual, next) = load(root.path(), source).unwrap();
             assert_eq!(actual, metadata);
             assert_eq!(
@@ -1147,25 +1244,31 @@ mod tests {
         let source = Signature([3; 56]);
         assert!(load(root.path(), Signature([4; 56])).is_none());
         let delta = fs::read(root.path().join(DELTA_NAME))?;
-        for length in [0, DELTA_HEADER - 1, delta.len() - 1] {
+        for length in [0, PREFIX_LEN - 1, delta.len() - 1] {
             fs::write(root.path().join(DELTA_NAME), &delta[..length])?;
             assert!(load(root.path(), source).is_none());
+            #[cfg(all(feature = "watchman", feature = "git"))]
+            assert!(!has_offloaded_pending(root.path(), source));
         }
-        let records = DELTA_HEADER + usize_at(&delta, 172)?;
-        for (offset, replacement) in [
-            (172, u64::MAX.to_le_bytes().to_vec()),
-            (records, (MIN_FILES as u64).to_le_bytes().to_vec()),
-            (records + 40, delta[records..records + 8].to_vec()),
-            (records + 8 + 28, 1u32.to_le_bytes().to_vec()),
-        ] {
-            let mut damaged = delta.clone();
-            damaged[offset..offset + replacement.len()].copy_from_slice(&replacement);
-            let end = damaged.len() - 4;
-            let crc = crc32fast::hash(&damaged[..end]);
-            damaged[end..].copy_from_slice(&crc.to_le_bytes());
-            fs::write(root.path().join(DELTA_NAME), damaged)?;
+        fs::write(root.path().join(DELTA_NAME), &delta)?;
+        let base_archive = BaseCache::open(root.path())?;
+        for mode in 0..4 {
+            let mut damaged = read_delta(root.path(), base_archive.id, source, MIN_FILES as u64)?;
+            match mode {
+                0 => damaged.changes[0].0 = MIN_FILES as u64,
+                1 => damaged.changes[1].0 = damaged.changes[0].0,
+                2 => damaged.changes[0].1[28] = 1,
+                _ => damaged.base_id[0] ^= 1,
+            }
+            assert!(write_delta(root.path(), &damaged)?);
             assert!(load(root.path(), source).is_none());
+            #[cfg(all(feature = "watchman", feature = "git"))]
+            assert!(!has_offloaded_pending(root.path(), source));
+            fs::write(root.path().join(DELTA_NAME), &delta)?;
         }
+        fs::remove_file(root.path().join(DELTA_NAME))?;
+        #[cfg(all(feature = "watchman", feature = "git"))]
+        assert!(!has_offloaded_pending(root.path(), source));
         fs::write(root.path().join(DELTA_NAME), &delta)?;
         let mut damaged = base.clone();
         *damaged.last_mut().unwrap() ^= 1;
