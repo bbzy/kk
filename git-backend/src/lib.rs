@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 #![deny(unused_must_use)]
 
+mod copy_records;
 pub mod git_backend;
 pub mod lfs;
 mod protos;

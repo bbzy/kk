@@ -1016,6 +1016,57 @@ impl GitBackend {
         Ok(bytes)
     }
 
+    fn repo_path(&self) -> &Path {
+        self.git_repo_path()
+            .parent()
+            .expect("internal Git repository is under store")
+            .parent()
+            .expect("store is under repository metadata")
+    }
+
+    fn detect_copy_records(
+        &self,
+        root_tree: &gix::Tree<'_>,
+        head_tree: &gix::Tree<'_>,
+    ) -> BackendResult<Vec<crate::copy_records::TreeCopyRecord>> {
+        let mut records = Vec::new();
+        root_tree
+            .changes()
+            .map_err(|err| BackendError::Other(err.into()))?
+            .options(|opts| {
+                opts.track_path()
+                    .track_rewrites(Some(crate::copy_records::rewrites()));
+            })
+            .for_each_to_obtain_tree_with_cache(
+                head_tree,
+                &mut self.new_diff_platform()?,
+                |change| {
+                    if let gix::object::tree::diff::Change::Rewrite {
+                        source_location,
+                        source_entry_mode,
+                        source_id,
+                        entry_mode,
+                        location,
+                        ..
+                    } = change
+                    {
+                        // CopyRecord cannot represent symlink sources.
+                        if source_entry_mode.is_blob() && entry_mode.is_blob() {
+                            records.push(crate::copy_records::TreeCopyRecord {
+                                source: source_location.to_vec(),
+                                target: location.to_vec(),
+                                source_file: source_id.as_bytes().to_vec(),
+                            });
+                        }
+                    }
+
+                    Ok(gix::object::tree::diff::Action::Continue(()))
+                },
+            )
+            .map_err(|err| BackendError::Other(err.into()))?;
+        Ok(records)
+    }
+
     fn new_diff_platform(&self) -> BackendResult<gix::diff::blob::Platform> {
         let attributes = gix::worktree::Stack::new(
             Path::new(""),
@@ -1740,15 +1791,8 @@ impl Backend for GitBackend {
     }
 
     fn merge_cache_context(&self) -> BackendResult<Option<jj_core::backend::MergeCacheContext>> {
-        let repo_path = self
-            .git_repo_path()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_owned();
         Ok(Some(jj_core::backend::MergeCacheContext {
-            repo_path,
+            repo_path: self.repo_path().to_owned(),
             shallow_boundary_ids: self.shallow_boundary_ids()?,
             history_graph: serde_json::to_vec(
                 &serde_json::to_value(self.history_graph()?)
@@ -2146,80 +2190,26 @@ impl Backend for GitBackend {
             .root_tree
             .first()
             .clone();
-        // Reuse decoded trees from snapshot/diff instead of opening an uncached
-        // handle and decompressing the same objects again.
-        let repo = self.lock_git_repo();
-        let root_tree = Self::read_tree_object(&repo, &root_tree_id)?;
-        let head_tree = Self::read_tree_object(&repo, &head_tree_id)?;
-
-        let change_to_copy_record =
-            |change: gix::object::tree::diff::Change| -> BackendResult<Option<CopyRecord>> {
-                let gix::object::tree::diff::Change::Rewrite {
-                    source_location,
-                    source_entry_mode,
-                    source_id,
-                    entry_mode: dest_entry_mode,
-                    location: dest_location,
-                    ..
-                } = change
-                else {
-                    return Ok(None);
-                };
-                // TODO: Renamed symlinks cannot be returned because CopyRecord
-                // expects `source_file: FileId`.
-                if !source_entry_mode.is_blob() || !dest_entry_mode.is_blob() {
-                    return Ok(None);
-                }
-
-                let source = str::from_utf8(source_location)
-                    .map_err(|err| to_invalid_utf8_err(err, root_id))?;
-                let dest = str::from_utf8(dest_location)
-                    .map_err(|err| to_invalid_utf8_err(err, head_id))?;
-
-                let target = RepoPathBuf::from_internal_string(dest)
-                    .map_err(|err| to_read_object_err(err, head_id))?;
-                if !paths.is_none_or(|paths| paths.contains(&target)) {
-                    return Ok(None);
-                }
-
-                Ok(Some(CopyRecord {
-                    target,
-                    target_commit: head_id.clone(),
-                    source: RepoPathBuf::from_internal_string(source)
-                        .map_err(|err| to_read_object_err(err, root_id))?,
-                    source_file: FileId::from_bytes(source_id.as_bytes()),
-                    source_commit: root_id.clone(),
-                }))
-            };
-
-        let mut records: Vec<BackendResult<CopyRecord>> = Vec::new();
-        root_tree
-            .changes()
-            .map_err(|err| BackendError::Other(err.into()))?
-            .options(|opts| {
-                opts.track_path().track_rewrites(Some(gix::diff::Rewrites {
-                    copies: Some(gix::diff::rewrites::Copies {
-                        source: gix::diff::rewrites::CopySource::FromSetOfModifiedFiles,
-                        percentage: Some(0.5),
-                    }),
-                    percentage: Some(0.5),
-                    limit: 1000,
-                    track_empty: false,
-                }));
-            })
-            .for_each_to_obtain_tree_with_cache(
-                &head_tree,
-                &mut self.new_diff_platform()?,
-                |change| {
-                    match change_to_copy_record(change) {
-                        Ok(None) => {}
-                        Ok(Some(change)) => records.push(Ok(change)),
-                        Err(err) => records.push(Err(err)),
-                    }
-                    Ok(gix::object::tree::diff::Action::Continue(()))
-                },
-            )
-            .map_err(|err| BackendError::Other(err.into()))?;
+        // Validate input roots even on a hit. Never wait for a computation while
+        // holding the repository lock: its owner may need the same repository.
+        let object_hash = {
+            let repo = self.lock_git_repo();
+            Self::read_tree_object(&repo, &root_tree_id)?;
+            Self::read_tree_object(&repo, &head_tree_id)?;
+            repo.object_hash()
+        };
+        let cache =
+            crate::copy_records::CopyRecordCache::new(self.repo_path().to_owned(), object_hash);
+        let records = cache.get_or_compute(&root_tree_id, &head_tree_id, || {
+            let repo = self.lock_git_repo();
+            let root_tree = Self::read_tree_object(&repo, &root_tree_id)?;
+            let head_tree = Self::read_tree_object(&repo, &head_tree_id)?;
+            self.detect_copy_records(&root_tree, &head_tree)
+        })?;
+        let records = records
+            .into_iter()
+            .filter_map(|record| record.bind(paths, root_id, head_id).transpose())
+            .collect_vec();
         Ok(futures::stream::iter(records).boxed())
     }
 
@@ -2418,10 +2408,40 @@ pub fn tree_objects_with_progress(
     Ok(objects.into_keys().collect())
 }
 
+impl crate::copy_records::TreeCopyRecord {
+    fn bind(
+        self,
+        paths: Option<&[RepoPathBuf]>,
+        root_id: &CommitId,
+        head_id: &CommitId,
+    ) -> BackendResult<Option<CopyRecord>> {
+        // Preserve the historical conversion order, including errors for UTF-8
+        // before filtering and source path errors only for selected targets.
+        let source =
+            str::from_utf8(&self.source).map_err(|err| to_invalid_utf8_err(err, root_id))?;
+        let dest = str::from_utf8(&self.target).map_err(|err| to_invalid_utf8_err(err, head_id))?;
+        let target = RepoPathBuf::from_internal_string(dest)
+            .map_err(|err| to_read_object_err(err, head_id))?;
+        if !paths.is_none_or(|paths| paths.contains(&target)) {
+            return Ok(None);
+        }
+
+        Ok(Some(CopyRecord {
+            target,
+            target_commit: head_id.clone(),
+            source: RepoPathBuf::from_internal_string(source)
+                .map_err(|err| to_read_object_err(err, root_id))?,
+            source_file: FileId::from_bytes(&self.source_file),
+            source_commit: root_id.clone(),
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
 
+    use futures::TryStreamExt as _;
     use gix::date::parse::TimeBuf;
     use gix::objs::CommitRef;
     use indoc::indoc;
@@ -3407,12 +3427,135 @@ mod tests {
         Ok(())
     }
 
+    #[test_case(gix::hash::Kind::Sha1; "sha1")]
+    #[test_case(gix::hash::Kind::Sha256; "sha256")]
+    fn copy_records_cache_filters_and_rebinds_commits(kind: gix::hash::Kind) -> TestResult {
+        let directory = new_temp_dir();
+        let store = directory.path().join("store");
+        fs::create_dir(&store)?;
+        let backend = GitBackend::init_internal(&backend_settings(), &store, kind)?;
+        let git = backend.git_repo();
+        let blob = git.write_blob(b"original content\n")?.detach();
+        let other = git.write_blob(b"independent file\n")?.detach();
+        let tree = |names: [&str; 2]| -> TestResult<gix::ObjectId> {
+            Ok(git
+                .write_object(&gix::objs::Tree {
+                    entries: names
+                        .into_iter()
+                        .zip([blob, other])
+                        .map(|(name, oid)| gix::objs::tree::Entry {
+                            mode: gix::object::tree::EntryKind::Blob.into(),
+                            filename: name.into(),
+                            oid,
+                        })
+                        .collect_vec(),
+                })?
+                .detach())
+        };
+        let before = tree(["a", "b"])?;
+        let after = tree(["c", "d"])?;
+        let signature = gix::actor::Signature {
+            name: GIT_USER.into(),
+            email: GIT_EMAIL.into(),
+            time: gix::date::Time::now_utc(),
+        };
+        let commit = |name: &str, tree| -> TestResult<CommitId> {
+            Ok(CommitId::from_bytes(
+                git.commit_as(
+                    signature.to_ref(&mut TimeBuf::default()),
+                    signature.to_ref(&mut TimeBuf::default()),
+                    format!("refs/heads/{name}"),
+                    name,
+                    tree,
+                    [] as [gix::ObjectId; 0],
+                )?
+                .as_bytes(),
+            ))
+        };
+        let root = commit("before", before)?;
+        let head = commit("after", after)?;
+        let paths = [RepoPathBuf::from_internal_string("c")?];
+        let selected: Vec<_> = backend
+            .get_copy_records(Some(&paths), &root, &head)?
+            .try_collect()
+            .block_on()?;
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].source.as_internal_file_string(), "a");
+        let rewritten_root = commit("before-edited-description", before)?;
+        let rewritten_head = commit("after-edited-description", after)?;
+        let reopened = GitBackend::load(&backend_settings(), &store)?;
+        let all: Vec<_> = reopened
+            .get_copy_records(None, &rewritten_root, &rewritten_head)?
+            .try_collect()
+            .block_on()?;
+        assert_eq!(all.len(), 2);
+        for record in &all {
+            assert_eq!(record.source_commit, rewritten_root);
+            assert_eq!(record.target_commit, rewritten_head);
+        }
+
+        let second = all
+            .iter()
+            .find(|record| record.target.as_internal_file_string() == "d")
+            .unwrap();
+        assert_eq!(second.source.as_internal_file_string(), "b");
+        assert_eq!(second.source_file.as_bytes(), other.as_bytes());
+        assert!(directory.path().join("copy-record-cache").is_dir());
+        let tree_hex = before.to_hex().to_string();
+        fs::remove_file(
+            backend
+                .git_repo_path()
+                .join("objects")
+                .join(&tree_hex[..2])
+                .join(&tree_hex[2..]),
+        )?;
+        let reopened = GitBackend::load(&backend_settings(), &store)?;
+        assert!(
+            reopened
+                .get_copy_records(None, &rewritten_root, &rewritten_head)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn copy_record_binding_preserves_filtered_path_errors() {
+        let root = CommitId::from_bytes(&[1; 20]);
+        let head = CommitId::from_bytes(&[2; 20]);
+        let record = |source: &[u8], target: &[u8]| crate::copy_records::TreeCopyRecord {
+            source: source.to_vec(),
+            target: target.to_vec(),
+            source_file: vec![3; 20],
+        };
+        assert!(
+            record(b"invalid/", b"valid")
+                .bind(Some(&[]), &root, &head)
+                .unwrap()
+                .is_none()
+        );
+        assert_matches!(
+            record(b"invalid/", b"valid").bind(None, &root, &head),
+            Err(BackendError::ReadObject { .. })
+        );
+        assert!(
+            record(&[255], b"valid")
+                .bind(Some(&[]), &root, &head)
+                .is_err()
+        );
+        assert_matches!(
+            record(b"valid", b"invalid/").bind(Some(&[]), &root, &head),
+            Err(BackendError::ReadObject { .. })
+        );
+    }
+
     #[test]
     fn copy_records_with_invalid_path() -> TestResult {
         let settings = backend_settings();
         let temp_dir = new_temp_dir();
-        let store_path = temp_dir.path();
-        let backend = GitBackend::init_internal(&settings, store_path, gix::hash::Kind::default())?;
+        let store_path = temp_dir.path().join("store");
+        fs::create_dir(&store_path)?;
+        let backend =
+            GitBackend::init_internal(&settings, &store_path, gix::hash::Kind::default())?;
         let git_repo = backend.git_repo();
 
         // A file renamed to a name ending in "/", which git doesn't create but
