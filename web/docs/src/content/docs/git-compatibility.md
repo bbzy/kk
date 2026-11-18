@@ -114,10 +114,14 @@ Push publishes tracked revisions together with their LFS contents:
 | `kk clone`, `fetch` | Transfer Git data, including pointer blobs. |
 | `kk push` | Upload selected targets' LFS contents and history, then push Git refs. |
 | `kk lfs list` | List current-revision LFS files, object IDs, sizes, and cache presence. |
-| `kk lfs fetch` | Download current-revision payloads and automatically restore unchanged working pointers. |
+| `kk lfs fetch [PATH]...` | Download selected current-revision payloads and restore their unchanged working pointers. |
 
-The two LFS commands have no command-specific arguments or options. They use
-the recorded current working-copy revision without snapshotting or rewriting it.
+Both commands use the recorded current working-copy revision without
+snapshotting or rewriting it. Run `kk lfs fetch assets/foo.bin` to download one
+file, or `kk lfs fetch assets/foo.bin assets/bar.bin` to download several.
+Each argument is an exact file path relative to the current directory.
+Explicit paths override `lfs.fetchinclude` and `lfs.fetchexclude`. With no
+paths, fetch uses the existing Git LFS filters for the recorded revision.
 Select revisions with ordinary kk commands. Download remotes follow
 `remote.lfsdefault`, then the single remote or `origin`. Uploads use the remote
 selected by `kk push`, including its push URL and configured LFS endpoint;

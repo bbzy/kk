@@ -1427,6 +1427,7 @@ fn test_lfs_snapshot_materializes_cache_without_fsmonitor_changes() -> TestResul
 
 #[test]
 fn test_lfs_pending_state_bootstrap_and_recovery() -> TestResult {
+    use jj_lib::matchers::FilesMatcher;
     use jj_local_working_copy::protos::local_working_copy as proto;
 
     let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
@@ -1434,12 +1435,14 @@ fn test_lfs_pending_state_bootstrap_and_recovery() -> TestResult {
     let payload = b"pending content".repeat(100);
     fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n")?;
     fs::write(root.join("file.bin"), &payload)?;
+    fs::write(root.join("other.bin"), &payload)?;
     let tree = workspace.snapshot()?;
     let encoded = read_blob(&tree, "file.bin");
     let pointer = Pointer::parse(&encoded).unwrap();
     let cache = Cache::from_backend(get_git_backend(workspace.repo.store())?)?;
     fs::remove_file(cache.object_path(&pointer))?;
     fs::write(root.join("file.bin"), &encoded)?;
+    fs::write(root.join("other.bin"), &encoded)?;
     assert_tree_eq!(tree, workspace.snapshot()?);
     let settings = TreeStateSettings {
         fsmonitor_settings: jj_lib::fsmonitor::FsmonitorSettings::Test {
@@ -1451,7 +1454,7 @@ fn test_lfs_pending_state_bootstrap_and_recovery() -> TestResult {
     let saved = proto::TreeState::decode(crate::read_tree_state(&state_path)?.as_slice())?;
     let saved_pending =
         proto::PendingLfsCheckout::decode(saved.pending_lfs_checkout.as_deref().unwrap())?;
-    assert_eq!(saved_pending.files.len(), 1);
+    assert_eq!(saved_pending.files.len(), 2);
     for pending in [
         None,
         Some(proto::PendingLfsCheckout {
@@ -1505,6 +1508,26 @@ fn test_lfs_pending_state_bootstrap_and_recovery() -> TestResult {
         )?;
         assert!(!state.snapshot(&empty_snapshot_options()).block_on()?.0);
     }
+    let mut old = saved;
+    old.pending_lfs_checkout = None;
+    fs::write(&state_path, old.encode_to_vec())?;
+    cache.clean(&mut payload.as_slice()).block_on()?;
+    let mut locked = workspace
+        .workspace
+        .start_working_copy_mutation()
+        .block_on()?;
+    let stats = locked
+        .locked_wc()
+        .downcast_mut::<LockedLocalWorkingCopy>()
+        .unwrap()
+        .checkout_lfs_matching(&FilesMatcher::new([repo_path("file.bin")]))
+        .block_on()?;
+    locked.finish(workspace.repo.op_id().clone()).block_on()?;
+    assert_eq!(stats.updated_files, 1);
+    assert_eq!(fs::read(root.join("file.bin"))?, payload);
+    assert_eq!(fs::read(root.join("other.bin"))?, encoded);
+    assert_tree_eq!(tree, workspace.snapshot()?);
+    assert_eq!(fs::read(root.join("other.bin"))?, payload);
     Ok(())
 }
 

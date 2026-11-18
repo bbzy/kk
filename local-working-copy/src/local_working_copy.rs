@@ -2229,7 +2229,7 @@ impl TreeState {
                 }
                 // Shared caches can change without a working-copy notification.
                 // Only pending pointers need to be checked after discovery.
-                changed |= self.materialize_pending_lfs().await?.1;
+                changed |= self.materialize_pending_lfs(&EverythingMatcher).await?.1;
                 Ok::<_, CheckoutError>(changed)
             }
             .await;
@@ -5285,11 +5285,16 @@ impl LockedLocalWorkingCopy {
     /// Materializes cached LFS payloads without changing the recorded tree.
     #[cfg(feature = "git")]
     pub async fn checkout_lfs(&mut self) -> Result<CheckoutStats, CheckoutError> {
-        let (stats, changed) = self
-            .wc
-            .tree_state_mut()?
-            .checkout_lfs(&EverythingMatcher)
-            .await?;
+        self.checkout_lfs_matching(&EverythingMatcher).await
+    }
+
+    /// Materializes cached LFS payloads only at paths selected by the matcher.
+    #[cfg(feature = "git")]
+    pub async fn checkout_lfs_matching(
+        &mut self,
+        matcher: &dyn Matcher,
+    ) -> Result<CheckoutStats, CheckoutError> {
+        let (stats, changed) = self.wc.tree_state_mut()?.checkout_lfs(matcher).await?;
         self.tree_state_dirty |= changed;
         Ok(stats)
     }

@@ -184,7 +184,8 @@ impl TreeState {
         if rebuild {
             self.pending_lfs_checkout = None;
         }
-        let matcher = if rebuild {
+        // Seed the complete pending set when older state has no LFS index.
+        let matcher = if self.pending_lfs_checkout.is_none() {
             &EverythingMatcher as &dyn Matcher
         } else {
             matcher
@@ -286,6 +287,7 @@ impl TreeState {
     /// Restores only known pending pointers. An initialized empty set is O(1).
     pub(super) async fn materialize_pending_lfs(
         &mut self,
+        matcher: &dyn Matcher,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
         let mut stats = CheckoutStats::default();
         let Some(pending) = &self.pending_lfs_checkout else {
@@ -323,6 +325,9 @@ impl TreeState {
         let mut finished = Vec::new();
         let mut states = Vec::new();
         for (path, file) in &pending.files {
+            if !matcher.matches(path) {
+                continue;
+            }
             let PendingLfsFile { bytes, pointer } = file;
             if !sparse_matcher.matches(path) || !pointer.can_materialize() {
                 finished.push(path.clone());
@@ -446,7 +451,7 @@ impl TreeState {
         matcher: &dyn Matcher,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
         let changed = self.refresh_pending_lfs(matcher).await?;
-        let (stats, materialized) = self.materialize_pending_lfs().await?;
+        let (stats, materialized) = self.materialize_pending_lfs(matcher).await?;
         Ok((stats, changed || materialized))
     }
 }

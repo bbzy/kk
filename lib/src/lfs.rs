@@ -32,6 +32,9 @@ use crate::git::get_git_backend;
 use crate::git_subprocess::GitSubprocessContext;
 use crate::git_subprocess::wait_with_progress;
 use crate::matchers::EverythingMatcher;
+use std::collections::BTreeSet;
+use crate::matchers::FilesMatcher;
+use crate::matchers::Matcher;
 use crate::merged_tree::MergedTree;
 use crate::object_id::ObjectId as _;
 use crate::ref_name::RemoteName;
@@ -120,8 +123,8 @@ pub async fn list_files(
 /// Payload transfers performed by LFS downloads and ordinary pushes.
 #[derive(Clone, Copy, Debug)]
 pub enum Transfer<'a> {
-    /// Download current-revision payloads into the local cache.
-    Fetch,
+    /// Download current-revision payloads for the given files, or all if empty.
+    Fetch(&'a [RepoPathBuf]),
     /// Upload newly published history between the supplied reference endpoints.
     Push(
         &'a RemoteName,
@@ -158,7 +161,9 @@ pub async fn transfer(
     options: GitSubprocessOptions,
     callback: &mut dyn GitSubprocessCallback,
 ) -> io::Result<()> {
-    if commit.id() == repo.store().root_commit_id() {
+    if commit.id() == repo.store().root_commit_id()
+        && !matches!(operation, Transfer::Fetch(paths) if !paths.is_empty())
+    {
         return Ok(());
     }
 
@@ -166,7 +171,7 @@ pub async fn transfer(
     let git_repo = backend.git_repo();
     let config = git_repo.config_snapshot();
     let remote = match operation {
-        Transfer::Fetch => config.string("remote.lfsdefault"),
+        Transfer::Fetch(_) => config.string("remote.lfsdefault"),
         Transfer::Push(remote, _, _) => Some(remote.as_str().into()),
     };
     let remote = match remote {
@@ -184,15 +189,22 @@ pub async fn transfer(
     let tree = commit.tree();
     let target = match operation {
         Transfer::Push(_, _, _) => commit.id().hex(),
-        Transfer::Fetch => {
-            let lfs = WorkingCopyConversion::new(repo.store(), root, &tree, AttributeSource::Revision)
-                .await?
-                .expect("Git backend was checked above");
-            let mut manifest =
-                MergedTreeBuilder::new(repo.store().empty_merged_tree());
+        Transfer::Fetch(paths) => {
+            let lfs =
+                WorkingCopyConversion::new(repo.store(), root, &tree, AttributeSource::Revision)
+                    .await?
+                    .expect("Git backend was checked above");
+            let mut manifest = MergedTreeBuilder::new(repo.store().empty_merged_tree());
             let mut count = 0;
-            let mut tree_entries = tree.entries_matching(&EverythingMatcher);
-    while let Some((path, value)) = tree_entries.next().await {
+            let mut unmatched: BTreeSet<&RepoPath> = paths.iter().map(AsRef::as_ref).collect();
+            let files_matcher = FilesMatcher::new(paths);
+            let matcher: &dyn Matcher = if paths.is_empty() {
+                &EverythingMatcher
+            } else {
+                &files_matcher
+            };
+            let mut tree_entries = tree.entries_matching(matcher);
+            while let Some((path, value)) = tree_entries.next().await {
                 let value = value.map_err(io::Error::other)?;
                 let Some(value @ TreeValue::File { .. }) = value.as_normal() else {
                     continue;
@@ -212,11 +224,21 @@ pub async fn transfer(
                 let mut bytes = Vec::new();
                 reader.take(POINTER_LIMIT).read_to_end(&mut bytes).await?;
                 if Pointer::parse(&bytes).is_some() {
+                    unmatched.remove(path.as_ref());
                     manifest.set_or_remove(path, Some(value.clone()));
                     count += 1;
                 }
             }
 
+            if let Some(path) = unmatched.first() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "No unconflicted LFS file at {:?} in the recorded current revision",
+                        path.as_internal_file_string()
+                    ),
+                ));
+            }
             if count == 0 {
                 return Ok(());
             }
@@ -275,8 +297,13 @@ pub async fn transfer(
         command.args(["-c", "lfs.allowincompletepush=false"]);
     }
     match operation {
-        Transfer::Fetch => {
-            command.args(["lfs", "fetch", &remote, &target]);
+        Transfer::Fetch(paths) => {
+            command.args(["lfs", "fetch"]);
+            if !paths.is_empty() {
+                // The manifest already contains exactly the requested files.
+                command.args(["--include=", "--exclude="]);
+            }
+            command.args([&remote, &target]);
         }
         Transfer::Push(_, _, _) => {
             command.args(["lfs", "pre-push", &remote]);

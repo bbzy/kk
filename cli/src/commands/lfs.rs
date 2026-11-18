@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io;
 use std::io::Write as _;
 
 use jj_lib::git::GitSubprocessOptions;
 use jj_lib::lfs;
 use jj_lib::local_working_copy::LockedLocalWorkingCopy;
+use jj_lib::matchers::FilesMatcher;
 use jj_lib::repo::Repo as _;
 
 use crate::cli_util::CommandHelper;
@@ -47,7 +49,11 @@ pub enum LfsCommand {
     /// deletions, conflicts, and sparse exclusions are preserved. Downloads do
     /// not snapshot or rewrite the revision. With --ignore-working-copy or a
     /// historical operation, only the cache is updated.
-    Fetch,
+    Fetch {
+        /// Exact file paths relative to the current directory (default: all LFS files)
+        #[arg(value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
+        paths: Vec<String>,
+    },
 }
 
 pub async fn cmd_lfs(
@@ -63,7 +69,7 @@ pub async fn cmd_lfs(
     let repo = workspace_command.repo().clone();
     let commit = repo.store().get_commit_async(&commit_id).await?;
     jj_lib::git::get_git_backend(repo.store())?;
-    if matches!(subcommand, LfsCommand::List) {
+    let LfsCommand::Fetch { paths } = subcommand else {
         let entries = lfs::list_files(
             repo.store(),
             workspace_command.workspace_root(),
@@ -94,7 +100,11 @@ pub async fn cmd_lfs(
         }
 
         return Ok(());
-    }
+    };
+    let paths = paths
+        .iter()
+        .map(|path| workspace_command.parse_file_path(path))
+        .collect::<Result<Vec<_>, _>>()?;
     writeln!(
         ui.status(),
         "Fetching LFS objects for the recorded current revision."
@@ -104,12 +114,17 @@ pub async fn cmd_lfs(
         repo.as_ref(),
         workspace_command.workspace_root(),
         &commit,
-        lfs::Transfer::Fetch,
+        lfs::Transfer::Fetch(&paths),
         options,
         &mut GitSubprocessUi::new(ui),
     )
-    .await
-    .map_err(|err| user_error_with_message("LFS transfer failed", err));
+    .await;
+    if let Err(err) = &transfer_result
+        && !paths.is_empty()
+        && err.kind() == io::ErrorKind::InvalidInput
+    {
+        return Err(user_error(err.to_string()));
+    }
 
     // Also restore successful downloads when another object failed to transfer.
     if workspace_command.check_working_copy_writable().is_ok() {
@@ -118,10 +133,15 @@ pub async fn cmd_lfs(
             .locked_wc()
             .downcast_mut::<LockedLocalWorkingCopy>()
             .ok_or_else(|| user_error("Restoring LFS contents requires a local working copy"))?;
-        let stats = working_copy
-            .checkout_lfs()
-            .await
-            .map_err(|err| user_error_with_message("Failed to restore LFS contents", err))?;
+        let result = if paths.is_empty() {
+            working_copy.checkout_lfs().await
+        } else {
+            working_copy
+                .checkout_lfs_matching(&FilesMatcher::new(&paths))
+                .await
+        };
+        let stats =
+            result.map_err(|err| user_error_with_message("Failed to restore LFS contents", err))?;
         locked_workspace.finish(repo.op_id().clone()).await?;
         writeln!(
             ui.status(),
@@ -130,5 +150,5 @@ pub async fn cmd_lfs(
         )?;
     }
 
-    transfer_result
+    transfer_result.map_err(|err| user_error_with_message("LFS transfer failed", err))
 }

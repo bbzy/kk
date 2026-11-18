@@ -306,18 +306,11 @@ fn test_lfs_list_uses_theme_labels_and_color_choice() -> TestResult {
 }
 
 #[test]
-fn test_lfs_commands_are_argument_free() {
+fn test_lfs_command_arguments() {
     let test_env = TestEnvironment::default();
     let help = test_env.run_jj_in(".", ["lfs", "--help"]).success();
     for command in ["list", "fetch"] {
         assert!(help.stdout.raw().contains(command));
-        assert_eq!(
-            test_env
-                .run_jj_in(".", ["lfs", command, "unexpected-argument"])
-                .status
-                .code(),
-            Some(2)
-        );
         assert_eq!(
             test_env
                 .run_jj_in(".", ["lfs", command, "--remote", "origin"])
@@ -326,6 +319,132 @@ fn test_lfs_commands_are_argument_free() {
             Some(2)
         );
     }
+    assert_eq!(
+        test_env
+            .run_jj_in(".", ["lfs", "list", "unexpected-argument"])
+            .status
+            .code(),
+        Some(2)
+    );
+    let fetch_help = test_env
+        .run_jj_in(".", ["lfs", "fetch", "--help"])
+        .success();
+    assert!(fetch_help.stdout.raw().contains("[PATH]..."));
+}
+
+#[test]
+#[ignore = "requires git-lfs"]
+fn test_lfs_fetch_selected_paths() -> TestResult {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "remote"]).success();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let remote = test_env.work_dir("remote");
+    let work = test_env.work_dir("repo");
+    work.run_jj([
+        "remote",
+        "add",
+        "origin",
+        remote.git_dir().to_str().unwrap(),
+    ])
+    .success();
+    work.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    work.write_file("ordinary.txt", "ordinary");
+    fs::create_dir(work.root().join("assets"))?;
+    let files = [
+        ("assets/a[1].bin", "shared"),
+        ("assets/alias.bin", "shared"),
+        ("assets/b.bin", "second"),
+        ("assets/c.bin", "third"),
+        ("cached.bin", "cached"),
+        ("sparse.bin", "sparse"),
+    ];
+    for (path, payload) in files {
+        work.write_file(path, payload);
+    }
+    work.run_jj(["status"]).success();
+    let commit = recorded_commit(&work);
+    let mut pointers = Vec::new();
+    let mut objects = Vec::new();
+    for (path, _) in files {
+        let exact_path = format!(r#"file:"{path}""#);
+        let output = work
+            .run_jj(["--ignore-working-copy", "file", "show", &exact_path])
+            .success();
+        let encoded = output.stdout.raw();
+        let oid = Pointer::parse(encoded.as_bytes())
+            .unwrap_or_else(|| panic!("Expected an LFS pointer at {path}, got {encoded:?}"))
+            .oid
+            .to_string();
+        let relative = format!("lfs/objects/{}/{}/{oid}", &oid[..2], &oid[2..4]);
+        let local_object = work.git_dir().join(&relative);
+        let remote_object = remote.git_dir().join(&relative);
+        fs::create_dir_all(remote_object.parent().unwrap())?;
+        fs::copy(&local_object, remote_object)?;
+        pointers.push(encoded.to_owned());
+        objects.push(local_object);
+    }
+    for (index, (path, _)) in files.into_iter().enumerate() {
+        if path != "cached.bin" && objects[index].exists() {
+            fs::remove_file(&objects[index])?;
+        }
+        work.write_file(path, &pointers[index]);
+    }
+
+    let assets = test_env.work_dir("repo/assets");
+    for invalid in ["missing.bin", ".", "../ordinary.txt"] {
+        let output = assets.run_jj(["lfs", "fetch", "a[1].bin", invalid]);
+        assert!(!output.status.success());
+        assert!(output.stderr.raw().contains("No unconflicted LFS file"));
+        assert!(!objects[0].exists());
+    }
+
+    assets
+        .run_jj_with(|cmd| {
+            cmd.args(["lfs", "fetch", "a[1].bin"])
+                .env("GIT_CONFIG_COUNT", "2")
+                .env("GIT_CONFIG_KEY_0", "lfs.fetchinclude")
+                .env("GIT_CONFIG_VALUE_0", "cached.bin")
+                .env("GIT_CONFIG_KEY_1", "lfs.fetchexclude")
+                .env("GIT_CONFIG_VALUE_1", "assets")
+        })
+        .success();
+    assert_eq!(work.read_file("assets/a[1].bin"), "shared");
+    assert_eq!(work.read_file("assets/alias.bin"), pointers[1].as_str());
+    assert_eq!(work.read_file("cached.bin"), pointers[4].as_str());
+    assert!(!objects[2].exists());
+    assert!(!objects[3].exists());
+
+    assets
+        .run_jj(["--ignore-working-copy", "lfs", "fetch", "b.bin", "c.bin"])
+        .success();
+    assert!(objects[2].exists());
+    assert!(objects[3].exists());
+    assert_eq!(work.read_file("assets/b.bin"), pointers[2].as_str());
+    assert_eq!(work.read_file("assets/c.bin"), pointers[3].as_str());
+
+    work.write_file("assets/c.bin", "local edit");
+    fs::remove_file(work.root().join("assets/alias.bin"))?;
+    assets
+        .run_jj(["lfs", "fetch", "b.bin", "c.bin", "alias.bin"])
+        .success();
+    assert_eq!(work.read_file("assets/b.bin"), "second");
+    assert_eq!(work.read_file("assets/c.bin"), "local edit");
+    assert!(!work.root().join("assets/alias.bin").exists());
+    assert_eq!(work.read_file("cached.bin"), pointers[4].as_str());
+
+    work.run_jj(["lfs", "fetch"]).success();
+    assert_eq!(work.read_file("cached.bin"), "cached");
+    assert_eq!(work.read_file("sparse.bin"), "sparse");
+    assert_eq!(recorded_commit(&work), commit);
+
+    work.run_jj(["sparse", "set", "--clear", "--add", "assets"])
+        .success();
+    fs::remove_file(&objects[5])?;
+    work.run_jj(["lfs", "fetch", "sparse.bin"]).success();
+    assert!(objects[5].exists());
+    assert!(!work.root().join("sparse.bin").exists());
+
+    Ok(())
 }
 
 #[test]

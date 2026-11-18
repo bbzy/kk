@@ -2102,7 +2102,11 @@ Download current-revision LFS objects and restore unchanged working files
 
 Available contents replace unchanged pointers automatically. Local edits, deletions, conflicts, and sparse exclusions are preserved. Downloads do not snapshot or rewrite the revision. With --ignore-working-copy or a historical operation, only the cache is updated.
 
-**Usage:** `kk lfs fetch`
+**Usage:** `kk lfs fetch [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Exact file paths relative to the current directory (default: all LFS files)
 
 
 
