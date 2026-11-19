@@ -157,7 +157,7 @@ fn assert_divergent_changes(
 }
 
 fn assert_heads(repo: &dyn Repo, expected: Vec<&CommitId>) {
-    let expected = expected.iter().copied().cloned().collect();
+    let expected: HashSet<_> = expected.into_iter().cloned().collect();
     assert_eq!(*repo.view().heads(), expected);
 }
 

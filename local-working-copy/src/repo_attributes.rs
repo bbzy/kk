@@ -196,12 +196,15 @@ pub(crate) struct ResolvedAttributes {
 
 type DirectoryCell = OnceLock<Result<Arc<DirectoryRules>, Arc<io::Error>>>;
 
+pub(crate) type VerifiedWorktreeAttributes = BTreeMap<RepoPathBuf, Vec<u8>>;
+
 /// Rules shared by LFS and EOL for one operation and attribute source.
 pub(crate) struct RepositoryAttributes {
     root: PathBuf,
     source: AttributeSource,
     tree: Option<MergedTree>,
     revision_directories: Option<BTreeSet<RepoPathBuf>>,
+    verified_worktree_files: Option<Arc<VerifiedWorktreeAttributes>>,
     directories: RwLock<BTreeMap<RepoPathBuf, Arc<DirectoryCell>>>,
 }
 
@@ -212,6 +215,7 @@ impl RepositoryAttributes {
             source,
             tree: Some(tree.clone()),
             revision_directories: None,
+            verified_worktree_files: None,
             directories: RwLock::new(BTreeMap::new()),
         }
     }
@@ -234,6 +238,14 @@ impl RepositoryAttributes {
         let mut attributes = Self::uncached(root, tree, source);
         attributes.revision_directories = revision_directories;
         Ok(attributes)
+    }
+
+    pub fn with_verified_worktree_files(
+        mut self,
+        files: Option<Arc<VerifiedWorktreeAttributes>>,
+    ) -> Self {
+        self.verified_worktree_files = files;
+        self
     }
 
     pub fn directory_rules(&self, directory: &RepoPath) -> io::Result<Arc<DirectoryRules>> {
@@ -302,11 +314,19 @@ impl RepositoryAttributes {
         let disk_path = path.to_fs_path(&self.root).map_err(io::Error::other)?;
         let mut bytes = None;
         if matches!(self.source, AttributeSource::Worktree) && !worktree_attributes_absent {
-            match fs::symlink_metadata(&disk_path) {
-                Ok(metadata) if metadata.is_file() => bytes = Some(fs::read(&disk_path)?),
-                Ok(_) => {}
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err),
+            if let Some(verified) = self
+                .verified_worktree_files
+                .as_ref()
+                .and_then(|files| files.get(&path))
+            {
+                bytes = Some(verified.clone());
+            } else {
+                match fs::symlink_metadata(&disk_path) {
+                    Ok(metadata) if metadata.is_file() => bytes = Some(fs::read(&disk_path)?),
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
             }
         }
         if bytes.is_none()
@@ -752,6 +772,7 @@ mod tests {
             source: AttributeSource::Worktree,
             tree: None,
             revision_directories: None,
+            verified_worktree_files: None,
             directories: RwLock::new(BTreeMap::new()),
         };
         (0..512)

@@ -14,6 +14,8 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use jj_lib::backend::TreeValue;
 use jj_lib::config::ConfigLayer;
@@ -28,8 +30,10 @@ use jj_lib::local_working_copy::TreeState;
 use jj_lib::local_working_copy::TreeStateSettings;
 use jj_lib::merged_tree::MergedTree;
 use jj_lib::repo::Repo as _;
+use jj_lib::repo_path::RepoPath;
 use jj_lib::rewrite::merge_commit_trees;
 use jj_lib::settings::UserSettings;
+use jj_lib::working_copy::SnapshotOptions;
 use pollster::FutureExt as _;
 use test_case::test_case;
 use testutils::CommitBuilderExt as _;
@@ -123,10 +127,134 @@ fn test_fsmonitor_attribute_changes_rescan_affected_directory(
     // Settle the recorded-attribute fallback before testing incremental events.
     monitored_snapshot(&work, &state_path, &settings, &[])?;
     fs::write(root.join("other"), "not reported by the monitor\n")?;
-    fs::write(root.join("nested/.gitattributes"), "* text\n")?;
+    let path = root.join("nested/.gitattributes");
+    let old_mtime = fs::metadata(&path)?.modified()?;
+    fs::write(&path, "* text \n")?;
+    fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_times(fs::FileTimes::new().set_modified(old_mtime))?;
     let state = monitored_snapshot(&work, &state_path, &settings, &["nested/.gitattributes"])?;
+    assert_eq!(
+        read_blob(state.current_tree(), "nested/.gitattributes"),
+        b"* text \n"
+    );
     assert_eq!(read_blob(state.current_tree(), "nested/file"), b"a\n");
     assert_eq!(read_blob(state.current_tree(), "other"), b"unchanged\r\n");
+    Ok(())
+}
+
+#[test_case(".gitattributes"; "root")]
+#[test_case("nested/.gitattributes"; "nested")]
+fn test_fsmonitor_attribute_comment_does_not_rescan_subtree(attributes: &str) -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = work.workspace.workspace_root();
+    let state_path = work.env.root().join("attribute-state");
+    fs::create_dir(&state_path)?;
+    fs::create_dir(root.join("nested"))?;
+    fs::write(root.join(attributes), "* -text\n")?;
+    fs::write(root.join("nested/unreported"), b"before\r\n")?;
+    fs::write(root.join("nested/reported"), b"before\r\n")?;
+    let settings = TreeStateSettings::try_from_user_settings(work.repo.settings())?;
+    monitored_snapshot(
+        &work,
+        &state_path,
+        &settings,
+        &[attributes, "nested/unreported", "nested/reported"],
+    )?;
+    monitored_snapshot(&work, &state_path, &settings, &[])?;
+
+    let comment = b"# Keep checkout bytes\n* -text\n";
+    fs::write(root.join(attributes), comment)?;
+    fs::write(
+        root.join("nested/unreported"),
+        "outside the notification batch\n",
+    )?;
+    fs::write(root.join("nested/reported"), "reported change\n")?;
+    let state = monitored_snapshot(
+        &work,
+        &state_path,
+        &settings,
+        &[attributes, "nested/reported"],
+    )?;
+    assert_eq!(read_blob(state.current_tree(), attributes), comment);
+    assert_eq!(
+        read_blob(state.current_tree(), "nested/reported"),
+        b"reported change\n"
+    );
+    assert_eq!(
+        read_blob(state.current_tree(), "nested/unreported"),
+        b"before\r\n"
+    );
+
+    let next = monitored_snapshot(&work, &state_path, &settings, &[])?;
+    assert_eq!(
+        next.current_tree().tree_ids(),
+        state.current_tree().tree_ids()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_fsmonitor_attribute_replacement_retries_subtree() -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = work.workspace.workspace_root();
+    let state_path = work.env.root().join("attribute-state");
+    fs::create_dir(&state_path)?;
+    let attributes = root.join(".gitattributes");
+    fs::write(&attributes, "file -text\n")?;
+    fs::write(root.join("file"), b"contents\r\n")?;
+    let settings = TreeStateSettings::try_from_user_settings(work.repo.settings())?;
+    monitored_snapshot(&work, &state_path, &settings, &[".gitattributes", "file"])?;
+    monitored_snapshot(&work, &state_path, &settings, &[])?;
+    fs::write(&attributes, "# comment\nfile -text\n")?;
+
+    let settings = TreeStateSettings {
+        fsmonitor_settings: FsmonitorSettings::Test {
+            changed_files: vec![".gitattributes".into()],
+        },
+        ..settings
+    };
+    let mut state = TreeState::load(
+        work.repo.store().clone(),
+        root.to_owned(),
+        state_path.clone(),
+        &settings,
+    )?;
+    let replaced = AtomicBool::new(false);
+    let progress = |path: &RepoPath| {
+        if path == repo_path(".gitattributes") && !replaced.swap(true, Ordering::Relaxed) {
+            fs::write(&attributes, "file text\n").unwrap();
+        }
+    };
+    let options = SnapshotOptions {
+        progress: Some(&progress),
+        ..testutils::empty_snapshot_options()
+    };
+    state.snapshot(&options).block_on()?;
+    assert!(replaced.into_inner());
+    assert_eq!(
+        read_blob(state.current_tree(), ".gitattributes"),
+        b"file text\n"
+    );
+    assert_eq!(read_blob(state.current_tree(), "file"), b"contents\n");
+
+    let settings = TreeStateSettings {
+        fsmonitor_settings: FsmonitorSettings::None,
+        ..settings
+    };
+    let mut full = TreeState::load(
+        work.repo.store().clone(),
+        root.to_owned(),
+        state_path,
+        &settings,
+    )?;
+    full.snapshot(&testutils::empty_snapshot_options())
+        .block_on()?;
+    assert_eq!(
+        state.current_tree().tree_ids(),
+        full.current_tree().tree_ids()
+    );
     Ok(())
 }
 

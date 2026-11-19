@@ -142,6 +142,7 @@ use crate::repo_attributes::AttributeSource;
 use crate::repo_attributes::DirectoryRules;
 use crate::repo_attributes::PathAttributes;
 use crate::repo_attributes::RepositoryAttributes;
+use crate::repo_attributes::VerifiedWorktreeAttributes;
 use jj_config::settings::HumanByteSize;
 
 mod clean;
@@ -1465,8 +1466,15 @@ fn file_state(metadata: &Metadata) -> Result<Option<FileState>, MtimeOutOfRange>
     }
 }
 
+struct VerifiedAttributeMatcher {
+    matcher: Box<dyn Matcher>,
+    files: Arc<VerifiedWorktreeAttributes>,
+}
+
 struct FsmonitorMatcher {
     matcher: Option<Box<dyn Matcher>>,
+    verified_attributes: Option<VerifiedAttributeMatcher>,
+    attribute_paths: HashSet<RepoPathBuf>,
     watchman_clock: Option<crate::protos::local_working_copy::WatchmanClock>,
     should_update_watchman_clock: bool,
 }
@@ -2286,6 +2294,30 @@ impl TreeState {
         &mut self,
         options: &SnapshotOptions<'_>,
     ) -> Result<(bool, SnapshotStats), SnapshotError> {
+        let monitor = self
+            .make_fsmonitor_matcher(&self.fsmonitor_settings, options.submodule_updates)
+            .await?;
+        if let Some(result) = self
+            .snapshot_monitored_files(options, &monitor, true)
+            .await?
+        {
+            return Ok(result);
+        }
+
+        // Reuse the original notification batch. Its clock precedes any changes
+        // that raced with traversal.
+        Ok(self
+            .snapshot_monitored_files(options, &monitor, false)
+            .await?
+            .expect("only a narrowed scan can request a retry"))
+    }
+
+    async fn snapshot_monitored_files(
+        &mut self,
+        options: &SnapshotOptions<'_>,
+        monitor: &FsmonitorMatcher,
+        allow_narrowed_scan: bool,
+    ) -> Result<Option<(bool, SnapshotStats)>, SnapshotError> {
         let SnapshotOptions {
             submodule_updates,
             base_ignores,
@@ -2316,17 +2348,14 @@ impl TreeState {
             self.conversion_fingerprint = Some(fingerprint);
         }
 
-        let FsmonitorMatcher {
-            matcher: fsmonitor_matcher,
-            watchman_clock,
-            should_update_watchman_clock,
-        } = self
-            .make_fsmonitor_matcher(&self.fsmonitor_settings, submodule_updates)
-            .await?;
-        let fsmonitor_matcher = match fsmonitor_matcher.as_ref() {
-            None => &EverythingMatcher,
-            Some(fsmonitor_matcher) => fsmonitor_matcher.as_ref(),
-        };
+        let verified_attributes = monitor
+            .verified_attributes
+            .as_ref()
+            .filter(|_| allow_narrowed_scan && !policies_changed && plain_submodule_updates);
+        let fsmonitor_matcher = verified_attributes
+            .map(|verified| verified.matcher.as_ref())
+            .or(monitor.matcher.as_deref())
+            .unwrap_or(&EverythingMatcher);
 
         let fsmonitor_matcher =
             if policies_changed && self.file_states.all().paths().next().is_some() {
@@ -2341,12 +2370,12 @@ impl TreeState {
         );
         if matcher.visit(RepoPath::root()).is_nothing() && plain_submodule_updates {
             // No need to load the current tree, set up channels, etc.
-            if should_update_watchman_clock {
-                is_dirty |= self.watchman_clock != watchman_clock;
-                self.watchman_clock = watchman_clock;
+            if monitor.should_update_watchman_clock {
+                is_dirty |= self.watchman_clock != monitor.watchman_clock;
+                self.watchman_clock = monitor.watchman_clock.clone();
             }
             is_dirty |= self.apply_submodule_updates(submodule_updates).await?;
-            return Ok((is_dirty, SnapshotStats::default()));
+            return Ok(Some((is_dirty, SnapshotStats::default())));
         }
 
         #[cfg(feature = "git")]
@@ -2372,7 +2401,7 @@ impl TreeState {
         {
             is_dirty |= self.watchman_clock.take().is_some();
             is_dirty |= self.apply_submodule_updates(submodule_updates).await?;
-            return Ok((is_dirty, SnapshotStats::default()));
+            return Ok(Some((is_dirty, SnapshotStats::default())));
         }
         let probed_matcher = probed_changes
             .as_ref()
@@ -2399,7 +2428,10 @@ impl TreeState {
                 .map_err(|err| SnapshotError::Other {
                     message: "Failed to read project attributes".to_owned(),
                     err: err.into(),
-                })?,
+                })?
+                .with_verified_worktree_files(
+                    verified_attributes.map(|verified| verified.files.clone()),
+                ),
             ))
         } else {
             None
@@ -2508,6 +2540,8 @@ impl TreeState {
                 eol: eol.as_ref(),
                 attributes: attributes.as_deref(),
                 probe_changed: None,
+                reported_attributes: (!monitor.attribute_paths.is_empty())
+                    .then_some(&monitor.attribute_paths),
                 tracked_attributes: &tracked_attributes,
             };
             // Here we use scope as a queue of per-directory jobs.
@@ -2564,20 +2598,38 @@ impl TreeState {
                 );
             }
         }
-        trace_span!("process tree entries").in_scope(|| {
-            for (path, tree_values) in &tree_entries_rx {
-                tree_builder.set_or_remove_merge(path, tree_values).unwrap();
-            }
-        });
+        let mut attribute_rules_unchanged = verified_attributes.is_some();
         #[cfg_attr(not(feature = "git"), expect(unused_mut))]
-        let mut deleted_files = trace_span!("process deleted tree entries").in_scope(|| {
-            let deleted_files = HashSet::from_iter(deleted_files_rx);
-            is_dirty |= !deleted_files.is_empty();
-            for file in &deleted_files {
-                tree_builder.set_or_remove(file.clone(), None);
+        let mut deleted_files = trace_span!("process deleted tree entries")
+            .in_scope(|| HashSet::from_iter(deleted_files_rx));
+        if let Some(verified) = verified_attributes {
+            for (path, bytes) in verified.files.iter() {
+                if deleted_files.contains(path)
+                    || self.read_worktree_attribute(path).as_deref() != Some(bytes.as_slice())
+                {
+                    return Ok(None);
+                }
             }
-            deleted_files
-        });
+            attribute_rules_unchanged &= !deleted_files.iter().any(|path| is_attributes_path(path));
+        }
+        for (path, value) in tree_entries_rx {
+            if let Some(verified) = verified_attributes
+                && is_attributes_path(&path)
+            {
+                if let Some(expected) = verified.files.get(&path) {
+                    if !self.attribute_value_matches(&path, &value, expected).await {
+                        return Ok(None);
+                    }
+                } else {
+                    attribute_rules_unchanged = false;
+                }
+            }
+            tree_builder.set_or_remove_merge(path, value).unwrap();
+        }
+        is_dirty |= !deleted_files.is_empty();
+        for file in &deleted_files {
+            tree_builder.set_or_remove(file.clone(), None);
+        }
         let mut changed_file_states = file_states_rx.into_iter().collect_vec();
         #[cfg(feature = "git")]
         if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
@@ -2650,8 +2702,11 @@ impl TreeState {
         self.file_states
             .merge_in(changed_file_states, &deleted_files);
         is_dirty |= new_tree.tree_ids_and_labels() != self.tree.tree_ids_and_labels();
-        self.set_tree_with_rules(&new_tree, probed_matcher.is_some())
-            .await?;
+        self.set_tree_with_rules(
+            &new_tree,
+            probed_matcher.is_some() || attribute_rules_unchanged,
+        )
+        .await?;
         #[cfg(feature = "git")]
         if self.pending_lfs_checkout.is_some()
             && pending_may_change
@@ -2681,12 +2736,12 @@ impl TreeState {
         // TODO: store untracked paths and update watchman_clock?
         // A failed monitor query has no clock and causes a full scan. Clear the
         // old clock after that scan even if it found untracked paths.
-        if should_update_watchman_clock {
+        if monitor.should_update_watchman_clock {
             if (stats.untracked_paths.is_empty() && stats.invalid_utf8_paths.is_empty())
-                || watchman_clock.is_none()
+                || monitor.watchman_clock.is_none()
             {
-                is_dirty |= self.watchman_clock != watchman_clock;
-                self.watchman_clock = watchman_clock;
+                is_dirty |= self.watchman_clock != monitor.watchman_clock;
+                self.watchman_clock = monitor.watchman_clock.clone();
             } else {
                 tracing::info!("not updating watchman clock because there are untracked files");
             }
@@ -2699,7 +2754,7 @@ impl TreeState {
                 Some(attributes) => attributes.matches_tree(&self.tree).await.unwrap_or(false),
                 None => true,
             };
-        Ok((is_dirty, stats))
+        Ok(Some((is_dirty, stats)))
     }
 
     async fn apply_submodule_updates(
@@ -2768,6 +2823,7 @@ impl TreeState {
                 eol: None,
                 attributes: None,
                 probe_changed: Some(&changed),
+                reported_attributes: None,
                 tracked_attributes: &tracked_attributes,
             };
             rayon::scope(|scope| {
@@ -2815,6 +2871,45 @@ impl TreeState {
         })
     }
 
+    fn read_worktree_attribute(&self, path: &RepoPath) -> Option<Vec<u8>> {
+        let disk_path = path.to_fs_path(&self.working_copy_path).ok()?;
+        if !fs::symlink_metadata(&disk_path).ok()?.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        let mut file = {
+            use rustix::fs::Mode;
+            use rustix::fs::OFlags;
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            File::from(rustix::fs::open(disk_path, flags, Mode::empty()).ok()?)
+        };
+        #[cfg(not(unix))]
+        let mut file = File::open(disk_path).ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    }
+
+    async fn attribute_value_matches(
+        &self,
+        path: &RepoPath,
+        value: &MergedTreeValue,
+        expected: &[u8],
+    ) -> bool {
+        let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+            return false;
+        };
+        let Ok(mut reader) = self.store.read_file(path, id).await else {
+            return false;
+        };
+        let mut recorded = Vec::new();
+        reader.read_to_end(&mut recorded).await.is_ok()
+            && crate::repo_attributes::same_rules(&recorded, expected)
+    }
+
     #[instrument(skip_all)]
     async fn make_fsmonitor_matcher(
         &self,
@@ -2849,6 +2944,8 @@ impl TreeState {
         let should_update_watchman_clock = changed_files
             .as_ref()
             .is_none_or(|changed_files| !changed_files.is_empty());
+        let mut verified_attributes = None;
+        let mut attribute_paths = HashSet::new();
         let matcher: Option<Box<dyn Matcher>> = match changed_files {
             None => None,
             Some(changed_files) => {
@@ -2861,6 +2958,8 @@ impl TreeState {
                     // Scan it to preserve invalid-filename diagnostics.
                     return Ok(FsmonitorMatcher {
                         matcher: None,
+                        verified_attributes: None,
+                        attribute_paths,
                         watchman_clock,
                         should_update_watchman_clock,
                     });
@@ -2868,37 +2967,54 @@ impl TreeState {
                 let submodules = PrefixMatcher::new(submodule_updates.iter().map(|(path, _)| path));
                 let submodule_roots: HashSet<_> =
                     submodule_updates.iter().map(|(path, _)| path).collect();
-                let (repo_paths, rule_prefixes) = trace_span!("processing fsmonitor paths")
-                    .in_scope(|| {
-                        let repo_paths = paths
-                            .into_iter()
-                            .filter(|path| {
-                                !submodules.matches(path) || submodule_roots.contains(path)
-                            })
-                            .collect_vec();
-                        // Rule changes affect files throughout their parent directories,
-                        // even if those files have unchanged contents and metadata.
-                        let rule_prefixes = repo_paths
-                            .iter()
-                            .filter_map(|repo_path| {
-                                let (parent, basename) = repo_path.split()?;
-                                matches!(
-                                    basename.as_internal_str(),
-                                    ".gitignore" | ".gitattributes" | ".kklfs"
-                                )
-                                .then(|| parent.to_owned())
-                            })
-                            .collect_vec();
-                        (repo_paths, rule_prefixes)
-                    });
+                let repo_paths = paths
+                    .into_iter()
+                    .filter(|path| !submodules.matches(path) || submodule_roots.contains(path))
+                    .collect_vec();
+                let mut rule_prefixes = Vec::new();
+                let mut verified_files = BTreeMap::new();
+                let mut unverified_prefixes = Vec::new();
+                let full_checkout =
+                    self.sparse_patterns.len() == 1 && self.sparse_patterns[0].is_root();
+                for path in &repo_paths {
+                    let Some((parent, basename)) = path.split() else {
+                        continue;
+                    };
+                    if !matches!(
+                        basename.as_internal_str(),
+                        ".gitignore" | ".gitattributes" | ".kklfs"
+                    ) {
+                        continue;
+                    }
+                    rule_prefixes.push(parent.to_owned());
+                    if is_attributes_path(path) {
+                        attribute_paths.insert(path.clone());
+                        if full_checkout
+                            && let Some(bytes) = self.read_worktree_attribute(path)
+                            && let Ok(value) = self.tree.path_value(path).await
+                            && self.attribute_value_matches(path, &value, &bytes).await
+                        {
+                            verified_files.insert(path.clone(), bytes);
+                            continue;
+                        }
+                    }
+                    unverified_prefixes.push(parent.to_owned());
+                }
 
+                if !verified_files.is_empty() {
+                    verified_attributes = Some(VerifiedAttributeMatcher {
+                        matcher: Box::new(UnionMatcher::new(
+                            FilesMatcher::new(&repo_paths),
+                            PrefixMatcher::new(unverified_prefixes),
+                        )),
+                        files: Arc::new(verified_files),
+                    });
+                }
+                let files = FilesMatcher::new(repo_paths);
                 let matcher: Box<dyn Matcher> = if rule_prefixes.is_empty() {
-                    Box::new(FilesMatcher::new(repo_paths))
+                    Box::new(files)
                 } else {
-                    Box::new(UnionMatcher::new(
-                        FilesMatcher::new(repo_paths),
-                        PrefixMatcher::new(rule_prefixes),
-                    ))
+                    Box::new(UnionMatcher::new(files, PrefixMatcher::new(rule_prefixes)))
                 };
 
                 Some(matcher)
@@ -2906,10 +3022,17 @@ impl TreeState {
         };
         Ok(FsmonitorMatcher {
             matcher,
+            verified_attributes,
+            attribute_paths,
             watchman_clock,
             should_update_watchman_clock,
         })
     }
+}
+
+fn is_attributes_path(path: &RepoPath) -> bool {
+    path.split()
+        .is_some_and(|(_, name)| name.as_internal_str() == ".gitattributes")
 }
 
 struct SnapshotChanges {
@@ -2958,6 +3081,7 @@ struct FileSnapshotter<'a> {
     eol: Option<&'a crate::eol::EolRules>,
     attributes: Option<&'a RepositoryAttributes>,
     probe_changed: Option<&'a AtomicBool>,
+    reported_attributes: Option<&'a HashSet<RepoPathBuf>>,
     tracked_attributes: &'a AtomicBool,
 }
 
@@ -3567,7 +3691,11 @@ impl FileSnapshotter<'_> {
                 metadata_clean && current_file_state.mtime < self.tree_state.own_mtime
             }
         };
-        if clean {
+        if clean
+            && !self
+                .reported_attributes
+                .is_some_and(|paths| paths.contains(repo_path))
+        {
             Ok(None)
         } else {
             let current_tree_values = self.current_tree.path_value(repo_path).await?;
