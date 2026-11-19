@@ -2405,10 +2405,10 @@ fn test_rebase_duplicates() {
     let output = work_dir.run_jj(["rebase", "-s", "b", "-o", "root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 4 commits to destination.
     Working copy  (@) now at: royxmykx fa60711d c | c
     Parent commit (@-)      : zsuskuln 594e9d32 b | b
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 4 commits to destination.
     [EOF]
     ");
     // Some of the duplicate commits' timestamps were changed a little to make them

@@ -5,6 +5,9 @@
 
 use std::path::PathBuf;
 
+use jj_lib::backend::BackendError;
+use jj_lib::backend::CommitId;
+use jj_lib::metadata::Identity;
 use jj_lib::metadata::ROOT;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::Repo as _;
@@ -24,6 +27,7 @@ use crate::ui::Ui;
 pub(super) struct ManagedCheckout {
     pub(super) targets: Vec<(jj_lib::metadata::Identity, jj_lib::backend::CommitId)>,
     pub(super) moves: Vec<(PathBuf, PathBuf)>,
+    missing_pins: Vec<(PathBuf, CommitId)>,
     update: Option<jj_lib::submodule::managed_update::ManagedModuleUpdate>,
     temporary_directories: Vec<tempfile::TempDir>,
 }
@@ -83,6 +87,59 @@ struct RemovalSelection {
 }
 
 impl ManagedCheckout {
+    fn stage_missing_pin(
+        &mut self,
+        parent: &WorkspaceCommandHelper,
+        registry: &ManagedModules,
+        id: Identity,
+        logical: &std::path::Path,
+        loaded_directory: Option<&std::path::Path>,
+        target: &CommitId,
+    ) -> Result<(), CommandError> {
+        let root = parent.workspace_root();
+        let path = logical.strip_prefix(root).map_err(std::io::Error::other)?;
+        if let Some(directory) = loaded_directory {
+            let source = directory
+                .strip_prefix(root)
+                .map_err(std::io::Error::other)?;
+            ManagedModuleWorkingCopy::check_directory(directory)?;
+            let destination = unloaded_path(id);
+            // A directly renamed module can be cached at its original path.
+            // A nested move across an ancestor rename would overlap that move.
+            if self
+                .moves
+                .iter()
+                .any(|(from, _)| from != source && source.starts_with(from))
+            {
+                return Err(user_error(format!(
+                    "Cannot unload submodule {} at missing commit {} while moving its ancestor",
+                    path.display(),
+                    target.hex(),
+                ))
+                .hinted("Unload the submodule before retrying the checkout."));
+            }
+            match root.join(&destination).symlink_metadata() {
+                Ok(_) => {
+                    return Err(user_error(format!(
+                        "Cannot unload submodule {} at missing commit {} because its cache \
+                         already exists",
+                        path.display(),
+                        target.hex(),
+                    )));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+            std::fs::create_dir_all(root.join(destination.parent().unwrap()))?;
+            self.moves.retain(|(from, _)| from != source);
+            self.moves.push((source.to_owned(), destination));
+        }
+        ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)
+            .map_err(|err| user_error_with_message("Failed to stage module unload", err))?;
+        self.missing_pins.push((path.to_owned(), target.clone()));
+        Ok(())
+    }
+
     pub(super) async fn prepare(
         &mut self,
         parent: &WorkspaceCommandHelper,
@@ -137,6 +194,7 @@ impl ManagedCheckout {
 
     pub(super) async fn finish(
         self,
+        ui: &Ui,
         settings: &jj_lib::settings::UserSettings,
     ) -> Result<(), CommandError> {
         let mut update = self
@@ -144,6 +202,20 @@ impl ManagedCheckout {
             .ok_or_else(|| user_error("Owner checkout was not prepared"))?;
         update.apply(settings).await?;
         update.publish()?;
+        for (path, target) in self.missing_pins {
+            let target = target.hex();
+            writeln!(
+                ui.warning_default(),
+                "Left submodule {} unloaded because commit {target} is missing locally. Its \
+                 previous checkout is retained.",
+                path.display(),
+            )?;
+            writeln!(
+                ui.hint_default(),
+                "From the workspace root, run kk submodule load --revision {target} -- {}",
+                crate::cli_util::shell_quote(&path.to_string_lossy()),
+            )?;
+        }
         Ok(())
     }
 }
@@ -1352,7 +1424,8 @@ async fn prepare_nested_checkout(
     old: &jj_lib::commit::Commit,
     new: &jj_lib::commit::Commit,
     restore_cached: bool,
-) -> Result<Vec<(jj_lib::metadata::Identity, jj_lib::backend::CommitId)>, CommandError> {
+    mut owner_checkout: Option<&mut ManagedCheckout>,
+) -> Result<Vec<(Identity, CommitId)>, CommandError> {
     use jj_lib::backend::TreeValue;
 
     let mut pending = vec![(
@@ -1434,15 +1507,41 @@ async fn prepare_nested_checkout(
                         user_error_with_message("Failed to open nested module objects", err)
                     })?;
                 let before = store.get_commit_async(&actual).await?;
-                let after = store.get_commit_async(target).await.map_err(|err| {
-                    user_error_with_message(
-                        "Fetch the recorded nested module commit before checkout",
-                        err,
-                    )
-                })?;
+                let logical = logical_directory.join(path.as_internal_file_string());
+                let after = match store.get_commit_async(target).await {
+                    Ok(commit) => commit,
+                    Err(BackendError::ObjectNotFound { .. })
+                        if let Some(checkout) = owner_checkout.as_deref_mut() =>
+                    {
+                        checkout.stage_missing_pin(
+                            parent,
+                            registry,
+                            descendant,
+                            &logical,
+                            (loaded && !missing).then_some(disk.as_path()),
+                            target,
+                        )?;
+                        if let Some(mut state) = states.modules.get_mut(path.as_internal_file_string())
+                        {
+                            state.recorded = Some(target.hex());
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    Err(err) => {
+                        return Err(user_error_with_message(
+                            format!(
+                                "Cannot check out submodule {} at {}",
+                                logical.display(),
+                                target.hex()
+                            ),
+                            err,
+                        ));
+                    }
+                };
                 if !missing {
                     ManagedModuleWorkingCopy::check_directory(&disk)?;
-                    if disk != logical_directory.join(path.as_internal_file_string()) {
+                    if disk != logical {
                         check_clean_module_files(parent, registry, descendant, &disk, &before)
                             .await?;
                     } else {
@@ -1467,13 +1566,7 @@ async fn prepare_nested_checkout(
                     state.observed_change = Some(after.change_id().reverse_hex());
                     changed = true;
                 }
-                pending.push((
-                    descendant,
-                    disk,
-                    logical_directory.join(path.as_internal_file_string()),
-                    before,
-                    after,
-                ));
+                pending.push((descendant, disk, logical, before, after));
             }
         }
         if changed {
@@ -1623,7 +1716,7 @@ async fn prepare_source_transition(
                 .workspace_root()
                 .join(declaration.path.as_internal_file_string());
             let nested = prepare_nested_checkout(
-                parent, registry, id, &cached, &logical, &before, &commit, false,
+                parent, registry, id, &cached, &logical, &before, &commit, false, None,
             )
             .await?;
             ManagedModuleWorkingCopy::prepare_pin(&registry.scope(id), restored).map_err(
@@ -1910,14 +2003,45 @@ pub(super) async fn prepare_checkout(
                 .load_store(id, parent.settings())
                 .map_err(|err| user_error_with_message("Failed to open module objects", err))?;
             let before = store.get_commit_async(&actual).await?;
-            let after = store.get_commit_async(target).await.map_err(|err| {
-                user_error_with_message("Fetch the recorded module commit before checkout", err)
-            })?;
             let disk = match &cached_directory {
                 Some(directory) => directory.clone(),
                 None => jj_lib::submodule::child_path(parent.workspace_root(), &old_path)?,
             };
             let missing = !disk.is_dir();
+            let logical = parent.workspace_root().join(path.as_internal_file_string());
+            let plan = checkout.owner.get_or_insert_with(ManagedCheckout::default);
+            let after = match store.get_commit_async(target).await {
+                Ok(commit) => commit,
+                Err(BackendError::ObjectNotFound { .. }) => {
+                    plan.stage_missing_pin(
+                        parent,
+                        &registry,
+                        id,
+                        &logical,
+                        (cached_directory.is_none() && !missing).then_some(disk.as_path()),
+                        target,
+                    )?;
+                    if let Some(mut state) = checkout
+                        .states
+                        .modules
+                        .get_mut(path.as_internal_file_string())
+                    {
+                        state.recorded = Some(target.hex());
+                        checkout.states_changed = true;
+                    }
+                    continue;
+                }
+                Err(err) => {
+                    return Err(user_error_with_message(
+                        format!(
+                            "Cannot check out submodule {} at {}",
+                            path.as_internal_file_string(),
+                            target.hex()
+                        ),
+                        err,
+                    ));
+                }
+            };
             if !missing {
                 if cached_directory.is_some() {
                     check_clean_module_files(parent, &registry, id, &disk, &before).await?;
@@ -1925,7 +2049,6 @@ pub(super) async fn prepare_checkout(
                     jj_lib::submodule::check_files(&disk, &before)?;
                 }
             }
-            let logical = parent.workspace_root().join(path.as_internal_file_string());
             let nested = prepare_nested_checkout(
                 parent,
                 &registry,
@@ -1935,11 +2058,11 @@ pub(super) async fn prepare_checkout(
                 &before,
                 &after,
                 restore_cached,
+                Some(plan),
             )
             .await?;
             ManagedModuleWorkingCopy::prepare_pin(&registry.scope(id), target)
                 .map_err(|err| user_error_with_message("Failed to prepare module checkout", err))?;
-            let plan = checkout.owner.get_or_insert_with(ManagedCheckout::default);
             if missing {
                 ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false).map_err(
                     |err| user_error_with_message("Failed to restore missing module pin", err),
@@ -2273,6 +2396,7 @@ async fn load_impl(
                     &old,
                     &commit,
                     !preserve_checkout,
+                    None,
                 )
                 .await?;
                 ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), true).map_err(|err| {

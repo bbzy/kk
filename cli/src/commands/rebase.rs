@@ -43,6 +43,7 @@ use crate::cli_util::short_commit_hash;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
 use crate::complete;
+use crate::formatter::FormatRecorder;
 use crate::ui::Ui;
 
 /// Move revisions to different parent(s)
@@ -402,28 +403,37 @@ pub(crate) async fn cmd_rebase(
 
     let mut tx = workspace_command.start_transaction();
     let mut computed_move = compute_move_commits(tx.repo(), &loc).await?;
+    let mut abandoned_report = None;
     if !args.keep_divergent {
         let abandoned_divergent =
             find_duplicate_divergent_commits(tx.repo(), &loc.new_parent_ids, &loc.target).await?;
         computed_move.record_to_abandon(abandoned_divergent.iter().map(Commit::id).cloned());
         if !abandoned_divergent.is_empty()
-            && let Some(mut formatter) = ui.status_formatter()
+            && let Some(formatter) = ui.status_formatter()
         {
+            let mut report = FormatRecorder::new(formatter.maybe_color());
             writeln!(
-                formatter,
+                report,
                 "Abandoned {} divergent commits that were already present in the destination:",
                 abandoned_divergent.len(),
             )?;
             print_updated_commits(
-                formatter.as_mut(),
+                &mut report,
                 &tx.base_workspace_helper().commit_summary_template(),
                 &abandoned_divergent,
             )?;
+            abandoned_report = Some(report);
         }
     }
     let stats = computed_move.apply(tx.repo_mut(), &rebase_options).await?;
-    print_move_commits_stats(ui, &stats)?;
     tx.finish(ui, tx_description(&loc.target)).await?;
+
+    if let Some(report) = abandoned_report
+        && let Some(mut formatter) = ui.status_formatter()
+    {
+        report.replay(formatter.as_mut())?;
+    }
+    print_move_commits_stats(ui, &stats)?;
 
     Ok(())
 }

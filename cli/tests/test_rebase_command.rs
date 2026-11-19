@@ -213,11 +213,11 @@ fn test_rebase_bookmark() {
     let output = work_dir.run_jj(["rebase", "-b=e", "-b=d", "-d=b"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 1 commits that were already in place.
-    Rebased 1 commits to destination.
     Working copy  (@) now at: znkkpsqq bbfb8557 e | e
     Parent commit (@-)      : zsuskuln 123b4d91 b | b
     Added 1 files, modified 0 files, removed 0 files
+    Skipped rebase of 1 commits that were already in place.
+    Rebased 1 commits to destination.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -237,11 +237,11 @@ fn test_rebase_bookmark() {
     let output = work_dir.run_jj(["rebase", "-b=e|d", "-d=b"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 1 commits that were already in place.
-    Rebased 1 commits to destination.
     Working copy  (@) now at: znkkpsqq 1ffd7890 e | e
     Parent commit (@-)      : zsuskuln 123b4d91 b | b
     Added 1 files, modified 0 files, removed 0 files
+    Skipped rebase of 1 commits that were already in place.
+    Rebased 1 commits to destination.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -286,11 +286,11 @@ fn test_rebase_bookmark_with_merge() {
     let output = work_dir.run_jj(["rebase", "-b", "d", "-o", "b"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
     Working copy  (@) now at: znkkpsqq d5360d09 e | e
     Parent commit (@-)      : rlvkpnrz 7d980be7 a | a
     Parent commit (@-)      : vruxwmqv 85a741d7 d | d
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 3 commits to destination.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -309,11 +309,11 @@ fn test_rebase_bookmark_with_merge() {
     let output = work_dir.run_jj(["rebase", "-o", "b"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
     Working copy  (@) now at: znkkpsqq d3091c0f e | e
     Parent commit (@-)      : rlvkpnrz 7d980be7 a | a
     Parent commit (@-)      : vruxwmqv 485905a3 d | d
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 3 commits to destination.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -359,11 +359,11 @@ fn test_rebase_single_revision() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "-o", "b"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 2 descendant commits.
     Working copy  (@) now at: znkkpsqq 2baedee4 e | e
     Parent commit (@-)      : vruxwmqv 45142a83 d | d
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 2 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -385,12 +385,12 @@ fn test_rebase_single_revision() {
     let output = work_dir.run_jj(["rebase", "-r", "d", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: znkkpsqq b981a2bc e | e
     Parent commit (@-)      : zsuskuln 123b4d91 b | b
     Parent commit (@-)      : royxmykx 991a7501 c | c
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -434,12 +434,12 @@ fn test_rebase_single_revision_merge_parent() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: vruxwmqv 0bb15a0f d | d
     Parent commit (@-)      : rlvkpnrz 7d980be7 a | a
     Parent commit (@-)      : zsuskuln d18ca3e8 b | b
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -480,11 +480,11 @@ fn test_rebase_single_revision_merge_parent_on_root() {
     let output = work_dir.run_jj(["rebase", "-r", "b", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: royxmykx e58e927f c | c
     Parent commit (@-)      : rlvkpnrz 7d980be7 a | a
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -535,11 +535,11 @@ fn test_rebase_multiple_revisions() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "-r", "e", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 commits to destination.
-    Rebased 4 descendant commits.
     Working copy  (@) now at: xznxytkn 15078fab i | i
     Parent commit (@-)      : kmkuslsw d8579ed7 f | f
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 2 commits to destination.
+    Rebased 4 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -568,11 +568,11 @@ fn test_rebase_multiple_revisions() {
     let output = work_dir.run_jj(["rebase", "-r", "b", "-r", "c", "-o", "e"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 commits to destination.
-    Rebased 4 descendant commits.
     Working copy  (@) now at: xznxytkn 4dec544d i | i
     Parent commit (@-)      : kmkuslsw b22816c9 f | f
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 2 commits to destination.
+    Rebased 4 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -602,12 +602,12 @@ fn test_rebase_multiple_revisions() {
     let output = work_dir.run_jj(["rebase", "-r", "e::g", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
-    Rebased 2 descendant commits.
     Working copy  (@) now at: xznxytkn e73a0787 i | i
     Parent commit (@-)      : royxmykx dffaa0d4 c | c
     Parent commit (@-)      : vruxwmqv 6354123d d | d
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 3 commits to destination.
+    Rebased 2 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -638,12 +638,12 @@ fn test_rebase_multiple_revisions() {
     let output = work_dir.run_jj(["rebase", "-r", "d", "-r", "f", "-r", "h", "-o", "b"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: xznxytkn f7c62b49 i | i
     Parent commit (@-)      : royxmykx dffaa0d4 c | c
     Parent commit (@-)      : znkkpsqq 1c3676c4 e | e
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 3 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -670,11 +670,11 @@ fn test_rebase_multiple_revisions() {
     let output = work_dir.run_jj(["rebase", "-r", "d::e", "-o", "i"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 commits to destination.
-    Rebased 4 descendant commits.
     Working copy  (@) now at: xznxytkn b4ece7ad i | i
     Parent commit (@-)      : kmkuslsw 1a05fe0d f | f
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 2 commits to destination.
+    Rebased 4 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -722,12 +722,12 @@ fn test_rebase_revision_onto_descendant() {
     let output = work_dir.run_jj(["rebase", "-r", "base", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: vruxwmqv 6a82c6c9 merge | merge
     Parent commit (@-)      : royxmykx 934eadd8 b | b
     Parent commit (@-)      : zsuskuln fd4e3113 a | a
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -756,12 +756,12 @@ fn test_rebase_revision_onto_descendant() {
     let output = work_dir.run_jj(["rebase", "-r", "base", "-o", "merge"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: vruxwmqv 6091a06e merge | merge
     Parent commit (@-)      : royxmykx 072bc1fa b | b
     Parent commit (@-)      : zsuskuln afb318cf a | a
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -883,9 +883,9 @@ fn test_rebase_with_descendants() {
     let output = work_dir.run_jj(["rebase", "-s", "b", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
     Working copy  (@) now at: vruxwmqv 7a9837e3 d | d
     Parent commit (@-)      : royxmykx ee1edcc0 c | c
+    Rebased 3 commits to destination.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -904,10 +904,10 @@ fn test_rebase_with_descendants() {
     let output = work_dir.run_jj(["rebase", "-s=c", "-s=d", "-d=a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 commits to destination.
     Working copy  (@) now at: vruxwmqv e7720369 d | d
     Parent commit (@-)      : rlvkpnrz 7d980be7 a | a
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 2 commits to destination.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -939,10 +939,10 @@ fn test_rebase_with_descendants() {
     let output = work_dir.run_jj(["rebase", "-s=b", "-s=d", "-d=a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
     Working copy  (@) now at: vruxwmqv 7186427a d | d
     Parent commit (@-)      : rlvkpnrz 7d980be7 a | a
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 3 commits to destination.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -961,10 +961,10 @@ fn test_rebase_with_descendants() {
     let output = work_dir.run_jj(["rebase", "-s=b|d", "-d=a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
     Working copy  (@) now at: vruxwmqv f6c6224e d | d
     Parent commit (@-)      : rlvkpnrz 7d980be7 a | a
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 3 commits to destination.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1040,8 +1040,8 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-s", "base", "-o", "notroot"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 4 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 4 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1061,8 +1061,8 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-s", "a", "-o", "base"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 3 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 3 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1081,9 +1081,9 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-s", "a", "-o", "root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
     Working copy  (@) now at: znkkpsqq b65f55fb c | c
     Parent commit (@-)      : vruxwmqv c90d30a4 b | b
+    Rebased 3 commits to destination.
     [EOF]
     ");
     // Commit "a" should be rebased onto the root commit. Commit "b" should have
@@ -1120,8 +1120,8 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-b", "c", "-o", "base"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 3 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 3 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1140,9 +1140,9 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-b", "c", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 commits to destination.
     Working copy  (@) now at: znkkpsqq 5b285fee c | c
     Parent commit (@-)      : vruxwmqv 988d520d b | b
+    Rebased 2 commits to destination.
     [EOF]
     ");
     // The commits in roots(a..c), i.e. commit "b" should be rebased onto "a",
@@ -1162,8 +1162,8 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-b", "a", "-o", "root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 5 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 5 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1196,11 +1196,11 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-r", "base", "-o", "root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: znkkpsqq ad772a82 c | c
     Parent commit (@-)      : vruxwmqv 79030f30 b | b
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     // The user would expect unsimplified ancestry here.
@@ -1223,11 +1223,11 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-r", "base", "-o", "b"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: znkkpsqq 3cdfeb24 c | c
     Parent commit (@-)      : vruxwmqv d77e32e7 b | b
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1249,11 +1249,11 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-r", "base", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: znkkpsqq afc19fe0 c | c
     Parent commit (@-)      : vruxwmqv c319447d b | b
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1286,11 +1286,11 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-r", "a", "-o", "root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 2 descendant commits.
     Working copy  (@) now at: znkkpsqq 1cb17633 c | c
     Parent commit (@-)      : vruxwmqv 801b1b8c b | b
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 2 descendant commits.
     [EOF]
     ");
     // In this case, it is unclear whether the user would always prefer unsimplified
@@ -1310,12 +1310,12 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-r", "b", "-o", "root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: znkkpsqq f8853d0d c | c
     Parent commit (@-)      : zsuskuln 3a2d0837 base | base
     Parent commit (@-)      : royxmykx c7aebf99 a | a
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     // The user would expect unsimplified ancestry here.
@@ -1338,12 +1338,12 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-r", "b", "-o", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: znkkpsqq 6feb5c0f c | c
     Parent commit (@-)      : zsuskuln 3a2d0837 base | base
     Parent commit (@-)      : royxmykx c7aebf99 a | a
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1364,10 +1364,10 @@ fn test_rebase_with_child_and_descendant_bug_2600() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
     Working copy  (@) now at: znkkpsqq a0c5ea8f c | c
     Parent commit (@-)      : royxmykx c7aebf99 a | a
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1421,8 +1421,8 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "--after", "b2", "--after", "b4"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 4 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 4 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1446,8 +1446,8 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "--after", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 4 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 4 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1472,10 +1472,10 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "--after", "e"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: xznxytkn 2f59b944 f | f
     Parent commit (@-)      : kmkuslsw 88ddc78c c | c
+    Rebased 1 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1500,11 +1500,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "e", "--after", "f"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: xznxytkn da215ecd f | f
     Parent commit (@-)      : kmkuslsw ed86d82a c | c
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1529,11 +1529,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "f", "--after", "b1"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 4 descendant commits.
     Working copy  (@) now at: xznxytkn 2c606e19 f | f
     Parent commit (@-)      : zsuskuln 62634b59 b1 | b1
     Added 0 files, modified 0 files, removed 5 files
+    Rebased 1 commits to destination.
+    Rebased 4 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1558,11 +1558,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "f", "--after", "b2"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: xznxytkn e60a4b0c f | f
     Parent commit (@-)      : royxmykx 40646d19 b2 | b2
     Added 0 files, modified 0 files, removed 4 files
+    Rebased 1 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1589,11 +1589,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "f", "--after", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 2 descendant commits.
     Working copy  (@) now at: xznxytkn 84786555 f | f
     Parent commit (@-)      : kmkuslsw ed86d82a c | c
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 2 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1618,11 +1618,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "f", "--after", "e", "--after", "d"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
     Working copy  (@) now at: xznxytkn d5324bb4 f | f
     Parent commit (@-)      : nkmrtpmo 50d9bd5d e | e
     Parent commit (@-)      : lylxulpl 610f541b d | d
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 1 commits to destination.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1648,11 +1648,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "d", "-r", "e", "--after", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 commits to destination.
-    Rebased 6 descendant commits.
     Working copy  (@) now at: xznxytkn 17632090 f | f
     Parent commit (@-)      : kmkuslsw 726c937e c | c
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 2 commits to destination.
+    Rebased 6 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1679,11 +1679,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "b2", "-r", "b4", "-r", "c", "--after", "f"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: xznxytkn 991bd3ac f | f
     Parent commit (@-)      : nkmrtpmo f9ecf426 e | e
     Added 0 files, modified 0 files, removed 3 files
+    Rebased 3 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1710,11 +1710,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "b1::d", "--after", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 4 commits to destination.
-    Rebased 2 descendant commits.
     Working copy  (@) now at: xznxytkn 0123019e f | f
     Parent commit (@-)      : nkmrtpmo 903f8aa0 e | e
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 4 commits to destination.
+    Rebased 2 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1741,11 +1741,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "b2::d", "--after", "root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
-    Rebased 6 descendant commits.
     Working copy  (@) now at: xznxytkn fdeb070b f | f
     Parent commit (@-)      : nkmrtpmo f1b259b2 e | e
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 3 commits to destination.
+    Rebased 6 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1770,11 +1770,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-r", "e", "-r", "b2", "--after", "d"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: xznxytkn c8ba9324 f | f
     Parent commit (@-)      : kmkuslsw 0bd3b3d1 c | c
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 2 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1799,8 +1799,8 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-s", "c", "--after", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 4 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 4 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1825,11 +1825,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-s", "c", "--after", "b1", "--after", "b3"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 4 commits to destination.
-    Rebased 2 descendant commits.
     Working copy  (@) now at: xznxytkn 9ea28699 f | f
     Parent commit (@-)      : nkmrtpmo 989281ba e | e
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 4 commits to destination.
+    Rebased 2 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1858,11 +1858,11 @@ fn test_rebase_after() {
     let output = work_dir.run_jj(["rebase", "-b", "b3", "--after", "b1"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 6 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: xznxytkn 63860138 f | f
     Parent commit (@-)      : nkmrtpmo cc7e9907 e | e
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 6 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1930,8 +1930,8 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "--before", "d", "--before", "e"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 4 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 4 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1955,8 +1955,8 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "--before", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 4 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 4 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -1990,10 +1990,10 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "--before", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 8 descendant commits.
     Working copy  (@) now at: xznxytkn ff62b7d5 f | f
     Parent commit (@-)      : nkmrtpmo b007a305 e | e
+    Rebased 1 commits to destination.
+    Rebased 8 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2018,11 +2018,11 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "f", "--before", "e"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: xznxytkn d8eb20c6 f | f
     Parent commit (@-)      : kmkuslsw ed86d82a c | c
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 1 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2047,11 +2047,11 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "f", "--before", "b2"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 4 descendant commits.
     Working copy  (@) now at: xznxytkn 5fd4cd2f f | f
     Parent commit (@-)      : zsuskuln 62634b59 b1 | b1
     Added 0 files, modified 0 files, removed 5 files
+    Rebased 1 commits to destination.
+    Rebased 4 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2076,11 +2076,11 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "f", "--before", "b1"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 5 descendant commits.
     Working copy  (@) now at: xznxytkn 4bb8afb7 f | f
     Parent commit (@-)      : rlvkpnrz 7d980be7 a | a
     Added 0 files, modified 0 files, removed 6 files
+    Rebased 1 commits to destination.
+    Rebased 5 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2107,12 +2107,12 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "f", "--before", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: xznxytkn b1d5040b f | f
     Parent commit (@-)      : royxmykx 40646d19 b2 | b2
     Parent commit (@-)      : znkkpsqq 256ac307 b4 | b4
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 1 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2137,10 +2137,10 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "b1", "--before", "d", "--before", "e"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 5 descendant commits.
     Working copy  (@) now at: xznxytkn 9ce35fe1 f | f
     Parent commit (@-)      : nkmrtpmo 95558239 e | e
+    Rebased 1 commits to destination.
+    Rebased 5 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2166,12 +2166,12 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "f", "--before", "b2", "--before", "b4"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 5 descendant commits.
     Working copy  (@) now at: xznxytkn b984057d f | f
     Parent commit (@-)      : zsuskuln 62634b59 b1 | b1
     Parent commit (@-)      : vruxwmqv a1d9eeb3 b3 | b3
     Added 0 files, modified 0 files, removed 4 files
+    Rebased 1 commits to destination.
+    Rebased 5 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2199,10 +2199,10 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "b2", "-r", "b4", "--before", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 commits to destination.
-    Rebased 7 descendant commits.
     Working copy  (@) now at: xznxytkn 13214a9a f | f
     Parent commit (@-)      : nkmrtpmo 257f541d e | e
+    Rebased 2 commits to destination.
+    Rebased 7 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2229,10 +2229,10 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "b2", "-r", "b4", "-r", "c", "--before", "e"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: xznxytkn 903781e1 f | f
     Parent commit (@-)      : nkmrtpmo 2a0542d6 e | e
+    Rebased 3 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2260,10 +2260,10 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "b1", "-r", "e", "--before", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 commits to destination.
-    Rebased 7 descendant commits.
     Working copy  (@) now at: xznxytkn 9d5abf25 f | f
     Parent commit (@-)      : kmkuslsw ecde78f5 c | c
+    Rebased 2 commits to destination.
+    Rebased 7 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2290,11 +2290,11 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "b2::d", "--before", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
-    Rebased 6 descendant commits.
     Working copy  (@) now at: xznxytkn 912af1a2 f | f
     Parent commit (@-)      : nkmrtpmo 4e8eabcc e | e
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 3 commits to destination.
+    Rebased 6 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2320,11 +2320,11 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-r", "b2::d", "--before", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
-    Rebased 6 descendant commits.
     Working copy  (@) now at: xznxytkn a2ed33ff f | f
     Parent commit (@-)      : nkmrtpmo b69d0e4b e | e
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 3 commits to destination.
+    Rebased 6 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2349,8 +2349,8 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-s", "c", "--before", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 4 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 4 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2375,11 +2375,11 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-s", "c", "--before", "b2", "--before", "b4"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 4 commits to destination.
-    Rebased 2 descendant commits.
     Working copy  (@) now at: xznxytkn 5fe09799 f | f
     Parent commit (@-)      : nkmrtpmo ee33f6f1 e | e
     Added 0 files, modified 0 files, removed 2 files
+    Rebased 4 commits to destination.
+    Rebased 2 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2408,12 +2408,12 @@ fn test_rebase_before() {
     let output = work_dir.run_jj(["rebase", "-b", "b3", "--before", "b1"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 2 commits that were already in place.
-    Rebased 4 commits to destination.
-    Rebased 2 descendant commits.
     Working copy  (@) now at: xznxytkn d1c73b11 f | f
     Parent commit (@-)      : nkmrtpmo 53fc68f7 e | e
     Added 0 files, modified 0 files, removed 2 files
+    Skipped rebase of 2 commits that were already in place.
+    Rebased 4 commits to destination.
+    Rebased 2 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2485,11 +2485,11 @@ fn test_rebase_after_before() {
     let output = work_dir.run_jj(["rebase", "-r", "d", "--after", "e", "--before", "f"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: nmzmmopx 321e1d40 f | f
     Parent commit (@-)      : nkmrtpmo 7d7b0aec d | d
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 1 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2516,12 +2516,12 @@ fn test_rebase_after_before() {
     let output = work_dir.run_jj(["rebase", "-r", "d", "--after", "a", "--before", "f"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: nmzmmopx a12b0ae1 f | f
     Parent commit (@-)      : xznxytkn d4334f29 e | e
     Parent commit (@-)      : nkmrtpmo a3204f2a d | d
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 1 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2552,11 +2552,11 @@ fn test_rebase_after_before() {
     let output = work_dir.run_jj(["rebase", "-r", "c", "--after", "d", "--before", "e"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: nmzmmopx 97ebbe11 f | f
     Parent commit (@-)      : xznxytkn e53a8360 e | e
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 1 commits to destination.
+    Rebased 3 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2588,14 +2588,14 @@ fn test_rebase_after_before() {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: nmzmmopx 5a27aa46 f | f
     Parent commit (@-)      : znkkpsqq 0780cdfa b1 | b1
     Parent commit (@-)      : kmkuslsw 0692c8ed b2 | b2
     Parent commit (@-)      : nkmrtpmo 07028fe4 d | d
     Parent commit (@-)      : xznxytkn 1aa724f0 e | e
     Added 1 files, modified 0 files, removed 0 files
+    Rebased 3 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2623,11 +2623,11 @@ fn test_rebase_after_before() {
     let output = work_dir.run_jj(["rebase", "-s", "c", "--before", "b1", "--after", "b2"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 4 commits to destination.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: nmzmmopx 5b68ace7 f | f
     Parent commit (@-)      : xznxytkn 8bfa4c49 e | e
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 4 commits to destination.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2656,11 +2656,11 @@ fn test_rebase_after_before() {
     let output = work_dir.run_jj(["rebase", "-b", "y", "--after", "a", "--before", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
-    Rebased 4 descendant commits.
     Working copy  (@) now at: nmzmmopx 68713d9d f | f
     Parent commit (@-)      : xznxytkn d4bcbcd4 e | e
     Added 3 files, modified 0 files, removed 0 files
+    Rebased 3 commits to destination.
+    Rebased 4 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_log_output(&work_dir), @"
@@ -2726,10 +2726,10 @@ fn test_rebase_skip_emptied() {
     let output = work_dir.run_jj(["rebase", "-d=b", "--skip-emptied"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 commits to destination.
-    Abandoned 1 newly emptied commits.
     Working copy  (@) now at: yostqsxw 6b46781e (empty) also already empty
     Parent commit (@-)      : vruxwmqv 4861a0a8 (empty) already empty
+    Rebased 2 commits to destination.
+    Abandoned 1 newly emptied commits.
     [EOF]
     ");
 
@@ -2765,11 +2765,11 @@ fn test_rebase_skip_emptied() {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 2 descendant commits.
-    Abandoned 1 newly emptied commits.
     Working copy  (@) now at: yostqsxw bbfc2a27 (empty) also already empty
     Parent commit (@-)      : vruxwmqv 1b8c46b3 (empty) already empty
     Added 0 files, modified 0 files, removed 1 files
+    Rebased 2 descendant commits.
+    Abandoned 1 newly emptied commits.
     [EOF]
     ");
 
@@ -2821,10 +2821,10 @@ fn test_rebase_skip_emptied_descendants() {
     let output = work_dir.run_jj(["rebase", "-r", "b", "--before", "c", "--skip-emptied"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 1 commits that were already in place.
-    Rebased 3 descendant commits.
     Working copy  (@) now at: znkkpsqq 6d024ab4 (empty) also already empty
     Parent commit (@-)      : yostqsxw bb87e185 (empty) already empty
+    Skipped rebase of 1 commits that were already in place.
+    Rebased 3 descendant commits.
     [EOF]
     ");
 
@@ -2874,8 +2874,8 @@ fn test_rebase_skip_if_on_destination() {
     let output = work_dir.run_jj(["rebase", "-b", "d", "-o", "a"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 6 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 6 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_long_log_output(&work_dir), @"
@@ -2897,8 +2897,8 @@ fn test_rebase_skip_if_on_destination() {
     let output = work_dir.run_jj(["rebase", "-s", "c", "-o", "b1", "-o", "b2"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 4 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 4 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_long_log_output(&work_dir), @"
@@ -2920,8 +2920,8 @@ fn test_rebase_skip_if_on_destination() {
     let output = work_dir.run_jj(["rebase", "-r", "d", "-o", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 1 commits that were already in place.
     Nothing changed.
+    Skipped rebase of 1 commits that were already in place.
     [EOF]
     ");
     insta::assert_snapshot!(get_long_log_output(&work_dir), @"
@@ -2943,11 +2943,11 @@ fn test_rebase_skip_if_on_destination() {
     let output = work_dir.run_jj(["rebase", "-r", "e", "-o", "c"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Skipped rebase of 1 commits that were already in place.
-    Rebased 1 descendant commits.
     Working copy  (@) now at: lylxulpl f2015644 f | f
     Parent commit (@-)      : vruxwmqv 86997ac2 c | c
     Added 0 files, modified 0 files, removed 1 files
+    Skipped rebase of 1 commits that were already in place.
+    Rebased 1 descendant commits.
     [EOF]
     ");
     insta::assert_snapshot!(get_long_log_output(&work_dir), @"
@@ -3017,12 +3017,12 @@ fn test_rebase_skip_duplicate_divergent() {
     work_dir.run_jj(["op", "restore", &setup_opid]).success();
     insta::assert_snapshot!(work_dir.run_jj(["rebase", "-s", "b1", "-o", "b2"]), @"
     ------- stderr -------
-    Abandoned 1 divergent commits that were already present in the destination:
-      zsuskuln/1 48bf33ab b1 | (divergent) b2
-    Rebased 1 commits to destination.
     Working copy  (@) now at: znkkpsqq 81e83d0f d | d
     Parent commit (@-)      : zsuskuln 3f194323 b1 b2 | b2
     Added 1 files, modified 0 files, removed 0 files
+    Abandoned 1 divergent commits that were already present in the destination:
+      zsuskuln/1 48bf33ab b1 | (divergent) b2
+    Rebased 1 commits to destination.
     [EOF]
     ");
     // BUG: "d" should be on top of "b2", but it wasn't rebased

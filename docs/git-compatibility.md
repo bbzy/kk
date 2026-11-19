@@ -231,6 +231,9 @@ it does not reset an existing repository to a different owner pin. Already loade
 `load` never fetches, snapshots, or changes their revision, even when the owner's
 gitlink points elsewhere. Use kk commands inside the child to change revisions
 or fetch remote updates. Owner checkout also moves loaded children to its pins.
+If a loaded module's target commit is missing locally, owner checkout warns
+and keeps the module unloaded with its previous working files in the cache.
+Use `kk submodule load --revision <commit> <path>` to load the recorded commit.
 `load --all` explicitly selects all direct submodules, like `load` without paths.
 It can be combined with `--recursive`, but not with paths or `--revision`.
 `load` and `list` accept optional paths and `--recursive`;

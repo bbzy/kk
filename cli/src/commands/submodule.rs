@@ -1876,7 +1876,7 @@ pub(crate) fn finish_checkout<'a>(
             save_states(parent, &checkout.states).await?;
         }
         if let Some(owner) = checkout.owner {
-            owner.finish(parent.settings()).await?;
+            owner.finish(ui, parent.settings()).await?;
         }
         parent.clear_snapshotted_submodules();
         Ok(())

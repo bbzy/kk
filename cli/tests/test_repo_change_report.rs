@@ -30,7 +30,6 @@ fn test_report_conflicts() {
     let output = work_dir.run_jj(["rebase", "-s=subject(B)", "-d=root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
     Working copy  (@) now at: zsuskuln d6df95f0 (conflict) (empty) (no description set)
     Parent commit (@-)      : kkmpptxz 3f316175 (conflict) C
     Added 0 files, modified 1 files, removed 0 files
@@ -45,17 +44,18 @@ fn test_report_conflicts() {
     Then use `kk resolve`, or edit the conflict markers in the file directly.
     Once the conflicts are resolved, you can inspect the result with `kk diff`.
     Then run `kk squash` to move the resolution into the conflicted commit.
+    Rebased 3 commits to destination.
     [EOF]
     ");
 
     let output = work_dir.run_jj(["rebase", "-d=subject(A)"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
     Working copy  (@) now at: zsuskuln bad741db (empty) (no description set)
     Parent commit (@-)      : kkmpptxz cec3d034 C
     Added 0 files, modified 1 files, removed 0 files
     Existing conflicts were resolved or abandoned from 2 commits.
+    Rebased 3 commits to destination.
     [EOF]
     ");
 
@@ -63,8 +63,6 @@ fn test_report_conflicts() {
     let output = work_dir.run_jj(["rebase", "-r=subject(B)", "-d=root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
-    Rebased 2 descendant commits.
     Working copy  (@) now at: zsuskuln 79d4790f (conflict) (empty) (no description set)
     Parent commit (@-)      : kkmpptxz 89eea595 (conflict) C
     Added 0 files, modified 1 files, removed 0 files
@@ -80,6 +78,8 @@ fn test_report_conflicts() {
     Then use `kk resolve`, or edit the conflict markers in the file directly.
     Once the conflicts are resolved, you can inspect the result with `kk diff`.
     Then run `kk squash` to move the resolution into the conflicted commit.
+    Rebased 1 commits to destination.
+    Rebased 2 descendant commits.
     [EOF]
     ");
 
@@ -126,7 +126,6 @@ fn test_report_conflicts_with_divergent_commits() {
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Concurrent modification detected, resolving automatically.
-    Rebased 3 commits to destination.
     Working copy  (@) now at: zsuskuln/1 b4823219 (divergent) (conflict) C2
     Parent commit (@-)      : kkmpptxz e064e7ec (conflict) B
     Added 0 files, modified 1 files, removed 0 files
@@ -142,17 +141,18 @@ fn test_report_conflicts_with_divergent_commits() {
     Then use `kk resolve`, or edit the conflict markers in the file directly.
     Once the conflicts are resolved, you can inspect the result with `kk diff`.
     Then run `kk squash` to move the resolution into the conflicted commit.
+    Rebased 3 commits to destination.
     [EOF]
     ");
 
     let output = work_dir.run_jj(["rebase", "-d=subject(A)"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
     Working copy  (@) now at: zsuskuln/1 27ef05d9 (divergent) C2
     Parent commit (@-)      : kkmpptxz 9039ed49 B
     Added 0 files, modified 1 files, removed 0 files
     Existing conflicts were resolved or abandoned from 3 commits.
+    Rebased 3 commits to destination.
     [EOF]
     ");
 
@@ -160,7 +160,6 @@ fn test_report_conflicts_with_divergent_commits() {
     let output = work_dir.run_jj(["rebase", "-s=subject(C2)", "-d=root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
     Working copy  (@) now at: zsuskuln/0 d95b53cd (divergent) (conflict) C2
     Parent commit (@-)      : zzzzzzzz 00000000 (empty) (no description set)
     Added 0 files, modified 1 files, removed 0 files
@@ -174,13 +173,13 @@ fn test_report_conflicts_with_divergent_commits() {
     Then use `kk resolve`, or edit the conflict markers in the file directly.
     Once the conflicts are resolved, you can inspect the result with `kk diff`.
     Then run `kk squash` to move the resolution into the conflicted commit.
+    Rebased 1 commits to destination.
     [EOF]
     ");
 
     let output = work_dir.run_jj(["rebase", "-s=subject(C3)", "-d=root()"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
     New conflicts appeared in 1 commits:
       zsuskuln/0 222bf12a (divergent) (conflict) C3
     Hint: To resolve the conflicts, start by creating a commit on top of
@@ -189,25 +188,26 @@ fn test_report_conflicts_with_divergent_commits() {
     Then use `kk resolve`, or edit the conflict markers in the file directly.
     Once the conflicts are resolved, you can inspect the result with `kk diff`.
     Then run `kk squash` to move the resolution into the conflicted commit.
+    Rebased 1 commits to destination.
     [EOF]
     ");
 
     let output = work_dir.run_jj(["rebase", "-s=subject(C2)", "-d=subject(B)"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
     Working copy  (@) now at: zsuskuln/0 3fcf2fd2 (divergent) C2
     Parent commit (@-)      : kkmpptxz 9039ed49 B
     Added 0 files, modified 1 files, removed 0 files
     Existing conflicts were resolved or abandoned from 1 commits.
+    Rebased 1 commits to destination.
     [EOF]
     ");
 
     let output = work_dir.run_jj(["rebase", "-s=subject(C3)", "-d=subject(B)"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
     Existing conflicts were resolved or abandoned from 1 commits.
+    Rebased 1 commits to destination.
     [EOF]
     ");
 }
@@ -233,7 +233,6 @@ fn test_report_conflicts_with_resolving_conflicts_hint_disabled() {
     ]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 3 commits to destination.
     Working copy  (@) now at: zsuskuln d6df95f0 (conflict) (empty) (no description set)
     Parent commit (@-)      : kkmpptxz 3f316175 (conflict) C
     Added 0 files, modified 1 files, removed 0 files
@@ -242,6 +241,7 @@ fn test_report_conflicts_with_resolving_conflicts_hint_disabled() {
     New conflicts appeared in 2 commits:
       kkmpptxz 3f316175 (conflict) C
       rlvkpnrz 550dc7ba (conflict) B
+    Rebased 3 commits to destination.
     [EOF]
     ");
 }

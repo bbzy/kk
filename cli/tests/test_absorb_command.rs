@@ -427,7 +427,6 @@ fn test_absorb_conflict() {
     let output = work_dir.run_jj(["rebase", "-r@", "-dsubject(1)"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Rebased 1 commits to destination.
     Working copy  (@) now at: kkmpptxz 2dd1ec29 (conflict) (no description set)
     Parent commit (@-)      : qpvuntsm e35bcaff 1
     Added 0 files, modified 1 files, removed 0 files
@@ -441,6 +440,7 @@ fn test_absorb_conflict() {
     Then use `kk resolve`, or edit the conflict markers in the file directly.
     Once the conflicts are resolved, you can inspect the result with `kk diff`.
     Then run `kk squash` to move the resolution into the conflicted commit.
+    Rebased 1 commits to destination.
     [EOF]
     ");
 
