@@ -2436,7 +2436,7 @@ impl WorkspaceCommandHelper {
             .await
             .map_err(|err| RunnerError::EventHandling(Box::new(CliEventHandlerError(err))))?;
         #[cfg(all(feature = "git", feature = "watchman"))]
-        if self.shared_watchman_query.is_none() {
+        if self.shared_watchman_query.is_none() && task.requires_shared_watchman_query() {
             self.shared_watchman_query =
                 crate::commands::submodule::snapshot::SharedQuery::start(self).await;
         }

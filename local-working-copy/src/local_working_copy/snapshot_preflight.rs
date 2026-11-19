@@ -161,6 +161,42 @@ impl TreeState {
         });
     }
 
+    /// Takes evidence for the pre-checkout state. A dirty in-memory state
+    /// must supply its own proof, since the disk token still names older rows.
+    pub(super) fn take_checkout_proof(&mut self, tree_state_dirty: bool) -> Option<SnapshotProof> {
+        let scope = self.owner_metadata.as_ref()?;
+        if scope.module_id() != jj_local_util::metadata::ROOT
+            || !matches!(self.fsmonitor_settings, FsmonitorSettings::Watchman(_))
+            || self.sparse_patterns.len() != 1
+            || !self.sparse_patterns[0].is_root()
+            || self.watchman_clock.is_none()
+        {
+            return None;
+        }
+        #[cfg(feature = "git")]
+        {
+            if self.idle_snapshot_clock().is_none()
+                || !crate::submodule::SubmoduleStates::load_managed(scope)
+                    .ok()?
+                    .modules
+                    .is_empty()
+            {
+                return None;
+            }
+        }
+
+        self.snapshot_proof
+            .take()
+            .or_else(|| {
+                if tree_state_dirty {
+                    return None;
+                }
+                let source = state_db::managed_source(scope)?;
+                file_state_cache::snapshot_proof(&self.state_path, source)
+            })
+            .filter(|proof| proof.reusable)
+    }
+
     pub(super) fn save_snapshot_proof(&self) {
         let Some(proof) = &self.snapshot_proof else {
             return;
@@ -266,14 +302,17 @@ impl LocalWorkingCopy {
         let stable = sources.is_some()
             && sources == metadata.sources
             && watchman_query_sources(&self.state_path, self.owner_metadata.as_ref()) == sources;
-        if stable
+        // An incomplete snapshot can leave untracked paths absent from later
+        // Watchman notifications, especially when the tracking policy changes.
+        let can_use_incremental_paths = stable
             && matches
             && proof.as_ref().is_some_and(|proof| proof.reusable)
-            && options.submodule_updates.is_empty()
             && options
                 .force_tracking_matcher
                 .visit(RepoPath::root())
-                .is_nothing()
+                .is_nothing();
+        if can_use_incremental_paths
+            && options.submodule_updates.is_empty()
             && result.1.as_ref().is_some_and(Vec::is_empty)
             && self.can_skip_lfs_restore(&metadata)
         {
@@ -288,8 +327,10 @@ impl LocalWorkingCopy {
         }
         // External ignore/config changes do not necessarily produce Watchman
         // events. Missing or changed input proofs require a complete scan.
-        if !matches || !stable {
+        if !can_use_incremental_paths {
             result.1 = None;
+        } else if let Some(paths) = &result.1 {
+            tracing::debug!(paths = paths.len(), "Using Watchman paths for snapshot");
         }
         let previous_clock = metadata.proto.watchman_clock.clone();
         let prepared = PreparedWatchmanQuery::prepare_shared(
@@ -335,10 +376,15 @@ pub(super) async fn query_watchman(
 mod tests {
     use std::sync::Arc;
 
+    use jj_core::backend::ChangeId;
+    use jj_core::backend::CopyId;
+    use jj_core::backend::TreeValue;
     use jj_core::matchers::EverythingMatcher;
     use jj_core::matchers::NothingMatcher;
+    use jj_core::merged_tree_builder::MergedTreeBuilder;
     use jj_core::op_store::OperationId;
     use jj_core::ref_name::WorkspaceName;
+    use jj_core::repo_path::RepoPath;
     use jj_local_util::metadata::MetadataStore;
     use jj_local_util::metadata::ROOT;
     use pollster::FutureExt as _;
@@ -379,6 +425,10 @@ mod tests {
 
     impl Fixture {
         fn new() -> TestResult<Self> {
+            Self::new_with_root_scope(false)
+        }
+
+        fn new_with_root_scope(root_scope: bool) -> TestResult<Self> {
             let directory = tempfile::tempdir()?;
             File::create(directory.path().join("metadata.db"))?;
             let database = MetadataStore::initialize(&directory.path().join("metadata.db"))?;
@@ -400,7 +450,7 @@ mod tests {
             for index in 0..1056 {
                 fs::write(root.join(format!("file-{index:04}")), "original\n")?;
             }
-            let scope = modules.scope(module.id);
+            let scope = owner.scope(if root_scope { ROOT } else { module }, [1; 16]);
             let mut wc = LocalWorkingCopy::init_managed(
                 store.clone(),
                 root.clone(),
@@ -437,6 +487,118 @@ mod tests {
                 (clock().into(), paths),
             );
         }
+    }
+
+    #[test_case::test_case("added", true; "ordinary published")]
+    #[test_case::test_case("added", false; "ordinary aborted")]
+    #[test_case::test_case(".gitignore", true; "rule changed")]
+    fn checkout_proof_is_bound_to_the_published_state(
+        added_name: &str,
+        publish: bool,
+    ) -> TestResult {
+        let fixture = Fixture::new_with_root_scope(true)?;
+        let scope = fixture.wc.owner_metadata.as_ref().unwrap();
+        let old_source = state_db::managed_source(scope).unwrap();
+        assert!(file_state_cache::snapshot_proof(&fixture.wc.state_path, old_source).is_some());
+
+        fixture._owner.begin()?;
+        let mut locked = fixture.wc.start_mutation().block_on()?;
+        let original = locked.old_tree().clone();
+        let store = original.store();
+        let mut builder = MergedTreeBuilder::new(original.clone());
+        for name in [added_name, "file-0001"] {
+            let path = RepoPath::from_internal_string(name)?;
+            let id = store
+                .write_file(path, &mut b"modified\n".as_slice())
+                .block_on()?;
+            builder.set_or_remove(
+                path.to_owned(),
+                Some(TreeValue::File {
+                    id,
+                    executable: false,
+                    copy_id: CopyId::placeholder(),
+                }),
+            );
+        }
+        builder.set_or_remove(
+            RepoPath::from_internal_string("file-0002")?.to_owned(),
+            None,
+        );
+        let expected = builder.write_tree().block_on()?;
+        let root = store.root_commit().block_on();
+        let mut commit = root.store_commit().as_ref().clone();
+        commit.parents = vec![root.id().clone()];
+        commit.change_id = ChangeId::new(vec![42; store.change_id_length()]);
+        commit.root_tree = expected.tree_ids().clone();
+        let commit = store.write_commit(commit, None).block_on()?;
+        let stats = locked.check_out(&commit).block_on()?;
+        assert_eq!(
+            (stats.added_files, stats.updated_files, stats.removed_files),
+            (1, 1, 1)
+        );
+        locked
+            .finish(fixture.wc.operation_id().clone())
+            .block_on()?;
+
+        let staged_source = state_db::managed_source(scope).unwrap();
+        assert!(old_source != staged_source);
+        let carries_proof = added_name == "added";
+        assert_eq!(
+            file_state_cache::snapshot_proof(&fixture.wc.state_path, staged_source).is_some(),
+            carries_proof,
+        );
+        if !publish {
+            fixture._owner.abort();
+            assert!(state_db::managed_source(scope) == Some(old_source));
+            assert!(file_state_cache::snapshot_proof(&fixture.wc.state_path, old_source).is_none());
+            return Ok(());
+        }
+        fixture._owner.commit()?;
+        assert!(state_db::managed_source(scope) == Some(staged_source));
+        assert_eq!(
+            state_db::managed_metadata(scope)?.watchman_clock,
+            Some(clock())
+        );
+
+        if carries_proof {
+            fixture.prepare(Some(Vec::new()));
+            let mut locked = fixture.wc.start_mutation().block_on()?;
+            let (tree, _) = locked.snapshot(&options()).block_on()?;
+            assert_eq!(tree.tree_ids_and_labels(), expected.tree_ids_and_labels());
+            assert!(
+                locked
+                    .downcast_ref::<LockedLocalWorkingCopy>()
+                    .unwrap()
+                    .wc
+                    .tree_state
+                    .get()
+                    .is_none()
+            );
+            drop(locked);
+
+            fs::write(
+                fixture.wc.working_copy_path.join("file-0003"),
+                "reported change\n",
+            )?;
+            fs::write(
+                fixture.wc.working_copy_path.join("file-0004"),
+                "outside reported paths\n",
+            )?;
+            fixture.prepare(Some(vec![PathBuf::from("file-0003")]));
+            let mut locked = fixture.wc.start_mutation().block_on()?;
+            let (tree, _) = locked.snapshot(&options()).block_on()?;
+            let reported = RepoPath::from_internal_string("file-0003")?;
+            let unreported = RepoPath::from_internal_string("file-0004")?;
+            assert_ne!(
+                tree.path_value(reported).block_on()?,
+                expected.path_value(reported).block_on()?
+            );
+            assert_eq!(
+                tree.path_value(unreported).block_on()?,
+                expected.path_value(unreported).block_on()?
+            );
+        }
+        Ok(())
     }
 
     #[test]

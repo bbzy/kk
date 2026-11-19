@@ -1890,6 +1890,13 @@ pub(crate) struct SubmoduleObservationTask {
     managed: Option<submodule::managed::ManagedModules>,
 }
 
+#[cfg(feature = "watchman")]
+impl SubmoduleObservationTask {
+    pub(crate) fn requires_shared_watchman_query(&self) -> bool {
+        self.managed.is_none() || !self.states.modules.is_empty()
+    }
+}
+
 /// Selects only already loaded children; never initializes or fetches a child.
 pub(crate) async fn prepare_submodule_observation(
     parent: &WorkspaceCommandHelper,

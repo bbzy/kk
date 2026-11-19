@@ -3716,6 +3716,23 @@ fn test_watchman_root_preflight_without_modules() -> testutils::TestResult {
             .contains("+modified")
     );
 
+    watchman_command(&parent, &["new"]).success();
+    parent.write_file("file-0000", "new checkout content\n");
+    watchman_command(&parent, &["status"]).success();
+    watchman_command(&parent, &["restore", "file-0000"]).success();
+    let restored = watchman_command(&parent, &["status"]).success();
+    assert!(
+        restored
+            .stderr
+            .raw()
+            .contains("Using Watchman paths for snapshot"),
+        "{restored}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(parent.root().join("file-0000"))?,
+        "modified\n"
+    );
+
     // Metadata changes are excluded from the root Watchman response. A missing
     // proof still has to trigger the complete path, then become reusable again.
     std::fs::remove_file(parent.root().join(".kk/working_copy/tree_state.snapshot"))?;
@@ -3741,10 +3758,8 @@ fn test_watchman_root_preflight_without_modules() -> testutils::TestResult {
         )
         .success();
         assert!(
-            output
-                .stderr
-                .raw()
-                .contains("incomplete snapshot diagnostics"),
+            output.stdout.raw().contains("Untracked paths:")
+                && output.stdout.raw().contains("later"),
             "{output}"
         );
         assert!(!output.stderr.raw().contains(hit), "{output}");

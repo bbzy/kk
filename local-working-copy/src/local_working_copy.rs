@@ -3030,6 +3030,25 @@ impl TreeState {
     }
 }
 
+fn ordinary_checkout_path(
+    path: &RepoPath,
+    before: &MergedTreeValue,
+    after: &MaterializedTreeValue,
+) -> bool {
+    matches!(
+        before.as_resolved(),
+        Some(None | Some(TreeValue::File { .. }))
+    ) && matches!(
+        after,
+        MaterializedTreeValue::Absent | MaterializedTreeValue::File(_)
+    ) && path.split().is_some_and(|(_, name)| {
+        let name = name.as_internal_str();
+        ![".gitignore", ".gitattributes", ".kklfs", ".gitmodules"]
+            .iter()
+            .any(|control| name.eq_ignore_ascii_case(control))
+    })
+}
+
 fn is_attributes_path(path: &RepoPath) -> bool {
     path.split()
         .is_some_and(|(_, name)| name.as_internal_str() == ".gitattributes")
@@ -4136,14 +4155,27 @@ impl TreeState {
         &mut self,
         new_tree: &MergedTree,
     ) -> Result<CheckoutStats, CheckoutError> {
+        Ok(self.check_out_with_coverage(new_tree, false).await?.0)
+    }
+
+    async fn check_out_with_coverage(
+        &mut self,
+        new_tree: &MergedTree,
+        preserve_coverage: bool,
+    ) -> Result<(CheckoutStats, bool), CheckoutError> {
         let initialize_fingerprint = self.file_states.all().is_empty()
             && self.tree.tree_ids().as_resolved() == Some(self.store.empty_tree_id())
             && self.watchman_clock.is_none()
             && self.sparse_patterns.len() == 1
             && self.sparse_patterns[0].is_root();
         let old_tree = self.tree.clone();
-        let stats = self
-            .update(&old_tree, new_tree, self.sparse_matcher().as_ref())
+        let (stats, preserves_coverage) = self
+            .update(
+                &old_tree,
+                new_tree,
+                self.sparse_matcher().as_ref(),
+                preserve_coverage,
+            )
             .await?;
         self.set_tree(new_tree).await?;
         if initialize_fingerprint
@@ -4156,7 +4188,7 @@ impl TreeState {
                 Some(self.conversion_settings_fingerprint(max_new_file_size));
         }
 
-        Ok(stats)
+        Ok((stats, preserves_coverage))
     }
 
     pub async fn set_sparse_patterns(
@@ -4173,8 +4205,14 @@ impl TreeState {
         let added_matcher = DifferenceMatcher::new(&new_matcher, &old_matcher);
         let removed_matcher = DifferenceMatcher::new(&old_matcher, &new_matcher);
         let empty_tree = self.store.empty_merged_tree();
-        let added_stats = self.update(&empty_tree, &tree, &added_matcher).await?;
-        let removed_stats = self.update(&tree, &empty_tree, &removed_matcher).await?;
+        let added_stats = self
+            .update(&empty_tree, &tree, &added_matcher, false)
+            .await?
+            .0;
+        let removed_stats = self
+            .update(&tree, &empty_tree, &removed_matcher, false)
+            .await?
+            .0;
         self.sparse_patterns = sparse_patterns;
         assert_eq!(added_stats.updated_files, 0);
         assert_eq!(added_stats.removed_files, 0);
@@ -4194,7 +4232,8 @@ impl TreeState {
         old_tree: &MergedTree,
         new_tree: &MergedTree,
         matcher: &dyn Matcher,
-    ) -> Result<CheckoutStats, CheckoutError> {
+        mut preserves_coverage: bool,
+    ) -> Result<(CheckoutStats, bool), CheckoutError> {
         // TODO: maybe it's better not include the skipped counts in the "intended"
         // counts
         let mut stats = CheckoutStats {
@@ -4604,10 +4643,20 @@ impl TreeState {
         while let Some((path, data)) = diff_stream.next().await {
             let (before, after, apply_eol_conversion) = data?;
             conflicts_to_rematerialize.remove(&path);
+            if preserves_coverage {
+                preserves_coverage = ordinary_checkout_path(&path, &before, &after)
+                    && apply_eol_conversion
+                    && self.file_states.all().get(&path).is_none_or(|state| {
+                        state.conversion_policy != 9
+                            && matches!(state.file_type, FileType::Normal { .. })
+                            && state.materialized_conflict_data.is_none()
+                    });
+            }
             process_diff_entry(path, before, after, apply_eol_conversion).await?;
         }
 
         if !conflicts_to_rematerialize.is_empty() {
+            preserves_coverage = false;
             for (path, conflict) in conflicts_to_rematerialize {
                 let materialized =
                     materialize_tree_value(&self.store, &path, conflict.clone(), new_tree.labels())
@@ -4622,7 +4671,8 @@ impl TreeState {
 
         self.file_states
             .merge_in(changed_file_states, &deleted_files);
-        Ok(stats)
+        preserves_coverage &= stats.skipped_files == 0;
+        Ok((stats, preserves_coverage))
     }
 
     /// Sets the current tree to `new_tree` without touching the files on
@@ -4652,8 +4702,11 @@ impl TreeState {
                             copy_id: _,
                         } => {
                             let get_prev_exec = || self.file_states().get_exec_bit(&path);
-                            let exec_bit =
-                                ExecBit::new_from_repo(executable, self.exec_policy(), get_prev_exec);
+                            let exec_bit = ExecBit::new_from_repo(
+                                executable,
+                                self.exec_policy(),
+                                get_prev_exec,
+                            );
                             FileType::Normal { exec_bit }
                         }
                         TreeValue::Symlink(_id) => FileType::Symlink,
@@ -5444,7 +5497,14 @@ impl LockedLocalWorkingCopy {
         &mut self,
         matcher: &dyn Matcher,
     ) -> Result<CheckoutStats, CheckoutError> {
-        let (stats, changed) = self.wc.tree_state_mut()?.checkout_lfs(matcher).await?;
+        let state = self.wc.tree_state_mut()?;
+        #[cfg(feature = "watchman")]
+        let proof = state.snapshot_proof.take();
+        let (stats, changed) = state.checkout_lfs(matcher).await?;
+        #[cfg(feature = "watchman")]
+        if !changed {
+            state.snapshot_proof = proof;
+        }
         self.tree_state_dirty |= changed;
         Ok(stats)
     }
@@ -5482,7 +5542,20 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
         let new_tree = commit.tree();
         let tree_state = self.wc.tree_state_mut()?;
         let stats = if tree_state.tree.tree_ids_and_labels() != new_tree.tree_ids_and_labels() {
-            let stats = tree_state.check_out(&new_tree).await?;
+            #[cfg(feature = "watchman")]
+            let proof = tree_state.take_checkout_proof(self.tree_state_dirty);
+            #[cfg(feature = "watchman")]
+            let preserve_coverage = proof.is_some();
+            #[cfg(not(feature = "watchman"))]
+            let preserve_coverage = false;
+            let (stats, _preserves_coverage) = tree_state
+                .check_out_with_coverage(&new_tree, preserve_coverage)
+                .await?;
+            #[cfg(feature = "watchman")]
+            if _preserves_coverage {
+                // The LFS stage can still invalidate this proof before finish().
+                tree_state.snapshot_proof = proof;
+            }
             self.tree_state_dirty = true;
             stats
         } else {
