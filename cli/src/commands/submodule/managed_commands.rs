@@ -220,7 +220,7 @@ impl ManagedCheckout {
     }
 }
 
-fn registry(parent: &WorkspaceCommandHelper) -> Result<ManagedModules, CommandError> {
+pub(crate) fn registry(parent: &WorkspaceCommandHelper) -> Result<ManagedModules, CommandError> {
     let scope =
         super::owner_scope(parent)?.ok_or_else(|| user_error("Owner metadata is missing"))?;
     Ok(ManagedModules::new(

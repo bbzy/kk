@@ -3152,6 +3152,10 @@ fn test_managed_bundle_only_requires_selected_module_lfs() -> testutils::TestRes
         .success();
     receiver.run_jj(["edit", &head]).success();
     receiver.run_jj(["submodule", "load"]).success();
+    assert_eq!(receiver.read_file("child/data.bin"), current_pointer.encode());
+    receiver
+        .run_jj(["lfs", "checkout", "child/data.bin"])
+        .success();
     assert_eq!(
         receiver.read_file("child/data.bin"),
         current_payload.as_slice()
@@ -3522,6 +3526,10 @@ fn test_managed_bundle_preserves_renamed_parent_source_context() -> testutils::T
         receiver.read_file("new/nested/file"),
         "nested source context\n"
     );
+    assert!(jj_lib::lfs::Pointer::parse(receiver.read_file("new/shared.bin").as_slice()).is_some());
+    receiver
+        .run_jj(["lfs", "checkout", "new/shared.bin"])
+        .success();
     assert_eq!(receiver.read_file("new/shared.bin"), payload.as_slice());
     assert!(!receiver.root().join("new/.kk").exists());
     assert!(!receiver.root().join("new/nested/.kk").exists());
@@ -4962,7 +4970,7 @@ fn test_watchman_parent_pending_lfs_preserves_shared_coverage() -> testutils::Te
 
     parent.write_file(".gitattributes", "*.bin filter=lfs -text\n");
     parent.write_file("ordinary", "original\n");
-    // Cross the file-state cache threshold so only the cache records pending LFS.
+    // Exercise the file-state cache with LFS pointers in a large working copy.
     for index in 0..1024 {
         parent.write_file(&format!("ordinary-{index}"), "unchanged\n");
     }
@@ -4979,7 +4987,7 @@ fn test_watchman_parent_pending_lfs_preserves_shared_coverage() -> testutils::Te
     let objects = parent.git_dir().join("lfs/objects");
     assert!(!objects.exists());
 
-    let hit = "Reusing working-copy snapshot using cached LFS metadata";
+    let hit = "Reusing working-copy snapshot without loading file states";
     let child_hit = "Reusing managed module without opening Git";
     let warm = watchman_command(&parent, &["status"]).success();
     assert!(warm.stderr.raw().contains("Some(Clock("), "{warm}");
@@ -5021,6 +5029,8 @@ fn test_watchman_parent_pending_lfs_preserves_shared_coverage() -> testutils::Te
         restored.stderr.raw().contains("Some(Clock("),
         "{restored}"
     );
+    assert_eq!(parent.read_file("restore.bin"), pointer);
+    parent.run_jj(["lfs", "checkout", "restore.bin"]).success();
     assert_eq!(std::fs::read(parent.root().join("restore.bin"))?, payload);
     assert_eq!(
         std::fs::read(parent.root().join("edit.bin"))?,
@@ -5068,20 +5078,12 @@ fn test_watchman_snapshot_preflight_keeps_pending_lfs_and_nested_work() {
     let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 7\n");
     leaf.write_file("missing.bin", &pointer);
     watchman_command(&parent, &["status"]).success();
-    let pending = watchman_command(&parent, &["status"]).success();
-    assert!(
-        !pending
-            .stderr
-            .raw()
-            .contains("Reusing managed module without opening Git"),
-        "{pending}"
-    );
+    watchman_command(&parent, &["status"]).success();
     assert_eq!(
         std::fs::read_to_string(leaf.root().join("missing.bin")).unwrap(),
         pointer
     );
-    // Simulate another workspace/client filling the shared object cache: no
-    // working-directory file is edited, so a Watchman-only gate would miss it.
+    // A newly cached object must leave the working pointer untouched until checkout.
     let object = leaf
         .git_dir()
         .join("lfs/objects")
@@ -5091,10 +5093,11 @@ fn test_watchman_snapshot_preflight_keeps_pending_lfs_and_nested_work() {
     std::fs::create_dir_all(object.parent().unwrap()).unwrap();
     std::fs::write(object, payload).unwrap();
     watchman_command(&parent, &["status"]).success();
-    assert_eq!(
-        std::fs::read(leaf.root().join("missing.bin")).unwrap(),
-        payload
-    );
+    assert_eq!(leaf.read_file("missing.bin"), pointer);
+    parent
+        .run_jj(["lfs", "checkout", "child/nested/missing.bin"])
+        .success();
+    assert_eq!(leaf.read_file("missing.bin"), payload.as_slice());
 }
 
 #[test]
@@ -6850,10 +6853,15 @@ fn test_shared_submodule_offline_objects_and_lfs_with_independent_workspaces() {
     sibling.run_jj(["submodule", "load"]).success();
     assert_eq!(stored_repository(&env, "sibling/child"), repository);
     assert_eq!(current(&env, "sibling/child"), pin);
-    assert_eq!(
-        std::fs::read(sibling.root().join("child/payload.bin")).unwrap(),
-        b"shared payload\r\nexact bytes\n"
-    );
+    let pointer = sibling.read_file("child/payload.bin");
+    assert!(jj_lib::lfs::Pointer::parse(pointer.as_slice()).is_some());
+    sibling.run_jj(["status"]).success();
+    assert_eq!(sibling.read_file("child/payload.bin"), pointer);
+    assert_eq!(child.read_file("payload.bin"), "shared payload\r\nexact bytes\n");
+    env.work_dir("sibling/child")
+        .run_jj(["lfs", "checkout"])
+        .success();
+    assert_eq!(sibling.read_file("child/payload.bin"), "shared payload\r\nexact bytes\n");
     {
         let (parent_registry, parent_module) = child.managed_module().unwrap();
         let (sibling_registry, sibling_module) =
@@ -6882,6 +6890,130 @@ fn test_shared_submodule_offline_objects_and_lfs_with_independent_workspaces() {
     assert_eq!(current(&env, "parent/child"), pin);
     assert_single_owner_head(&env, "parent/child");
     assert_single_owner_head(&env, "sibling/child");
+}
+
+#[test]
+fn test_lfs_checkout_selects_a_nested_submodule_path() -> testutils::TestResult {
+    use sha2::Digest as _;
+
+    let (env, url, _) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent.run_jj(["submodule", "load", "--recursive"]).success();
+    let leaf = env.work_dir("parent/child/nested");
+    let payload = b"shared cache payload";
+    leaf.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    leaf.write_file("first.bin", payload);
+    leaf.write_file("second.bin", payload);
+    parent.run_jj(["status"]).success();
+    let pin = managed_commit(&env, "parent/child/nested");
+    let hash = sha2::Sha256::digest(payload);
+    let pointer = jj_lib::lfs::Pointer::new(
+        gix::ObjectId::from_bytes_or_panic(&hash),
+        payload.len() as u64,
+    )
+    .encode();
+    assert_module_file(&pin, "first.bin", &pointer);
+    leaf.write_file("first.bin", &pointer);
+    leaf.write_file("second.bin", &pointer);
+
+    parent
+        .run_jj(["lfs", "checkout", "child/nested/first.bin"])
+        .success();
+    assert_eq!(leaf.read_file("first.bin"), payload.as_slice());
+    assert_eq!(leaf.read_file("second.bin"), pointer);
+    assert_eq!(managed_commit(&env, "parent/child/nested").id(), pin.id());
+    Ok(())
+}
+
+#[test_case::test_case(false; "missing")]
+#[test_case::test_case(true; "corrupt")]
+fn test_submodule_pin_preserves_lfs_checkout_until_cache_is_unavailable(
+    corrupt: bool,
+) -> testutils::TestResult {
+    use sha2::Digest as _;
+
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    child.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    let first_payload = b"first cached payload";
+    let second_payload = b"second cached payload";
+    child.write_file("asset.bin", first_payload);
+    parent.run_jj(["describe", "-m", "first"]).success();
+    let first = current(&env, "parent");
+
+    parent.run_jj(["new", "-m", "same object"]).success();
+    child.write_file("other", b"another file");
+    let asset = child.root().join("asset.bin");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        std::fs::set_permissions(&asset, std::fs::Permissions::from_mode(0o755))?;
+    }
+    parent.run_jj(["status"]).success();
+    let same = current(&env, "parent");
+
+    parent.run_jj(["new", "-m", "second object"]).success();
+    child.write_file("asset.bin", second_payload);
+    parent.run_jj(["status"]).success();
+    let second = current(&env, "parent");
+
+    parent.run_jj(["edit", &first]).success();
+    assert_eq!(child.read_file("asset.bin"), first_payload.as_slice());
+    let before = std::fs::metadata(&asset)?;
+    parent.run_jj(["edit", &same]).success();
+    let after = std::fs::metadata(&asset)?;
+    assert_eq!(after.modified()?, before.modified()?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        assert_eq!(after.ino(), before.ino());
+        assert_eq!(before.mode() & 0o111, 0);
+        assert_ne!(after.mode() & 0o111, 0);
+    }
+    parent.run_jj(["edit", &second]).success();
+    assert_eq!(child.read_file("asset.bin"), second_payload.as_slice());
+
+    let hash = format!("{:x}", sha2::Sha256::digest(first_payload));
+    let object = child
+        .git_dir()
+        .join("lfs/objects")
+        .join(&hash[..2])
+        .join(&hash[2..4])
+        .join(&hash);
+    let cached = std::fs::read(&object)?;
+    let reason = if corrupt {
+        std::fs::write(&object, vec![0; cached.len()])?;
+        "SHA-256 verification"
+    } else {
+        std::fs::remove_file(&object)?;
+        "object missing"
+    };
+    let switched = parent.run_jj(["edit", &first]).success();
+    assert!(switched.stderr.raw().contains("Kept LFS pointer"), "{switched}");
+    assert!(switched.stderr.raw().contains("asset.bin"), "{switched}");
+    assert!(switched.stderr.raw().contains(reason), "{switched}");
+    let pointer = child.read_file("asset.bin");
+    assert!(jj_lib::lfs::Pointer::parse(pointer.as_slice()).is_some());
+
+    std::fs::write(object, cached)?;
+    parent.run_jj(["edit", &second]).success();
+    assert!(jj_lib::lfs::Pointer::parse(child.read_file("asset.bin").as_slice()).is_some());
+    parent
+        .run_jj(["lfs", "checkout", "child/asset.bin"])
+        .success();
+    assert_eq!(child.read_file("asset.bin"), second_payload.as_slice());
+
+    parent.run_jj(["new", "-m", "remove LFS path"]).success();
+    std::fs::remove_file(child.root().join("asset.bin"))?;
+    parent.run_jj(["status"]).success();
+    parent.run_jj(["edit", &second]).success();
+    assert!(jj_lib::lfs::Pointer::parse(child.read_file("asset.bin").as_slice()).is_some());
+    Ok(())
 }
 
 #[test]

@@ -125,14 +125,6 @@ impl TreeMetadata {
             sources,
         })
     }
-
-    #[cfg(feature = "git")]
-    pub(super) fn idle(&self) -> bool {
-        self.proto
-            .pending_lfs_checkout
-            .as_ref()
-            .is_some_and(Vec::is_empty)
-    }
 }
 
 impl TreeState {
@@ -175,11 +167,7 @@ impl TreeState {
         }
         #[cfg(feature = "git")]
         {
-            if self.idle_snapshot_clock().is_none()
-                || !crate::submodule::SubmoduleStates::load_managed(scope)
-                    .ok()?
-                    .modules
-                    .is_empty()
+            if !scope.records("module-status", b"").ok()?.is_empty()
             {
                 return None;
             }
@@ -215,40 +203,6 @@ impl LocalWorkingCopy {
     pub(super) fn tree_metadata(&self) -> Result<&TreeMetadata, WorkingCopyStateError> {
         self.tree_metadata
             .get_or_try_init(|| TreeMetadata::read(self))
-    }
-
-    fn can_skip_lfs_restore(&self, metadata: &TreeMetadata) -> bool {
-        #[cfg(feature = "git")]
-        {
-            if metadata.idle() {
-                return true;
-            }
-            // External clients can populate the shared cache without touching the
-            // worktree. Only a missing objects directory rules out a restore.
-            let objects_exist = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>()
-                .and_then(|backend| crate::lfs::Cache::from_backend(backend).ok())
-                .and_then(|cache| cache.objects_directory_exists().ok());
-            if objects_exist != Some(false) {
-                return false;
-            }
-            if metadata.proto.pending_lfs_checkout.is_some() {
-                return true;
-            }
-            // Large reconstructible records may live only in the current file-state
-            // cache. Missing or invalid cache data still requires discovery.
-            if self.owner_metadata.is_none() && !state_db::cache_safe(&self.state_path) {
-                return false;
-            }
-            let Some(source) = metadata.sources.as_ref().and_then(|sources| sources[0]) else {
-                return false;
-            };
-            file_state_cache::has_offloaded_pending(&self.state_path, source)
-        }
-        #[cfg(not(feature = "git"))]
-        {
-            let _ = metadata;
-            true
-        }
     }
 
     pub(super) async fn snapshot_unchanged(
@@ -314,15 +268,8 @@ impl LocalWorkingCopy {
         if can_use_incremental_paths
             && options.submodule_updates.is_empty()
             && result.1.as_ref().is_some_and(Vec::is_empty)
-            && self.can_skip_lfs_restore(&metadata)
         {
-            let from_file_state_cache =
-                cfg!(feature = "git") && metadata.proto.pending_lfs_checkout.is_none();
-            if from_file_state_cache {
-                tracing::debug!("Reusing working-copy snapshot using cached LFS metadata");
-            } else {
-                tracing::debug!("Reusing working-copy snapshot without loading file states");
-            }
+            tracing::debug!("Reusing working-copy snapshot without loading file states");
             return Ok(Some(metadata.tree.clone()));
         }
         // External ignore/config changes do not necessarily produce Watchman

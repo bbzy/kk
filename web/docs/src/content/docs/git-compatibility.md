@@ -100,10 +100,11 @@ pointers in Git. Newly tracked ordinary files above `snapshot.max-new-file-size`
 also use LFS without changing `.gitattributes`; kk records these paths in a
 generated, versioned `.kklfs` file. Already tracked ordinary files are not
 converted based on size. Explicit filter attributes take precedence. LFS files
-preserve their exact bytes. Normal snapshots and revision/sparse checkouts
-automatically replace unchanged pointers with available cached contents, including
-when the revision has not changed. Missing contents remain pointers; these operations
-never download payloads. `kk diff`,
+preserve their exact bytes. New working-copy paths start as pointers, even when
+their contents are cached. Snapshots leave pointers in place. Switching
+revisions or submodule pins keeps an already checked-out file materialized when
+the target contents are available locally. If the target LFS object is
+unavailable, kk writes its pointer and reports the reason. `kk diff`,
 `kk file show`, and kkui continue displaying the recorded pointers. Pointer
 conflicts are merged as whole objects rather than independent text lines.
 
@@ -115,8 +116,9 @@ Push publishes tracked revisions together with their LFS contents:
 | `kk push` | Upload selected targets' LFS contents and history, then push Git refs. |
 | `kk lfs list` | List current-revision LFS files, object IDs, sizes, and cache presence. |
 | `kk lfs fetch [PATH]...` | Download selected current-revision payloads and restore their unchanged working pointers. |
+| `kk lfs checkout [PATH]...` | Restore unchanged working pointers from the local LFS cache. |
 
-Both commands use the recorded current working-copy revision without
+The `kk lfs` commands use the recorded working-copy revision without
 snapshotting or rewriting it. Run `kk lfs fetch assets/foo.bin` to download one
 file, or `kk lfs fetch assets/foo.bin assets/bar.bin` to download several.
 Each argument is an exact file path relative to the current directory.
@@ -141,8 +143,8 @@ markers red. It respects the global color setting; use `kk --color=always lfs
 list` to force colors. Cache presence describes the local object cache, not
 whether the working file has been materialized or the remote has the object.
 
-After cloning or selecting a fetched revision, run `kk lfs fetch`. Before
-publishing edits, use `kk push`: it uploads the selected bookmarks' and tags'
+Use `kk lfs checkout` for cached objects, or `kk lfs fetch` to download and
+restore them. Before publishing edits, use `kk push`: it uploads the selected bookmarks' and tags'
 current and historical contents before updating any remote refs. Selecting an
 unchanged bookmark or tag also checks and repairs missing remote contents.
 Upload failure prevents reference updates; already uploaded contents remain
@@ -152,14 +154,15 @@ For HTTP LFS endpoints, objects already present remotely do not require local
 copies. The git-lfs standalone adapter for `file://` endpoints can still require
 local copies even when the destination already contains them.
 
-Automatic restoration preserves edited files, user deletions, conflicts, and
-sparse exclusions. `kk lfs fetch` immediately restores successfully downloaded
-contents even if another download fails, leaves unavailable objects as pointers,
-and reports failure. `--ignore-working-copy`, `--no-integrate-operation`, and
-historical operation selection allow cache downloads without updating working
-files. `kk lfs list` remains read-only. When another workspace fills the shared
-cache, the next normal working-copy synchronization restores available contents;
-no background process or separate checkout/pull command is needed.
+`kk lfs checkout` and `kk lfs fetch` preserve edited files, user deletions,
+conflicts, and sparse exclusions. Checkout uses only cached objects. It also
+accepts exact paths into loaded submodules. Run it without paths from inside a
+loaded submodule to restore all of that submodule’s unchanged pointers. A
+missing or damaged object leaves the pointer in place and produces a warning. Fetch restores successful downloads
+even if another download fails, leaves unavailable objects as pointers, and
+reports failure. With `--ignore-working-copy`, `--no-integrate-operation`, or
+historical operation selection, fetch updates only the cache. LFS objects can
+be shared by workspaces, while each workspace has its own checked-out files.
 
 Install the external `git-lfs` client for `kk lfs fetch` and LFS-enabled `kk push`.
 Local conversion and checkout do not require it, and no Git hooks or global filter installation

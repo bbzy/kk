@@ -12,14 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::io::Write as _;
 
 use jj_lib::git::GitSubprocessOptions;
 use jj_lib::lfs;
 use jj_lib::local_working_copy::LockedLocalWorkingCopy;
+use jj_lib::matchers::EverythingMatcher;
 use jj_lib::matchers::FilesMatcher;
+use jj_lib::metadata::Identity;
+use jj_lib::metadata::ROOT;
 use jj_lib::repo::Repo as _;
+use jj_lib::repo_path::RepoPathBuf;
+use jj_lib::submodule::managed::ManagedModules;
+use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
 
 use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
@@ -54,6 +61,15 @@ pub enum LfsCommand {
         #[arg(value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
         paths: Vec<String>,
     },
+    /// Restore unchanged working pointers from the local LFS cache
+    ///
+    /// Uses the recorded revision without snapshotting or contacting the remote.
+    /// Local edits, deletions, conflicts, and sparse exclusions are preserved.
+    Checkout {
+        /// Exact file paths relative to the current directory (default: all LFS files)
+        #[arg(value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
+        paths: Vec<String>,
+    },
 }
 
 pub async fn cmd_lfs(
@@ -69,6 +85,10 @@ pub async fn cmd_lfs(
     let repo = workspace_command.repo().clone();
     let commit = repo.store().get_commit_async(&commit_id).await?;
     jj_lib::git::get_git_backend(repo.store())?;
+    if let LfsCommand::Checkout { paths } = subcommand {
+        return checkout_cached_lfs(ui, &mut workspace_command, paths).await;
+    }
+
     let LfsCommand::Fetch { paths } = subcommand else {
         let entries = lfs::list_files(
             repo.store(),
@@ -151,4 +171,114 @@ pub async fn cmd_lfs(
     }
 
     transfer_result.map_err(|err| user_error_with_message("LFS transfer failed", err))
+}
+
+async fn checkout_cached_lfs(
+    ui: &Ui,
+    workspace: &mut crate::cli_util::WorkspaceCommandHelper,
+    paths: &[String],
+) -> Result<(), CommandError> {
+    workspace.check_working_copy_writable()?;
+    let paths = paths
+        .iter()
+        .map(|path| workspace.parse_file_path(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let all_paths = paths.is_empty();
+    let cwd = workspace
+        .parse_file_path(".")
+        .unwrap_or_else(|_| jj_lib::repo_path::RepoPath::root().to_owned());
+    let root = workspace.workspace_root().to_owned();
+    let settings = workspace.settings().clone();
+    let owner = workspace
+        .workspace()
+        .repo_loader()
+        .owner_metadata()
+        .cloned();
+    let registry = owner
+        .as_ref()
+        .map(|_| crate::commands::submodule::managed_registry(workspace))
+        .transpose()?;
+    let operation = workspace.repo().op_id().clone();
+    let (mut locked, _) = workspace.start_working_copy_mutation().await?;
+
+    let mut groups = BTreeMap::new();
+    if all_paths {
+        let (module, _) = lfs_checkout_destination(registry.as_ref(), cwd)?;
+        groups.insert(module, Vec::new());
+    } else {
+        for path in paths {
+            let (module, path) = lfs_checkout_destination(registry.as_ref(), path)?;
+            groups.entry(module).or_insert_with(Vec::new).push(path);
+        }
+    }
+
+    let mut restored = 0;
+    if let Some(paths) = groups.remove(&ROOT) {
+        let local = locked
+            .locked_wc()
+            .downcast_mut::<LockedLocalWorkingCopy>()
+            .ok_or_else(|| user_error("Restoring LFS contents requires a local working copy"))?;
+        let stats = if all_paths {
+            local.checkout_cached_lfs(&EverythingMatcher).await
+        } else {
+            local.checkout_cached_lfs(&FilesMatcher::new(&paths)).await
+        };
+        restored += stats.map_err(user_error)?.updated_files;
+    }
+
+    if let Some(registry) = &registry {
+        let tree_settings =
+            jj_lib::local_working_copy::TreeStateSettings::try_from_user_settings(&settings)?;
+        for (id, paths) in groups {
+            let mut module = ManagedModuleWorkingCopy::load(
+                registry.load_store(id, &settings).map_err(user_error)?,
+                registry.working_directory(&root, id)?,
+                root.join(".kk/managed-cache")
+                    .join(jj_lib::hex_util::encode_hex(&id)),
+                &tree_settings,
+                registry.scope(id),
+            )
+            .map_err(user_error)?;
+            let stats = if all_paths {
+                module.checkout_cached_lfs(&EverythingMatcher).await
+            } else {
+                module.checkout_cached_lfs(&FilesMatcher::new(&paths)).await
+            };
+            restored += stats.map_err(user_error)?.updated_files;
+        }
+    }
+
+    locked.finish(operation).await?;
+    if let Some(owner) = owner {
+        owner.commit().map_err(user_error)?;
+    }
+
+    writeln!(ui.status(), "Materialized {restored} LFS files.")?;
+    Ok(())
+}
+
+fn lfs_checkout_destination(
+    registry: Option<&ManagedModules>,
+    mut path: RepoPathBuf,
+) -> Result<(Identity, RepoPathBuf), CommandError> {
+    let mut module = ROOT;
+    if let Some(registry) = registry {
+        while let Some((prefix, child)) = registry
+            .placements(module)?
+            .into_iter()
+            .find(|(prefix, _)| path.starts_with(prefix))
+        {
+            if ManagedModuleWorkingCopy::loaded_commit(&registry.scope(child))
+                .map_err(user_error)?
+                .is_none()
+            {
+                return Err(user_error(format!("Submodule for {path:?} is not loaded")));
+            }
+
+            module = child;
+            path = path.strip_prefix(&prefix).unwrap().to_owned();
+        }
+    }
+
+    Ok((module, path))
 }

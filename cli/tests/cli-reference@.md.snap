@@ -73,6 +73,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk lfs`↴](#kk-lfs)
 * [`kk lfs list`↴](#kk-lfs-list)
 * [`kk lfs fetch`↴](#kk-lfs-fetch)
+* [`kk lfs checkout`↴](#kk-lfs-checkout)
 * [`kk log`↴](#kk-log)
 * [`kk metaedit`↴](#kk-metaedit)
 * [`kk migrate`↴](#kk-migrate)
@@ -2081,6 +2082,7 @@ Manage the contents referenced by LFS pointers
 
 * `list` — List current-revision LFS files, object IDs, sizes, and cache presence
 * `fetch` — Download current-revision LFS objects and restore unchanged working files
+* `checkout` — Restore unchanged working pointers from the local LFS cache
 
 
 
@@ -2103,6 +2105,20 @@ Download current-revision LFS objects and restore unchanged working files
 Available contents replace unchanged pointers automatically. Local edits, deletions, conflicts, and sparse exclusions are preserved. Downloads do not snapshot or rewrite the revision. With --ignore-working-copy or a historical operation, only the cache is updated.
 
 **Usage:** `kk lfs fetch [PATH]...`
+
+###### **Arguments:**
+
+* `<PATH>` — Exact file paths relative to the current directory (default: all LFS files)
+
+
+
+## `kk lfs checkout`
+
+Restore unchanged working pointers from the local LFS cache
+
+Uses the recorded revision without snapshotting or contacting the remote. Local edits, deletions, conflicts, and sparse exclusions are preserved.
+
+**Usage:** `kk lfs checkout [PATH]...`
 
 ###### **Arguments:**
 
@@ -3506,7 +3522,7 @@ $ kk run -j 4 -- pre-commit run .github/pre-commit.yaml
 
 Remove eligible published immutable history
 
-Keeps complete boundary snapshots and all mutable or unpublished commits. Resets old operation history and protects ordinary fetches from restoring the discarded commits. Use `kk fetch --unshallow` to restore available remote history explicitly. Recursively processes initialized submodules, including cached working copies, with the same options. Does not remove LFS payloads.
+Keeps complete boundary snapshots and all mutable or unpublished commits. Resets old operation history. Native Git fetches and verified snapshot imports may restore previously pruned commits. Use `kk fetch --unshallow` to deepen the current shallow boundaries explicitly. Recursively processes initialized submodules, including cached working copies, with the same options. Does not remove LFS payloads.
 
 **Usage:** `kk shallow [OPTIONS]`
 

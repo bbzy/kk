@@ -84,8 +84,10 @@ fn test_bundle_cli_restore_preserves_workspace_and_metadata_without_headers() ->
         .run_jj(["bundle", "apply", "../test.kkbundle"])
         .success();
     assert_eq!(target.current_operation_id(), operation);
-    // LFS payloads must be available without a remote or a transfer command.
+    // The bundle supplies local objects without materializing new paths.
     target.run_jj(["edit", &base]).success();
+    assert!(Pointer::parse(target.read_file("data.bin").as_slice()).is_some());
+    target.run_jj(["lfs", "checkout", "data.bin"]).success();
     assert_eq!(
         fs::read(target.root().join("data.bin"))?,
         b"first payload\0\r\n"
@@ -363,6 +365,8 @@ fn test_bundle_sync_default_init_single_package_and_repeat() -> TestResult {
             .contains("doesn't exist")
     );
     assert_eq!(target.read_file("added"), "new");
+    assert!(Pointer::parse(target.read_file("data.bin").as_slice()).is_some());
+    target.run_jj(["lfs", "checkout", "data.bin"]).success();
     assert_eq!(target.read_file("data.bin"), b"second\0\xfe".as_slice());
     assert!(!target.root().join("delete").exists());
     assert!(!target.root().join("side").exists());
@@ -782,6 +786,10 @@ fn test_bundle_sync_owner_module_offline(
         .run_jj(["submodule", "load", "--recursive"])
         .success();
     assert_eq!(target.read_file("child/file"), "unpushed module contents\n");
+    assert!(Pointer::parse(target.read_file("child/asset.bin").as_slice()).is_some());
+    target
+        .run_jj(["lfs", "checkout", "child/asset.bin"])
+        .success();
     assert_eq!(target.read_file("child/asset.bin"), payload);
     if nested {
         assert_eq!(
@@ -824,6 +832,10 @@ fn test_bundle_sync_owner_module_offline(
         recovery.read_file("child/file"),
         "unpushed module contents\n"
     );
+    assert!(Pointer::parse(recovery.read_file("child/asset.bin").as_slice()).is_some());
+    recovery
+        .run_jj(["lfs", "checkout", "child/asset.bin"])
+        .success();
     assert_eq!(recovery.read_file("child/asset.bin"), payload);
     if nested {
         assert_eq!(
@@ -974,6 +986,10 @@ fn test_bundle_sync_owner_module_offline(
     );
     empty.run_jj(["submodule", "load", "--recursive"]).success();
     assert_eq!(empty.read_file("child/file"), "pulled module contents\n");
+    assert!(Pointer::parse(empty.read_file("child/asset.bin").as_slice()).is_some());
+    empty
+        .run_jj(["lfs", "checkout", "child/asset.bin"])
+        .success();
     assert_eq!(empty.read_file("child/asset.bin"), payload);
     source
         .run_jj(["bundle", "sync-to", &sync_destination(&empty)])
@@ -1159,6 +1175,8 @@ fn test_bundle_sync_lfs_only_and_lost_acknowledgement() -> TestResult {
     assert_eq!(target.current_operation_id(), operation);
     source.run_jj(["bundle", "sync-to", &destination]).success();
     assert!(captured_sync_bundle(&env).is_empty());
+    assert_eq!(target.read_file("data.bin"), encoded.as_bytes());
+    target.run_jj(["lfs", "checkout", "data.bin"]).success();
     assert_eq!(
         target.read_file("data.bin"),
         b"LFS contents\0\xff".as_slice()
@@ -1410,6 +1428,8 @@ fn test_bundle_sync_from_lfs_repair_and_lost_acknowledgement() -> TestResult {
     source.write_file("data.bin", &encoded);
     target.run_jj(["bundle", "sync-from", &remote]).success();
     assert!(fs::read(env.env_root().join("sync-bundle"))?.is_empty());
+    assert_eq!(target.read_file("data.bin"), encoded.as_bytes());
+    target.run_jj(["lfs", "checkout", "data.bin"]).success();
     assert_eq!(
         target.read_file("data.bin"),
         b"LFS contents\0\xff".as_slice()

@@ -59,6 +59,7 @@ use crate::ui::Ui;
 
 mod managed_commands;
 pub(crate) use managed_commands::modules_in_commit;
+pub(crate) use managed_commands::registry as managed_registry;
 mod managed_snapshot;
 #[cfg(feature = "watchman")]
 pub(crate) mod snapshot;

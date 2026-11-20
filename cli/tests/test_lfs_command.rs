@@ -81,7 +81,7 @@ fn test_lfs_size_threshold_only_converts_new_files() -> TestResult {
 }
 
 #[test]
-fn test_lfs_automatic_materialization_keeps_the_revision_and_user_edits() -> TestResult {
+fn test_lfs_explicit_checkout_keeps_the_revision_and_user_edits() -> TestResult {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
     let work = test_env.work_dir("repo");
@@ -103,6 +103,14 @@ fn test_lfs_automatic_materialization_keeps_the_revision_and_user_edits() -> Tes
         "status",
     ])
     .success();
+    assert_eq!(work.read_file("file.bin"), encoded);
+    work.run_jj([
+        "--config=git.executable-path='missing-git-binary'",
+        "lfs",
+        "checkout",
+        "file.bin",
+    ])
+    .success();
     assert_eq!(fs::read(work.root().join("file.bin"))?, payload);
     assert_eq!(recorded_commit(&work), before);
     assert_eq!(work.current_operation_id(), operation);
@@ -116,13 +124,13 @@ fn test_lfs_automatic_materialization_keeps_the_revision_and_user_edits() -> Tes
     );
     assert_eq!(recorded_commit(&work), before);
     work.write_file("file.bin", "edited actual contents");
-    work.run_jj(["status"]).success();
+    work.run_jj(["lfs", "checkout"]).success();
     assert_eq!(
         fs::read(work.root().join("file.bin"))?,
         b"edited actual contents"
     );
     fs::remove_file(work.root().join("file.bin"))?;
-    work.run_jj(["status"]).success();
+    work.run_jj(["lfs", "checkout"]).success();
     assert!(!work.root().join("file.bin").exists());
     Ok(())
 }
@@ -152,6 +160,14 @@ fn test_lfs_missing_cache_sparse_and_read_only_commands() -> TestResult {
     work.write_file("file.bin", &encoded);
     work.run_jj(["status"]).success();
     assert_eq!(fs::read(work.root().join("file.bin"))?, encoded.as_bytes());
+    let missing = work.run_jj(["lfs", "checkout", "file.bin"]).success();
+    assert!(missing.stderr.raw().contains("object missing"), "{missing}");
+    assert!(
+        !work
+            .run_jj(["--ignore-working-copy", "lfs", "checkout"])
+            .status
+            .success()
+    );
     fs::write(&object, b"payload")?;
     work.run_jj(["--ignore-working-copy", "status"]).success();
     work.run_jj(["lfs", "list"]).success();
@@ -159,8 +175,53 @@ fn test_lfs_missing_cache_sparse_and_read_only_commands() -> TestResult {
     work.run_jj(["sparse", "set", "--clear"]).success();
     work.run_jj(["status"]).success();
     assert!(!work.root().join("file.bin").exists());
+    work.run_jj(["lfs", "checkout"]).success();
+    assert!(!work.root().join("file.bin").exists());
     work.run_jj(["sparse", "set", "--add", "."]).success();
+    assert_eq!(work.read_file("file.bin"), encoded);
+    work.run_jj(["lfs", "checkout"]).success();
     assert_eq!(fs::read(work.root().join("file.bin"))?, b"payload");
+    Ok(())
+}
+
+#[test]
+fn test_lfs_checkout_keeps_corrupt_pointer_and_restores_available_objects() -> TestResult {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work = test_env.work_dir("repo");
+    work.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    work.write_file("bad.bin", b"damaged cache object");
+    work.write_file("good.bin", b"available contents");
+    work.run_jj(["status"]).success();
+
+    let pointers: Vec<_> = ["bad.bin", "good.bin"]
+        .iter()
+        .map(|path| {
+            work.run_jj(["file", "show", path])
+                .success()
+                .stdout
+                .raw()
+                .to_owned()
+        })
+        .collect();
+    for (path, pointer) in ["bad.bin", "good.bin"].iter().zip(&pointers) {
+        work.write_file(path, pointer);
+    }
+
+    let bad = Pointer::parse(pointers[0].as_bytes()).unwrap();
+    let hash = bad.oid.to_string();
+    let object = work
+        .git_dir()
+        .join("lfs/objects")
+        .join(&hash[..2])
+        .join(&hash[2..4])
+        .join(&hash);
+    fs::write(object, vec![0; bad.size as usize])?;
+    let result = work.run_jj(["lfs", "checkout"]).success();
+    assert!(result.stderr.raw().contains("Kept LFS pointer"), "{result}");
+    assert!(result.stderr.raw().contains("bad.bin"), "{result}");
+    assert_eq!(work.read_file("bad.bin"), pointers[0].as_str());
+    assert_eq!(work.read_file("good.bin"), "available contents");
     Ok(())
 }
 
@@ -309,7 +370,7 @@ fn test_lfs_list_uses_theme_labels_and_color_choice() -> TestResult {
 fn test_lfs_command_arguments() {
     let test_env = TestEnvironment::default();
     let help = test_env.run_jj_in(".", ["lfs", "--help"]).success();
-    for command in ["list", "fetch"] {
+    for command in ["list", "fetch", "checkout"] {
         assert!(help.stdout.raw().contains(command));
         assert_eq!(
             test_env
@@ -459,7 +520,7 @@ fn test_lfs_completion_lists_all_commands() {
                 .args(["--", "kk", "lfs", ""])
         })
         .success();
-    for name in ["list", "fetch"] {
+    for name in ["list", "fetch", "checkout"] {
         assert!(
             output.stdout.raw().lines().any(|line| line == name),
             "{output}"
@@ -470,7 +531,7 @@ fn test_lfs_completion_lists_all_commands() {
 #[test]
 fn test_redundant_lfs_commands_are_removed() {
     let test_env = TestEnvironment::default();
-    for command in ["checkout", "pull", "push"] {
+    for command in ["pull", "push"] {
         let output = test_env.run_jj_in(".", ["lfs", command]);
         assert!(!output.status.success());
         assert!(

@@ -19,7 +19,6 @@ use jj_lib::bundle::sync::ModuleInventory;
 use jj_lib::bundle::sync::ModuleMissing;
 use jj_lib::bundle::sync::SyncPlan;
 use jj_lib::git::GitSettings;
-use jj_lib::local_working_copy::LockedLocalWorkingCopy;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::Repo as _;
 use jj_lib::revset::RevsetExpression;
@@ -1045,23 +1044,6 @@ async fn receive_transfer(
                 "Commits were synchronized, but checkout was blocked by existing files",
             ));
         }
-        // Importing missing LFS contents may require materializing pointers even
-        // when the current commit and its recorded tree did not change.
-        let result: Result<(), CommandError> = async {
-            let op_id = workspace.repo().op_id().clone();
-            let (mut locked, _) = workspace.start_working_copy_mutation().await?;
-            let wc = locked
-                .locked_wc()
-                .downcast_mut::<LockedLocalWorkingCopy>()
-                .ok_or_else(|| user_error("Sync checkout requires a local working copy"))?;
-            wc.checkout_lfs().await.map_err(user_error)?;
-            locked.finish(op_id).await?;
-            Ok(())
-        }
-        .await;
-        result.map_err(|err| {
-            err.hinted("Commits were synchronized, but LFS checkout did not finish.")
-        })?;
     } else {
         let tx = tx.into_inner();
         if tx.repo().has_changes() {

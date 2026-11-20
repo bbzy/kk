@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::fs::Metadata;
 use std::io;
+use std::io::Read as _;
+use std::path::Path;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
@@ -48,11 +50,6 @@ struct PendingLfsFile {
 }
 
 impl PendingLfsCheckout {
-    #[cfg(feature = "watchman")]
-    pub(super) fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.encoded.as_ref().is_none_or(Vec::is_empty)
-    }
-
     pub(super) fn is_encoded(&self) -> bool {
         self.encoded.is_some()
     }
@@ -162,6 +159,92 @@ impl PendingLfsCheckout {
         }
         .encode_to_vec()
     }
+}
+
+/// Retains the on-disk representation of a tracked LFS path during checkout.
+pub(super) fn retain_materialization(
+    store: &jj_core::store::Store,
+    cache: &Cache,
+    before: &jj_core::backend::MergedTreeValue,
+    file: &mut jj_core::conflicts::MaterializedFileValue,
+    disk_path: &Path,
+) -> Result<Option<Metadata>, CheckoutError> {
+    let Some(TreeValue::File { id, .. }) = before.as_normal() else {
+        return Ok(None);
+    };
+    reject_reserved_existing_path(disk_path)?;
+    let metadata = match disk_path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(super::checkout_error_for_stat_error(err, disk_path)),
+    };
+    let read_pointer = |id| {
+        crate::lfs::state::small_contents(store, id).map_err(|err| CheckoutError::Other {
+            message: format!("Failed to read LFS pointer for {}", disk_path.display()),
+            err: err.into(),
+        })
+    };
+    let Some(previous) = read_pointer(id)?.and_then(|bytes| Pointer::parse(&bytes)) else {
+        return Ok(None);
+    };
+    if metadata.len() != previous.size {
+        return Ok(None);
+    }
+    if metadata.len() < jj_core::lfs_pointer::POINTER_LIMIT {
+        let mut bytes = Vec::new();
+        open_working_file(disk_path)
+            .and_then(|file| {
+                file.take(jj_core::lfs_pointer::POINTER_LIMIT)
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(|err| super::checkout_error_for_stat_error(err, disk_path))?;
+        if Pointer::parse(&bytes).is_some() {
+            return Ok(None);
+        }
+    }
+
+    let Some(target) = read_pointer(&file.id)?.and_then(|bytes| Pointer::parse(&bytes)) else {
+        return Ok(None);
+    };
+    if target.can_materialize() && previous.oid == target.oid && previous.size == target.size {
+        return Ok(Some(metadata));
+    }
+
+    match cache.open(&target) {
+        Ok(Some(payload)) => file.reader = Box::pin(futures::io::AllowStdIo::new(payload)),
+        Ok(None) => warn_unavailable(
+            disk_path,
+            "object missing or unsupported in the local LFS cache",
+        ),
+        Err(err) => warn_unavailable(disk_path, err),
+    }
+    Ok(None)
+}
+
+pub(super) fn open_working_file(path: &Path) -> io::Result<fs::File> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::Mode;
+        use rustix::fs::OFlags;
+
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        Ok(fs::File::from(rustix::fs::open(
+            path,
+            flags,
+            Mode::empty(),
+        )?))
+    }
+    #[cfg(not(unix))]
+    fs::File::open(path)
+}
+
+fn warn_unavailable(path: &Path, reason: impl std::fmt::Display) {
+    tracing::warn!(
+        target: "kk_lfs_checkout",
+        "Kept LFS pointer at {}: {reason}",
+        path.display()
+    );
 }
 
 enum Materialization {
@@ -285,9 +368,10 @@ impl TreeState {
     }
 
     /// Restores only known pending pointers. An initialized empty set is O(1).
-    pub(super) async fn materialize_pending_lfs(
+    async fn materialize_pending_lfs(
         &mut self,
         matcher: &dyn Matcher,
+        best_effort: bool,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
         let mut stats = CheckoutStats::default();
         let Some(pending) = &self.pending_lfs_checkout else {
@@ -303,23 +387,6 @@ impl TreeState {
                 message: "Failed to open LFS cache".to_owned(),
                 err: err.into(),
             })?;
-        let mut objects_exist = None;
-        let mut rebuilt = false;
-        if pending.encoded.is_some() {
-            match cache.objects_directory_exists() {
-                // No payload can be restored. Keep the wire bytes without
-                // allocating and parsing every pending pointer. Explicit
-                // checkout decodes them in refresh_pending_lfs first.
-                Ok(false) => return Ok((stats, false)),
-                Ok(true) => objects_exist = Some(true),
-                Err(_) => {}
-            }
-            if !self.pending_lfs_checkout.as_mut().unwrap().decode() {
-                self.pending_lfs_checkout = None;
-                self.refresh_pending_lfs(&EverythingMatcher).await?;
-                rebuilt = true;
-            }
-        }
         let sparse_matcher = self.sparse_matcher();
         let pending = self.pending_lfs_checkout.as_ref().unwrap();
         let mut finished = Vec::new();
@@ -329,43 +396,10 @@ impl TreeState {
                 continue;
             }
             let PendingLfsFile { bytes, pointer } = file;
-            if !sparse_matcher.matches(path) || !pointer.can_materialize() {
+            if !sparse_matcher.matches(path) {
                 finished.push(path.clone());
                 stats.skipped_files += 1;
                 continue;
-            }
-            let exists = match objects_exist {
-                Some(exists) => exists,
-                None => {
-                    let exists =
-                        cache
-                            .objects_directory_exists()
-                            .map_err(|err| CheckoutError::Other {
-                                message: "Failed to inspect LFS cache".to_owned(),
-                                err: err.into(),
-                            })?;
-                    objects_exist = Some(exists);
-                    exists
-                }
-            };
-            if !exists {
-                stats.skipped_files += 1;
-                continue;
-            }
-            // Missing payloads cannot change the working file. Keep the pending
-            // state and avoid reading it until there is something to restore.
-            match cache.object_path(pointer).symlink_metadata() {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    stats.skipped_files += 1;
-                    continue;
-                }
-                Err(err) => {
-                    return Err(CheckoutError::Other {
-                        message: "Failed to inspect LFS cache".to_owned(),
-                        err: err.into(),
-                    });
-                }
-                Ok(_) => {}
             }
 
             let disk_path = path.to_fs_path(&self.working_copy_path)?;
@@ -394,8 +428,22 @@ impl TreeState {
                 {
                     return Ok(Materialization::Obsolete);
                 }
-                let Some(mut payload) = cache.open(pointer)? else {
-                    return Ok(Materialization::Pending);
+                let mut payload = match cache.open(pointer) {
+                    Ok(Some(payload)) => payload,
+                    Ok(None) => {
+                        if best_effort {
+                            warn_unavailable(
+                                &disk_path,
+                                "object missing or unsupported in the local LFS cache",
+                            );
+                        }
+                        return Ok(Materialization::Pending);
+                    }
+                    Err(err) if best_effort => {
+                        warn_unavailable(&disk_path, err);
+                        return Ok(Materialization::Pending);
+                    }
+                    Err(err) => return Err(err),
                 };
                 let parent = disk_path.parent().expect("tracked file has a parent");
                 let mut temporary = NamedTempFile::new_in(parent)?;
@@ -436,7 +484,7 @@ impl TreeState {
                 Materialization::Pending => stats.skipped_files += 1,
             }
         }
-        let changed = rebuilt || !finished.is_empty();
+        let changed = !finished.is_empty();
         let pending = self.pending_lfs_checkout.as_mut().unwrap();
         for path in finished {
             pending.files.remove(&path);
@@ -446,12 +494,13 @@ impl TreeState {
     }
 
     /// Explicit refreshes also discover pointers put back by external writers.
-    pub(super) async fn checkout_lfs(
+    pub async fn checkout_lfs(
         &mut self,
         matcher: &dyn Matcher,
+        best_effort: bool,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
         let changed = self.refresh_pending_lfs(matcher).await?;
-        let (stats, materialized) = self.materialize_pending_lfs(matcher).await?;
+        let (stats, materialized) = self.materialize_pending_lfs(matcher, best_effort).await?;
         Ok((stats, changed || materialized))
     }
 }

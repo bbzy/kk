@@ -625,6 +625,7 @@ fn read_cache(
 }
 
 #[cfg(all(feature = "watchman", feature = "git"))]
+#[cfg(test)]
 pub(super) fn has_offloaded_pending(directory: &Path, expected: Signature) -> bool {
     let check =
         || -> io::Result<bool> {

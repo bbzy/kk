@@ -188,7 +188,8 @@ workspace files and refs are preserved during recovery. Checkout follows
 publication. Blocked files, checkout errors, and
 lost SSH completion responses are reported as failures; commits may already
 have been imported. Retrying renegotiates the missing identities. A zero-bundle
-retry can still switch the working copy and materialize cached LFS contents.
+retry can still switch the working copy. Use `kk lfs checkout` to restore
+pointers from synchronized LFS objects.
 Other remote commands cannot run during the import's exclusive maintenance lock.
 
 Both directions use the hidden `bundle sync-receive` protocol endpoint. It

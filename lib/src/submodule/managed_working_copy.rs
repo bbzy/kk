@@ -344,6 +344,19 @@ impl ManagedModuleWorkingCopy {
         Ok(stats)
     }
 
+    /// Materializes cached LFS contents without changing the module's pin.
+    pub async fn checkout_cached_lfs(
+        &mut self,
+        matcher: &dyn crate::matchers::Matcher,
+    ) -> Result<CheckoutStats, ManagedModuleError> {
+        let (stats, changed) = self.tree.checkout_lfs(matcher, true).await?;
+        if changed {
+            self.tree.save()?;
+        }
+
+        Ok(stats)
+    }
+
     /// Restores the intended baseline after an interrupted checkout, preserving
     /// every working file. A subsequent full snapshot records partial writes and
     /// user edits as local changes instead of replaying writes over them.
@@ -373,10 +386,10 @@ impl ManagedModuleWorkingCopy {
             .prepare_shared_watchman_query(previous_clock, config, result);
     }
 
-    /// Returns a cursor only when no LFS discovery or restore is pending.
+    /// Returns the latest filesystem-monitor cursor.
     #[cfg(feature = "watchman")]
-    pub fn idle_snapshot_clock(&self) -> Option<crate::protos::local_working_copy::WatchmanClock> {
-        self.tree.idle_snapshot_clock()
+    pub fn snapshot_coverage_clock(&self) -> Option<crate::protos::local_working_copy::WatchmanClock> {
+        self.tree.snapshot_coverage_clock()
     }
 
     /// Scans files and prepares a Git commit. Repeated edits in one owner change

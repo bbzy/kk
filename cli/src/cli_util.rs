@@ -234,7 +234,8 @@ impl TracingSubscription {
         let filter = tracing_subscriber::EnvFilter::builder()
             .with_default_directive(tracing::metadata::LevelFilter::ERROR.into())
             .with_env_var(Self::ENV_VAR_NAME)
-            .from_env_lossy();
+            .from_env_lossy()
+            .add_directive("kk_lfs_checkout=warn".parse().expect("valid log directive"));
         let (filter, reload_log_filter) = tracing_subscriber::reload::Layer::new(filter);
 
         let (chrome_tracing_layer, chrome_tracing_flush_guard) = match std::env::var("KK_TRACE") {

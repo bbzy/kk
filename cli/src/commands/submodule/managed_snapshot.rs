@@ -606,7 +606,7 @@ impl Observer<'_> {
             {
                 use jj_local_working_copy::protos::local_working_copy::watchman_clock::WatchmanClock as Clock;
                 let proof = self.query.as_ref().and_then(|query| {
-                    let Clock::StringClock(clock) = module.idle_snapshot_clock()?.watchman_clock?
+                    let Clock::StringClock(clock) = module.snapshot_coverage_clock()?.watchman_clock?
                     else {
                         return None;
                     };

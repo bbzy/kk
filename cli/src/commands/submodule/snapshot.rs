@@ -771,7 +771,7 @@ impl Prepared {
             && let Some(metadata) = metadata_fingerprint(child.workspace()).await
             && let Some(WatchmanClock {
                 watchman_clock: Some(ClockValue::StringClock(clock)),
-            }) = local.idle_snapshot_clock().await.ok().flatten()
+            }) = local.snapshot_coverage_clock().await.ok().flatten()
             && file_fingerprint(
                 child.workspace(),
                 command,

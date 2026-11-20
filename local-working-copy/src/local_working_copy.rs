@@ -395,11 +395,14 @@ impl ExecBit {
 #[cfg_attr(not(unix), expect(unused_variables))]
 fn set_executable(exec_bit: ExecBit, disk_path: &Path) -> Result<(), io::Error> {
     #[cfg(unix)]
-    {
-        let mode = if exec_bit.0 { 0o755 } else { 0o644 };
-        fs::set_permissions(disk_path, fs::Permissions::from_mode(mode))?;
-    }
+    fs::set_permissions(disk_path, executable_permissions(exec_bit))?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn executable_permissions(exec_bit: ExecBit) -> fs::Permissions {
+    let mode = if exec_bit.0 { 0o755 } else { 0o644 };
+    fs::Permissions::from_mode(mode)
 }
 
 /// Type of a file tracked in the working copy.
@@ -2141,13 +2144,12 @@ impl TreeState {
         *self.prepared_watchman_query.lock().unwrap() = Some(prepared);
     }
 
-    /// A reusable cursor exists only after LFS discovery and restoration are idle.
+    /// Returns the latest filesystem-monitor cursor for this working copy.
     #[cfg(all(feature = "watchman", feature = "git"))]
-    pub fn idle_snapshot_clock(&self) -> Option<crate::protos::local_working_copy::WatchmanClock> {
-        self.pending_lfs_checkout
-            .as_ref()
-            .filter(|pending| pending.is_empty())
-            .and(self.watchman_clock.clone())
+    pub fn snapshot_coverage_clock(
+        &self,
+    ) -> Option<crate::protos::local_working_copy::WatchmanClock> {
+        self.watchman_clock.clone()
     }
 
     /// Queries Watchman for files changed since the last recorded clock.
@@ -2227,24 +2229,7 @@ impl TreeState {
         let was_validated = self.file_states.snapshot_validated;
         let (is_dirty, stats) = self.snapshot_files(options).await?;
         #[cfg(feature = "git")]
-        let mut is_dirty = is_dirty;
-        #[cfg(feature = "git")]
         {
-            let result = async {
-                let mut changed = false;
-                if self.pending_lfs_checkout.is_none() {
-                    changed |= self.refresh_pending_lfs(&EverythingMatcher).await?;
-                }
-                // Shared caches can change without a working-copy notification.
-                // Only pending pointers need to be checked after discovery.
-                changed |= self.materialize_pending_lfs(&EverythingMatcher).await?.1;
-                Ok::<_, CheckoutError>(changed)
-            }
-            .await;
-            is_dirty |= result.map_err(|err| SnapshotError::Other {
-                message: "Failed to restore cached LFS contents".to_owned(),
-                err: err.into(),
-            })?;
             // Read-only discovery can rebuild missing derived summaries even
             // when no file state needs saving. Keep them for the next command.
             if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
@@ -2671,33 +2656,10 @@ impl TreeState {
             new_tree
         };
         #[cfg(feature = "git")]
-        let pending_may_change = probed_matcher.is_none()
-            || changed_file_states.iter().any(|(path, state)| {
-                state.conversion_policy == 9
-                    || self
-                        .file_states
-                        .all()
-                        .get(path)
-                        .is_some_and(|old| old.conversion_policy == 9)
-            })
-            || deleted_files.iter().any(|path| {
-                self.file_states
-                    .all()
-                    .get(path)
-                    .is_some_and(|old| old.conversion_policy == 9)
-            });
-        #[cfg(feature = "git")]
         if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
             crate::lfs::state::finish_snapshot(backend, &self.cache_scope(), &new_tree).await;
         }
         changed_file_states.sort_unstable_by(|(path1, _), (path2, _)| path1.cmp(path2));
-        #[cfg(feature = "git")]
-        let lfs_changed_paths = FilesMatcher::new(
-            changed_file_states
-                .iter()
-                .map(|(path, _)| path)
-                .chain(deleted_files.iter()),
-        );
         is_dirty |= !changed_file_states.is_empty() || !deleted_files.is_empty();
         self.file_states
             .merge_in(changed_file_states, &deleted_files);
@@ -2707,19 +2669,6 @@ impl TreeState {
             probed_matcher.is_some() || attribute_rules_unchanged,
         )
         .await?;
-        #[cfg(feature = "git")]
-        if self.pending_lfs_checkout.is_some()
-            && pending_may_change
-            && !lfs_changed_paths.visit(RepoPath::root()).is_nothing()
-        {
-            is_dirty |= self
-                .refresh_pending_lfs(&lfs_changed_paths)
-                .await
-                .map_err(|err| SnapshotError::Other {
-                    message: "Failed to update pending LFS contents".to_owned(),
-                    err: err.into(),
-                })?;
-        }
         if cfg!(debug_assertions) {
             let tree_paths: HashSet<_> = self
                 .tree
@@ -4357,6 +4306,43 @@ impl TreeState {
                 disk_path
             };
 
+            #[cfg_attr(not(feature = "git"), expect(unused_mut))]
+            let mut after = after;
+            #[cfg(feature = "git")]
+            if !apply_eol_conversion
+                && let Some(conversion) = &lfs
+                && let MaterializedTreeValue::File(file) = &mut after
+            {
+                if let Some(retained) = lfs_checkout::retain_materialization(
+                    &self.store,
+                    &conversion.cache,
+                    &before,
+                    file,
+                    &disk_path,
+                )? {
+                    let previous_exec = self.file_states().get_exec_bit(&path);
+                    let exec_bit =
+                        ExecBit::new_from_repo(file.executable, self.exec_policy(), || {
+                            previous_exec
+                        });
+                    #[cfg(unix)]
+                    if ExecBit::new_from_disk(&retained) != exec_bit {
+                        let existing = lfs_checkout::open_working_file(&disk_path)
+                            .map_err(|err| checkout_error_for_stat_error(err, &disk_path))?;
+                        reject_reserved_existing_file(&existing, &disk_path)?;
+                        existing
+                            .set_permissions(executable_permissions(exec_bit))
+                            .map_err(|err| checkout_error_for_stat_error(err, &disk_path))?;
+                    }
+
+                    let mut state = FileState::for_file(exec_bit, retained.len(), &retained)
+                        .map_err(|err| checkout_error_for_mtime_out_of_range(err, &disk_path))?;
+                    state.conversion_policy = 9;
+                    changed_file_states.push((path, state));
+                    return Ok(());
+                }
+            }
+
             // If the path was present, check reserved path first and delete it.
             let present_file_deleted = before.is_present()
                 && if matches!(before.as_normal(), Some(TreeValue::GitSubmodule(_))) {
@@ -4586,33 +4572,7 @@ impl TreeState {
                     let result =
                         materialize_tree_value(&self.store, &path, diff.after, new_tree.labels())
                             .await;
-                    let result = async {
-                        #[cfg_attr(not(feature = "git"), expect(unused_mut))]
-                        let mut value = result?;
-                        #[cfg_attr(not(feature = "git"), expect(unused_mut))]
-                        let mut apply_eol_conversion = true;
-                        #[cfg(feature = "git")]
-                        if let Some(lfs) = &lfs
-                            && let MaterializedTreeValue::File(file) = &mut value
-                            && lfs
-                                .matches(&path)
-                                .map_err(|err| BackendError::Other(err.into()))?
-                        {
-                            let reader =
-                                std::mem::replace(&mut file.reader, Box::pin(futures::io::empty()));
-                            file.reader = lfs.cache.smudge(reader).await.map_err(|err| {
-                                BackendError::ReadFile {
-                                    path: path.clone(),
-                                    id: file.id.clone(),
-                                    source: err.into(),
-                                }
-                            })?;
-                            apply_eol_conversion = false;
-                        }
-
-                        Ok((diff.before, value, apply_eol_conversion))
-                    }
-                    .await;
+                    let result = result.map(|value| (diff.before, value));
                     (path, result)
                 }
                 Err(err) => (path, Err(err)),
@@ -4641,7 +4601,21 @@ impl TreeState {
             };
 
         while let Some((path, data)) = diff_stream.next().await {
-            let (before, after, apply_eol_conversion) = data?;
+            let (before, after) = data?;
+            let apply_eol_conversion = true;
+            #[cfg(feature = "git")]
+            let apply_eol_conversion = if let Some(conversion) = &lfs
+                && matches!(&after, MaterializedTreeValue::File(_))
+            {
+                !conversion
+                    .matches(&path)
+                    .map_err(|err| CheckoutError::Other {
+                        message: format!("Failed to read LFS attributes for {path:?}"),
+                        err: err.into(),
+                    })?
+            } else {
+                apply_eol_conversion
+            };
             conflicts_to_rematerialize.remove(&path);
             if preserves_coverage {
                 preserves_coverage = ordinary_checkout_path(&path, &before, &after)
@@ -5333,47 +5307,22 @@ impl LocalWorkingCopy {
         *self.prepared_watchman_query.lock().unwrap() = Some(prepared);
     }
 
-    /// Returns the last snapshot clock only when no LFS discovery or restore is pending.
-    #[cfg(all(feature = "watchman", feature = "git"))]
-    pub async fn idle_snapshot_clock(
-        &self,
-    ) -> Result<Option<crate::protos::local_working_copy::WatchmanClock>, WorkingCopyStateError>
-    {
-        self.snapshot_clock(true).await
-    }
-
-    /// Returns file coverage for the shared Watchman query. LFS discovery and
-    /// restoration are separate from paths reported by that query.
+    /// Returns the last clock for the shared Watchman query.
     #[cfg(all(feature = "watchman", feature = "git"))]
     pub async fn snapshot_coverage_clock(
         &self,
     ) -> Result<Option<crate::protos::local_working_copy::WatchmanClock>, WorkingCopyStateError>
     {
-        self.snapshot_clock(false).await
-    }
-
-    #[cfg(all(feature = "watchman", feature = "git"))]
-    async fn snapshot_clock(
-        &self,
-        require_idle: bool,
-    ) -> Result<Option<crate::protos::local_working_copy::WatchmanClock>, WorkingCopyStateError>
-    {
         // The helper can outlive its snapshot lock. Reload under a new lock so
-        // a concurrent snapshot cannot publish stale clock or LFS information.
+        // a concurrent snapshot cannot publish a stale clock.
         let locked = self.start_mutation().await?;
         let local = locked
             .downcast_ref::<LockedLocalWorkingCopy>()
             .expect("local working copy");
         if let Some(state) = local.wc.tree_state.get() {
-            if require_idle {
-                return Ok(state.idle_snapshot_clock());
-            }
             return Ok(state.watchman_clock.clone());
         }
         let metadata = local.wc.tree_metadata()?;
-        if require_idle && !metadata.idle() {
-            return Ok(None);
-        }
         Ok(metadata.proto.watchman_clock.clone())
     }
 
@@ -5497,10 +5446,28 @@ impl LockedLocalWorkingCopy {
         &mut self,
         matcher: &dyn Matcher,
     ) -> Result<CheckoutStats, CheckoutError> {
+        self.checkout_lfs_matching_impl(matcher, false).await
+    }
+
+    /// Restores available cached contents, reporting unusable objects individually.
+    #[cfg(feature = "git")]
+    pub async fn checkout_cached_lfs(
+        &mut self,
+        matcher: &dyn Matcher,
+    ) -> Result<CheckoutStats, CheckoutError> {
+        self.checkout_lfs_matching_impl(matcher, true).await
+    }
+
+    #[cfg(feature = "git")]
+    async fn checkout_lfs_matching_impl(
+        &mut self,
+        matcher: &dyn Matcher,
+        best_effort: bool,
+    ) -> Result<CheckoutStats, CheckoutError> {
         let state = self.wc.tree_state_mut()?;
         #[cfg(feature = "watchman")]
         let proof = state.snapshot_proof.take();
-        let (stats, changed) = state.checkout_lfs(matcher).await?;
+        let (stats, changed) = state.checkout_lfs(matcher, best_effort).await?;
         #[cfg(feature = "watchman")]
         if !changed {
             state.snapshot_proof = proof;
@@ -5553,18 +5520,12 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
                 .await?;
             #[cfg(feature = "watchman")]
             if _preserves_coverage {
-                // The LFS stage can still invalidate this proof before finish().
                 tree_state.snapshot_proof = proof;
             }
             self.tree_state_dirty = true;
             stats
         } else {
             CheckoutStats::default()
-        };
-        #[cfg(feature = "git")]
-        let stats = CheckoutStats {
-            updated_files: stats.updated_files + self.checkout_lfs().await?.updated_files,
-            ..stats
         };
         Ok(stats)
     }
@@ -5603,11 +5564,6 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
             .set_sparse_patterns(new_sparse_patterns)
             .await?;
         self.tree_state_dirty = true;
-        #[cfg(feature = "git")]
-        let stats = CheckoutStats {
-            updated_files: stats.updated_files + self.checkout_lfs().await?.updated_files,
-            ..stats
-        };
         Ok(stats)
     }
 
