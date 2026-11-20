@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
+use jj_lib::revset;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::text::Span;
@@ -32,6 +33,7 @@ mod tests;
 pub enum Read {
     Remotes,
     Bookmarks,
+    LocalBookmarks,
     Movable,
     Selected(usize),
     Deletions,
@@ -88,6 +90,7 @@ pub struct Menu {
     remotes: Vec<String>,
     remote: usize,
     bookmarks: Vec<Bookmark>,
+    local_bookmarks: Vec<Bookmark>,
     movable: Vec<Bookmark>,
     items: Vec<Item>,
     visible: Vec<usize>,
@@ -132,6 +135,7 @@ impl Menu {
             remotes: Vec::new(),
             remote: 0,
             bookmarks: Vec::new(),
+            local_bookmarks: Vec::new(),
             movable: Vec::new(),
             items: Vec::new(),
             visible: Vec::new(),
@@ -149,8 +153,14 @@ impl Menu {
         if let Some(git) = &self.git {
             return git.requests();
         }
+        let commit = format!("commit_id(\"{}\")", self.revision.commit);
         vec![
             (Read::Bookmarks, bookmarks::at_commit(&self.revision.commit)),
+            (Read::LocalBookmarks, bookmarks::list(Some(&commit), false)),
+            (
+                Read::Remotes,
+                Request::new("remote", ["list", "--ignore-working-copy"]),
+            ),
             (
                 Read::Movable,
                 bookmarks::list(Some(&self.revision.change), true),
@@ -163,12 +173,15 @@ impl Menu {
             Read::Remotes => {
                 self.remotes = text
                     .lines()
-                    .filter_map(|line| line.split_whitespace().next())
-                    .map(str::to_owned)
+                    .filter_map(|line| {
+                        let (name, _) = line.split_once(' ')?;
+                        revset::parse_symbol(name).ok()
+                    })
                     .collect();
                 self.remote = self.remote.min(self.remotes.len().saturating_sub(1));
             }
             Read::Bookmarks => self.bookmarks = bookmarks::parse(text),
+            Read::LocalBookmarks => self.local_bookmarks = bookmarks::parse(text),
             Read::Movable => self.movable = bookmarks::parse(text),
             Read::Selected(index) => {
                 if let Some(git) = &mut self.git {
@@ -235,35 +248,35 @@ impl Menu {
                 },
             });
         }
+        let mut add = |bookmark: &Bookmark, category: Category, remote: Option<&str>| {
+            let label = remote.map_or_else(
+                || bookmark.name.clone(),
+                |remote| format!("{}@{remote}", bookmark.name),
+            );
+            let mut request = Request::new(
+                "bookmark",
+                [category.name(), &backend::exact_pattern(&bookmark.name)],
+            );
+            if let Some(remote) = remote {
+                request = request.args(["--remote", &backend::exact_pattern(remote)]);
+            }
+            items.push(Item {
+                description: None,
+                title: format!("{} '{label}'", category.name()),
+                category,
+                distance: distance(bookmark),
+                request,
+                shortcut: "",
+            });
+        };
         for bookmark in &self.bookmarks {
-            let mut add = |category: Category, remote: Option<&str>| {
-                let label = remote.map_or_else(
-                    || bookmark.name.clone(),
-                    |remote| format!("{}@{remote}", bookmark.name),
-                );
-                let mut request = Request::new(
-                    "bookmark",
-                    [category.name(), &backend::exact_pattern(&bookmark.name)],
-                );
-                if let Some(remote) = remote {
-                    request = request.args(["--remote", &backend::exact_pattern(remote)]);
-                }
-                items.push(Item {
-                    description: None,
-                    title: format!("{} '{label}'", category.name()),
-                    category,
-                    distance: distance(bookmark),
-                    request,
-                    shortcut: "",
-                });
-            };
             if bookmark
                 .local
                 .as_ref()
                 .is_some_and(|local| local.points_to(&self.revision.commit))
             {
-                add(Category::Delete, None);
-                add(Category::Forget, None);
+                add(bookmark, Category::Delete, None);
+                add(bookmark, Category::Forget, None);
             }
 
             for remote in &bookmark.remotes {
@@ -273,8 +286,27 @@ impl Menu {
                     } else {
                         Category::Track
                     };
-                    add(category, Some(&remote.name));
+                    add(bookmark, category, Some(&remote.name));
                 }
+            }
+        }
+
+        for bookmark in &self.local_bookmarks {
+            if !bookmark
+                .local
+                .as_ref()
+                .is_some_and(|local| local.points_to(&self.revision.commit))
+            {
+                continue;
+            }
+
+            for name in &self.remotes {
+                let category = match bookmark.remotes.iter().find(|remote| remote.name == *name) {
+                    Some(remote) if remote.present => continue,
+                    Some(remote) if remote.tracked => Category::Untrack,
+                    _ => Category::Track,
+                };
+                add(bookmark, category, Some(name));
             }
         }
 

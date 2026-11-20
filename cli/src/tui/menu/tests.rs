@@ -311,8 +311,62 @@ fn bookmark_operations_use_each_refs_current_targets() {
 }
 
 #[test]
+fn local_bookmark_tracking_requires_a_configured_remote_without_a_branch() {
+    let mut menu = Menu::new(
+        1,
+        Revision {
+            change: "change".into(),
+            commit: "current".into(),
+        },
+        &[],
+    );
+    menu.loaded(
+        Read::LocalBookmarks,
+        concat!(
+            "\"feature*\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"cur\"\t[\"current\"]\n",
+            "\"feature*\"\t\"backup\"\ttrue\tfalse\tfalse\tfalse\t\"other\"\t[\"other\"]\n",
+            "\"feature*\"\t\"upstream\"\tfalse\ttrue\tfalse\tfalse\t\"\"\t[]\n",
+            "\"elsewhere\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"other\"\t[\"other\"]\n",
+        ),
+    );
+
+    menu.action("bookmarks.bookmark_track");
+    assert!(menu.visible.is_empty());
+    menu.loaded(
+        Read::Remotes,
+        "origin url\nbackup url\nupstream url\n\"镜像\" url\n",
+    );
+    let titles = menu
+        .visible
+        .iter()
+        .map(|&index| menu.items[index].title.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(titles, ["track 'feature*@origin'", "track 'feature*@镜像'"]);
+
+    menu.action("bookmarks.bookmark_untrack");
+    assert_eq!(menu.visible.len(), 1);
+    assert_eq!(
+        menu.items[menu.visible[0]].title,
+        "untrack 'feature*@upstream'"
+    );
+    let Outcome::ExecuteMenu { request, .. } = menu.action("bookmarks.apply") else {
+        panic!("Untrack must submit a command");
+    };
+    assert_eq!(request.command, "bookmark");
+    assert_eq!(
+        request.arguments,
+        [
+            "untrack",
+            "exact:\"feature*\"",
+            "--remote",
+            "exact:\"upstream\""
+        ]
+    );
+}
+
+#[test]
 #[ignore = "requires KK_TEST_BINARY pointing to a built kk executable"]
-fn tracks_remote_only_bookmark_at_the_current_commit() {
+fn tracks_remote_and_local_bookmarks_at_the_current_commit() {
     use std::process::Command;
 
     let binary = std::env::var_os("KK_TEST_BINARY").unwrap();
@@ -386,4 +440,44 @@ fn tracks_remote_only_bookmark_at_the_current_commit() {
         ),
         "topic\n"
     );
+
+    let remote_refs = git(&["show-ref", "--heads"]);
+    let revision = Revision {
+        change: "@".into(),
+        commit: kk(&work, &backend::query("@", "commit_id")),
+    };
+    kk(
+        &work,
+        &bookmarks::Set::new(revision.clone(), "local-only").apply(),
+    );
+
+    let open_menu = || {
+        let mut menu = Menu::new(1, revision.clone(), &[]);
+        for (kind, request) in menu.requests() {
+            menu.loaded(kind, &kk(&work, &request));
+        }
+        menu
+    };
+    for (action, title) in [
+        ("bookmarks.bookmark_track", "track 'local-only@origin'"),
+        ("bookmarks.bookmark_untrack", "untrack 'local-only@origin'"),
+    ] {
+        let mut menu = open_menu();
+        menu.action(action);
+        assert_eq!(menu.visible.len(), 1);
+        assert_eq!(menu.items[menu.visible[0]].title, title);
+        let Outcome::ExecuteMenu { request, .. } = menu.action("bookmarks.apply") else {
+            panic!("{action} must submit a command");
+        };
+        kk(&work, &request);
+        let listing = kk(
+            &work,
+            &Request::new("bookmark", ["list", "-a", "local-only"]),
+        );
+        assert_eq!(
+            listing.contains("@origin (not created yet)"),
+            action == "bookmarks.bookmark_track"
+        );
+        assert_eq!(git(&["show-ref", "--heads"]), remote_refs);
+    }
 }

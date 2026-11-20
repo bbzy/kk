@@ -3196,7 +3196,15 @@ fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
                 )
             }
             crate::tui::menu::Read::Movable => "",
-            _ => panic!("bookmark operations do not request remote tabs"),
+            crate::tui::menu::Read::LocalBookmarks => {
+                assert_eq!(
+                    request,
+                    bookmarks::list(Some(r#"commit_id("full-commit")"#), false)
+                );
+                ""
+            }
+            crate::tui::menu::Read::Remotes => "origin https://example.invalid/repo\n",
+            _ => panic!("unexpected bookmark menu read"),
         };
         app.reply(Reply::Read {
             kind,
