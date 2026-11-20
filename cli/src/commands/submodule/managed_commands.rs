@@ -2321,7 +2321,9 @@ async fn load_impl(
         );
         match store.get_commit_async(&pin).await {
             Ok(_) => remote.recover_local_refs().await?,
-            Err(jj_lib::backend::BackendError::ObjectNotFound { .. }) => {
+            Err(jj_lib::backend::BackendError::ObjectNotFound { .. })
+                if selected_paths.is_none() =>
+            {
                 remote
                     .fetch(&mut crate::git_util::GitSubprocessUi::new(ui))
                     .await?;

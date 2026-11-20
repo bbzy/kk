@@ -63,6 +63,7 @@ pub(crate) use managed_commands::registry as managed_registry;
 mod managed_snapshot;
 #[cfg(feature = "watchman")]
 pub(crate) mod snapshot;
+pub(super) mod sync_checkout;
 
 /// Manage Git-compatible submodules using kk child repositories
 #[derive(clap::Subcommand, Clone, Debug)]

@@ -83,6 +83,31 @@ An existing external parent may itself be a shallow boundary, provided its
 snapshot is available. Replay onto another available parent does not restore
 the source's omitted ancestors.
 
+## Preparing a remote checkout of the current workspace
+
+```shell
+kk sync-current build-host:~/project
+```
+
+The source snapshots its current working copy once and sends that exact commit.
+The receiver saves its own changes, then checks out a new child with the same
+file tree. A missing or empty destination is initialized. Existing KK
+workspaces can share a repository with other working copies.
+
+Submodules follow the pins in the captured tree, including nested pins and
+pins cached by unloaded modules. Both sides reuse cached Git and LFS objects.
+When neither side has a module pin or LFS payload, the destination keeps the
+gitlink unloaded or the LFS pointer in place and reports the path. Missing
+contents can be repaired on a later run. The command does not fetch from
+upstream. It requires a compatible kk installation on the remote host.
+Repositories with submodules use owner-managed submodule storage.
+
+On success, stdout contains one JSON record with the full `source_commit` and
+`remote_commit` IDs. Progress and warnings go to stderr. Build callers can
+hold their own workspace lock from synchronization through compilation.
+A failed checkout or lost SSH response can leave imported objects on the
+destination. Retrying negotiates the objects again before creating a child.
+
 ## Pulling from another workspace
 
 ```shell

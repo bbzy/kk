@@ -69,6 +69,10 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
 
+    if let Some(path) = std::env::var_os("KK_TEST_SYNC_EDIT_SOURCE") {
+        std::fs::write(path, "written after snapshot")?;
+    }
+
     let mut child = Command::new(std::env::var_os("KK_TEST_SYNC_BINARY").unwrap())
         .args(["bundle", "sync-receive"])
         .stdin(Stdio::piped())

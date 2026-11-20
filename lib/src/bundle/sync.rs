@@ -247,6 +247,28 @@ impl SyncPlan {
         commits: &[Commit],
         workspace_root: &Path,
     ) -> Result<Self> {
+        Self::prepare_snapshots(repo, commits, workspace_root, false).await
+    }
+
+    /// Offers a current snapshot, including cached module pins and LFS contents.
+    pub async fn prepare_current(
+        repo: &dyn Repo,
+        commit: &Commit,
+        workspace_root: &Path,
+    ) -> Result<Self> {
+        let mut plan =
+            Self::prepare_snapshots(repo, std::slice::from_ref(commit), workspace_root, true)
+                .await?;
+        plan.retain_available_lfs(repo)?;
+        Ok(plan)
+    }
+
+    async fn prepare_snapshots(
+        repo: &dyn Repo,
+        commits: &[Commit],
+        workspace_root: &Path,
+        allow_missing_modules: bool,
+    ) -> Result<Self> {
         let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
         let git = backend.git_repo();
         let mut records = Vec::new();
@@ -305,6 +327,7 @@ impl SyncPlan {
                 .map(|record| record.tree.clone())
                 .collect::<Vec<_>>(),
             workspace_root,
+            allow_missing_modules,
         )
         .await?;
         let module_inventory = modules.inventory()?;

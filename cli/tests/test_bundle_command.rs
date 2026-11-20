@@ -317,6 +317,218 @@ fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
 }
 
 #[test]
+fn test_sync_current_captures_snapshot_and_preserves_destination_work() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    env.run_jj_in(".", ["init", "pool"]).success();
+    let pool = env.work_dir("pool");
+    pool.run_jj(["workspace", "add", "../target"]).success();
+    let source = env.work_dir("source");
+    let target = env.work_dir("target");
+    source.write_file("source.txt", "captured");
+    target.write_file("remote.txt", "unsaved remote work");
+    let destination = sync_destination(&target);
+
+    let output = source
+        .run_jj_with(|cmd| {
+            cmd.args(["sync-current", &destination])
+                .env("KK_TEST_SYNC_EDIT_SOURCE", source.root().join("source.txt"))
+        })
+        .success();
+    let result: serde_json::Value = serde_json::from_str(output.stdout.raw())?;
+    let input = result["source_commit"].as_str().unwrap();
+    let child = result["remote_commit"].as_str().unwrap();
+    assert_eq!(revision(&source, "@", "commit_id"), input);
+    assert_eq!(revision(&target, "@", "commit_id"), child);
+    assert_eq!(revision(&target, "@-", "commit_id"), input);
+    assert_ne!(child, input);
+    assert_eq!(target.read_file("source.txt"), "captured");
+    assert_eq!(source.read_file("source.txt"), "written after snapshot");
+    assert!(!target.root().join("remote.txt").exists());
+    assert_eq!(
+        target
+            .run_jj(["file", "show", "-r", "files(remote.txt)", "remote.txt"])
+            .success()
+            .stdout
+            .raw(),
+        "unsaved remote work",
+    );
+
+    let failed = source.run_jj_with(|cmd| {
+        cmd.args(["sync-current", &destination])
+            .env("KK_TEST_SYNC_DROP_ACK", "1")
+    });
+    assert!(!failed.status.success());
+    assert!(failed.stdout.raw().is_empty());
+    assert_eq!(target.read_file("source.txt"), "written after snapshot");
+    source.run_jj(["sync-current", &destination]).success();
+    assert!(captured_sync_bundle(&env).is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_sync_current_reports_missing_lfs_and_hydrates_on_retry() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    let data = b"payload\0\xff";
+    source.write_file(".gitattributes", "*.bin filter=lfs\n");
+    source.write_file("asset.bin", data);
+    source.run_jj(["status"]).success();
+    let encoded = source.run_jj(["file", "show", "asset.bin"]).success();
+    let hash = Pointer::parse(encoded.stdout.raw().as_bytes())
+        .unwrap()
+        .oid
+        .to_string();
+    let cache_path = source
+        .git_dir()
+        .join("lfs/objects")
+        .join(&hash[..2])
+        .join(&hash[2..4])
+        .join(&hash);
+    source.write_file("asset.bin", encoded.stdout.raw());
+    fs::remove_file(&cache_path)?;
+
+    let target = env.work_dir("target");
+    let destination = sync_destination(&target);
+    let output = source.run_jj(["sync-current", &destination]).success();
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("LFS file asset.bin remains a pointer")
+    );
+    assert!(Pointer::parse(target.read_file("asset.bin").as_slice()).is_some());
+
+    fs::write(&cache_path, data)?;
+    let output = source.run_jj(["sync-current", &destination]).success();
+    assert!(!output.stderr.raw().contains("remains a pointer"));
+    assert_eq!(target.read_file("asset.bin"), data.as_slice());
+
+    fs::write(&cache_path, b"corrupt")?;
+    let failed = source.run_jj(["sync-current", &destination]);
+    assert!(!failed.status.success());
+    assert!(failed.stderr.raw().contains("Invalid LFS object"));
+    Ok(())
+}
+
+#[test_case::test_case(false; "direct")]
+#[test_case::test_case(true; "nested")]
+fn test_sync_current_uses_module_pin_from_either_cache(nested: bool) -> TestResult {
+    use jj_lib::metadata::ROOT;
+    use jj_lib::submodule::managed::ManagedModules;
+
+    let env = sync_environment();
+    let upstream = env.env_root().join("module.git");
+    let module = testutils::git::init_bare(&upstream);
+    let pin =
+        testutils::git::add_commit(&module, "refs/heads/main", "file", b"at pin", "module", &[])
+            .commit_id;
+    if nested {
+        let declared = testutils::git::add_commit(
+            &module,
+            "refs/heads/main",
+            ".gitmodules",
+            format!(
+                "[submodule \"nested\"]\npath = nested\nurl = {}\n",
+                upstream.display()
+            )
+            .as_bytes(),
+            "nested declaration",
+            &[pin],
+        )
+        .commit_id;
+        let mut tree = module.find_commit(declared)?.tree()?.edit()?;
+        tree.upsert("nested", gix::object::tree::EntryKind::Commit, pin)?;
+        let tree = tree.write()?.detach();
+        testutils::git::write_commit(&module, "refs/heads/main", tree, "nested pin", &[declared]);
+    }
+    testutils::git::set_symbolic_reference(&module, "HEAD", "refs/heads/main");
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source
+        .run_jj(["submodule", "add", upstream.to_str().unwrap(), "child"])
+        .success();
+    if nested {
+        source
+            .run_jj(["submodule", "load", "--recursive", "child"])
+            .success();
+    }
+    source.run_jj(["submodule", "unload", "child"]).success();
+    assert!(!source.root().join("child/file").exists());
+
+    let target = env.work_dir("target");
+    let destination = sync_destination(&target);
+    drop(module);
+    fs::remove_dir_all(&upstream)?;
+    source.run_jj(["sync-current", &destination]).success();
+    assert_eq!(target.read_file("child/file"), "at pin");
+    if nested {
+        assert_eq!(target.read_file("child/nested/file"), "at pin");
+    }
+
+    let path = source.root().join(".kk/repo");
+    let settings = testutils::user_settings();
+    let factories = jj_lib::default_backend_factories::default_backend_factories();
+    let loader = factories.load_repo(&settings, &path)?;
+    let registry = ManagedModules::new(path, ROOT, loader.owner_metadata().unwrap().clone());
+    let module = registry
+        .find(ROOT, "child", upstream.to_str().unwrap())?
+        .unwrap();
+    let native = registry.git_store_path(module.id)?;
+    fs::rename(&native, env.env_root().join("module-cache"))?;
+
+    source.run_jj(["sync-current", &destination]).success();
+    assert!(captured_sync_bundle(&env).is_empty());
+    assert_eq!(target.read_file("child/file"), "at pin");
+    if nested {
+        assert_eq!(target.read_file("child/nested/file"), "at pin");
+    }
+
+    let empty = env.work_dir("without-module-cache");
+    let output = source
+        .run_jj(["sync-current", &sync_destination(&empty)])
+        .success();
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Submodule child remains unloaded because pin")
+    );
+    assert!(!empty.root().join("child/file").exists());
+    assert_eq!(
+        revision(&empty, "@-", "commit_id"),
+        revision(&source, "@", "commit_id")
+    );
+    Ok(())
+}
+
+#[test]
+fn test_sync_current_reports_blocked_checkout() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    env.run_jj_in(".", ["init", "target"]).success();
+    let source = env.work_dir("source");
+    let target = env.work_dir("target");
+    let destination = sync_destination(&target);
+    source.write_file("file", "incoming");
+    target.write_file(".gitignore", "file\n");
+    target.write_file("file", "existing ignored file");
+
+    let failed = source.run_jj(["sync-current", &destination]);
+    assert!(!failed.status.success());
+    assert!(failed.stdout.raw().is_empty());
+    assert!(failed.stderr.raw().contains("blocked by existing files"));
+    assert_eq!(target.read_file("file"), "existing ignored file");
+
+    target.remove_file("file");
+    source.run_jj(["sync-current", &destination]).success();
+    assert!(captured_sync_bundle(&env).is_empty());
+    assert_eq!(target.read_file("file"), "incoming");
+    Ok(())
+}
+
+#[test]
 fn test_bundle_sync_default_init_single_package_and_repeat() -> TestResult {
     let env = sync_environment();
     env.run_jj_in(".", ["init", "source"]).success();

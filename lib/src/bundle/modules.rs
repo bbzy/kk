@@ -22,6 +22,7 @@ use super::PayloadSource;
 use super::Result;
 use super::TreeSnapshot;
 use super::invalid;
+use crate::backend::BackendError;
 use crate::backend::CommitId;
 use crate::backend::TreeValue;
 use crate::git::get_git_backend;
@@ -113,7 +114,7 @@ impl Exports {
         snapshots: &[TreeSnapshot],
         workspace: &Path,
     ) -> Result<Self> {
-        let mut exports = Self::prepare(repo, snapshots, workspace).await?;
+        let mut exports = Self::prepare(repo, snapshots, workspace, false).await?;
         exports.pack_all()?;
         Ok(exports)
     }
@@ -123,6 +124,7 @@ impl Exports {
         repo: &dyn Repo,
         snapshots: &[TreeSnapshot],
         workspace: &Path,
+        allow_missing: bool,
     ) -> Result<Self> {
         let directory = super::temporary_directory()?;
         let mut exports = Self {
@@ -182,11 +184,31 @@ impl Exports {
                 )
                 .map_err(|err| invalid(err.to_string()))?;
                 let parent = work.parent.map_or(ROOT, |i| exports.entries[i].id);
-                let module = registry
-                    .find(parent, &declaration.name, &source)?
-                    .ok_or_else(|| {
-                        invalid("Load referenced modules before packing their objects")
-                    })?;
+                let Some(module) = registry.find(parent, &declaration.name, &source)? else {
+                    if allow_missing {
+                        continue;
+                    }
+                    return Err(invalid(
+                        "Load referenced modules before packing their objects",
+                    ));
+                };
+                let store = if let Some(store) = stores.get(&module.id) {
+                    store.clone()
+                } else {
+                    if allow_missing && !registry.git_store_path(module.id)?.try_exists()? {
+                        continue;
+                    }
+                    let store = registry
+                        .load_store(module.id, repo.base_repo().settings())
+                        .map_err(|err| invalid(err.to_string()))?;
+                    stores.insert(module.id, store.clone());
+                    store
+                };
+                let commit = match store.get_commit_async(pin).await {
+                    Ok(commit) => commit,
+                    Err(BackendError::ObjectNotFound { .. }) if allow_missing => continue,
+                    Err(err) => return Err(err.into()),
+                };
                 let key = (
                     work.parent,
                     declaration.name.clone(),
@@ -196,15 +218,6 @@ impl Exports {
                 let index = if let Some(index) = identities.get(&key) {
                     *index
                 } else {
-                    let store = if let Some(store) = stores.get(&module.id) {
-                        store.clone()
-                    } else {
-                        let store = registry
-                            .load_store(module.id, repo.base_repo().settings())
-                            .map_err(|err| invalid(err.to_string()))?;
-                        stores.insert(module.id, store.clone());
-                        store
-                    };
                     let hash = get_git_backend(&store)
                         .map_err(|err| invalid(err.to_string()))?
                         .git_repo()
@@ -250,7 +263,6 @@ impl Exports {
                 if id == *entry.store.root_commit_id() || entry.commits.contains_key(&id) {
                     continue;
                 }
-                let commit = entry.store.get_commit_async(&id).await?;
                 let git = get_git_backend(&entry.store)
                     .map_err(|err| invalid(err.to_string()))?
                     .git_repo();

@@ -108,6 +108,27 @@ struct Request {
     path: String,
     object_format: String,
     edit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    current: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Checkout<'a> {
+    Edit(Option<&'a str>),
+    Current(&'a str),
+}
+
+impl<'a> Checkout<'a> {
+    fn target(self) -> Option<&'a str> {
+        match self {
+            Self::Edit(edit) => edit,
+            Self::Current(id) => Some(id),
+        }
+    }
+
+    fn requires_child(self) -> bool {
+        matches!(self, Self::Current(_))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -281,7 +302,9 @@ fn temporary_directory() -> Result<TempDir, CommandError> {
     Ok(builder.tempdir()?)
 }
 
-fn parse_destination(destination: &str) -> Result<(String, &str), CommandError> {
+pub(in crate::commands) fn parse_destination(
+    destination: &str,
+) -> Result<(String, &str), CommandError> {
     let separator = if let Some(start) = destination.find('[') {
         if start != 0 && !destination[..start].ends_with('@') {
             return Err(user_error("Invalid bracketed SSH host"));
@@ -415,6 +438,46 @@ pub(crate) async fn send_plan(
     destination: &str,
     edit: Option<String>,
 ) -> Result<(), CommandError> {
+    send_with_checkout(
+        ui,
+        repo,
+        plan,
+        options,
+        destination,
+        Checkout::Edit(edit.as_deref()),
+    )
+    .await?;
+    Ok(())
+}
+
+pub(in crate::commands) async fn send_current(
+    ui: &Ui,
+    workspace: &WorkspaceCommandHelper,
+    plan: &SyncPlan,
+    destination: &str,
+    id: &str,
+) -> Result<String, CommandError> {
+    let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
+    send_with_checkout(
+        ui,
+        workspace.repo().as_ref(),
+        plan,
+        options,
+        destination,
+        Checkout::Current(id),
+    )
+    .await?
+    .ok_or_else(|| user_error("Remote did not report a checked out child change"))
+}
+
+async fn send_with_checkout(
+    ui: &Ui,
+    repo: &dyn jj_lib::repo::Repo,
+    plan: &SyncPlan,
+    options: jj_lib::git::GitSubprocessOptions,
+    destination: &str,
+    checkout: Checkout<'_>,
+) -> Result<Option<String>, CommandError> {
     let (host, path) = parse_destination(destination)?;
     let inventory = plan.inventory();
     let request = Request {
@@ -425,7 +488,14 @@ pub(crate) async fn send_plan(
         },
         path: path.to_owned(),
         object_format: inventory.object_format.clone(),
-        edit,
+        edit: match checkout {
+            Checkout::Edit(edit) => edit.map(str::to_owned),
+            Checkout::Current(_) => None,
+        },
+        current: match checkout {
+            Checkout::Edit(_) => None,
+            Checkout::Current(id) => Some(id.to_owned()),
+        },
     };
     let mut child = start_ssh(&host)?;
     let result: Result<_, CommandError> = async {
@@ -433,16 +503,8 @@ pub(crate) async fn send_plan(
         let mut output = child.stdout.take().expect("piped SSH stdout");
         expect_hello(&mut output).await?;
         write_frame(&mut input, &request).await?;
-        let (commits, lfs, edited) = send_transfer(
-            ui,
-            repo,
-            plan,
-            options,
-            request.edit.as_ref(),
-            &mut output,
-            &mut input,
-        )
-        .await?;
+        let (commits, lfs, edited) =
+            send_transfer(ui, repo, plan, options, checkout, &mut output, &mut input).await?;
         input.shutdown().await?;
         Ok((commits, lfs, edited))
     }
@@ -461,10 +523,10 @@ pub(crate) async fn send_plan(
         ui.status(),
         "Synchronized {commits} commits and {lfs} LFS objects to {destination}."
     )?;
-    if let Some(id) = edited {
+    if let Some(id) = &edited {
         writeln!(ui.status(), "Remote working copy: {id}")?;
     }
-    Ok(())
+    Ok(edited)
 }
 
 pub(super) async fn pull(
@@ -547,7 +609,7 @@ pub(super) async fn pull(
             ui,
             command,
             &path,
-            edit.as_ref(),
+            Checkout::Edit(edit.as_deref()),
             inventory,
             &mut input,
             &mut output,
@@ -663,7 +725,7 @@ async fn serve_pull(
         workspace.repo().as_ref(),
         &plan,
         options,
-        edit.as_ref(),
+        Checkout::Edit(edit.as_deref()),
         input,
         output,
     )
@@ -676,7 +738,7 @@ async fn send_transfer(
     repo: &dyn jj_lib::repo::Repo,
     plan: &SyncPlan,
     options: jj_lib::git::GitSubprocessOptions,
-    edit: Option<&String>,
+    checkout: Checkout<'_>,
     input: &mut (impl AsyncRead + Unpin),
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(usize, usize, Option<String>), CommandError> {
@@ -728,10 +790,16 @@ async fn send_transfer(
     else {
         return Err(user_error("Expected remote sync completion"));
     };
+    let checked_out_expected = match checkout {
+        Checkout::Edit(edit) => edited.as_deref() == edit,
+        Checkout::Current(id) => edited.as_ref().is_some_and(|child| {
+            child != id && child.len() == id.len() && CommitId::try_from_hex(child).is_some()
+        }),
+    };
     if commits != expected_commits
         || objects != expected_objects
         || lfs != expected_lfs
-        || edited.as_ref() != edit
+        || !checked_out_expected
     {
         return Err(user_error(
             "Remote sync completion does not match the requested transfer",
@@ -887,25 +955,22 @@ async fn receive_inner(
             Vec::new()
         },
     };
+    let checkout = match (&request.current, &request.edit) {
+        (Some(id), None) => Checkout::Current(id),
+        (None, edit) => Checkout::Edit(edit.as_deref()),
+        (Some(_), Some(_)) => return Err(user_error("Multiple sync checkout modes requested")),
+    };
     let path = destination_path(command, &request.path)?;
-    receive_transfer(
-        ui,
-        command,
-        &path,
-        request.edit.as_ref(),
-        inventory,
-        input,
-        output,
-    )
-    .await
-    .map(|_| ())
+    receive_transfer(ui, command, &path, checkout, inventory, input, output)
+        .await
+        .map(|_| ())
 }
 
 async fn receive_transfer(
     ui: &Ui,
     command: &CommandHelper,
     path: &Path,
-    edit: Option<&String>,
+    checkout: Checkout<'_>,
     inventory: Inventory,
     input: &mut (impl AsyncRead + Unpin),
     output: &mut (impl AsyncWrite + Unpin),
@@ -913,7 +978,13 @@ async fn receive_transfer(
     if inventory.commits.is_empty() {
         return Err(user_error("Sync requires at least one selected commit"));
     }
-    if edit.is_some_and(|id| !inventory.commits.contains(id)) {
+    let edit = checkout.target();
+    if checkout.requires_child() && inventory.commits.len() != 1 {
+        return Err(user_error(
+            "sync-current requires exactly one source commit",
+        ));
+    }
+    if edit.is_some_and(|id| !inventory.commits.iter().any(|commit| commit == id)) {
         return Err(user_error(
             "Sync edit target is outside the offered history",
         ));
@@ -923,7 +994,7 @@ async fn receive_transfer(
         command,
         path,
         &inventory.object_format,
-        !inventory.modules.is_empty(),
+        checkout.requires_child() || !inventory.modules.is_empty(),
     )
     .await?;
     let missing = bundle::sync::missing_in_workspace(workspace.repo().as_ref(), &inventory, path)
@@ -964,7 +1035,7 @@ async fn receive_transfer(
         command,
         path,
         &inventory.object_format,
-        !inventory.modules.is_empty(),
+        checkout.requires_child() || !inventory.modules.is_empty(),
     )
     .await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
@@ -987,14 +1058,11 @@ async fn receive_transfer(
             command,
             path,
             &inventory.object_format,
-            !inventory.modules.is_empty(),
+            checkout.requires_child() || !inventory.modules.is_empty(),
         )
         .await?;
     }
-    let env = command.workspace_environment(ui, workspace.workspace())?;
-    let name = workspace.workspace_name().to_owned();
-    let mut tx = workspace.start_transaction();
-    let remaining = bundle::sync::missing_in_workspace(tx.repo(), &inventory, path)
+    let remaining = bundle::sync::missing_in_workspace(workspace.repo().as_ref(), &inventory, path)
         .await
         .map_err(user_error)?;
     if remaining.modules.iter().any(|module| !module.is_empty())
@@ -1009,6 +1077,17 @@ async fn receive_transfer(
             "Bundle did not satisfy the negotiated commit and LFS inventory",
         ));
     }
+    let current = if let Checkout::Current(id) = checkout {
+        let id =
+            CommitId::try_from_hex(id).ok_or_else(|| user_error("Invalid source commit ID"))?;
+        let commit = workspace.repo().store().get_commit_async(&id).await?;
+        Some(super::super::sync_current::prepare_checkout(&workspace, commit).await?)
+    } else {
+        None
+    };
+    let env = command.workspace_environment(ui, workspace.workspace())?;
+    let name = workspace.workspace_name().to_owned();
+    let mut tx = workspace.start_transaction();
     // Snapshotting receiver edits can hide an offered commit that was present at
     // negotiation time. Retain both that exact version and the saved receiver work.
     let mut retained = Vec::new();
@@ -1017,7 +1096,11 @@ async fn receive_transfer(
         retained.push(tx.repo().store().get_commit_async(&id).await?);
     }
     tx.repo_mut().add_heads(&retained).await?;
-    if let Some(hex) = edit {
+    let edited = if let Some(current) = current {
+        let child = current.checkout_child(ui, tx, name).await?;
+        current.materialize(ui, &mut workspace, &child).await?;
+        Some(child.id().hex())
+    } else if let Some(hex) = edit {
         let id =
             CommitId::try_from_hex(hex).ok_or_else(|| user_error("Invalid sync edit target"))?;
         let immutable =
@@ -1044,17 +1127,19 @@ async fn receive_transfer(
                 "Commits were synchronized, but checkout was blocked by existing files",
             ));
         }
+        Some(hex.to_owned())
     } else {
         let tx = tx.into_inner();
         if tx.repo().has_changes() {
             tx.commit("sync bundle").await?;
         }
-    }
+        None
+    };
     let done = Reply::Done {
         commits: expected_commits,
         lfs: expected_lfs,
         objects: expected_objects,
-        edited: edit.cloned(),
+        edited,
     };
     write_frame(output, &done).await?;
     Ok(done)

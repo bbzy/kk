@@ -82,6 +82,8 @@ mod squash_range;
 mod status;
 #[cfg(feature = "git")]
 pub(crate) mod submodule;
+#[cfg(feature = "git")]
+mod sync_current;
 mod tag;
 mod undo;
 mod unsign;
@@ -207,6 +209,8 @@ enum Command {
     #[command(subcommand)]
     Submodule(submodule::SubmoduleCommand),
     #[cfg(feature = "git")]
+    SyncCurrent(sync_current::SyncCurrentArgs),
+    #[cfg(feature = "git")]
     SyncFromGit(git_sync::FromArgs),
     #[cfg(feature = "git")]
     SyncToGit(git_sync::ToArgs),
@@ -301,6 +305,8 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Status(args) => status::cmd_status(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::Submodule(args) => submodule::cmd_submodule(ui, command_helper, args).await,
+        #[cfg(feature = "git")]
+        Command::SyncCurrent(args) => sync_current::cmd_sync_current(ui, command_helper, args),
         #[cfg(feature = "git")]
         Command::SyncFromGit(args) => git_sync::from_git(ui, command_helper, args).await,
         #[cfg(feature = "git")]

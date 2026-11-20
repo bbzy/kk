@@ -42,15 +42,13 @@ use sha2::Digest as _;
 use sha2::Sha256;
 use walkdir::WalkDir;
 
+use super::submodule::sync_checkout;
 use crate::cli_util::CommandHelper;
 use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
-use crate::command_error::ErrorHint;
 use crate::command_error::RemoteBuildExit;
 use crate::command_error::user_error;
 use crate::ui::Ui;
-
-mod managed;
 
 pub(crate) fn cmd_remote_build(
     ui: &Ui,
@@ -78,24 +76,7 @@ pub(crate) fn cmd_remote_build(
 }
 
 fn failure(error: impl Into<CommandError>) -> anyhow::Error {
-    let error = error.into();
-    let mut message = error.error.to_string();
-    let mut source = error.error.source();
-    while let Some(cause) = source {
-        message.push_str("\nCaused by: ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    for hint in error.hints {
-        message.push_str("\nHint: ");
-        match hint {
-            ErrorHint::PlainText(text) => message.push_str(&text),
-            ErrorHint::Formatted(recorded) => {
-                message.push_str(String::from_utf8_lossy(recorded.data()).trim_end());
-            }
-        }
-    }
-    anyhow!(message)
+    error.into().into_anyhow()
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -321,7 +302,13 @@ impl KkSource<'_> {
         };
         if repo.loader().owner_metadata().is_some() {
             let workspace = self.workspace(root).await?;
-            descriptor.managed_modules = Some(self.managed_paths(&workspace).await?);
+            descriptor.managed_modules = Some(
+                sync_checkout::inputs(&workspace)
+                    .await?
+                    .into_iter()
+                    .map(|input| input.path)
+                    .collect(),
+            );
             sources.push(Source {
                 repository: descriptor,
                 store: store.to_path_buf(),
@@ -571,7 +558,7 @@ impl KkSource<'_> {
         repositories: &[Repository],
     ) -> Result<()> {
         if let Some(selected) = &descriptor.managed_modules {
-            return self.prune_managed(workspace, selected).await;
+            return sync_checkout::prune_managed(workspace, selected).await;
         }
         for path in SubmoduleStates::load(workspace.workspace_root())?
             .modules
@@ -908,7 +895,7 @@ impl SourceBackend for KkSource<'_> {
                     let input = workspace.repo().store().get_commit_async(&id).await?;
                     workspace.maybe_snapshot(self.ui).await.map_err(failure)?;
                     if let Some(selected) = &descriptor.managed_modules {
-                        self.reconcile_managed(&workspace, &input, selected).await?;
+                        sync_checkout::reconcile_managed(&workspace, &input, selected).await?;
                     }
                     if let Some(parent_path) = &descriptor.parent {
                         workspace
@@ -959,8 +946,13 @@ impl SourceBackend for KkSource<'_> {
                         );
                     }
                     if let Some(selected) = &descriptor.managed_modules {
-                        self.checkout_managed(&workspace, selected, &mut warnings)
-                            .await?;
+                        sync_checkout::checkout_managed(
+                            self.ui,
+                            &workspace,
+                            selected,
+                            &mut warnings,
+                        )
+                        .await?;
                     }
                     let cache =
                         lfs::Cache::from_backend(git::get_git_backend(workspace.repo().store())?)?;
@@ -1020,7 +1012,18 @@ impl SourceBackend for KkSource<'_> {
                             .owner_metadata()
                             .is_some()
                         {
-                            files.extend(self.protected_managed_files(&workspace).await?);
+                            for input in sync_checkout::inputs(&workspace).await? {
+                                files.extend(
+                                    tree_entries(&input.commit)?
+                                        .into_iter()
+                                        .filter(|(_, value)| {
+                                            !matches!(value, TreeValue::GitSubmodule(_))
+                                        })
+                                        .map(|(path, _)| {
+                                            workspace.workspace_root().join(&input.path).join(path)
+                                        }),
+                                );
+                            }
                         }
                         Ok::<_, anyhow::Error>(())
                     }

@@ -110,6 +110,26 @@ pub struct CommandError {
 }
 
 impl CommandError {
+    pub(crate) fn into_anyhow(self) -> anyhow::Error {
+        let mut message = self.error.to_string();
+        let mut source = self.error.source();
+        while let Some(cause) = source {
+            message.push_str("\nCaused by: ");
+            message.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        for hint in self.hints {
+            message.push_str("\nHint: ");
+            match hint {
+                ErrorHint::PlainText(text) => message.push_str(&text),
+                ErrorHint::Formatted(recorded) => {
+                    message.push_str(String::from_utf8_lossy(recorded.data()).trim_end());
+                }
+            }
+        }
+        anyhow::anyhow!(message)
+    }
+
     pub fn new(
         kind: CommandErrorKind,
         err: impl Into<Box<dyn error::Error + Send + Sync>>,

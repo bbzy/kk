@@ -230,6 +230,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `squash-range` — Move files or selected lines from a linear range into an existing commit
 * `status` — Show high-level repo status [default alias: st]
 * `submodule` — Manage Git-compatible submodules using kk child repositories
+* `sync-current` — Synchronize the current workspace snapshot and check out a child change over SSH
 * `sync-from-git` — Import local Git commits and explicitly selected references, without checkout
 * `sync-to-git` — Export local commits and explicitly selected references to Git, without checkout
 * `tag` — Manage tags
@@ -3979,6 +3980,20 @@ Remove declarations and clean, published working copies, retaining shared reposi
 ###### **Arguments:**
 
 * `<PATH>` — Submodule paths to remove
+
+
+
+## `kk sync-current`
+
+Synchronize the current workspace snapshot and check out a child change over SSH
+
+Snapshots the source working copy once. The receiver saves its own edits and checks out a new child of that snapshot. Submodules use the captured pins. Missing submodule objects or LFS contents are reported and left unmaterialized.
+
+**Usage:** `kk sync-current <DESTINATION>`
+
+###### **Arguments:**
+
+* `<DESTINATION>` — SSH destination in [user@]host:path form
 
 
 

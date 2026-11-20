@@ -184,9 +184,29 @@ async fn checkout_cached_lfs(
         .map(|path| workspace.parse_file_path(path))
         .collect::<Result<Vec<_>, _>>()?;
     let all_paths = paths.is_empty();
-    let cwd = workspace
-        .parse_file_path(".")
-        .unwrap_or_else(|_| jj_lib::repo_path::RepoPath::root().to_owned());
+    let paths = if all_paths {
+        vec![
+            workspace
+                .parse_file_path(".")
+                .unwrap_or_else(|_| jj_lib::repo_path::RepoPath::root().to_owned()),
+        ]
+    } else {
+        paths
+    };
+    let restored = materialize_cached_lfs(workspace, paths, all_paths).await?;
+    writeln!(ui.status(), "Materialized {restored} LFS files.")?;
+    Ok(())
+}
+
+pub(super) async fn materialize_cached_lfs(
+    workspace: &mut crate::cli_util::WorkspaceCommandHelper,
+    paths: Vec<RepoPathBuf>,
+    all_paths: bool,
+) -> Result<usize, CommandError> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
+
     let root = workspace.workspace_root().to_owned();
     let settings = workspace.settings().clone();
     let owner = workspace
@@ -202,14 +222,9 @@ async fn checkout_cached_lfs(
     let (mut locked, _) = workspace.start_working_copy_mutation().await?;
 
     let mut groups = BTreeMap::new();
-    if all_paths {
-        let (module, _) = lfs_checkout_destination(registry.as_ref(), cwd)?;
-        groups.insert(module, Vec::new());
-    } else {
-        for path in paths {
-            let (module, path) = lfs_checkout_destination(registry.as_ref(), path)?;
-            groups.entry(module).or_insert_with(Vec::new).push(path);
-        }
+    for path in paths {
+        let (module, path) = lfs_checkout_destination(registry.as_ref(), path)?;
+        groups.entry(module).or_insert_with(Vec::new).push(path);
     }
 
     let mut restored = 0;
@@ -253,8 +268,7 @@ async fn checkout_cached_lfs(
         owner.commit().map_err(user_error)?;
     }
 
-    writeln!(ui.status(), "Materialized {restored} LFS files.")?;
-    Ok(())
+    Ok(restored)
 }
 
 fn lfs_checkout_destination(
