@@ -164,15 +164,17 @@ impl Context {
         Self::from_repo(backend.git_repo(), home)
     }
 
-    fn from_repo(mut repo: gix::Repository, home: Option<&Path>) -> Option<Self> {
+    fn from_repo(repo: gix::Repository, home: Option<&Path>) -> Option<Self> {
         if !cfg!(unix) {
             return None;
         }
-        repo.reload().ok()?;
-        if !gix::sec::identity::is_path_owned_by_current_user(repo.path()).ok()? {
-            return None;
-        }
-        let global = global_sections(&repo.config_snapshot())?;
+        let global = jj_git_backend::metadata::with_fresh_config(repo, |path, config| {
+            if !gix::sec::identity::is_path_owned_by_current_user(path).ok()? {
+                return None;
+            }
+            global_sections(config)
+        })
+        .ok()??;
         let mut environment: Vec<_> = std::env::vars_os()
             .filter(|(key, _)| {
                 let key = key.to_string_lossy();

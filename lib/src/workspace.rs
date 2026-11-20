@@ -927,11 +927,8 @@ impl DefaultWorkspaceLoader {
         let repo_loader = store_factories.load_repo(user_settings, &self.repo_path)?;
         #[cfg(feature = "git")]
         if let Ok(backend) = crate::git::get_git_backend(repo_loader.store())
-            && let Ok(git) = gix::open_opts(
-                self.workspace_root.join(".git"),
-                gix::open::Options::default().open_path_as_is(true),
-            )
-            && let Ok(common) = dunce::canonicalize(git.common_dir())
+            && let Some(common) =
+                jj_git_backend::metadata::common_dir(&self.workspace_root.join(".git"))
             && common == backend.git_repo_path()
         {
             return Err(WorkspaceLoadError::GitWorkingDirectory);

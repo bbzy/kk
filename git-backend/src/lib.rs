@@ -21,6 +21,7 @@
 mod copy_records;
 pub mod git_backend;
 pub mod lfs;
+pub mod metadata;
 mod protos;
 #[cfg(feature = "testing")]
 pub mod secret_backend;
