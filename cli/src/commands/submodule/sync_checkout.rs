@@ -69,8 +69,7 @@ pub(in crate::commands) async fn inputs(workspace: &WorkspaceCommandHelper) -> R
     let registry = super::managed_registry(workspace).map_err(CommandError::into_anyhow)?;
     let root = workspace
         .get_wc_commit()
-        .await
-        .map_err(CommandError::into_anyhow)?
+        .await?
         .context("build workspace has no revision")?;
     let mut pending = vec![(ROOT, PathBuf::new(), root)];
     let mut seen = BTreeSet::new();

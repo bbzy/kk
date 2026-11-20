@@ -202,7 +202,7 @@ pub(super) async fn materialize_cached_lfs(
     workspace: &mut crate::cli_util::WorkspaceCommandHelper,
     paths: Vec<RepoPathBuf>,
     all_paths: bool,
-) -> Result<usize, CommandError> {
+) -> Result<u64, CommandError> {
     if paths.is_empty() {
         return Ok(0);
     }
@@ -238,7 +238,7 @@ pub(super) async fn materialize_cached_lfs(
         } else {
             local.checkout_cached_lfs(&FilesMatcher::new(&paths)).await
         };
-        restored += stats.map_err(user_error)?.updated_files;
+        restored += u64::from(stats.map_err(user_error)?.updated_files);
     }
 
     if let Some(registry) = &registry {
@@ -259,7 +259,7 @@ pub(super) async fn materialize_cached_lfs(
             } else {
                 module.checkout_cached_lfs(&FilesMatcher::new(&paths)).await
             };
-            restored += stats.map_err(user_error)?.updated_files;
+            restored += u64::from(stats.map_err(user_error)?.updated_files);
         }
     }
 
