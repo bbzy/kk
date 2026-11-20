@@ -258,6 +258,48 @@ fn test_fsmonitor_attribute_replacement_retries_subtree() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn test_fsmonitor_directory_replacement_removes_nested_attributes() -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = work.workspace.workspace_root();
+    let state_path = work.env.root().join("attribute-state");
+    fs::create_dir(&state_path)?;
+    let nested = root.join("nested");
+    fs::create_dir(&nested)?;
+    fs::write(nested.join(".gitattributes"), "* -text\n")?;
+    fs::write(nested.join("file"), "original")?;
+    fs::write(root.join("outside"), "ordinary")?;
+    let settings = TreeStateSettings::try_from_user_settings(work.repo.settings())?;
+    monitored_snapshot(
+        &work,
+        &state_path,
+        &settings,
+        &["nested/.gitattributes", "nested/file", "outside"],
+    )?;
+    fs::remove_dir_all(&nested)?;
+    fs::write(&nested, "replacement")?;
+    fs::write(root.join("outside"), "updated ordinary file")?;
+    let state = monitored_snapshot(
+        &work,
+        &state_path,
+        &settings,
+        &["nested", "nested/.gitattributes", "nested/file", "outside"],
+    )?;
+    assert_eq!(read_blob(state.current_tree(), "nested"), b"replacement");
+    assert!(
+        state
+            .current_tree()
+            .path_value(repo_path("nested/.gitattributes"))
+            .block_on()?
+            .is_absent()
+    );
+    assert_eq!(
+        read_blob(state.current_tree(), "outside"),
+        b"updated ordinary file"
+    );
+    Ok(())
+}
+
 #[test_case(TestRepoBackend::Git, false; "git eol")]
 #[test_case(TestRepoBackend::Simple, false; "simple eol")]
 #[test_case(TestRepoBackend::Git, true; "git lfs")]

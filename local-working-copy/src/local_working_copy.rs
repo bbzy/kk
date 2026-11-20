@@ -2588,6 +2588,10 @@ impl TreeState {
             }
         }
         let mut attribute_rules_unchanged = verified_attributes.is_some();
+        let mut ordinary_file_updates = monitor.matcher.is_some()
+            && self.tree.tree_ids().is_resolved()
+            && !policies_changed
+            && submodule_updates.is_empty();
         #[cfg_attr(not(feature = "git"), expect(unused_mut))]
         let mut deleted_files = trace_span!("process deleted tree entries")
             .in_scope(|| HashSet::from_iter(deleted_files_rx));
@@ -2601,7 +2605,10 @@ impl TreeState {
             }
             attribute_rules_unchanged &= !deleted_files.iter().any(|path| is_attributes_path(path));
         }
-        for (path, value) in tree_entries_rx {
+        ordinary_file_updates &= deleted_files.is_empty();
+        for (path, update) in tree_entries_rx {
+            ordinary_file_updates &= update.replaces_file && !has_snapshot_control_component(&path);
+            let value = update.value;
             if let Some(verified) = verified_attributes
                 && is_attributes_path(&path)
             {
@@ -2625,6 +2632,8 @@ impl TreeState {
             crate::lfs::state::begin_snapshot(backend, &self.cache_scope(), &self.tree);
         }
         let new_tree = tree_builder.write_tree().await?;
+        #[cfg(feature = "git")]
+        let scanned_tree_ids = new_tree.tree_ids().clone();
         #[cfg(feature = "git")]
         let new_tree = if let Some(lfs) = lfs {
             let result = async {
@@ -2659,6 +2668,12 @@ impl TreeState {
         } else {
             new_tree
         };
+        #[cfg(feature = "git")]
+        {
+            ordinary_file_updates &= new_tree.tree_ids() == &scanned_tree_ids;
+        }
+        attribute_rules_unchanged |= ordinary_file_updates;
+
         #[cfg(feature = "git")]
         if let Some(backend) = self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>() {
             crate::lfs::state::finish_snapshot(backend, &self.cache_scope(), &new_tree).await;
@@ -3008,6 +3023,15 @@ fn is_attributes_path(path: &RepoPath) -> bool {
         .is_some_and(|(_, name)| name.as_internal_str() == ".gitattributes")
 }
 
+fn has_snapshot_control_component(path: &RepoPath) -> bool {
+    path.components().any(|name| {
+        matches!(
+            name.as_internal_str(),
+            ".gitattributes" | ".gitignore" | ".kklfs" | ".lfsconfig"
+        )
+    })
+}
+
 struct SnapshotChanges {
     paths: BTreeSet<RepoPathBuf>,
     // Deletions may mean an ignored nested repository, not a missing file.
@@ -3041,7 +3065,7 @@ struct FileSnapshotter<'a> {
     sparse_matcher: &'a dyn Matcher,
     start_tracking_matcher: &'a dyn Matcher,
     force_tracking_matcher: &'a dyn Matcher,
-    tree_entries_tx: Sender<(RepoPathBuf, MergedTreeValue)>,
+    tree_entries_tx: Sender<(RepoPathBuf, SnapshotTreeUpdate)>,
     file_states_tx: Sender<(RepoPathBuf, FileState)>,
     untracked_paths_tx: Sender<(RepoPathBuf, UntrackedReason)>,
     invalid_utf8_paths_tx: Sender<(RepoPathBuf, OsString)>,
@@ -3057,6 +3081,11 @@ struct FileSnapshotter<'a> {
     probe_changed: Option<&'a AtomicBool>,
     reported_attributes: Option<&'a HashSet<RepoPathBuf>>,
     tracked_attributes: &'a AtomicBool,
+}
+
+struct SnapshotTreeUpdate {
+    value: MergedTreeValue,
+    replaces_file: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3556,13 +3585,15 @@ impl FileSnapshotter<'_> {
         }
         // Preserve materialized conflict data for normal, non-resolved files
         if matches!(new_file_state.file_type, FileType::Normal { .. })
-            && !update.as_ref().is_some_and(|update| update.is_resolved())
+            && !update
+                .as_ref()
+                .is_some_and(|update| update.value.is_resolved())
         {
             new_file_state.materialized_conflict_data =
                 maybe_current_file_state.and_then(|state| state.materialized_conflict_data);
         }
-        if let Some(tree_value) = update {
-            self.tree_entries_tx.send((path.clone(), tree_value)).ok();
+        if let Some(update) = update {
+            self.tree_entries_tx.send((path.clone(), update)).ok();
         }
         if Some(&new_file_state) != maybe_current_file_state {
             self.file_states_tx.send((path, new_file_state)).ok();
@@ -3648,7 +3679,7 @@ impl FileSnapshotter<'_> {
         maybe_current_file_state: Option<&FileState>,
         new_file_state: &FileState,
         conversion: SnapshotConversion,
-    ) -> Result<Option<MergedTreeValue>, SnapshotError> {
+    ) -> Result<Option<SnapshotTreeUpdate>, SnapshotError> {
         let clean = match maybe_current_file_state {
             None => {
                 // untracked
@@ -3712,7 +3743,15 @@ impl FileSnapshotter<'_> {
                 FileType::GitSubmodule => panic!("git submodule cannot be written to store"),
             };
             if new_tree_values != current_tree_values {
-                Ok(Some(new_tree_values))
+                let replaces_file =
+                    matches!(
+                        current_tree_values.as_normal(),
+                        Some(TreeValue::File { .. })
+                    ) && matches!(new_tree_values.as_normal(), Some(TreeValue::File { .. }));
+                Ok(Some(SnapshotTreeUpdate {
+                    value: new_tree_values,
+                    replaces_file,
+                }))
             } else {
                 Ok(None)
             }
