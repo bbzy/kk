@@ -34,6 +34,7 @@ pub(super) struct ManagedCheckout {
 
 enum LoadLocation {
     Loaded,
+    InPlace,
     Cached(PathBuf),
     Missing,
 }
@@ -48,6 +49,7 @@ struct LoadSelection {
     pin: jj_lib::backend::CommitId,
     previous: Option<jj_lib::backend::CommitId>,
     location: LoadLocation,
+    unloaded_in_place: bool,
 }
 
 struct UnloadNode {
@@ -99,43 +101,36 @@ impl ManagedCheckout {
         let root = parent.workspace_root();
         let path = logical.strip_prefix(root).map_err(std::io::Error::other)?;
         if let Some(directory) = loaded_directory {
-            let source = directory
-                .strip_prefix(root)
-                .map_err(std::io::Error::other)?;
-            ManagedModuleWorkingCopy::check_directory(directory)?;
-            let destination = unloaded_path(id);
-            // A directly renamed module can be cached at its original path.
-            // A nested move across an ancestor rename would overlap that move.
-            if self
-                .moves
-                .iter()
-                .any(|(from, _)| from != source && source.starts_with(from))
-            {
-                return Err(user_error(format!(
-                    "Cannot unload submodule {} at missing commit {} while moving its ancestor",
-                    path.display(),
-                    target.hex(),
-                ))
-                .hinted("Unload the submodule before retrying the checkout."));
-            }
-            match root.join(&destination).symlink_metadata() {
-                Ok(_) => {
-                    return Err(user_error(format!(
-                        "Cannot unload submodule {} at missing commit {} because its cache \
-                         already exists",
-                        path.display(),
-                        target.hex(),
-                    )));
+            let mut pending = vec![(id, directory.to_owned())];
+            let mut clearing = Vec::new();
+            while let Some((id, directory)) = pending.pop() {
+                ManagedModuleWorkingCopy::check_directory(&directory)?;
+                let store = registry
+                    .load_store(id, parent.settings())
+                    .map_err(|err| user_error_with_message("Failed to open module objects", err))?;
+                clearing.push((id, store.root_commit_id().clone()));
+                for (path, child) in registry.placements(id)? {
+                    if ManagedModuleWorkingCopy::loaded_commit(&registry.scope(child))
+                        .map_err(|err| {
+                            user_error_with_message("Failed to read module checkout", err)
+                        })?
+                        .is_some()
+                    {
+                        let directory = jj_lib::submodule::child_path(&directory, &path)?;
+                        if directory.is_dir() {
+                            pending.push((child, directory));
+                        } else {
+                            ManagedModuleWorkingCopy::set_loaded(&registry.scope(child), false)
+                                .map_err(|err| {
+                                    user_error_with_message("Failed to stage module unload", err)
+                                })?;
+                        }
+                    }
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err.into()),
             }
-            std::fs::create_dir_all(root.join(destination.parent().unwrap()))?;
-            self.moves.retain(|(from, _)| from != source);
-            self.moves.push((source.to_owned(), destination));
+            // Clear descendants before checkout removes their empty gitlink directories.
+            self.targets.extend(clearing.into_iter().rev());
         }
-        ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)
-            .map_err(|err| user_error_with_message("Failed to stage module unload", err))?;
         self.missing_pins.push((path.to_owned(), target.clone()));
         Ok(())
     }
@@ -200,14 +195,14 @@ impl ManagedCheckout {
         let mut update = self
             .update
             .ok_or_else(|| user_error("Owner checkout was not prepared"))?;
-        update.apply(settings).await?;
+        let skipped = update.apply(settings).await?;
         update.publish()?;
+        report_skipped_checkouts(ui, skipped)?;
         for (path, target) in self.missing_pins {
             let target = target.hex();
             writeln!(
                 ui.warning_default(),
-                "Left submodule {} unloaded because commit {target} is missing locally. Its \
-                 previous checkout is retained.",
+                "Left submodule {} unloaded because commit {target} is missing locally.",
                 path.display(),
             )?;
             writeln!(
@@ -233,6 +228,21 @@ pub(crate) fn registry(parent: &WorkspaceCommandHelper) -> Result<ManagedModules
             .unwrap()
             .clone(),
     ))
+}
+
+fn report_skipped_checkouts(
+    ui: &Ui,
+    skipped: Vec<(PathBuf, jj_lib::working_copy::CheckoutStats)>,
+) -> std::io::Result<()> {
+    for (directory, stats) in skipped {
+        writeln!(
+            ui.warning_default(),
+            "Skipped {} conflicting working-copy updates in submodule {}.",
+            stats.skipped_files,
+            directory.display(),
+        )?;
+    }
+    Ok(())
 }
 
 fn unloaded_path(id: jj_lib::metadata::Identity) -> PathBuf {
@@ -1188,7 +1198,9 @@ pub(super) async fn load_revision(
     let checkout = ManagedModuleWorkingCopy::checkout_state(&registry.scope(id))
         .map_err(|err| user_error_with_message("Failed to read module checkout", err))?;
     let loaded = checkout.as_ref().is_some_and(|(_, loaded)| *loaded) && directory.is_dir();
-    if loaded {
+    let unloaded_in_place = ManagedModuleWorkingCopy::unloaded_in_place(&registry.scope(id))
+        .map_err(|err| user_error_with_message("Failed to read module checkout", err))?;
+    if loaded || unloaded_in_place {
         ManagedModuleWorkingCopy::check_directory(&directory)?;
     } else if directory.exists() && std::fs::read_dir(&directory)?.next().is_some() {
         return Err(user_error(format!(
@@ -1455,6 +1467,10 @@ async fn prepare_nested_checkout(
             let disk = if loaded {
                 jj_lib::submodule::child_path(&directory, &path)?
             } else if restore_cached
+                && !ManagedModuleWorkingCopy::unloaded_in_place(&registry.scope(descendant))
+                    .map_err(|err| {
+                        user_error_with_message("Failed to read nested module checkout", err)
+                    })?
                 && old.tree().path_value(&path).await?.as_normal()
                     == Some(&TreeValue::GitSubmodule(actual.clone()))
             {
@@ -1521,7 +1537,8 @@ async fn prepare_nested_checkout(
                             (loaded && !missing).then_some(disk.as_path()),
                             target,
                         )?;
-                        if let Some(mut state) = states.modules.get_mut(path.as_internal_file_string())
+                        if let Some(mut state) =
+                            states.modules.get_mut(path.as_internal_file_string())
                         {
                             state.recorded = Some(target.hex());
                             changed = true;
@@ -1541,10 +1558,10 @@ async fn prepare_nested_checkout(
                 };
                 if !missing {
                     ManagedModuleWorkingCopy::check_directory(&disk)?;
-                    if disk != logical {
+                    if !loaded {
                         check_clean_module_files(parent, registry, descendant, &disk, &before)
                             .await?;
-                    } else {
+                    } else if owner_checkout.is_none() {
                         jj_lib::submodule::check_files(&disk, &before).await?;
                     }
                 }
@@ -1971,7 +1988,12 @@ pub(super) async fn prepare_checkout(
         // pin still matches the previous owner tree. Divergent cached work is
         // retained for a later load instead of being silently replaced.
         let mut cached_directory = None;
-        if actual.is_none() && restore_cached && path == old_path {
+        if actual.is_none()
+            && restore_cached
+            && path == old_path
+            && !ManagedModuleWorkingCopy::unloaded_in_place(&registry.scope(id))
+                .map_err(|err| user_error_with_message("Failed to read module checkout", err))?
+        {
             if let Some(saved) = ManagedModuleWorkingCopy::saved_commit(&registry.scope(id))
                 .map_err(|err| user_error_with_message("Failed to read cached module", err))?
                 && let Some(old) = old
@@ -2046,7 +2068,7 @@ pub(super) async fn prepare_checkout(
                 if cached_directory.is_some() {
                     check_clean_module_files(parent, &registry, id, &disk, &before).await?;
                 } else {
-                    jj_lib::submodule::check_files(&disk, &before)?;
+                    ManagedModuleWorkingCopy::check_directory(&disk)?;
                 }
             }
             let nested = prepare_nested_checkout(
@@ -2209,6 +2231,14 @@ async fn load_impl(
         } else {
             None
         };
+        let unloaded_in_place = existing
+            .as_ref()
+            .map(|existing| {
+                ManagedModuleWorkingCopy::unloaded_in_place(&registry.scope(existing.id))
+            })
+            .transpose()
+            .map_err(|err| user_error_with_message("Failed to read module checkout", err))?
+            .unwrap_or_default();
         let location = if let Some((current, true)) = &checkout
             && disk.is_dir()
         {
@@ -2227,6 +2257,9 @@ async fn load_impl(
             }
             ManagedModuleWorkingCopy::check_directory(&disk)?;
             LoadLocation::Loaded
+        } else if unloaded_in_place && disk.is_dir() {
+            ManagedModuleWorkingCopy::check_directory(&disk)?;
+            LoadLocation::InPlace
         } else if let Some(existing) = &existing
             && checkout.is_some()
         {
@@ -2240,7 +2273,7 @@ async fn load_impl(
         } else {
             LoadLocation::Missing
         };
-        if !matches!(&location, LoadLocation::Loaded)
+        if !matches!(&location, LoadLocation::Loaded | LoadLocation::InPlace)
             && disk.exists()
             && std::fs::read_dir(&disk)?.next().is_some()
         {
@@ -2259,6 +2292,7 @@ async fn load_impl(
             pin,
             previous: checkout.map(|(pin, _)| pin),
             location,
+            unloaded_in_place,
         });
     }
     if selected.is_empty() {
@@ -2287,9 +2321,11 @@ async fn load_impl(
             pin,
             previous,
             location,
+            unloaded_in_place,
         } = selection;
         let recorded = pin;
-        let pin = if preserve_checkout {
+        let in_place = matches!(&location, LoadLocation::InPlace);
+        let pin = if preserve_checkout && !unloaded_in_place {
             previous.clone().unwrap_or_else(|| recorded.clone())
         } else {
             recorded.clone()
@@ -2339,6 +2375,13 @@ async fn load_impl(
         let recreated = matches!(&location, LoadLocation::Missing);
         let (temporary, source) = if unchanged {
             (None, None)
+        } else if in_place {
+            ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), true)
+                .map_err(|err| user_error_with_message("Failed to prepare module load", err))?;
+            ManagedModuleWorkingCopy::prepare_pin(&registry.scope(id), &pin)
+                .map_err(|err| user_error_with_message("Failed to prepare module checkout", err))?;
+            targets.push((id, pin.clone()));
+            (None, None)
         } else if recreated {
             let temporary = tempfile::Builder::new()
                 .prefix("module-")
@@ -2377,7 +2420,7 @@ async fn load_impl(
             let source = match location {
                 LoadLocation::Cached(source) => Some(source),
                 LoadLocation::Loaded => None,
-                LoadLocation::Missing => unreachable!(),
+                LoadLocation::Missing | LoadLocation::InPlace => unreachable!(),
             };
             if let Some(previous) = &previous
                 && previous != &pin
@@ -2478,12 +2521,25 @@ async fn load_impl(
                     return Err(user_error("Missing nested submodule gitlink"));
                 };
                 let directory = jj_lib::submodule::child_path(physical, &nested.path)?;
+                let unloaded_in_place = existing
+                    .as_ref()
+                    .map(|existing| {
+                        ManagedModuleWorkingCopy::unloaded_in_place(&registry.scope(existing.id))
+                    })
+                    .transpose()
+                    .map_err(|err| {
+                        user_error_with_message("Failed to read nested module checkout", err)
+                    })?
+                    .unwrap_or_default();
                 let location = if !recreated
                     && checkout.as_ref().is_some_and(|(_, loaded)| *loaded)
                     && directory.is_dir()
                 {
                     ManagedModuleWorkingCopy::check_directory(&directory)?;
                     LoadLocation::Loaded
+                } else if !recreated && unloaded_in_place && directory.is_dir() {
+                    ManagedModuleWorkingCopy::check_directory(&directory)?;
+                    LoadLocation::InPlace
                 } else if let Some(existing) = &existing
                     && checkout.is_some()
                     && parent
@@ -2497,7 +2553,7 @@ async fn load_impl(
                 } else {
                     LoadLocation::Missing
                 };
-                if !matches!(&location, LoadLocation::Loaded)
+                if !matches!(&location, LoadLocation::Loaded | LoadLocation::InPlace)
                     && directory.exists()
                     && std::fs::read_dir(&directory)?.next().is_some()
                 {
@@ -2516,6 +2572,7 @@ async fn load_impl(
                     pin: nested_pin.clone(),
                     previous: checkout.map(|(pin, _)| pin),
                     location,
+                    unloaded_in_place,
                 });
             }
         }
@@ -2595,8 +2652,9 @@ async fn load_impl(
         }
     }
     prepared?;
-    filesystem.apply(parent.settings()).await?;
+    let skipped = filesystem.apply(parent.settings()).await?;
     filesystem.publish()?;
+    report_skipped_checkouts(ui, skipped)?;
     Ok(())
 }
 
@@ -2951,6 +3009,7 @@ impl Listing<'_> {
                 let mut store = None;
                 let mut actual = None;
                 let mut saved = None;
+                let mut unloaded_in_place = false;
                 let mut source_matches = true;
                 let id = placements.get(&module.path).copied();
                 if let Some(id) = id {
@@ -2969,7 +3028,12 @@ impl Listing<'_> {
                                 user_error_with_message("Failed to open managed module", err)
                             })?,
                     );
-                    saved = ManagedModuleWorkingCopy::saved_commit(&self.registry.scope(id))
+                    let scope = self.registry.scope(id);
+                    unloaded_in_place = ManagedModuleWorkingCopy::unloaded_in_place(&scope)
+                        .map_err(|err| {
+                            user_error_with_message("Failed to read managed module checkout", err)
+                        })?;
+                    saved = ManagedModuleWorkingCopy::saved_commit(&scope)
                         .map_err(|err| {
                             user_error_with_message("Failed to read managed module checkout", err)
                         })?;
@@ -2979,7 +3043,7 @@ impl Listing<'_> {
                             .join(module.path.as_internal_file_string())
                             .is_dir()
                     {
-                        actual = ManagedModuleWorkingCopy::loaded_commit(&self.registry.scope(id))
+                        actual = ManagedModuleWorkingCopy::loaded_commit(&scope)
                             .map_err(|err| {
                                 user_error_with_message(
                                     "Failed to read managed module checkout",
@@ -3016,7 +3080,7 @@ impl Listing<'_> {
                         .is_some_and(|commit| commit.has_conflict())
                 {
                     "conflicted"
-                } else if actual.is_none() && cached {
+                } else if actual.is_none() && (cached || unloaded_in_place) {
                     "unloaded"
                 } else if state.is_none() {
                     "uninitialized"

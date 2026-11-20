@@ -67,7 +67,7 @@ impl ManagedModules {
     }
 
     /// Resolves a workspace directory, including children of cached ancestors.
-    /// An unloaded module starts a new physical path at its stable cache ID.
+    /// A cached module starts a new physical path at its stable cache ID.
     pub fn working_directory(&self, root: &Path, mut id: Identity) -> io::Result<PathBuf> {
         let mut ancestors = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -83,11 +83,15 @@ impl ManagedModules {
                 .ok_or_else(|| io::Error::other("Module has no workspace placement"))?;
             let path = String::from_utf8(path).map_err(io::Error::other)?;
             let path = super::validate_path(&path).map_err(io::Error::other)?;
-            let cached = super::managed_working_copy::ManagedModuleWorkingCopy::checkout_state(
-                &self.scope(id),
-            )
-            .map_err(io::Error::other)?
-            .is_some_and(|(_, loaded)| !loaded);
+            let scope = self.scope(id);
+            let cached =
+                super::managed_working_copy::ManagedModuleWorkingCopy::checkout_state(&scope)
+                    .map_err(io::Error::other)?
+                    .is_some_and(|(_, loaded)| !loaded)
+                    && !super::managed_working_copy::ManagedModuleWorkingCopy::unloaded_in_place(
+                        &scope,
+                    )
+                    .map_err(io::Error::other)?;
             ancestors.push((id, path, cached));
             id = module.parent;
         }

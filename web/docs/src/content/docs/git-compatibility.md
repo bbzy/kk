@@ -204,34 +204,27 @@ kk submodule unload --all
 kk submodule remove <PATH>
 ```
 
-`load` creates missing child repositories in the owner's local backing storage,
-downloads their recorded commits as needed, and places them at their declared
-paths. A new child starts at the exact recorded commit as its `@`, without an
-extra empty working-copy commit. An unloaded child is restored with its existing
-revision, files, and operation history. If its working-copy directory was deleted,
-`load` recreates it from the stored repository's saved working-copy revision;
-it does not reset an existing repository to a different owner pin. Already loaded children are left alone:
-`load` never fetches, snapshots, or changes their revision, even when the owner's
-gitlink points elsewhere. Use kk commands inside the child to change revisions
-or fetch remote updates. Owner checkout also moves loaded children to its pins.
-If a loaded module's target commit is missing locally, owner checkout warns
-and keeps the module unloaded with its previous working files in the cache.
-Use `kk submodule load --revision <commit> <path>` to load the recorded commit.
+`load` creates missing child repositories in the owner's local backing storage
+and downloads their recorded commits as needed. A new child starts at the exact
+recorded commit as its `@`. After an automatic unload caused by a missing commit,
+`load` selects the owner's recorded commit. For a cached working directory,
+`load` restores its saved revision and files. Already loaded children keep their
+selected revisions. Use `load --revision <commit> -- <path>` to select a different
+commit explicitly.
 `load --all` explicitly selects all direct submodules, like `load` without paths.
 It can be combined with `--recursive`, but not with paths or `--revision`.
 `load` and `list` accept optional paths and `--recursive`;
 without recursion they operate on direct children. `init`, `update`, and `status`
 are not submodule commands.
 
-`unload <PATH>...` keeps declarations and gitlinks, caches this binding's working
-files and metadata under `submodules/workspaces/<owner-id>/<key>/working_copy/`,
-and leaves an empty directory at the original path. Shared repositories stay in
-place. Nested working copies, unpublished commits and ignored files are retained.
+`unload <PATH>...` keeps declarations and gitlinks and moves this binding's
+working directory into the workspace's `.kk/managed-cache/unloaded/` directory.
+Shared repositories stay in place. Nested working copies, unpublished commits and ignored files are retained.
 `unload --all` unloads every direct submodule, including nested contents.
 Specify either paths or `--all`; omitting both is an error.
 `load` restores the cache offline even when the parent's current pin differs.
-Non-empty destinations are refused. `remove` protects the selected working copies'
-local files and unpublished work, then removes their declarations, gitlinks and
+Restoring a cached directory requires an empty destination. `remove` protects
+the selected working copies' local files and unpublished work, then removes their declarations, gitlinks and
 working copies. It retains shared repositories, including when the last working
 copy is removed. Other workspaces and their unpublished work are unaffected.
 
@@ -260,36 +253,31 @@ commit ID is shown. Missing actual revisions are shown as `- -`. Paths are bold;
 existing `--color` choices, ID-formatting template aliases, and `[colors]`
 overrides apply. `synced` means the IDs match the initial checkout, `local-work`
 means the child has moved or rewritten its revision since loading, `different`
-means the owner selected another pin, and `unloaded` means the child is cached.
+means the owner selected another pin, and `unloaded` means the child has no
+active checkout in this workspace.
 A child can have local work while the owner points elsewhere; `different` takes
 precedence in that case. File edits without a child command are not reflected
 in this revision listing.
 
-Owner snapshots observe only the child working-copy revision metadata. They do
-not scan or snapshot child contents. When a child's change ID changes, the owner
-records its new exact commit ID as the gitlink. Rewriting a child commit while
-keeping the same change ID leaves the owner's gitlink unchanged. The change ID
-last observed is remembered per workspace. Ordinary owner snapshots do not move
-child revisions, and `load` leaves existing children at their selected revision.
-Historical reads and `--ignore-working-copy` do not update these observations.
-Recorded child commits are retained locally across garbage collection. Child
-files are never tracked as ordinary owner files.
+Owner snapshots save changes in loaded submodules and record the exact module
+commits as gitlinks. The owner tracks each gitlink as a single entry. File
+contents are stored in the child repository, including commits reachable through
+owner history. Historical reads and `--ignore-working-copy` skip the snapshot.
 
-Checking out an owner revision, including `new`, `edit`, `undo`, `redo`, operation
-restore, and stale workspace recovery, checks out its exact recorded commits in
-already loaded children and their loaded descendants. `kk edit @` re-applies the
-current pins without creating another owner change. Checkout updates all local
-checkout and observation baselines, so the next owner snapshot does not import
-an obsolete child revision. Unloaded children remain unloaded; use `load` to
-place missing working copies. Children removed by the selected revision are
-cached before their paths disappear or become ordinary files.
+When an operation updates the owner's working copy, loaded submodules and their
+loaded descendants follow the exact commits recorded by their owners. A regular
+checkout leaves unloaded modules unloaded. Files in loaded modules follow the
+same snapshot and checkout rules as owner files. Snapshot saves tracked changes
+and eligible new files to the previous revision. Checkout leaves untracked and
+ignored files in place, skips updates blocked by them, and reports the skipped
+updates. `kk edit @` reapplies the recorded pins.
 
-Before switching a loaded child, checkout saves its current files as a revision
-and retains that revision locally. Unpublished work remains available through
-child history and operations. Checkout refuses conflicts or untracked/ignored
-files when switching a child. It never fetches: if a recorded child commit is
-missing, fetch it inside the child and retry. Missing-commit and local-file
-checks happen before committing the owner's checkout.
+Aligning an already loaded module uses local commits. If its target commit is
+missing, KK clears its tracked checkout and marks the module and its loaded
+descendants unloaded. Untracked and ignored files stay at their original paths. The owner
+checkout continues and prints the missing commit and the command to load it.
+Loading into the retained directory uses the same path conflict rules. Explicit
+`kk submodule unload` instead retains a working-directory cache for `load`.
 
 Publish the exact recorded child commits through their bookmarks and `kk push` before publishing an owner that references them. Owner push does not
 publish children. Gitlinks include empty working-copy commits. `remove` refuses

@@ -32,6 +32,7 @@ use crate::object_id::ObjectId as _;
 use crate::op_store::OperationId;
 use crate::repo::RepoLoader;
 use crate::settings::UserSettings;
+use crate::working_copy::CheckoutStats;
 use crate::working_copy::WorkingCopy as _;
 
 #[derive(Deserialize, Serialize)]
@@ -63,6 +64,8 @@ struct UpdateTarget {
     directory: Identity,
     #[serde(default)]
     cached: bool,
+    #[serde(default)]
+    unload: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -201,7 +204,7 @@ impl ManagedModuleUpdate {
             let path = managed_filesystem::directory_move_source(&destination, &moved_sources);
             let checkout = ManagedModuleWorkingCopy::checkout_state(&self.registry.scope(*id))
                 .map_err(io::Error::other)?;
-            let Some((_, loaded)) = checkout else {
+            let Some((saved, loaded)) = checkout else {
                 return Err(invalid("Module update requires an existing checkout"));
             };
             if !path.is_dir() {
@@ -213,9 +216,11 @@ impl ManagedModuleUpdate {
                 .registry
                 .load_store(*id, settings)
                 .map_err(io::Error::other)?;
-            if pin == store.root_commit_id() {
-                return Err(invalid("A module pin must be a native Git commit"));
+            let unload = pin == store.root_commit_id();
+            if unload && (root_checkout.is_none() || !loaded) {
+                return Err(invalid("Only an owner checkout can clear a loaded module"));
             }
+            let pin = if unload { &saved } else { pin };
             store
                 .get_commit_async(pin)
                 .await
@@ -225,6 +230,7 @@ impl ManagedModuleUpdate {
                 pin: pin.to_bytes(),
                 directory: FileIdentity::from_symlink_path(&path)?.persistent_id()?,
                 cached: !loaded,
+                unload,
             });
         }
         let intent = UpdateIntent {
@@ -291,7 +297,10 @@ impl ManagedModuleUpdate {
 
     /// Applies native incremental diffs. Recovery deliberately does not replay
     /// these writes, because users may edit files after an interrupted checkout.
-    pub async fn apply(&mut self, settings: &UserSettings) -> io::Result<()> {
+    pub async fn apply(
+        &mut self,
+        settings: &UserSettings,
+    ) -> io::Result<Vec<(PathBuf, CheckoutStats)>> {
         self.move_directories()?;
         self.update(settings, false).await
     }
@@ -308,7 +317,7 @@ impl ManagedModuleUpdate {
             ));
         }
         self.move_directories()?;
-        self.update(settings, true).await
+        self.update(settings, true).await.map(|_| ())
     }
 
     /// Restores the intended parent and module baselines without replaying any
@@ -359,7 +368,7 @@ impl ManagedModuleUpdate {
             locked.recover(&commit).await.map_err(io::Error::other)?;
             locked.finish(operation).await.map_err(io::Error::other)?;
         }
-        self.update(settings, true).await
+        self.update(settings, true).await.map(|_| ())
     }
 
     /// Publishes the complete owner batch once, while retaining the root lock.
@@ -432,7 +441,11 @@ impl ManagedModuleUpdate {
         Ok(())
     }
 
-    async fn update(&mut self, settings: &UserSettings, recover: bool) -> io::Result<()> {
+    async fn update(
+        &mut self,
+        settings: &UserSettings,
+        recover: bool,
+    ) -> io::Result<Vec<(PathBuf, CheckoutStats)>> {
         self.applied = false;
         let intent = self
             .intent
@@ -440,13 +453,20 @@ impl ManagedModuleUpdate {
             .ok_or_else(|| invalid("Module update is not prepared"))?;
         let tree_settings =
             TreeStateSettings::try_from_user_settings(settings).map_err(io::Error::other)?;
+        let mut skipped = Vec::new();
         for target in &intent.targets {
             let id = target.module;
             let directory = self.module_path(id)?;
-            if FileIdentity::from_symlink_path(&directory)?.persistent_id()? != target.directory {
-                return Err(invalid(
-                    "Module directory was replaced during an interrupted checkout; contents were preserved",
-                ));
+            match FileIdentity::from_symlink_path(&directory) {
+                Ok(identity) if identity.persistent_id()? == target.directory => {}
+                Err(err) if recover && target.unload && err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+                Ok(_) => {
+                    return Err(invalid(
+                        "Module directory was replaced during an interrupted checkout; contents \
+                         were preserved",
+                    ));
+                }
             }
             let store = self
                 .registry
@@ -454,7 +474,7 @@ impl ManagedModuleUpdate {
                 .map_err(io::Error::other)?;
             let mut module = ManagedModuleWorkingCopy::load(
                 store,
-                directory,
+                directory.clone(),
                 self.root
                     .join(".kk/managed-cache")
                     .join(crate::hex_util::encode_hex(&id)),
@@ -463,15 +483,19 @@ impl ManagedModuleUpdate {
             )
             .map_err(io::Error::other)?;
             let pin = CommitId::new(target.pin.clone());
-            if recover {
+            let stats = if target.unload {
+                module
+                    .check_out_empty(recover)
+                    .await
+                    .map_err(io::Error::other)?
+            } else if recover {
                 module.recover(&pin).await.map_err(io::Error::other)?;
+                CheckoutStats::default()
             } else {
-                let stats = module.check_out(&pin).await.map_err(io::Error::other)?;
-                if stats.skipped_files != 0 {
-                    return Err(invalid(
-                        "Module checkout was blocked by existing files; contents were preserved",
-                    ));
-                }
+                module.check_out(&pin).await.map_err(io::Error::other)?
+            };
+            if stats.skipped_files != 0 {
+                skipped.push((directory, stats));
             }
             if target.cached {
                 ManagedModuleWorkingCopy::set_loaded(&self.registry.scope(id), false)
@@ -479,7 +503,7 @@ impl ManagedModuleUpdate {
             }
         }
         self.applied = true;
-        Ok(())
+        Ok(skipped)
     }
 
     fn module_path(&self, id: Identity) -> io::Result<PathBuf> {

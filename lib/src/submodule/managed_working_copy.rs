@@ -71,6 +71,8 @@ struct ModuleCheckout {
     commit: Vec<u8>,
     owner_change: Option<Vec<u8>>,
     loaded: bool,
+    #[serde(default)]
+    unloaded_in_place: bool,
 }
 
 /// A Git object store and file-state cache, without a KK repo, index or operation.
@@ -156,6 +158,7 @@ impl ManagedModuleWorkingCopy {
             commit: target.to_bytes(),
             owner_change: None,
             loaded: true,
+            unloaded_in_place: false,
         };
         save_checkout(&scope, &checkout)?;
 
@@ -292,6 +295,11 @@ impl ManagedModuleWorkingCopy {
         Ok(Self::checkout_state(scope)?.map(|(pin, _)| pin))
     }
 
+    /// Whether the retained checkout has an empty baseline at its logical path.
+    pub fn unloaded_in_place(scope: &MetadataScope) -> Result<bool, ManagedModuleError> {
+        Ok(read_checkout(scope)?.is_some_and(|checkout| checkout.unloaded_in_place))
+    }
+
     /// Stages load/unload state without discarding the saved tree or Git pin.
     pub fn set_loaded(scope: &MetadataScope, loaded: bool) -> Result<(), ManagedModuleError> {
         let bytes = scope
@@ -306,6 +314,7 @@ impl ManagedModuleWorkingCopy {
                 .map_err(io::Error::other)?;
         }
         checkout.loaded = loaded;
+        checkout.unloaded_in_place = false;
         save_checkout(scope, &checkout)?;
         Ok(())
     }
@@ -340,6 +349,29 @@ impl ManagedModuleWorkingCopy {
         self.checkout.commit = target.to_bytes();
         self.checkout.owner_change = None;
         self.checkout.loaded = true;
+        self.checkout.unloaded_in_place = false;
+        save_checkout(&self.scope, &self.checkout)?;
+        Ok(stats)
+    }
+
+    /// Clears the tracked checkout while retaining the last native Git pin.
+    pub(super) async fn check_out_empty(
+        &mut self,
+        recover: bool,
+    ) -> Result<CheckoutStats, ManagedModuleError> {
+        let empty = self.store.empty_merged_tree();
+        let stats = if recover {
+            self.tree.recover(&empty).await?;
+            CheckoutStats::default()
+        } else {
+            self.tree.check_out(&empty).await?
+        };
+        self.tree.save()?;
+        self.scope
+            .set_record("snapshot-proof", b"", None)
+            .map_err(io::Error::other)?;
+        self.checkout.loaded = false;
+        self.checkout.unloaded_in_place = true;
         save_checkout(&self.scope, &self.checkout)?;
         Ok(stats)
     }
@@ -370,6 +402,7 @@ impl ManagedModuleWorkingCopy {
         self.checkout.commit = target.to_bytes();
         self.checkout.owner_change = None;
         self.checkout.loaded = true;
+        self.checkout.unloaded_in_place = false;
         save_checkout(&self.scope, &self.checkout)?;
         Ok(())
     }
@@ -388,7 +421,9 @@ impl ManagedModuleWorkingCopy {
 
     /// Returns the latest filesystem-monitor cursor.
     #[cfg(feature = "watchman")]
-    pub fn snapshot_coverage_clock(&self) -> Option<crate::protos::local_working_copy::WatchmanClock> {
+    pub fn snapshot_coverage_clock(
+        &self,
+    ) -> Option<jj_local_working_copy::protos::local_working_copy::WatchmanClock> {
         self.tree.snapshot_coverage_clock()
     }
 
@@ -530,6 +565,7 @@ async fn imported_checkout(
         commit: target.to_bytes(),
         owner_change: owner_change.map(|id| id.to_bytes()),
         loaded,
+        unloaded_in_place: false,
     };
     if read_checkout(scope)?.is_some_and(|existing| existing != checkout) {
         return Err(io::Error::new(

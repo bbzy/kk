@@ -5743,27 +5743,22 @@ fn test_load_preserves_repository_after_remote_history_is_rewritten() {
     );
     parent.seed_git_fixture_refs();
     parent.import_git_refs();
+    parent.run_jj(["new", "-m", "Local work"]).success();
     let owner_before = current(&env, "parent");
-    let child_before = current(&env, "parent/child");
     std::fs::rename(&url, format!("{url}.offline")).unwrap();
+    parent.write_file("child/file", "unsnapshotted tracked change\n");
     let checkout = parent.run_jj(["new", "updated"]).success();
     assert!(checkout.stderr.raw().contains(&format!(
         "Left submodule child unloaded because commit {new_child} is missing locally."
     )));
     assert_ne!(current(&env, "parent"), owner_before);
     assert_managed_unloaded(&env, "parent/child");
-    parent.run_jj(["submodule", "load"]).success();
-    assert_eq!(current(&env, "parent/child"), child_before);
+    assert!(!parent.run_jj(["submodule", "load"]).status.success());
+    assert_managed_unloaded(&env, "parent/child");
     std::fs::rename(format!("{url}.offline"), &url).unwrap();
-    assert_managed_loaded(&env, "parent/child", true);
-    let backing = env.work_dir("parent/child").git_dir().display().to_string();
-    let transferred = std::process::Command::new("git")
-        .args(["--git-dir", &backing, "fetch", &url, &new_child.to_string()])
-        .output()
-        .unwrap();
-    assert!(transferred.status.success());
-    parent.run_jj(["edit", "updated"]).success();
+    parent.run_jj(["submodule", "load"]).success();
     assert_eq!(current(&env, "parent/child"), new_child.to_string());
+    assert_child_file_in_owner_history(&env, b"unsnapshotted tracked change\n");
     assert_eq!(
         std::fs::read_to_string(parent.root().join("child/file")).unwrap(),
         "rewritten\n"
@@ -6104,17 +6099,18 @@ fn test_parent_checkout_aligns_loaded_descendants_recursively() {
     );
 }
 
-#[test_case(false; "direct")]
-#[test_case(true; "nested")]
-fn test_rebase_unloads_submodule_with_missing_target(nested_case: bool) {
-    let (env, url, original) = if nested_case {
+#[test_case(false, false; "direct")]
+#[test_case(true, false; "nested")]
+#[test_case(false, true; "ancestor of loaded module")]
+fn test_rebase_unloads_submodule_with_missing_target(nested_case: bool, loaded_descendant: bool) {
+    let (env, url, original) = if nested_case || loaded_descendant {
         nested_fixture()
     } else {
         fixture()
     };
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
-    if nested_case {
+    if nested_case || loaded_descendant {
         parent
             .run_jj(["submodule", "load", "--recursive"])
             .success();
@@ -6129,7 +6125,11 @@ fn test_rebase_unloads_submodule_with_missing_target(nested_case: bool) {
     parent.write_file("topic", "topic work\n");
 
     let source = gix::open(&url).unwrap();
-    let old_pin = gix::ObjectId::from_hex(original.as_bytes()).unwrap();
+    let old_pin = if loaded_descendant {
+        gix::ObjectId::from_hex(base_child.as_bytes()).unwrap()
+    } else {
+        gix::ObjectId::from_hex(original.as_bytes()).unwrap()
+    };
     let new_pin = testutils::git::add_commit(
         &source,
         "refs/heads/target",
@@ -6185,6 +6185,10 @@ fn test_rebase_unloads_submodule_with_missing_target(nested_case: bool) {
     parent.import_git_refs();
 
     module.write_file("scratch", "local file\n");
+    let descendant = env.work_dir("parent/child/nested");
+    if loaded_descendant {
+        descendant.write_file("scratch", "local descendant file\n");
+    }
     let rebase = [
         "--config=snapshot.auto-track='none()'",
         "rebase",
@@ -6193,20 +6197,6 @@ fn test_rebase_unloads_submodule_with_missing_target(nested_case: bool) {
         "-o",
         "destination",
     ];
-
-    // Refuse an unsafe unload before reporting or publishing the rebase.
-    let before = current(&env, "parent");
-    std::fs::create_dir_all(&cache).unwrap();
-    let failed = parent.run_jj(rebase);
-    assert!(!failed.status.success(), "{failed}");
-    assert!(
-        failed.stderr.raw().contains("its cache already exists"),
-        "{failed}"
-    );
-    assert!(!failed.stderr.raw().contains("Rebased "), "{failed}");
-    assert_eq!(current(&env, "parent"), before);
-    assert_managed_loaded(&env, &module_directory, true);
-    std::fs::remove_dir(&cache).unwrap();
 
     let result = parent.run_jj(rebase).success();
     let pin = new_pin.to_string();
@@ -6225,14 +6215,12 @@ fn test_rebase_unloads_submodule_with_missing_target(nested_case: bool) {
         stderr.contains("Rebased 1 commits to destination."),
         "{result}"
     );
-    assert_managed_unloaded(&env, &module_directory);
+    assert_managed_loaded(&env, &module_directory, false);
+    assert!(!cache.exists());
+    assert!(!module.root().join("file").exists());
     assert_eq!(
-        std::fs::read_to_string(cache.join("scratch")).unwrap(),
+        std::fs::read_to_string(module.root().join("scratch")).unwrap(),
         "local file\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(cache.join("file")).unwrap(),
-        "original\n"
     );
     assert!(
         parent
@@ -6246,22 +6234,45 @@ fn test_rebase_unloads_submodule_with_missing_target(nested_case: bool) {
     if nested_case {
         assert_checkout_state(&env, "parent", "child", &owner_target.to_string());
     }
+    if loaded_descendant {
+        assert_managed_loaded(&env, "parent/child/nested", false);
+        assert!(!descendant.root().join("file").exists());
+        assert_eq!(
+            std::fs::read_to_string(descendant.root().join("scratch")).unwrap(),
+            "local descendant file\n"
+        );
+    }
     let tip = current(&env, "parent");
-    std::fs::remove_file(cache.join("scratch")).unwrap();
     parent
         .run_jj(["submodule", "load", "--revision", &pin, "--", path])
         .success();
     assert_eq!(current(&env, &module_directory), pin);
     assert_eq!(current(&env, "parent"), tip);
+    if loaded_descendant {
+        parent
+            .run_jj(["submodule", "load", "--recursive", "child"])
+            .success();
+        assert_eq!(current(&env, "parent/child/nested"), original);
+        assert_eq!(
+            std::fs::read_to_string(descendant.root().join("scratch")).unwrap(),
+            "local descendant file\n"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(module.root().join("scratch")).unwrap(),
+        "local file\n"
+    );
     assert_eq!(
         std::fs::read_to_string(module.root().join("file")).unwrap(),
         "target contents\n"
     );
 }
 
-#[test_case(false; "before move")]
-#[test_case(true; "after move")]
-fn test_checkout_recovers_staged_module_unload(moved: bool) -> testutils::TestResult {
+#[test_case(false, false; "before move")]
+#[test_case(true, false; "after move")]
+#[test_case(false, true; "before clearing tracked files")]
+#[test_case(true, true; "after clearing tracked files")]
+fn test_checkout_recovers_staged_module_unload(applied: bool, in_place: bool) -> testutils::TestResult {
     use jj_lib::repo::Repo as _;
     use jj_lib::submodule::managed_update::ManagedModuleUpdate;
     use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
@@ -6296,26 +6307,46 @@ fn test_checkout_recovers_staged_module_unload(moved: bool) -> testutils::TestRe
             )
             .await?;
         owner.begin()?;
-        ManagedModuleWorkingCopy::set_loaded(&owner.scope(id, workspace), false)?;
         let mut update = ManagedModuleUpdate::lock(root, repository, workspace, owner.clone())?;
-        update.stage_moves(&[("child".into(), cache.strip_prefix(root)?.to_owned())])?;
-        update
-            .prepare_owner(&[], &settings, &loader, &commit, repo.op_id())
-            .await?;
-        if moved {
-            update.move_directories()?;
+        if in_place {
+            let targets = [(id, repo.store().root_commit_id().clone())];
+            update
+                .prepare_owner(&targets, &settings, &loader, &commit, repo.op_id())
+                .await?;
+            if applied {
+                update.apply(&settings).await?;
+            }
+        } else {
+            ManagedModuleWorkingCopy::set_loaded(&owner.scope(id, workspace), false)?;
+            update.stage_moves(&[("child".into(), cache.strip_prefix(root)?.to_owned())])?;
+            update
+                .prepare_owner(&[], &settings, &loader, &commit, repo.op_id())
+                .await?;
+            if applied {
+                update.move_directories()?;
+            }
         }
         owner.abort();
         testutils::TestResult::Ok(())
     })?;
 
     parent.run_jj(["status"]).success();
-    assert_managed_unloaded(&env, "parent/child");
-    assert_eq!(
-        std::fs::read_to_string(cache.join("scratch"))?,
-        "local contents\n"
-    );
-    assert_eq!(std::fs::read_to_string(cache.join("file"))?, "original\n");
+    if in_place {
+        assert_managed_loaded(&env, "parent/child", false);
+        assert!(!cache.exists());
+        assert_eq!(child.root().join("file").exists(), !applied);
+        assert_eq!(
+            std::fs::read_to_string(child.root().join("scratch"))?,
+            "local contents\n"
+        );
+    } else {
+        assert_managed_unloaded(&env, "parent/child");
+        assert_eq!(
+            std::fs::read_to_string(cache.join("scratch"))?,
+            "local contents\n"
+        );
+        assert_eq!(std::fs::read_to_string(cache.join("file"))?, "original\n");
+    }
     parent.run_jj(["submodule", "load", "child"]).success();
     assert_eq!(current(&env, "parent/child"), original);
     assert_eq!(
@@ -6326,31 +6357,38 @@ fn test_checkout_recovers_staged_module_unload(moved: bool) -> testutils::TestRe
 }
 
 #[test]
-fn test_parent_checkout_refuses_untracked_child_files_before_moving_parent() {
+fn test_parent_checkout_keeps_untracked_child_file_at_conflicting_path() {
     let (env, url, _) = fixture();
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
-    parent.run_jj(["bookmark", "create", "original"]).success();
-    parent.run_jj(["new"]).success();
     let child = env.work_dir("parent/child");
-    child.run_jj(["new"]).success();
-    std::fs::write(child.root().join("file"), "local work\n").unwrap();
-    child.run_jj(["status"]).success();
+    child.write_file("scratch", "saved in target\n");
+    parent
+        .run_jj(["bookmark", "create", "with-scratch"])
+        .success();
+    parent.run_jj(["new"]).success();
+    std::fs::remove_file(child.root().join("scratch")).unwrap();
     parent.run_jj(["status"]).success();
-    let parent_before = current(&env, "parent");
-    let child_before = current(&env, "parent/child");
-    std::fs::write(child.root().join("scratch"), "untracked work\n").unwrap();
-    let failed = parent.run_jj(["--config=snapshot.auto-track='none()'", "new", "original"]);
-    assert!(failed.stderr.raw().contains("untracked or ignored"));
-    assert_eq!(current(&env, "parent"), parent_before);
-    assert_eq!(current(&env, "parent/child"), child_before);
+    let before = current(&env, "parent");
+    child.write_file("scratch", "untracked work\n");
+
+    let output = parent
+        .run_jj([
+            "--config=snapshot.auto-track='none()'",
+            "edit",
+            "with-scratch",
+        ])
+        .success();
+    assert_ne!(current(&env, "parent"), before);
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Skipped 1 conflicting working-copy updates in submodule")
+    );
     assert_eq!(
         std::fs::read_to_string(child.root().join("scratch")).unwrap(),
         "untracked work\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(child.root().join("file")).unwrap(),
-        "local work\n"
     );
 }
 
