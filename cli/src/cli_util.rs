@@ -463,10 +463,7 @@ impl CommandHelper {
                     Some("apply" | "sync-receive" | "sync-from")
                 )
             })
-            || matches!(
-                self.data.matches.subcommand_name(),
-                Some("rbuild" | "sync-from-git")
-            )
+            || self.data.matches.subcommand_name() == Some("sync-from-git")
             || self
                 .data
                 .matches
@@ -572,14 +569,9 @@ impl CommandHelper {
             };
             let result = match result {
                 Err(std::fs::TryLockError::WouldBlock)
-                    if matches!(
-                        self.data.matches.subcommand_name(),
-                        Some("rbuild" | "sync-from-git")
-                    ) =>
+                    if self.data.matches.subcommand_name() == Some("sync-from-git") =>
                 {
-                    if self.data.matches.subcommand_name() == Some("rbuild")
-                        || !self.data.settings.get::<bool>("ui.quiet")?
-                    {
+                    if !self.data.settings.get::<bool>("ui.quiet")? {
                         eprintln!(
                             "Waiting for repository maintenance lock: {}",
                             path.display()
@@ -664,7 +656,7 @@ impl CommandHelper {
         if path.join("bundle-import-journal").exists() && !snapshot_import {
             return Err(user_error(
                 "Interrupted snapshot import; retry bundle sync-to, bundle sync-from, bundle \
-                 apply, or rbuild to resume",
+                 apply, or sync-from-git to resume",
             ));
         }
         Ok(())

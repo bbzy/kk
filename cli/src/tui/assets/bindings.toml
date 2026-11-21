@@ -56,7 +56,6 @@ bindings = [
 
     # revisions
     { key = "w", action = "ui.open_workspaces", scope = "revisions", desc = "workspaces" },
-    { key = "alt+b", action = "ui.open_rbuild", scope = "revisions", desc = "remote build" },
     { key = ["up", "k"], action = "revisions.move_up", scope = "revisions", desc = "up" },
     { key = ["down", "j"], action = "revisions.move_down", scope = "revisions", desc = "down" },
     { key = "ctrl+r", action = "revisions.refresh", scope = "revisions", desc = "refresh" },

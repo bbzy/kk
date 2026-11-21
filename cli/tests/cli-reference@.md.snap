@@ -98,13 +98,6 @@ This document contains the help content for the `kk` command-line program.
 * [`kk remote remove`↴](#kk-remote-remove)
 * [`kk remote rename`↴](#kk-remote-rename)
 * [`kk remote set-url`↴](#kk-remote-set-url)
-* [`kk rbuild`↴](#kk-rbuild)
-* [`kk rbuild build`↴](#kk-rbuild-build)
-* [`kk rbuild init`↴](#kk-rbuild-init)
-* [`kk rbuild list`↴](#kk-rbuild-list)
-* [`kk rbuild status`↴](#kk-rbuild-status)
-* [`kk rbuild logs`↴](#kk-rbuild-logs)
-* [`kk rbuild fetch`↴](#kk-rbuild-fetch)
 * [`kk resolve`↴](#kk-resolve)
 * [`kk restore`↴](#kk-restore)
 * [`kk revert`↴](#kk-revert)
@@ -129,6 +122,7 @@ This document contains the help content for the `kk` command-line program.
 * [`kk submodule load`↴](#kk-submodule-load)
 * [`kk submodule list`↴](#kk-submodule-list)
 * [`kk submodule remove`↴](#kk-submodule-remove)
+* [`kk sync-current`↴](#kk-sync-current)
 * [`kk sync-from-git`↴](#kk-sync-from-git)
 * [`kk sync-to-git`↴](#kk-sync-to-git)
 * [`kk tag`↴](#kk-tag)
@@ -214,7 +208,6 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
 * `rebase` — Move revisions to different parent(s)
 * `redo` — Redo the most recently undone operation
 * `remote` — Manage Git remotes
-* `rbuild` — Build kk projects remotely and finish artifacts locally
 * `resolve` — Resolve conflicted files with an external merge tool
 * `restore` — Restore paths from another revision
 * `revert` — Apply the reverse of the given revision(s)
@@ -3176,182 +3169,6 @@ Set the URL of a Git remote
 * `--fetch <FETCH>` — The URL or path to fetch from
 
    Local path will be resolved to absolute form.
-
-
-
-## `kk rbuild`
-
-Build kk projects remotely and finish artifacts locally
-
-**Usage:** `kk rbuild [OPTIONS] [PROFILE]
-       rbuild <COMMAND>`
-
-Getting started:
-  Build without TOML: kk rbuild --no-config --host builder --command 'cargo build'
-  Or configure reusable profiles:
-  1. Run 'kk rbuild init' to create an annotated kk-rbuild.toml.
-  2. Edit host, command and artifacts to match your project and build server.
-  3. Run 'kk rbuild debug' (or another configured profile).
-
-Configuration:
-  Read kk-rbuild.toml in the current directory, otherwise
-  .kk-rbuild/kk-rbuild.toml. Parent directories are not searched.
-  Merge order: [defaults], [profiles.<name>], command-line options.
-  Artifact and build-files lists replace earlier lists; environment entries merge by key.
-  build-files accepts files/directories relative to the TOML file's directory.
-  --build-files paths are relative to the invocation directory; repeat to replace the list.
-  Uploads preserve relative paths under the remote work root and are cleaned after use.
-  env values are literal strings or { prepend = [...], append = [...], separator = ":" }.
-  Extensions use the remote worker's inherited value; each key is replaced as a whole.
-  host accepts a string or a nonempty string array; the first host is used.
-  Profile host lists replace defaults; repeated --host replaces the entire list.
-  Without a profile, use [defaults] plus command-line options.
-  --no-config skips rbuild TOML discovery and reading; it conflicts with PROFILE.
-  --env KEY=VALUE sets literal text; --env-extend 'KEY={prepend=["/opt/bin"]}'
-  accepts prepend, append and separator, just like TOML environment tables.
-  Repeated keys within either option use the last value; using both for one key is an error.
-
-  Other local paths in TOML and CLI options are relative to the invocation directory,
-  regardless of the config location. build-dir is relative to the remote source
-  layout; artifacts are relative to build-dir. Remote directory options must be absolute.
-  remote-dir defaults to remote TMPDIR, then the system temporary directory.
-  Repositories default to <remote-dir>/kk-repo/<clone-name>. Work defaults to
-  <remote-dir>/kk-work/<clone-name> when local-dir is a repository, otherwise
-  <remote-dir>/kk-work with the local relative layout preserved.
-  remote-repo-dir is an exact repository path for one independent repository,
-  or a flat parent directory for multiple repositories. remote-work-dir is always
-  the exact work root. Existing work repositories reuse their own storage.
-  The general kk --config and --config-file options do not set build settings.
-
-Examples:
-  kk rbuild release --command './build.sh release --offline'
-  kk rbuild --no-config --host builder --command 'cargo build --release' \
-    --artifacts 'target/release/my-app'
-  kk rbuild status <job-id>
-  kk rbuild logs <job-id>
-  kk rbuild fetch <job-id>
-
-Run job commands from the original invocation directory. They use saved job
-settings and do not accept build overrides. Use explicit build for profiles
-whose names match subcommands, for example kk rbuild build list. Both hosts need Linux or macOS, compatible kk and OpenSSH;
-the build toolchain must be available to the remote noninteractive shell.
-
-###### **Subcommands:**
-
-* `build` — Run a remote build (the build keyword may be omitted)
-* `init` — Create an annotated kk-rbuild.toml in the current directory
-* `list` — List build profiles, hosts and their current CPU and memory usage
-* `status` — Show the status of a previously submitted job
-* `logs` — Show the logs of a previously submitted job
-* `fetch` — Retrieve a job's artifacts without rebuilding
-
-###### **Arguments:**
-
-* `<PROFILE>` — Build profile name
-
-###### **Options:**
-
-* `--no-config` — Skip rbuild TOML discovery and reading; use only command-line build settings
-* `--host <HOST>` — SSH alias or user@host; repeat to replace the host list (first host is used)
-* `--local-dir <LOCAL_DIR>` — Source root containing kk repositories; defaults to the invocation directory
-* `--remote-dir <REMOTE_DIR>` — Absolute remote storage root; defaults to remote TMPDIR, then system temp
-* `--remote-repo-dir <REMOTE_REPO_DIR>` — Override <remote-dir>/kk-repo/<clone-name>; exact repo for one, flat parent for multiple repos
-* `--remote-work-dir <REMOTE_WORK_DIR>` — Exact remote work root; defaults to <remote-dir>/kk-work[/<repository-name>]
-* `--build-dir <BUILD_DIR>` — Build directory relative to the remote source layout; defaults to '.'
-* `--command <COMMAND>` — Required build command, interpreted by the remote account's shell
-* `--build-files <BUILD_FILES>` — Extra file/directory relative to the invocation directory; repeat to replace the list
-* `--artifacts <ARTIFACTS>` — Artifact glob relative to build-dir; each must match; repeat to replace the list
-* `--output-dir <OUTPUT_DIR>` — Local artifact destination; defaults to .kk-rbuild/artifacts/<profile> (default when omitted)
-* `--post-command <POST_COMMAND>` — String interpreted by the local account's shell after retrieval
-* `--post-dir <POST_DIR>` — Local postprocessing directory; defaults to the invocation directory
-* `--env <KEY=VALUE>` — Remote environment KEY=VALUE; repeat to override individual keys
-* `--env-extend <KEY=TABLE>` — Extend remote environment using KEY={prepend=[...],append=[...],separator=":"}
-
-
-
-## `kk rbuild build`
-
-Run a remote build (the build keyword may be omitted)
-
-**Usage:** `kk rbuild build [OPTIONS] [PROFILE]`
-
-###### **Arguments:**
-
-* `<PROFILE>` — Build profile name
-
-###### **Options:**
-
-* `--no-config` — Skip rbuild TOML discovery and reading; use only command-line build settings
-* `--host <HOST>` — SSH alias or user@host; repeat to replace the host list (first host is used)
-* `--local-dir <LOCAL_DIR>` — Source root containing kk repositories; defaults to the invocation directory
-* `--remote-dir <REMOTE_DIR>` — Absolute remote storage root; defaults to remote TMPDIR, then system temp
-* `--remote-repo-dir <REMOTE_REPO_DIR>` — Override <remote-dir>/kk-repo/<clone-name>; exact repo for one, flat parent for multiple repos
-* `--remote-work-dir <REMOTE_WORK_DIR>` — Exact remote work root; defaults to <remote-dir>/kk-work[/<repository-name>]
-* `--build-dir <BUILD_DIR>` — Build directory relative to the remote source layout; defaults to '.'
-* `--command <COMMAND>` — Required build command, interpreted by the remote account's shell
-* `--build-files <BUILD_FILES>` — Extra file/directory relative to the invocation directory; repeat to replace the list
-* `--artifacts <ARTIFACTS>` — Artifact glob relative to build-dir; each must match; repeat to replace the list
-* `--output-dir <OUTPUT_DIR>` — Local artifact destination; defaults to .kk-rbuild/artifacts/<profile> (default when omitted)
-* `--post-command <POST_COMMAND>` — String interpreted by the local account's shell after retrieval
-* `--post-dir <POST_DIR>` — Local postprocessing directory; defaults to the invocation directory
-* `--env <KEY=VALUE>` — Remote environment KEY=VALUE; repeat to override individual keys
-* `--env-extend <KEY=TABLE>` — Extend remote environment using KEY={prepend=[...],append=[...],separator=":"}
-
-
-
-## `kk rbuild init`
-
-Create an annotated kk-rbuild.toml in the current directory
-
-Includes every build setting and debug/release profile examples. Edit the host, command and artifacts before running 'kk rbuild debug'.
-
-Refuses to overwrite a config at either kk-rbuild.toml or .kk-rbuild/kk-rbuild.toml. Does not require a repository, connect to SSH or create runtime state. You may move the file into .kk-rbuild/ without changing its local relative paths.
-
-**Usage:** `kk rbuild init`
-
-
-
-## `kk rbuild list`
-
-List build profiles, hosts and their current CPU and memory usage
-
-**Usage:** `kk rbuild list`
-
-
-
-## `kk rbuild status`
-
-Show the status of a previously submitted job
-
-**Usage:** `kk rbuild status <JOB_ID>`
-
-###### **Arguments:**
-
-* `<JOB_ID>` — Job ID printed when the build was submitted
-
-
-
-## `kk rbuild logs`
-
-Show the logs of a previously submitted job
-
-**Usage:** `kk rbuild logs <JOB_ID>`
-
-###### **Arguments:**
-
-* `<JOB_ID>` — Job ID printed when the build was submitted
-
-
-
-## `kk rbuild fetch`
-
-Retrieve a job's artifacts without rebuilding
-
-**Usage:** `kk rbuild fetch <JOB_ID>`
-
-###### **Arguments:**
-
-* `<JOB_ID>` — Job ID printed when the build was submitted
 
 
 

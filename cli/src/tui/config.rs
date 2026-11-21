@@ -109,12 +109,7 @@ pub fn builtins() -> Result<BTreeMap<String, Builtin>, String> {
     struct Catalog {
         actions: Vec<Builtin>,
     }
-    let mut catalog: Catalog = toml::from_str(ACTION_CATALOG).map_err(|error| error.to_string())?;
-    if !cfg!(any(target_os = "linux", target_os = "macos")) {
-        catalog
-            .actions
-            .retain(|action| action.name != "ui.open_rbuild");
-    }
+    let catalog: Catalog = toml::from_str(ACTION_CATALOG).map_err(|error| error.to_string())?;
     Ok(catalog
         .actions
         .into_iter()
@@ -209,15 +204,7 @@ impl Configuration {
             warnings: Vec::new(),
         };
         config.overlay(DEFAULT_CONFIG, Path::new(""))?;
-        let bindings = DEFAULT_BINDINGS
-            .lines()
-            .filter(|line| {
-                cfg!(any(target_os = "linux", target_os = "macos"))
-                    || !line.contains("ui.open_rbuild")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        config.overlay(&bindings, Path::new(""))?;
+        config.overlay(DEFAULT_BINDINGS, Path::new(""))?;
         Ok(config)
     }
 
@@ -278,6 +265,14 @@ impl Configuration {
                 .try_into()
                 .map_err(|error: toml::de::Error| error.to_string())?;
             self.bindings.extend(bindings);
+        }
+        let binding_count = self.bindings.len();
+        self.bindings
+            .retain(|binding| binding.action.trim() != "ui.open_rbuild");
+        if self.bindings.len() != binding_count {
+            self.warnings.push(
+                "Remove bindings for ui.open_rbuild. Remote builds now use cor craft.".into(),
+            );
         }
         merge_configuration(&mut self.document, overlay);
         self.validate()
@@ -396,14 +391,7 @@ mod tests {
     #[test]
     fn frozen_defaults_cover_the_action_inventory() {
         let catalog = builtins().unwrap();
-        assert_eq!(
-            catalog.len(),
-            if cfg!(any(target_os = "linux", target_os = "macos")) {
-                374
-            } else {
-                373
-            }
-        );
+        assert_eq!(catalog.len(), 373);
         assert!(catalog.values().all(|action| !action.scopes.is_empty()));
         let config = Configuration::embedded(paths(Path::new(""), false)).unwrap();
         assert!(config.bindings.len() > 300);
@@ -558,6 +546,38 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("Lua actions are no longer supported"));
         assert_eq!(config.document, before);
+    }
+
+    #[test]
+    fn removed_remote_build_bindings_are_ignored() {
+        let directory = tempfile::tempdir().unwrap();
+        let bindings = r"
+[[bindings]]
+key = 'alt+b'
+scope = 'revisions'
+action = 'ui.open_rbuild'
+
+[[bindings]]
+key = 'alt+w'
+scope = 'revisions'
+action = 'ui.open_workspaces'
+";
+        fs::write(directory.path().join("bindings.toml"), bindings).unwrap();
+        for source in [bindings, "bindings_profile = 'bindings.toml'"] {
+            let mut config = Configuration::embedded(paths(directory.path(), true)).unwrap();
+            config.overlay(source, directory.path()).unwrap();
+            assert!(config.bindings.iter().any(|binding| {
+                binding.action == "ui.open_workspaces" && binding.key.as_slice() == ["alt+w"]
+            }));
+            assert!(
+                config
+                    .bindings
+                    .iter()
+                    .all(|binding| binding.action != "ui.open_rbuild")
+            );
+            assert_eq!(config.warnings.len(), 1);
+            assert!(config.warnings[0].contains("ui.open_rbuild"));
+        }
     }
 
     #[test]

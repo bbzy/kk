@@ -93,39 +93,6 @@ cycles forward through matches; Shift+Tab cycles backward. Other arguments stay
 intact. Enter executes the text in the input, and Esc cancels. Up/Down and Ctrl+R
 recall command history. Revision, bookmark and path values are not completed.
 
-## Remote builds
-
-On Linux and macOS, press **Alt+B** in the revision view to build the current
-workspace (`ui.open_rbuild`, customizable through the normal bindings).
-Configuration is read from the current workspace root: `kk-rbuild.toml`, then
-`.kk-rbuild/kk-rbuild.toml`. Missing configuration is reported with a hint
-to run `kk rbuild init`.
-
-One dialog contains both the profile and host choices, with a highlighted row
-showing the current focus. Arrow keys change the selected option. Enter confirms
-the profile and moves to host selection; Enter on the host starts the build.
-With only one host, confirming the profile starts the build immediately.
-Tab/Shift+Tab switch between fields that have multiple choices. Escape cancels.
-Single choices are selected automatically; when both are unique the build starts
-directly.
-Without named profiles the defaults are used. Changing the profile updates its
-host choices, including inherited defaults.
-
-For multiple hosts, kk queries their current CPU and memory usage through its
-SSH RPC channel. CPU usage is measured over 250 ms; memory is shown as used/total
-GiB (Linux excludes available memory; macOS counts active, wired and compressed
-pages). Results are sampled once per host while the dialog is open, with an
-eight-second timeout, and are not continuously refreshed. A failed query is
-shown beside that host and does not prevent selecting it. The remote kk must
-support resource queries; an older peer can still be selected for a build.
-
-The selected host is passed explicitly to `kk rbuild`. Source capture, artifact
-retrieval and configured postprocessing retain their CLI behavior. Selecting a
-historical revision in the TUI does not change the build source. Execution hands
-the terminal to the build so its logs remain visible. After success, failure or
-Ctrl+C, **press any key to return to the TUI**; mouse and resize events do not
-dismiss the output.
-
 ## Workspaces
 
 Press `w` in the revision view to open the workspace list

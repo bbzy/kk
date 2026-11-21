@@ -191,16 +191,11 @@ impl Screen {
         command: &mut Command,
         input: Option<&[u8]>,
     ) -> io::Result<ExitStatus> {
-        self.execute_external(command, input, false, false)
+        self.execute_external(command, input, false)
     }
 
     pub fn command(&mut self, command: &mut Command) -> io::Result<ExitStatus> {
-        self.execute_external(command, None, true, false)
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub fn build_command(&mut self, command: &mut Command) -> io::Result<ExitStatus> {
-        self.execute_external(command, None, true, true)
+        self.execute_external(command, None, true)
     }
 
     fn execute_external(
@@ -208,7 +203,6 @@ impl Screen {
         command: &mut Command,
         input: Option<&[u8]>,
         confirm_output: bool,
-        wait_any_key: bool,
     ) -> io::Result<ExitStatus> {
         self.suspend()?;
         let started = std::time::Instant::now();
@@ -227,12 +221,6 @@ impl Screen {
             } else {
                 Stdio::inherit()
             });
-            #[cfg(unix)]
-            let _foreground = if wait_any_key {
-                Some(BuildForeground::prepare(command)?)
-            } else {
-                None
-            };
             let mut child = command.spawn()?;
             if let Some(input) = input {
                 let result = child
@@ -262,17 +250,7 @@ impl Screen {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
         })();
-        let pause_result = if wait_any_key && io::stdin().is_terminal() {
-            match &result {
-                Ok(status) => eprintln!("\nkk rbuild: {status}"),
-                Err(error) => eprintln!("\nkk rbuild: {error}"),
-            }
-            wait_for_build_key()
-        } else {
-            Ok(())
-        };
         if confirm_output
-            && !wait_any_key
             && io::stdin().is_terminal()
             && (result.as_ref().map_or(true, |status| !status.success())
                 || (!changed && started.elapsed() < std::time::Duration::from_secs(5)))
@@ -282,7 +260,6 @@ impl Screen {
             drop(io::stdin().read_exact(&mut [0]));
         }
         let resumed = self.resume();
-        pause_result?;
         match result {
             Ok(status) => resumed.map(|()| status),
             Err(error) => {
@@ -330,80 +307,3 @@ fn restore_terminal(title: bool) {
         Show
     ));
 }
-
-fn wait_for_build_key() -> io::Result<()> {
-    enable_raw_mode()?;
-    let result = (|| {
-        #[cfg(unix)]
-        nix::sys::termios::tcflush(io::stdin(), nix::sys::termios::FlushArg::TCIFLUSH)
-            .map_err(io::Error::other)?;
-        write!(io::stderr(), "Press any key to return to TUI... ")?;
-        io::stderr().flush()?;
-        let mut reader = input::Reader::default();
-        loop {
-            for event in reader.read(std::time::Duration::from_millis(100))? {
-                if matches!(event, input::Input::Event(crossterm::event::Event::Key(key))
-                    if key.kind == crossterm::event::KeyEventKind::Press)
-                {
-                    return Ok(());
-                }
-            }
-        }
-    })();
-    let restored = disable_raw_mode();
-    result.and(restored)
-}
-
-#[cfg(unix)]
-struct BuildForeground(libc::pid_t);
-
-#[cfg(unix)]
-impl BuildForeground {
-    fn prepare(command: &mut Command) -> io::Result<Self> {
-        use std::os::unix::process::CommandExt as _;
-        // Give terminal signals to the build, leaving the TUI alive to show its result.
-        let original = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) };
-        if original < 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        command.process_group(0);
-        unsafe {
-            command.pre_exec(|| set_foreground(libc::getpid()));
-        }
-        Ok(Self(original))
-    }
-}
-
-#[cfg(unix)]
-impl Drop for BuildForeground {
-    fn drop(&mut self) {
-        drop(set_foreground(self.0));
-    }
-}
-
-#[cfg(unix)]
-fn set_foreground(group: libc::pid_t) -> io::Result<()> {
-    // Only this thread's mask is changed; no process-wide signal handler is replaced.
-    unsafe {
-        let mut blocked: libc::sigset_t = std::mem::zeroed();
-        let mut previous: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&raw mut blocked);
-        libc::sigaddset(&raw mut blocked, libc::SIGTTOU);
-        let result = libc::pthread_sigmask(libc::SIG_BLOCK, &raw const blocked, &raw mut previous);
-        if result != 0 {
-            return Err(io::Error::from_raw_os_error(result));
-        }
-
-        let result = libc::tcsetpgrp(libc::STDIN_FILENO, group);
-        let error = io::Error::last_os_error();
-        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const previous, std::ptr::null_mut());
-        if result < 0 {
-            return Err(error);
-        }
-        Ok(())
-    }
-}
-
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-mod tests;

@@ -7327,45 +7327,6 @@ fn test_shared_submodule_source_switch_preserves_both_cached_bindings() {
     );
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn test_remote_build_prepares_shared_submodule_storage_across_profiles() -> testutils::TestResult {
-    let (mut env, url, _) = fixture();
-    env.work_dir("parent")
-        .run_jj(["submodule", "add", &url, "placement"])
-        .success();
-    let remote = env.env_root().join("remote");
-    let state = env.env_root().join("remote-state");
-    let bin = env.env_root().join("transport-bin");
-    std::fs::create_dir(&bin)?;
-    std::fs::copy(crate::common::test_binary!("fake-ssh"), bin.join("ssh"))?;
-    env.add_env_var("PATH", bin);
-    env.add_env_var("KK_TEST_RBUILD", "1");
-    env.add_env_var("KK_TEST_SYNC_BINARY", crate::common::test_binary!("kk"));
-    env.add_env_var("XDG_STATE_HOME", state);
-    let parent = env.work_dir("parent");
-    parent.write_file("kk-rbuild.toml", format!(
-        "[defaults]\nhost='test-host'\nremote-dir={}\ncommand='true'\n[profiles.debug]\n[profiles.release]\n",
-        serde_json::to_string(&remote)?,
-    ));
-    std::fs::rename(&url, format!("{url}.offline"))?;
-    let mut children = Vec::new();
-    for profile in ["debug", "release"] {
-        parent.run_jj(["rbuild", profile]).success();
-        let root = remote.join("kk-work/parent");
-        let child = env.work_dir(root.join("placement"));
-        assert_eq!(std::fs::read(child.root().join("file"))?, b"original\n");
-        assert!(!child.root().join(".kk").exists());
-        assert!(!child.root().join(".git").exists());
-        let native = child.git_dir().canonicalize()?;
-        assert!(native.starts_with(remote.join("kk-repo/parent/.kk/repo").canonicalize()?));
-        let (_, identity) = child.managed_module().unwrap();
-        children.push((native, identity));
-    }
-    assert_eq!(children[0], children[1]);
-    Ok(())
-}
-
 #[test]
 fn test_shared_submodule_workspace_repair_preserves_binding_identity() {
     let (env, url, pin) = fixture();

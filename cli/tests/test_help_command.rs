@@ -108,40 +108,23 @@ fn test_help() {
     ");
 }
 
-#[cfg(all(feature = "git", target_os = "linux"))]
 #[test]
-fn test_remote_build_setup_help() {
+fn test_removed_remote_build_command() {
     let test_env = TestEnvironment::default();
-    let help = test_env.run_jj_in(".", ["rbuild", "--help"]).success();
-    for args in [["rbuild", "--help"], ["help", "rbuild"]] {
-        assert_eq!(help, test_env.run_jj_in(".", args).success());
-    }
-    assert_eq!(
-        test_env
-            .run_jj_in(".", ["remote-build", "--help"])
-            .status
-            .code(),
-        Some(2)
-    );
-    let text = help.stdout.raw();
-    assert!(text.contains("kk rbuild init"));
-    assert!(text.contains(".kk-rbuild/kk-rbuild.toml"));
-    assert!(text.contains("[defaults], [profiles.<name>], command-line options"));
-    assert!(text.contains("relative to the invocation directory"));
-    assert!(text.contains("defaults to '.'"));
-
-    let short = test_env.run_jj_in(".", ["rbuild", "-h"]).success();
-    assert!(short.stdout.raw().contains("kk rbuild init"));
-    assert!(!short.stdout.raw().contains("Getting started:"));
-
-    let init = test_env
-        .run_jj_in(".", ["rbuild", "init", "--help"])
+    let help = test_env.run_jj_in(".", ["--help"]).success();
+    assert!(!help.stdout.raw().contains("rbuild"));
+    let completion = test_env
+        .run_jj_in(".", ["util", "completion", "fish"])
         .success();
-    for args in [["rbuild", "init", "--help"], ["help", "rbuild", "init"]] {
-        assert_eq!(init, test_env.run_jj_in(".", args).success());
-    }
-    assert!(init.stdout.raw().contains("Refuses to overwrite"));
-    assert!(init.stdout.raw().contains("kk-rbuild.toml"));
+    assert!(!completion.stdout.raw().contains("rbuild"));
+    let output = test_env.run_jj_in(".", ["rbuild", "--help"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("unrecognized subcommand 'rbuild'")
+    );
 }
 
 #[test]

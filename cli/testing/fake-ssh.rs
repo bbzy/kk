@@ -3,7 +3,6 @@
 
 //! Test transport that launches the real endpoint and records bundle transfers.
 
-use std::io::BufRead as _;
 use std::io::Read as _;
 use std::io::Write as _;
 use std::process::Command;
@@ -11,56 +10,6 @@ use std::process::Stdio;
 
 fn main() -> std::io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if std::env::var_os("KK_TEST_RBUILD").is_some() {
-        let command: &[&str] = match args.as_slice() {
-            [flag, option, batch, separator, host, command]
-                if flag == "-T"
-                    && option == "-o"
-                    && batch == "BatchMode=yes"
-                    && separator == "--"
-                    && host == "test-host"
-                    && command == "kk rbuild --internal-rpc" =>
-            {
-                &["rbuild", "--internal-rpc"]
-            }
-            [flag, separator, host, command]
-                if flag == "-T"
-                    && separator == "--"
-                    && host == "test-host"
-                    && command == "kk bundle sync-receive" =>
-            {
-                &["bundle", "sync-receive"]
-            }
-            _ => panic!("Unexpected SSH invocation: {args:?}"),
-        };
-        if let Some(path) = std::env::var_os("KK_TEST_RBUILD_CONNECTIONS") {
-            let mut log = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)?;
-            writeln!(log, "{}", command.join(" "))?;
-        }
-
-        if command == ["rbuild", "--internal-rpc"]
-            && let Ok(version) = std::env::var("KK_TEST_RBUILD_OLD_PROTOCOL")
-        {
-            let version: u32 = version.parse().expect("test protocol version");
-            println!(r#"{{"result":"hello","version":{version},"platform":"linux"}}"#);
-            return Ok(());
-        }
-
-        if command == ["rbuild", "--internal-rpc"]
-            && let Ok(frame) = std::env::var("KK_TEST_RBUILD_DISCONNECT_AFTER")
-        {
-            disconnect_after_response(command, &frame)?;
-            return Ok(());
-        }
-
-        let status = Command::new(std::env::var_os("KK_TEST_SYNC_BINARY").unwrap())
-            .args(command)
-            .status()?;
-        std::process::exit(status.code().unwrap_or(1));
-    }
     assert_eq!(args, ["-T", "--", "test-host", "kk bundle sync-receive"]);
     if std::env::var_os("KK_TEST_SYNC_OLD_PROTOCOL").is_some() {
         let hello = br#"{"type":"hello","version":1}"#;
@@ -141,33 +90,5 @@ fn main() -> std::io::Result<()> {
     }
     let status = child.wait()?;
     writer.join().unwrap()?;
-    std::process::exit(status.code().unwrap_or(1));
-}
-
-fn disconnect_after_response(command: &[&str], frame: &str) -> std::io::Result<()> {
-    let mut child = Command::new(std::env::var_os("KK_TEST_SYNC_BINARY").unwrap())
-        .args(command)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut input = child.stdin.take().unwrap();
-    std::thread::spawn(move || std::io::copy(&mut std::io::stdin(), &mut input));
-    let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
-    loop {
-        let mut line = String::new();
-        if output.read_line(&mut line)? == 0 {
-            break;
-        }
-
-        let response: serde_json::Value = serde_json::from_str(&line)?;
-        std::io::stdout().write_all(line.as_bytes())?;
-        std::io::stdout().flush()?;
-        if response["result"] == frame {
-            // Closing the transport must leave detached build workers alive.
-            std::process::exit(255);
-        }
-    }
-
-    let status = child.wait()?;
     std::process::exit(status.code().unwrap_or(1));
 }

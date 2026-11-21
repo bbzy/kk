@@ -15,8 +15,6 @@ use anyhow::ensure;
 use jj_lib::backend::BackendError;
 use jj_lib::backend::TreeValue;
 use jj_lib::commit::Commit;
-use jj_lib::git;
-use jj_lib::lfs;
 use jj_lib::metadata::Identity;
 use jj_lib::metadata::ROOT;
 use jj_lib::object_id::ObjectId as _;
@@ -318,16 +316,6 @@ pub(in crate::commands) async fn prune_managed(
     Ok(())
 }
 
-pub(in crate::commands) async fn checkout_managed(
-    ui: &Ui,
-    workspace: &WorkspaceCommandHelper,
-    selected: &[PathBuf],
-    warnings: &mut Vec<String>,
-) -> Result<()> {
-    let loaded = materialize_managed(ui, workspace, selected).await?;
-    warn_missing_lfs(workspace, loaded, warnings).await
-}
-
 pub(in crate::commands) async fn materialize_managed(
     ui: &Ui,
     workspace: &WorkspaceCommandHelper,
@@ -353,38 +341,6 @@ pub(in crate::commands) async fn materialize_managed(
         "managed build selection was not fully loaded"
     );
     Ok(loaded)
-}
-
-async fn warn_missing_lfs(
-    workspace: &WorkspaceCommandHelper,
-    loaded: Vec<Input>,
-    warnings: &mut Vec<String>,
-) -> Result<()> {
-    for input in loaded {
-        let cache = lfs::Cache::from_backend(git::get_git_backend(input.commit.store())?)?;
-        let mut missing = Vec::new();
-        for entry in lfs::list_files(
-            input.commit.store(),
-            &workspace.workspace_root().join(&input.path),
-            &input.commit.tree(),
-        )
-        .await?
-        {
-            if cache.open(&entry.pointer)?.is_none() {
-                missing.push(entry.path.as_internal_file_string().to_owned());
-            }
-        }
-        if !missing.is_empty() {
-            warnings.push(format!(
-                "{} LFS files in {} remain pointers because their contents are unavailable: {}. \
-                 Continuing the build.",
-                missing.len(),
-                workspace.workspace_root().join(&input.path).display(),
-                missing.join(", ")
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Resolve the available pins using the captured tree even when a module is unloaded.

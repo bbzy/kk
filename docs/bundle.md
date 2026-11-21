@@ -208,11 +208,10 @@ bookmarks that refer to rewritten commits; source bookmarks are never copied.
 The receiver validates the full bundle before publishing its graph in one
 transaction. Boundary and index updates hold the exclusive maintenance lock and
 use a durable recovery journal. An interruption blocks ordinary commands until
-`sync-to`, `sync-from`, `bundle apply`, or `remote-build` resumes the pending import. Existing
-workspace files and refs are preserved during recovery. Checkout follows
-publication. Blocked files, checkout errors, and
-lost SSH completion responses are reported as failures; commits may already
-have been imported. Retrying renegotiates the missing identities. A zero-bundle
+`sync-to`, `sync-from`, `bundle apply`, or `kk sync-from-git` resumes the pending
+import. Existing workspace files and refs are preserved during recovery.
+Checkout follows publication. Blocked files, checkout errors, and lost SSH
+completion responses report failure even when commits have already been imported. Retrying renegotiates the missing identities. A zero-bundle
 retry can still switch the working copy. Use `kk lfs checkout` to restore
 pointers from synchronized LFS objects.
 Other remote commands cannot run during the import's exclusive maintenance lock.

@@ -63,8 +63,6 @@ mod rebase;
 mod redo;
 #[cfg(feature = "git")]
 mod remote;
-#[cfg(all(feature = "git", any(target_os = "linux", target_os = "macos")))]
-mod remote_build;
 mod resolve;
 mod restore;
 mod revert;
@@ -186,9 +184,6 @@ enum Command {
     #[cfg(feature = "git")]
     #[command(subcommand)]
     Remote(remote::RemoteCommand),
-    #[cfg(all(feature = "git", any(target_os = "linux", target_os = "macos")))]
-    #[command(name = "rbuild")]
-    RemoteBuild(kk_remote_build::RemoteBuildArgs),
     Resolve(resolve::ResolveArgs),
     Restore(restore::RestoreArgs),
     Revert(revert::RevertArgs),
@@ -282,8 +277,6 @@ pub async fn run_command(ui: &mut Ui, command_helper: &CommandHelper) -> Result<
         Command::Redo(args) => redo::cmd_redo(ui, command_helper, args).await,
         #[cfg(feature = "git")]
         Command::Remote(args) => remote::cmd_remote(ui, command_helper, args).await,
-        #[cfg(all(feature = "git", any(target_os = "linux", target_os = "macos")))]
-        Command::RemoteBuild(args) => remote_build::cmd_remote_build(ui, command_helper, args),
         Command::Resolve(args) => resolve::cmd_resolve(ui, command_helper, args).await,
         Command::Restore(args) => restore::cmd_restore(ui, command_helper, args).await,
         Command::Revert(args) => revert::cmd_revert(ui, command_helper, args).await,

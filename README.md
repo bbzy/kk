@@ -8,40 +8,21 @@ Build from this directory:
 cargo build -p jj-cli --bin kk
 ```
 
-The local `.kk-rbuild/kk-rbuild.toml` also defines a complete default remote
-build: run `kk rbuild` from this directory without additional arguments. It builds
-Linux x86_64 and macOS arm64 binaries, reuses the configured server toolchains and
-Cargo caches, and retrieves `target/remote-build/linux/kk` and
-`target/remote-build/macos/kk` into the job's local artifact directory. The build
-uploads the ignored `build-remote.sh` beside the TOML through `build-files`, then
-runs it remotely; no installer staging is required. The first configured host is
-selected unless `--host` overrides it. Building alone does not install either binary.
-The default command runs parallel builds with `/bin/sh` and explicitly configured
-toolchain paths. It invokes the native Zig executable directly, without requiring
-Nushell or a Python interpreter on the build server.
+Remote builds use `cor craft` from craft-on-remote. The local development
+checkout uses `.cor/config.toml` to build Linux x86_64 and macOS arm64 binaries
+and retrieve verified artifacts. The build reads the current workspace through
+`kk sync-current`. Run `cor craft --host bpg` from this directory.
 
-For this local development checkout, `.local/install` submits the local source
-to bpg, builds Linux x86_64 and macOS arm64 binaries, and installs verified
-artifacts to `~/.cargo/bin/kk` on this Mac, apg and bpg. The ignored `.local/`
-directory contains the Nushell installer, deployment script and shared helpers.
-Installation uses the same `build-files`, command and artifacts as `kk rbuild`;
-`build-remote.sh` is the only build implementation. The installer verifies the
-downloaded binaries and revision before signing, deploying and writing receipts.
-Remote build scripts, configuration and job state live separately in
-`.kk-rbuild/`; both directories are ignored.
-Run it from any directory with `nu --no-config-file /Users/bbzy/Develop/kk/.local/install`.
-It requires a KK binary with `build-files` support. Older installed
-binaries stop before network or installation work. The submitting and build hosts
-must use compatible remote-build protocol versions. It does not fall back to apg
-source or submission.
+For this checkout, `.local/install` builds on bpg and installs to
+`~/.cargo/bin/kk` on this Mac, apg and bpg. It uses the same build configuration
+and checks the downloaded binaries and revision before signing and deploying.
+The submitting Mac and bpg require compatible versions of `cor` and KK with
+`sync-current`. Run the installer from any directory with
+`nu --no-config-file /Users/bbzy/Develop/kk/.local/install`.
 
-The bpg worker uses the toolchain environment in `.kk-rbuild/kk-rbuild.toml` and the existing
-parallel Release caches under `/data/tmp/open-source-builds/cache/cargo-target/kk/`.
-Release incremental compilation uses 16 codegen units.
 Run records and the latest installation receipt are kept in `.local/runs/` and
-`.local/installed.json`. Failed runs retain their remote helper files for recovery;
-run `kk rbuild status/logs/fetch JOB_ID` from the repository root to inspect or fetch a job.
-Installation is atomic per executable, but not a transaction across all hosts;
+`.local/installed.json`. Use `cor status JOB_ID` from the repository root to
+inspect a job. Each binary is installed atomically, and
 `.local/runs/<run-id>/status.json` records completed hosts.
 
 The executable is `kk`. Git data is stored internally in a bare repository at
@@ -90,7 +71,6 @@ repository and its registered workspaces in place.
 - [Offline Git synchronization](docs/git-sync.md)
 - [Shallow history](docs/shallow.md)
 - [Commit bundles and SSH synchronization](docs/bundle.md)
-- [Remote builds and shared repository pools](docs/remote-build.md)
 
 ## Upstream and license
 

@@ -2997,7 +2997,6 @@ dependencies = [
  "jj-lib",
  "jj-local-working-copy",
  "jsonschema",
- "kk-remote-build",
  "libc",
  "maplit",
  "mimalloc",
@@ -3481,24 +3480,6 @@ dependencies = [
  "hashbrown 0.16.1",
  "portable-atomic",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "kk-remote-build"
-version = "0.48.0"
-dependencies = [
- "anyhow",
- "base64",
- "clap",
- "globset",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "toml",
- "uuid",
- "walkdir",
 ]
 
 [[package]]

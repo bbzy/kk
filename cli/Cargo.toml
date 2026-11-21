@@ -131,7 +131,8 @@ percent-encoding = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 anyhow = "1"
-kk-remote-build = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 sha2 = "0.10"
 walkdir = "2"
 

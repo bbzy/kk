@@ -36,8 +36,6 @@ mod password;
 mod picker;
 mod posix_regex;
 mod prefix_suggestions;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod rbuild;
 mod recall;
 mod render;
 mod revset;
