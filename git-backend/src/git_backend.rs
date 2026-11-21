@@ -180,6 +180,7 @@ pub struct GitBackend {
     // used in a single-threaded context.
     base_repo: gix::ThreadSafeRepository,
     repo: Mutex<gix::Repository>,
+    snapshot_packs: crate::snapshot_pack::State,
     root_commit_id: CommitId,
     root_change_id: ChangeId,
     empty_tree_id: TreeId,
@@ -291,6 +292,7 @@ impl GitBackend {
         Self {
             base_repo,
             repo: Mutex::new(repo),
+            snapshot_packs: crate::snapshot_pack::State::default(),
             root_commit_id,
             root_change_id,
             empty_tree_id,
@@ -1171,6 +1173,15 @@ impl GitBackend {
         Ok(TreeId::from_bytes(oid.as_bytes()))
     }
 
+    pub(crate) fn snapshot_blob_hash(&self) -> gix::hash::Kind {
+        self.base_repo.objects.object_hash()
+    }
+
+    /// Collects ordinary blobs for one attempt at scanning a working copy.
+    pub fn snapshot_blob_batch(&self) -> crate::snapshot_pack::Batch<'_> {
+        crate::snapshot_pack::Batch::new(self, &self.snapshot_packs)
+    }
+
     // Similar to gix's write_blob, but compute the hash outside our lock to
     // reduce contention.
     fn write_blob(
@@ -1188,6 +1199,17 @@ impl GitBackend {
             source: err.into(),
         })?;
 
+        self.write_blob_with_id(bytes, object_type, oid)?;
+        Ok(oid)
+    }
+
+    #[tracing::instrument(skip_all, level = "trace")]
+    pub(crate) fn write_blob_with_id(
+        &self,
+        bytes: &[u8],
+        object_type: &'static str,
+        oid: gix::hash::ObjectId,
+    ) -> BackendResult<()> {
         let locked_repo = self.lock_git_repo();
         if !locked_repo.objects.exists_without_refresh(&oid) {
             // reuse the precomputed hash, since Gitoxide provides an API for it (otherwise
@@ -1203,7 +1225,7 @@ impl GitBackend {
         }
         drop(locked_repo);
         crate::lfs_state::record_blob(self, oid.as_bytes(), bytes);
-        Ok(oid)
+        Ok(())
     }
 
     #[tracing::instrument(skip(self))]
@@ -2256,6 +2278,7 @@ impl Backend for GitBackend {
                 .map_err(|err| BackendError::Other(err.into()))?;
         }
 
+        crate::snapshot_pack::reap_abandoned_keeps(self.git_repo_path());
         run_git_gc(
             self.git_executable.as_ref(),
             self.git_repo_path(),

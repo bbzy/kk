@@ -3170,6 +3170,8 @@ dependencies = [
  "eyre",
  "futures 0.3.34",
  "gix",
+ "gix-pack",
+ "gix-zlib",
  "indoc",
  "insta",
  "itertools 0.15.0",
