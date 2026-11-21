@@ -1030,7 +1030,7 @@ fn test_conditional_config() {
 fn test_conditional_config_commit_backends() {
     let test_env = TestEnvironment::default();
     test_env
-        .run_jj_in(test_env.home_dir(), ["git", "init", "git-repo"])
+        .run_jj_in(test_env.home_dir(), ["init", "git-repo"])
         .success();
     test_env
         .run_jj_in(test_env.home_dir(), ["debug", "init-simple", "simple-repo"])
@@ -1045,7 +1045,7 @@ fn test_conditional_config_commit_backends() {
     test_env.add_config(indoc! {"
         ui.pager = 'base'
         [[--scope]]
-        --when.commit-backends = ['git']
+        --when.commit-backends = ['git_owner_v1']
         ui.pager = 'git'
         [[--scope]]
         --when.commit-backends = ['Simple']
@@ -1054,7 +1054,7 @@ fn test_conditional_config_commit_backends() {
         --when.commit-backends = ['simple']
         ui.pager = 'wrong-case'
         [[--scope]]
-        --when.commit-backends = ['git', 'Simple']
+        --when.commit-backends = ['git_owner_v1', 'Simple']
         ui.pager = 'git-or-simple'
         [[--scope]]
         --when.commit-backends = ['nonexistent']
@@ -1225,7 +1225,7 @@ fn test_default_config() -> TestResult {
     let output = run_jj(&test_env.work_dir(""), &["init", "repo"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Initialized repo in "repo"
+    Initialized repo in "$TEST_ENV/repo"
     [EOF]
     "#);
 

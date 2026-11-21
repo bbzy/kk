@@ -73,7 +73,7 @@ fn test_workspaces_invalid_name() {
 #[test]
 fn test_workspaces_invalid_revision() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     test_env.add_config(r"revsets.workspace-add = 'non-existent'");
     let main_dir = test_env.work_dir("main");
 
@@ -92,9 +92,14 @@ fn test_workspaces_invalid_revision() {
 #[test]
 fn test_workspaces_add_second_and_third_workspace() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["init", "main"]).success();
     let main_dir = test_env.work_dir("main");
     let secondary_dir = test_env.work_dir("secondary");
+    let output = test_env.run_jj_in(".", ["init", main_dir.root().to_str().unwrap()]);
+    insta::assert_snapshot!(output, @r#"
+    ------- stderr -------
+    Initialized repo in "$TEST_ENV/main"
+    [EOF]
+    "#);
 
     main_dir.write_file("file", "contents");
     main_dir.run_jj(["commit", "-m", "initial"]).success();
@@ -105,10 +110,16 @@ fn test_workspaces_add_second_and_third_workspace() {
     [EOF]
     ");
 
-    let output = main_dir.run_jj(["workspace", "add", "--name", "second", "../secondary"]);
+    let output = main_dir.run_jj([
+        "workspace",
+        "add",
+        "--name",
+        "second",
+        secondary_dir.root().to_str().unwrap(),
+    ]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: rzvqmyuk 42960ba4 (empty) (no description set)
@@ -148,7 +159,7 @@ fn test_workspaces_add_second_and_third_workspace() {
     let output = main_dir.run_jj(["workspace", "add", "--name", "third", "../third"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../third"
+    Created workspace in "$TEST_ENV/third"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: nuwvvtmy a5c05b8e (empty) (no description set)
@@ -189,7 +200,7 @@ fn test_workspaces_add_with_message() {
     // Check that the newly created workspace has a description for the commit
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: pmmvwywv 5a4eac98 (empty) add second workspace
@@ -231,7 +242,7 @@ fn test_workspaces_add_with_message() {
 
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../quaternary"
+    Created workspace in "$TEST_ENV/quaternary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: nppvrztz b9e9705d (empty) (no description set)
@@ -343,7 +354,7 @@ fn test_workspaces_add_second_workspace_on_merge() {
 #[test]
 fn test_workspaces_add_second_workspace_on_multiple_immutable_heads() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     test_env.add_config(r#"revset-aliases."immutable_heads()" = "bookmarks()""#);
     let main_dir = test_env.work_dir("main");
 
@@ -363,7 +374,7 @@ fn test_workspaces_add_second_workspace_on_multiple_immutable_heads() {
     let output = main_dir.run_jj(["workspace", "add", "--name", "second", "../secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: nuwvvtmy b654f607 (empty) (no description set)
@@ -393,7 +404,7 @@ fn test_workspaces_add_second_workspace_on_multiple_immutable_heads() {
 #[test]
 fn test_workspaces_add_second_workspace_parent_immutable() {
     let test_env = TestEnvironment::default();
-    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    test_env.run_jj_in(".", ["init", "main"]).success();
     test_env.add_config(r#"revset-aliases."immutable_heads()" = "bookmarks()""#);
     let main_dir = test_env.work_dir("main");
 
@@ -407,7 +418,7 @@ fn test_workspaces_add_second_workspace_parent_immutable() {
     let output = main_dir.run_jj(["workspace", "add", "--name", "second", "../secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Working copy  (@) now at: rzvqmyuk 5613445d (empty) (no description set)
     Parent commit (@-)      : qpvuntsm 36a55b44 main | (empty) initial
     [EOF]
@@ -486,7 +497,7 @@ fn test_workspaces_add_at_operation() {
     let output = main_dir.run_jj(["workspace", "add", "--at-op=@-", "../secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: rzvqmyuk 42960ba4 (empty) (no description set)
@@ -558,7 +569,7 @@ fn test_workspaces_add_workspace_at_revision() {
     ]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Working copy  (@) now at: zxsnswpr ea5860fb (empty) (no description set)
     Parent commit (@-)      : qpvuntsm 27473635 first
     Added 1 files, modified 0 files, removed 0 files
@@ -653,7 +664,7 @@ fn test_workspaces_add_workspace_multiple_revisions() {
     ]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../merged"
+    Created workspace in "$TEST_ENV/merged"
     Working copy  (@) now at: wmwvqwsz 2d7c9a2d (empty) (no description set)
     Parent commit (@-)      : mzvwutvl eba7f49e third
     Parent commit (@-)      : kkmpptxz 62444a45 second
@@ -698,7 +709,7 @@ fn test_workspaces_add_workspace_from_subdir() {
     let output = subdir_dir.run_jj(["workspace", "add", "../../secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: rzvqmyuk 42960ba4 (empty) (no description set)
@@ -728,7 +739,7 @@ fn test_workspaces_add_workspace_in_current_workspace() {
     let output = main_dir.run_jj(["workspace", "add", "secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "secondary"
+    Created workspace in "$TEST_ENV/main/secondary"
     Warning: Workspace created inside current directory. If this was unintentional, delete the "secondary" directory and run `kk workspace forget secondary` to remove it.
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
@@ -749,7 +760,7 @@ fn test_workspaces_add_workspace_in_current_workspace() {
     let output = main_dir.run_jj(["workspace", "add", "./third"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "third"
+    Created workspace in "$TEST_ENV/main/third"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: zxsnswpr b9671a25 (empty) (no description set)
@@ -785,7 +796,7 @@ fn test_workspace_add_override_path_in_store() {
     let output = main_dir.run_jj(["workspace", "add", "--name", "second", "../secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../secondary"
+    Created workspace in "$TEST_ENV/secondary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: pmmvwywv 337ba39f (empty) (no description set)
@@ -820,7 +831,7 @@ fn test_workspace_add_override_path_in_store() {
     let output = main_dir.run_jj(["workspace", "add", "--name", "second", "../tertiary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Created workspace in "../tertiary"
+    Created workspace in "$TEST_ENV/tertiary"
     Created working copy on top of `revsets.workspace-add` instead of the current working copy's parents.
     Hint: Use `-r @-` to create it on top of the current working copy's parents instead.
     Working copy  (@) now at: spxsnpux 82612b50 (empty) (no description set)
@@ -895,7 +906,7 @@ fn test_workspaces_conflicting_edits() {
     let output = secondary_dir.run_jj(["st"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation 80aed6b468c3).
+    Error: The working copy is stale (not updated since operation 3f61791eceb8).
     Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
@@ -905,7 +916,7 @@ fn test_workspaces_conflicting_edits() {
     let output = secondary_dir.run_jj(["log"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation 80aed6b468c3).
+    Error: The working copy is stale (not updated since operation 3f61791eceb8).
     Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
@@ -996,7 +1007,7 @@ fn test_workspaces_updated_by_other() {
     let output = secondary_dir.run_jj(["st"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
-    Error: The working copy is stale (not updated since operation 80aed6b468c3).
+    Error: The working copy is stale (not updated since operation 3f61791eceb8).
     Hint: Run `kk workspace update-stale` to update it.
     See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy for more information.
     [EOF]
@@ -1246,8 +1257,8 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
     ]);
     insta::allow_duplicates! {
         insta::assert_snapshot!(output, @"
-        @  7cf13533c3 abandon commit de90575a14d8b9198dc0930f9de4a69f846ded36
-        ○  8a5068402c create initial working-copy commit in workspace secondary
+        @  8f47131585 abandon commit de90575a14d8b9198dc0930f9de4a69f846ded36
+        ○  694d89ca6c create initial working-copy commit in workspace secondary
         ○  fe4ef913a8 add workspace 'secondary'
         ○  a1ca7ee0f7 new empty commit
         ○  b484b4031f snapshot working copy
@@ -1288,7 +1299,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         Parent commit (@-): rzvqmyuk 891f0006 (empty) (no description set)
         [EOF]
         ------- stderr -------
-        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object 8a5068402c8e37b40b4b64d1442014039f93f97f0833f6d284915a2996e85dd647d40971a5afdf998564395d71ac3f1c37eeaebb29a85dba6f3db06409976c3d of type operation not found
+        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object 694d89ca6c2402d073b229277262969b44bdd0edbcc4c4483fc2fa8489a06d467f760a4d4c8e6666f3b83b3f9c7ca801e26eee9f0acfb6fbff176c18e83764d3 of type operation not found
         Created and checked out recovery commit f477f5120898
         [EOF]
         ");
@@ -1306,7 +1317,7 @@ fn test_workspaces_current_op_discarded_by_other(automatic: bool) {
         let output = secondary_dir.run_jj(["workspace", "update-stale"]);
         insta::assert_snapshot!(output, @"
         ------- stderr -------
-        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object 8a5068402c8e37b40b4b64d1442014039f93f97f0833f6d284915a2996e85dd647d40971a5afdf998564395d71ac3f1c37eeaebb29a85dba6f3db06409976c3d of type operation not found
+        Failed to read working copy's current operation; attempting recovery. Error message from read attempt: Object 694d89ca6c2402d073b229277262969b44bdd0edbcc4c4483fc2fa8489a06d467f760a4d4c8e6666f3b83b3f9c7ca801e26eee9f0acfb6fbff176c18e83764d3 of type operation not found
         Created and checked out recovery commit f477f5120898
         [EOF]
         ");
@@ -1384,7 +1395,7 @@ fn test_workspaces_update_stale_all() {
     main.write_file("base", "original\n");
     main.run_jj(["new"]).success();
     for name in ["secondary", "third", "forgotten"] {
-        main.run_jj(["workspace", "add", &format!("../{name}")])
+        main.run_jj(["workspace", "add", "-r", "@-", &format!("../{name}")])
             .success();
     }
 
@@ -1791,7 +1802,7 @@ fn test_workspaces_forget_multi_transaction() {
     // the op log should have the multiple valid workspaces forgotten in a single tx
     let output = main_dir.run_jj(["op", "log", "--limit", "1"]);
     insta::assert_snapshot!(output, @"
-    @  08806234e561 test-username@host.example.com default@ 2001-02-03 04:05:12.000 +07:00 - 2001-02-03 04:05:12.000 +07:00
+    @  0b02fdc13daa test-username@host.example.com default@ 2001-02-03 04:05:12.000 +07:00 - 2001-02-03 04:05:12.000 +07:00
     │  forget workspaces second, third
     │  args: kk workspace forget second third fourth
     [EOF]
@@ -1974,7 +1985,7 @@ fn test_workspaces_remove_snapshots_before_removal() {
     let output = main_dir.run_jj(["workspace", "remove", "secondary"]);
     insta::assert_snapshot!(output.normalize_backslash(), @r#"
     ------- stderr -------
-    Snapshot commit created for workspace 'secondary': 3b080d719f29
+    Snapshot commit created for workspace 'secondary': 585dc09f2cef
     Removed workspace directory "$TEST_ENV/secondary".
     [EOF]
     "#);
@@ -1985,14 +1996,14 @@ fn test_workspaces_remove_snapshots_before_removal() {
     insta::assert_snapshot!(output, @"
     @  rlvkpnrz test.user@example.com 2001-02-03 08:05:08 8969869a
     │  (empty) (no description set)
-    │ ○  mzvwutvl test.user@example.com 2001-02-03 08:05:11 3b080d71
-    │ │  SNAPSHOT OF REMOVED WORKSPACE `secondary`
-    │ │  A unsnapshotted.txt
-    │ ○  pmmvwywv test.user@example.com 2001-02-03 08:05:09 e2a3a571
-    ├─╯  (empty) (no description set)
     ○  qpvuntsm test.user@example.com 2001-02-03 08:05:08 9b363cb1
     │  initial
     │  A file
+    │ ○  mzvwutvl test.user@example.com 2001-02-03 08:05:11 585dc09f
+    │ │  SNAPSHOT OF REMOVED WORKSPACE `secondary`
+    │ │  A unsnapshotted.txt
+    │ ○  pmmvwywv test.user@example.com 2001-02-03 08:05:09 8b9b4d44
+    ├─╯  (empty) (no description set)
     ◆  zzzzzzzz root() 00000000
     [EOF]
     ");
@@ -2488,7 +2499,7 @@ fn test_debug_snapshot() {
     work_dir.run_jj(["util", "snapshot"]).success();
     let output = work_dir.run_jj(["op", "log"]);
     insta::assert_snapshot!(output, @"
-    @  62b5d8dfab94 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
+    @  697a6ae25e10 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  snapshot working copy
     │  args: kk util snapshot
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
@@ -2499,10 +2510,10 @@ fn test_debug_snapshot() {
     work_dir.run_jj(["describe", "-m", "initial"]).success();
     let output = work_dir.run_jj(["op", "log"]);
     insta::assert_snapshot!(output, @"
-    @  d90fc7eaed20 test-username@host.example.com default@ 2001-02-03 04:05:10.000 +07:00 - 2001-02-03 04:05:10.000 +07:00
+    @  a70e4bc7a214 test-username@host.example.com default@ 2001-02-03 04:05:10.000 +07:00 - 2001-02-03 04:05:10.000 +07:00
     │  describe commit 006bd1130b84e90ab082adeabd7409270d5a86da
     │  args: kk describe -m initial
-    ○  62b5d8dfab94 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
+    ○  697a6ae25e10 test-username@host.example.com default@ 2001-02-03 04:05:08.000 +07:00 - 2001-02-03 04:05:08.000 +07:00
     │  snapshot working copy
     │  args: kk util snapshot
     ○  f63ee16f9553 test-username@host.example.com 2001-02-03 04:05:07.000 +07:00 - 2001-02-03 04:05:07.000 +07:00
@@ -2566,8 +2577,8 @@ fn test_workspaces_remove_undo_readd() {
     ------- stderr -------
     Warning: Undoing a workspace removal restores the workspace, but does not restore the workspace directory.
     Hint: Run `kk workspace forget` then `kk workspace add` to recreate the directory.
-    Undid operation: 9eec21fc9783 (2001-02-03 08:05:10) remove workspace secondary
-    Restored to operation: 7851219f159d (2001-02-03 08:05:09) create initial working-copy commit in workspace secondary
+    Undid operation: 460fec82e070 (2001-02-03 08:05:10) remove workspace secondary
+    Restored to operation: ad8944235615 (2001-02-03 08:05:09) create initial working-copy commit in workspace secondary
     [EOF]
     ");
 

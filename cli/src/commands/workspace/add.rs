@@ -176,7 +176,7 @@ pub async fn cmd_workspace_add(
     writeln!(
         ui.status(),
         "Created workspace in \"{}\"",
-        file_util::relative_path(command.cwd(), &destination_path).display()
+        new_workspace.workspace_root().display()
     )?;
     // Show a warning if the user passed a path without a separator, since they
     // may have intended the argument to only be the name for the workspace.

@@ -290,7 +290,7 @@ fn test_new_wc_commit_when_wc_immutable_multi_workspace_already_immutable() {
     // but we should not create a new commit for it.
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
-    Created workspace in "../workspace1"
+    Created workspace in "$TEST_ENV/workspace1"
     Working copy  (@) now at: pmmvwywv 1cd27236 (empty) (no description set)
     Parent commit (@-)      : qpvuntsm e8849ae1 (empty) (no description set)
     [EOF]

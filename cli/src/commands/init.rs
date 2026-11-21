@@ -80,11 +80,10 @@ pub async fn cmd_init(
         )
         .await?;
 
-    let relative_wc_path = file_util::relative_path(cwd, &wc_path);
     writeln!(
         ui.status(),
         r#"Initialized repo in "{}""#,
-        relative_wc_path.display()
+        wc_path.display()
     )?;
     Ok(())
 }
