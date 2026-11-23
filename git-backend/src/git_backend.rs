@@ -39,7 +39,6 @@ use futures::io::Cursor;
 use futures::stream::BoxStream;
 use gix::bstr::BString;
 use gix::objs::CommitRefIter;
-use gix::objs::Exists as _;
 use gix::objs::Write as _;
 use gix::objs::WriteTo as _;
 use gix::objs::commit::signature_field_name;
@@ -1190,7 +1189,7 @@ impl GitBackend {
         })?;
 
         let locked_repo = self.lock_git_repo();
-        if !locked_repo.objects.exists(&oid) {
+        if !locked_repo.objects.exists_without_refresh(&oid) {
             // reuse the precomputed hash, since Gitoxide provides an API for it (otherwise
             // Gitoxide recomputes it).
             let write_oid = locked_repo
