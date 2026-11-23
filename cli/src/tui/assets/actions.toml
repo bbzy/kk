@@ -131,6 +131,10 @@ name = "bookmark_pane.confirmation.apply"
 scopes = ["bookmark_pane.confirmation"]
 
 [[actions]]
+name = "bookmark_pane.confirmation.yes"
+scopes = ["bookmark_pane.confirmation"]
+
+[[actions]]
 name = "bookmark_pane.confirmation.cancel"
 scopes = ["bookmark_pane.confirmation"]
 
@@ -715,6 +719,14 @@ name = "revisions.details.confirmation.apply"
 scopes = ["revisions.details.confirmation"]
 
 [[actions]]
+name = "revisions.details.confirmation.yes"
+scopes = ["revisions.details.confirmation"]
+
+[[actions]]
+name = "revisions.details.confirmation.interactive"
+scopes = ["revisions.details.confirmation"]
+
+[[actions]]
 name = "revisions.details.confirmation.cancel"
 scopes = ["revisions.details.confirmation"]
 
@@ -847,6 +859,10 @@ name = "revisions.duplicate.jump_to_working_copy"
 scopes = ["revisions.duplicate"]
 
 [[actions]]
+name = "revisions.duplicate.select_descendants"
+scopes = ["revisions.duplicate"]
+
+[[actions]]
 name = "revisions.duplicate.set_target"
 scopes = ["revisions.duplicate"]
 
@@ -860,11 +876,11 @@ scopes = ["revisions"]
 
 [[actions]]
 name = "revisions.evolog.apply"
-scopes = ["revisions.evolog"]
+scopes = ["revisions.evolog", "revisions.evolog.restore"]
 
 [[actions]]
 name = "revisions.evolog.cancel"
-scopes = ["revisions.evolog"]
+scopes = ["revisions.evolog", "revisions.evolog.restore"]
 
 [[actions]]
 name = "revisions.evolog.diff"
@@ -924,6 +940,10 @@ scopes = ["revisions.inline_describe"]
 
 [[actions]]
 name = "revisions.inline_describe.confirmation.apply"
+scopes = ["revisions.inline_describe.confirmation"]
+
+[[actions]]
+name = "revisions.inline_describe.confirmation.discard"
 scopes = ["revisions.inline_describe.confirmation"]
 
 [[actions]]

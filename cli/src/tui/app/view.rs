@@ -429,7 +429,12 @@ impl App {
             Some("Executing…")
         } else if self.write_busy || self.opening_details() || self.revisions.loading {
             Some("Refreshing…")
-        } else if self.revisions.syncing() {
+        } else if self.revisions.syncing()
+            && !self
+                .operation
+                .as_ref()
+                .is_some_and(Operation::selects_revisions)
+        {
             Some("Syncing working copy…")
         } else if self.refresh_failed {
             Some("Refresh failed: displayed data may be stale")
@@ -954,7 +959,7 @@ impl App {
         let text_style = self.theme.style("status", "", "text", false);
         let title_style = self.theme.style("status", "", "title", false);
         let scopes = self.scopes();
-        let groups = help::groups(&scopes, &self.config.bindings);
+        let (groups, controls) = help::groups(&scopes, &self.config.bindings);
         let mode = self
             .prompt
             .as_ref()
@@ -1029,7 +1034,7 @@ impl App {
                 line.spans.push(Span::styled(" ", text_style));
                 available = available.saturating_sub(mode_width + 1);
             }
-            let (help, truncated) = help::bar(&groups, available, &self.theme);
+            let (help, truncated) = help::bar(&groups, available, &controls, &self.theme);
             self.status_truncated = truncated;
             line.spans.extend(help.spans);
             self.display.fill(footer.status, " ", text_style, 0);
@@ -1039,6 +1044,7 @@ impl App {
                     &groups,
                     usize::from(footer.status.width.saturating_sub(4)),
                     usize::from(footer.status.y.saturating_sub(self.size.y + 1).max(1)),
+                    &controls,
                     &self.theme,
                 );
                 let height = lines.len() as u16;

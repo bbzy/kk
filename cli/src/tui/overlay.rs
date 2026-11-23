@@ -134,12 +134,14 @@ impl Overlay {
                 },
                 leak: Leak::None,
                 global: false,
+                excluded_actions: &[],
             });
         }
         scopes.push(Scope {
             name,
             leak,
             global: false,
+            excluded_actions: &[],
         });
         scopes
     }

@@ -105,24 +105,15 @@ pub(super) fn render(
                 RewriteKind::Duplicate => "duplicate",
             };
             let many = !rewrite.from.is_empty();
-            let source = if rewrite.kind == RewriteKind::Duplicate {
-                ""
-            } else {
-                match (
-                    if rewrite.kind == RewriteKind::Rebase {
-                        rewrite.source
-                    } else {
-                        Source::Revision
-                    },
-                    many,
-                ) {
-                    (Source::Revision, false) => "revision ",
-                    (Source::Revision, true) => "revisions ",
-                    (Source::Branch, false) => "branch of ",
-                    (Source::Branch, true) => "branches of ",
-                    (Source::Descendants, false) => "itself and descendants of ",
-                    (Source::Descendants, true) => "itself and descendants of each ",
-                }
+            let source = match (rewrite.kind, rewrite.source, many) {
+                (RewriteKind::Duplicate, Source::Revision, _) => "",
+                (RewriteKind::Duplicate, Source::Descendants, _) => "source and descendants of ",
+                (_, Source::Revision, false) => "revision ",
+                (_, Source::Revision, true) => "revisions ",
+                (_, Source::Branch, false) => "branch of ",
+                (_, Source::Branch, true) => "branches of ",
+                (_, Source::Descendants, false) => "itself and descendants of ",
+                (_, Source::Descendants, true) => "itself and descendants of each ",
             };
             let target = rewrite.target.label();
             let mut spans = vec![span(format!("<< {target} >>"), "target_marker")];
@@ -130,7 +121,7 @@ pub(super) fn render(
                 spans.push(Span::raw(" "));
                 spans.push(span(
                     if rewrite.kind == RewriteKind::Duplicate {
-                        "duplicate ".into()
+                        format!("duplicate {source}")
                     } else {
                         source.into()
                     },

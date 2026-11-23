@@ -325,6 +325,21 @@ pub enum Operation {
 }
 
 impl Operation {
+    fn selects_revisions(&self) -> bool {
+        match self {
+            Self::Rewrite(_)
+            | Self::Squash(_)
+            | Self::NewBetween(_)
+            | Self::SetParents(_)
+            | Self::Abandon(_)
+            | Self::Absorb(_)
+            | Self::DiffRange(_)
+            | Self::BookmarkTarget(_) => true,
+            Self::Evolution(operation) => operation.restoring,
+            Self::Details(_) | Self::Describe(_) | Self::SetBookmark(_) => false,
+        }
+    }
+
     fn scope(&self) -> &'static str {
         match self {
             Self::Rewrite(operation) => match operation.kind {
@@ -343,6 +358,7 @@ impl Operation {
             }
             Self::Describe(_) => "revisions.inline_describe",
             Self::Details(_) => "revisions.details",
+            Self::Evolution(operation) if operation.restoring => "revisions.evolog.restore",
             Self::Evolution(_) => "revisions.evolog",
             Self::SetBookmark(_) => "revisions.set_bookmark",
             Self::BookmarkTarget(_) => "revisions.bookmark_target",
@@ -980,6 +996,14 @@ impl App {
                 self.ensure_visible = true;
             }
         }
+        if self
+            .operation
+            .as_ref()
+            .is_some_and(Operation::selects_revisions)
+        {
+            self.sync_operation_target();
+        }
+
         self.update_details_from_history();
         self.sync_bookmark_pane();
     }
@@ -1011,6 +1035,9 @@ impl App {
 
     fn start_operation(&mut self, operation: Operation) {
         self.ace_jump = None;
+        self.pending_search = None;
+        self.diff_generation = self.diff_generation.wrapping_add(1);
+        self.navigation_generation = self.navigation_generation.wrapping_add(1);
         self.operation_query_generation = self.operation_query_generation.wrapping_add(1);
         self.operation_generation = self.operation_generation.wrapping_add(1);
         self.operation = Some(operation);
@@ -1076,6 +1103,14 @@ impl App {
     }
 
     pub fn complete_reply(&mut self, reply: Reply, report_error: bool) {
+        let input_scopes = self.dispatcher.has_pending().then(|| self.scopes());
+        self.handle_reply(reply, report_error);
+        if input_scopes.is_some_and(|scopes| scopes != self.scopes()) {
+            self.dispatcher.reset();
+        }
+    }
+
+    fn handle_reply(&mut self, reply: Reply, report_error: bool) {
         match reply {
             Reply::AnnotationCopied {
                 id,
@@ -1700,6 +1735,20 @@ impl App {
         self.selection_generation = self.selection_generation.wrapping_add(1);
         self.revisions.cursor = index.min(self.revisions.rows.len().saturating_sub(1));
         self.ensure_visible = true;
+        self.sync_operation_target();
+        if let Some(Operation::Rewrite(operation)) = &self.operation {
+            if operation.source == operations::Source::Branch
+                && let Some(query) = operation.highlight_query()
+            {
+                self.read(Read::Highlights(self.operation_generation), query);
+            }
+        }
+        self.request_preview();
+        self.request_details();
+        self.sync_bookmark_pane();
+    }
+
+    fn sync_operation_target(&mut self) {
         if let Some(current) = self.current() {
             match &mut self.operation {
                 Some(Operation::Rewrite(operation)) => operation.current = current,
@@ -1715,14 +1764,6 @@ impl App {
                 _ => {}
             }
         }
-        if let Some(Operation::Rewrite(operation)) = &self.operation {
-            if let Some(query) = operation.highlight_query() {
-                self.read(Read::Highlights(self.operation_generation), query);
-            }
-        }
-        self.request_preview();
-        self.request_details();
-        self.sync_bookmark_pane();
     }
 
     fn request_preview(&mut self) {
@@ -1787,7 +1828,12 @@ impl App {
 
     pub fn scopes(&self) -> Vec<Scope<'static>> {
         let mut scopes = Vec::new();
-        let scope = |name, leak, global| Scope { name, leak, global };
+        let scope = |name, leak, global| Scope {
+            name,
+            leak,
+            global,
+            excluded_actions: &[],
+        };
         if self.password.is_some() {
             return vec![scope("password", Leak::None, false)];
         }
@@ -1870,8 +1916,14 @@ impl App {
                 scopes.push(scope("revisions.ace_jump", Leak::None, false));
             }
             if let Operation::Details(details) = operation {
-                if details.confirmation.is_some() {
-                    scopes.push(scope("revisions.details.confirmation", Leak::None, false));
+                if let Some(confirmation) = &details.confirmation {
+                    let mut confirmation_scope =
+                        scope("revisions.details.confirmation", Leak::None, false);
+                    if confirmation.action == details::Action::Absorb {
+                        confirmation_scope.excluded_actions =
+                            &["revisions.details.confirmation.interactive"];
+                    }
+                    scopes.push(confirmation_scope);
                 }
                 if details.filter != details::Filter::Off {
                     scopes.push(scope(
@@ -1892,16 +1944,8 @@ impl App {
                     Operation::Describe(_) | Operation::SetBookmark(_)
                 ) {
                     Leak::None
-                } else if matches!(operation, Operation::Details(_)) {
-                    Leak::Global
-                } else if let Operation::Evolution(evolution) = operation {
-                    if evolution.restoring {
-                        Leak::All
-                    } else {
-                        Leak::Global
-                    }
                 } else {
-                    Leak::All
+                    Leak::Global
                 },
                 false,
             ));
@@ -1915,11 +1959,22 @@ impl App {
         if !self.split.focused {
             scopes.push(scope("revisions", Leak::All, false));
         }
+        let selects_revisions = self
+            .operation
+            .as_ref()
+            .is_some_and(Operation::selects_revisions);
+        if selects_revisions {
+            scopes.push(scope("revisions.operation_navigation", Leak::All, true));
+        }
         if self.preview_visible {
             scopes.push(scope("ui.preview", Leak::All, true));
         }
         scopes.push(scope("revset", Leak::All, false));
-        scopes.push(scope("ui", Leak::All, true));
+        let mut ui = scope("ui", Leak::All, true);
+        if selects_revisions {
+            ui.excluded_actions = &["ui.focus_next_pane", "ui.toggle_bookmark_pane"];
+        }
+        scopes.push(ui);
         scopes
     }
 
@@ -1982,6 +2037,14 @@ impl App {
                 _ => {}
             }
         }
+        let input_scopes = self.dispatcher.has_pending().then(|| self.scopes());
+        self.handle_event(event);
+        if input_scopes.is_some_and(|scopes| scopes != self.scopes()) {
+            self.dispatcher.reset();
+        }
+    }
+
+    fn handle_event(&mut self, event: Event) {
         match event {
             Event::Resize(width, height) => {
                 self.size = Rect::new(0, 0, width, height);
@@ -1995,26 +2058,6 @@ impl App {
                         self.action(&binding.action, &binding.args, false);
                     }
                     return;
-                }
-                if self.overlay.is_none() && self.pane_confirmation_key(key) {
-                    return;
-                }
-                if self.overlay.is_none() && self.details_confirmation_key(key) {
-                    return;
-                }
-                if let Some(Operation::Describe(operation)) =
-                    self.operation.as_mut().filter(|_| self.overlay.is_none())
-                {
-                    if operation.discard_confirmation {
-                        if super::bindings::key_matches("y", key) {
-                            self.close_operation();
-                            return;
-                        }
-                        if super::bindings::key_matches("n", key) {
-                            operation.discard_confirmation = false;
-                            return;
-                        }
-                    }
                 }
                 if self.overlay.is_none()
                     && matches!(
@@ -2336,9 +2379,13 @@ impl App {
                                 MouseAction::Revision(index) => {
                                     self.focus_primary();
                                     self.select(index);
-                                    if event
-                                        .modifiers
-                                        .contains(crossterm::event::KeyModifiers::CONTROL)
+                                    if !self
+                                        .operation
+                                        .as_ref()
+                                        .is_some_and(Operation::selects_revisions)
+                                        && event
+                                            .modifiers
+                                            .contains(crossterm::event::KeyModifiers::CONTROL)
                                     {
                                         self.toggle_selected();
                                     }
@@ -2361,7 +2408,17 @@ impl App {
                                     }
                                 }
                                 MouseAction::Separator => self.dragging = Some(self.split_area),
-                                MouseAction::Revset => self.open_revset(false),
+                                MouseAction::Revset => {
+                                    if !self.operation.as_ref().is_some_and(|operation| {
+                                        operation.selects_revisions()
+                                            || matches!(operation, Operation::Describe(_))
+                                            || matches!(operation, Operation::Details(details)
+                                                if details.confirmation.is_some())
+                                    }) && self.bookmark_pane.confirmation.is_none()
+                                    {
+                                        self.open_revset(false);
+                                    }
+                                }
                             }
                         }
                     }

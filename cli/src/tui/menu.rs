@@ -356,6 +356,7 @@ impl Menu {
                 },
                 leak: Leak::None,
                 global: false,
+                excluded_actions: &[],
             });
         }
         scopes.push(Scope {
@@ -368,6 +369,7 @@ impl Menu {
                 Leak::All
             },
             global: false,
+            excluded_actions: &[],
         });
         scopes
     }

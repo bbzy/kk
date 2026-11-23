@@ -1,4 +1,5 @@
 mod details_opening;
+mod operation_modes;
 mod search;
 mod startup;
 mod workspaces;

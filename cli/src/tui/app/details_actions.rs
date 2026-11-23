@@ -1,7 +1,4 @@
-use crossterm::event::KeyEvent;
-
 use super::*;
-use crate::tui::bindings::key_matches;
 use crate::tui::details::Action;
 use crate::tui::details::Details;
 use crate::tui::details::Filter;
@@ -195,6 +192,16 @@ impl App {
                         .min(confirmation.options().len() - 1);
                 }
             }
+            "confirmation.yes" => self.apply_details_confirmation(0),
+            "confirmation.interactive" => {
+                if details
+                    .confirmation
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.action != Action::Absorb)
+                {
+                    self.apply_details_confirmation(1);
+                }
+            }
             "confirmation.apply" | "confirmation.force_apply" => {
                 if let Some(confirmation) = &details.confirmation {
                     let selected = confirmation.selected;
@@ -206,29 +213,6 @@ impl App {
         self.ensure_visible = true;
         self.request_preview();
         true
-    }
-
-    pub(super) fn details_confirmation_key(&mut self, key: KeyEvent) -> bool {
-        let Some(Operation::Details(details)) = &self.operation else {
-            return false;
-        };
-        let Some(confirmation) = &details.confirmation else {
-            return false;
-        };
-        let option = if key_matches("y", key) {
-            Some(0)
-        } else if key_matches("i", key) && confirmation.action != Action::Absorb {
-            Some(1)
-        } else if key_matches("n", key) {
-            Some(confirmation.options().len() - 1)
-        } else {
-            None
-        };
-        if let Some(index) = option {
-            self.apply_details_confirmation(index);
-            return true;
-        }
-        false
     }
 
     pub(super) fn apply_details_confirmation(&mut self, index: usize) {

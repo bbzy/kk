@@ -314,7 +314,9 @@ impl App {
             }
             "revisions.refresh" => self.refresh_revisions(false, ""),
             "revisions.evolog.split" => {
-                if let Some(Operation::Evolution(evolution)) = &self.operation {
+                if let Some(Operation::Evolution(evolution)) = &self.operation
+                    && !evolution.restoring
+                {
                     let Some(historical) = evolution.current() else {
                         self.flash.error("no evolog commit selected");
                         return true;
@@ -621,21 +623,32 @@ impl App {
                     }
                 }
             }
+            "revisions.duplicate.select_descendants" => {
+                if let Some(Operation::Rewrite(operation)) = &mut self.operation
+                    && operation.kind == RewriteKind::Duplicate
+                    && operation.source != Source::Descendants
+                {
+                    operation.source = Source::Descendants;
+                    if let Some(query) = operation.highlight_query() {
+                        self.read(Read::Highlights(self.operation_generation), query);
+                    }
+                }
+            }
             "revisions.rebase.set_source" => {
-                if let Some(Operation::Rewrite(operation)) = &mut self.operation {
-                    if let Some(source) = args
+                if let Some(Operation::Rewrite(operation)) = &mut self.operation
+                    && operation.kind == RewriteKind::Rebase
+                    && let Some(source) = args
                         .get("source")
                         .and_then(toml::Value::as_str)
                         .and_then(Source::parse)
-                    {
-                        operation.source = source;
-                        if let Some(query) = operation.highlight_query() {
-                            self.read(Read::Highlights(self.operation_generation), query);
-                        } else {
-                            operation.highlighted = operation.from.iter().cloned().collect();
-                            self.operation_query_generation =
-                                self.operation_query_generation.wrapping_add(1);
-                        }
+                {
+                    operation.source = source;
+                    if let Some(query) = operation.highlight_query() {
+                        self.read(Read::Highlights(self.operation_generation), query);
+                    } else {
+                        operation.highlighted = operation.from.iter().cloned().collect();
+                        self.operation_query_generation =
+                            self.operation_query_generation.wrapping_add(1);
                     }
                 }
             }
@@ -742,6 +755,13 @@ impl App {
                         self.revisions.description_draft =
                             Some((operation.revision.change.clone(), operation.input.value()));
                     }
+                }
+            }
+            "revisions.inline_describe.confirmation.discard" => {
+                if let Some(Operation::Describe(operation)) = &self.operation
+                    && operation.discard_confirmation
+                {
+                    self.close_operation();
                 }
             }
             "revisions.inline_describe.confirmation.cancel" => {
@@ -853,6 +873,15 @@ impl App {
     }
 
     fn apply_operation(&mut self, force: bool) {
+        if self
+            .operation
+            .as_ref()
+            .is_some_and(Operation::selects_revisions)
+            && self.current().is_none()
+        {
+            return;
+        }
+
         let applied = match &self.operation {
             Some(Operation::Rewrite(operation)) => Some(operation.apply(force)),
             Some(Operation::Squash(operation)) => Some(operation.apply(force)),

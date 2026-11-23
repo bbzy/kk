@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
@@ -67,11 +69,18 @@ pub enum Leak {
     None,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope<'a> {
     pub name: &'a str,
     pub leak: Leak,
     pub global: bool,
+    pub excluded_actions: &'a [&'a str],
+}
+
+impl Scope<'_> {
+    fn accepts(&self, binding: &Binding) -> bool {
+        binding.scope.trim() == self.name && !self.excluded_actions.contains(&binding.action.trim())
+    }
 }
 
 pub fn visible_scopes<'a, 'b>(scopes: &'a [Scope<'b>]) -> Vec<&'a Scope<'b>> {
@@ -127,48 +136,38 @@ impl Dispatcher {
         })
     }
 
+    pub fn has_pending(&self) -> bool {
+        !self.candidates.is_empty()
+    }
+
     pub fn reset(&mut self) {
         self.sequence.clear();
         self.candidates.clear();
     }
 
     pub fn resolve(&mut self, key: KeyEvent, scopes: &[Scope<'_>]) -> Resolution {
+        let visible = visible_scopes(scopes);
         if !self.candidates.is_empty() {
-            return self.continue_sequence(key);
+            if self.candidates.iter().all(|&index| {
+                visible
+                    .iter()
+                    .any(|scope| scope.accepts(&self.bindings[index]))
+            }) {
+                return self.continue_sequence(key);
+            }
+
+            self.reset();
         }
 
-        let visible = visible_scopes(scopes);
-        for scope in &visible {
-            for (index, binding) in self.bindings.iter().enumerate() {
-                if binding.scope == scope.name
-                    && binding
-                        .seq
-                        .as_slice()
-                        .first()
-                        .is_some_and(|first| key_matches(first, key))
-                {
-                    self.candidates.push(index);
-                }
+        match starting_bindings(&self.bindings, &visible, normalize(key)) {
+            Start::Sequence(candidates) => {
+                self.candidates = candidates;
+                self.sequence.push(key);
+                Resolution::Pending(self.continuations())
             }
+            Start::Single(index) => Resolution::Action(self.bindings[index].clone()),
+            Start::Unmatched => Resolution::Unmatched,
         }
-        if !self.candidates.is_empty() {
-            self.sequence.push(key);
-            return Resolution::Pending(self.continuations());
-        }
-        for scope in visible {
-            for binding in self.bindings.iter().rev() {
-                if binding.scope == scope.name
-                    && binding
-                        .key
-                        .as_slice()
-                        .iter()
-                        .any(|candidate| key_matches(candidate, key))
-                {
-                    return Resolution::Action(binding.clone());
-                }
-            }
-        }
-        Resolution::Unmatched
     }
 
     fn continue_sequence(&mut self, key: KeyEvent) -> Resolution {
@@ -188,11 +187,7 @@ impl Dispatcher {
         let mut selected: Option<Binding> = None;
         for &index in &self.candidates {
             let binding = &self.bindings[index];
-            if binding.seq.as_slice().len() == self.sequence.len()
-                && selected
-                    .as_ref()
-                    .is_none_or(|previous| previous.scope == binding.scope)
-            {
+            if binding.seq.as_slice().len() == self.sequence.len() {
                 selected = Some(binding.clone());
             }
         }
@@ -236,7 +231,121 @@ impl Dispatcher {
     }
 }
 
+enum Start {
+    Sequence(Vec<usize>),
+    Single(usize),
+    Unmatched,
+}
+
+fn starting_bindings(bindings: &[Binding], scopes: &[&Scope<'_>], key: KeyEvent) -> Start {
+    for scope in scopes {
+        let mut sequences = Vec::new();
+        let mut single = None;
+        for (index, binding) in bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, binding)| scope.accepts(binding))
+        {
+            if let Some(prefix) = binding.seq.as_slice().first() {
+                if parse_key(prefix) == Some(key) {
+                    sequences.push(index);
+                }
+            } else if binding
+                .key
+                .as_slice()
+                .iter()
+                .any(|alias| parse_key(alias) == Some(key))
+            {
+                single = Some(index);
+            }
+        }
+
+        if !sequences.is_empty() {
+            return Start::Sequence(sequences);
+        }
+
+        if let Some(index) = single {
+            return Start::Single(index);
+        }
+    }
+
+    Start::Unmatched
+}
+
+pub fn effective_keys<'a>(
+    bindings: &'a [Binding],
+    scopes: &[Scope<'_>],
+) -> Vec<(&'a Binding, Vec<&'a str>)> {
+    let visible = visible_scopes(scopes);
+    let mut starts = HashMap::new();
+    let mut result = Vec::new();
+    for scope in &visible {
+        for (index, binding) in bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, binding)| scope.accepts(binding))
+        {
+            let sequence = binding.seq.as_slice();
+            if let Some(prefix) = sequence.first() {
+                let Some(key) = parse_key(prefix) else {
+                    continue;
+                };
+                let start = starts
+                    .entry(key)
+                    .or_insert_with(|| starting_bindings(bindings, &visible, key));
+                if let Start::Sequence(candidates) = start
+                    && candidates.contains(&index)
+                    && sequence
+                        .iter()
+                        .skip(1)
+                        .all(|key| parse_key(key).is_some_and(|key| !key_matches("esc", key)))
+                    && !candidates.iter().any(|&other| {
+                        let other_sequence = bindings[other].seq.as_slice();
+                        (other_sequence.len() < sequence.len()
+                            || (other_sequence.len() == sequence.len() && other > index))
+                            && other_sequence
+                                .iter()
+                                .zip(sequence)
+                                .all(|(left, right)| parse_key(left) == parse_key(right))
+                    })
+                {
+                    result.push((binding, sequence.iter().map(String::as_str).collect()));
+                }
+            } else {
+                let mut seen = Vec::new();
+                let aliases = binding
+                    .key
+                    .as_slice()
+                    .iter()
+                    .filter_map(|alias| {
+                        let key = parse_key(alias)?;
+                        if seen.contains(&key) {
+                            return None;
+                        }
+
+                        seen.push(key);
+                        let start = starts
+                            .entry(key)
+                            .or_insert_with(|| starting_bindings(bindings, &visible, key));
+                        matches!(start, Start::Single(winner) if *winner == index)
+                            .then_some(alias.as_str())
+                    })
+                    .collect::<Vec<_>>();
+                if !aliases.is_empty() {
+                    result.push((binding, aliases));
+                }
+            }
+        }
+    }
+
+    result
+}
+
 pub fn key_matches(expected: &str, key: KeyEvent) -> bool {
+    parse_key(expected) == Some(normalize(key))
+}
+
+fn parse_key(expected: &str) -> Option<KeyEvent> {
     let mut remaining = expected;
     let mut modifiers = KeyModifiers::empty();
     loop {
@@ -279,45 +388,42 @@ pub fn key_matches(expected: &str, key: KeyEvent) -> bool {
             if let Ok(number) = value[1..].parse() {
                 KeyCode::F(number)
             } else {
-                return false;
+                return None;
             }
         }
         value => {
             let mut chars = value.chars();
             let Some(first) = chars.next() else {
-                return false;
+                return None;
             };
             if chars.next().is_some() {
-                return false;
+                return None;
             }
             KeyCode::Char(first)
         }
     };
-    let mut actual_code = key.code;
-    let mut actual_modifiers = key.modifiers;
-    let mut expected_code = code;
-    if let KeyCode::Char(character) = actual_code {
-        if !character.is_alphabetic() {
-            actual_modifiers.remove(KeyModifiers::SHIFT);
-        }
-        if character.is_uppercase() {
-            actual_code = KeyCode::Char(character.to_lowercase().next().unwrap_or(character));
-            actual_modifiers |= KeyModifiers::SHIFT;
-        }
-    }
-    if let KeyCode::Char(character) = expected_code {
+    Some(normalize(KeyEvent::new(code, modifiers)))
+}
+
+fn normalize(key: KeyEvent) -> KeyEvent {
+    let mut code = key.code;
+    let mut modifiers = key.modifiers;
+    if let KeyCode::Char(character) = code {
         if !character.is_alphabetic() {
             modifiers.remove(KeyModifiers::SHIFT);
         }
+
         if character.is_uppercase() {
-            expected_code = KeyCode::Char(character.to_lowercase().next().unwrap_or(character));
+            code = KeyCode::Char(character.to_lowercase().next().unwrap_or(character));
             modifiers |= KeyModifiers::SHIFT;
         }
     }
-    if actual_code == KeyCode::BackTab {
-        actual_modifiers |= KeyModifiers::SHIFT;
+
+    if code == KeyCode::BackTab {
+        modifiers |= KeyModifiers::SHIFT;
     }
-    actual_code == expected_code && actual_modifiers == modifiers
+
+    KeyEvent::new(code, modifiers)
 }
 
 #[cfg(test)]
@@ -369,6 +475,7 @@ mod tests {
             name: "ui",
             leak: Leak::None,
             global: true,
+            excluded_actions: &[],
         }];
         for (name, modifiers) in [
             ("insert", KeyModifiers::NONE),
@@ -415,16 +522,19 @@ mod tests {
                 name: "input",
                 leak: Leak::Global,
                 global: false,
+                excluded_actions: &[],
             },
             Scope {
                 name: "revisions",
                 leak: Leak::All,
                 global: false,
+                excluded_actions: &[],
             },
             Scope {
                 name: "ui",
                 leak: Leak::All,
                 global: true,
+                excluded_actions: &[],
             },
         ];
         let names: Vec<_> = visible_scopes(&scopes)
@@ -437,6 +547,7 @@ mod tests {
                 name: "input",
                 leak: Leak::None,
                 global: false,
+                excluded_actions: &[],
             },
             scopes[2].clone(),
         ];
@@ -456,11 +567,13 @@ mod tests {
                 name: "revisions",
                 leak: Leak::All,
                 global: false,
+                excluded_actions: &[],
             },
             Scope {
                 name: "ui",
                 leak: Leak::All,
                 global: true,
+                excluded_actions: &[],
             },
         ];
         let Resolution::Action(action) = dispatcher.resolve(key('x'), &scopes) else {
@@ -480,6 +593,7 @@ mod tests {
             name: "ui",
             leak: Leak::All,
             global: true,
+            excluded_actions: &[],
         }];
         assert!(matches!(
             dispatcher.resolve(key('g'), &scopes),
@@ -494,5 +608,80 @@ mod tests {
             panic!("expected sequence action");
         };
         assert_eq!(action.action, "top");
+    }
+
+    #[test]
+    fn local_key_beats_outer_sequence_and_help_shows_only_effective_aliases() {
+        let scopes = [
+            Scope {
+                name: "duplicate",
+                leak: Leak::Global,
+                global: false,
+                excluded_actions: &[],
+            },
+            Scope {
+                name: "ui",
+                leak: Leak::All,
+                global: true,
+                excluded_actions: &[],
+            },
+        ];
+        let mut navigate = binding("navigate", "ui", "down", &[]);
+        navigate.key = Keys::Many(vec!["down".into(), "j".into()]);
+        let bindings = vec![
+            binding("global_sequence", "ui", "", &["a", "x"]),
+            navigate,
+            binding("old", "duplicate", "shift+g", &[]),
+            binding("after", "duplicate", "a", &[]),
+            binding("bottom", "duplicate", "G", &[]),
+            binding("local_next", "duplicate", "j", &[]),
+        ];
+        let mut dispatcher = Dispatcher::new(bindings.clone()).unwrap();
+        assert!(matches!(
+            dispatcher.resolve(key('a'), &scopes),
+            Resolution::Action(binding) if binding.action == "after"
+        ));
+        let effective: Vec<_> = effective_keys(&bindings, &scopes)
+            .into_iter()
+            .map(|(binding, keys)| (binding.action.as_str(), keys))
+            .collect();
+        assert_eq!(
+            effective,
+            [
+                ("after", vec!["a"]),
+                ("bottom", vec!["G"]),
+                ("local_next", vec!["j"]),
+                ("navigate", vec!["down"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sequence_from_a_hidden_scope_cannot_complete() {
+        let mut dispatcher = Dispatcher::new(vec![
+            binding("confirm", "confirmation", "", &["x", "y"]),
+            binding("open_duplicate", "revisions", "y", &[]),
+        ])
+        .unwrap();
+        let confirmation = [Scope {
+            name: "confirmation",
+            leak: Leak::None,
+            global: false,
+            excluded_actions: &[],
+        }];
+        let revisions = [Scope {
+            name: "revisions",
+            leak: Leak::None,
+            global: false,
+            excluded_actions: &[],
+        }];
+        assert!(matches!(
+            dispatcher.resolve(key('x'), &confirmation),
+            Resolution::Pending(_)
+        ));
+        assert!(matches!(
+            dispatcher.resolve(key('y'), &revisions),
+            Resolution::Action(binding) if binding.action == "open_duplicate"
+        ));
     }
 }

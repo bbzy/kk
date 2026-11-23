@@ -77,7 +77,7 @@ impl App {
                         evolution.restoring = true;
                     }
                 }
-                "apply" if evolution.restoring => {
+                "apply" if evolution.restoring && !self.revisions.rows.is_empty() => {
                     if let Some(current) = evolution.current() {
                         let request = Request::new(
                             "restore",

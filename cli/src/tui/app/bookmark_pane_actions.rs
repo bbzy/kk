@@ -1,4 +1,3 @@
-use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 
 use super::*;
@@ -54,25 +53,6 @@ impl App {
         self.run_pane_requests(requests);
     }
 
-    pub(super) fn pane_confirmation_key(&mut self, key: KeyEvent) -> bool {
-        if !self.bookmark_pane.visible
-            || !self.split.focused
-            || self.bookmark_pane.confirmation.is_none()
-            || self.prompt.is_some()
-        {
-            return false;
-        }
-        if super::super::bindings::key_matches("y", key) {
-            self.pane_confirm(0);
-            true
-        } else if super::super::bindings::key_matches("n", key) {
-            self.pane_confirm(1);
-            true
-        } else {
-            false
-        }
-    }
-
     pub(super) fn pane_action(&mut self, name: &str) -> bool {
         if name == "ui.toggle_bookmark_pane" {
             if self.bookmark_pane.visible {
@@ -108,6 +88,7 @@ impl App {
                     let index = dialog.selected;
                     self.pane_confirm(index);
                 }
+                "yes" => self.pane_confirm(0),
                 "cancel" => self.pane_confirm(1),
                 "prev" => dialog.selected = dialog.selected.saturating_sub(1),
                 "next" => dialog.selected = (dialog.selected + 1).min(1),
@@ -255,7 +236,12 @@ impl App {
         delta: isize,
         modifiers: KeyModifiers,
     ) {
-        if !self.bookmark_pane.visible {
+        if !self.bookmark_pane.visible
+            || self
+                .operation
+                .as_ref()
+                .is_some_and(Operation::selects_revisions)
+        {
             return;
         }
         self.split.focused = true;

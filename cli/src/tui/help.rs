@@ -1,13 +1,13 @@
-use std::collections::HashSet;
-
 use ratatui::style::Modifier;
 use ratatui::text::Line;
 use ratatui::text::Span;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::bindings::Binding;
+use super::bindings::Leak;
 use super::bindings::Scope;
-use super::bindings::visible_scopes;
+use super::bindings::effective_keys;
+use super::bindings::key_matches;
 use super::theme::Theme;
 
 pub fn all_groups(bindings: &[Binding]) -> Vec<Group> {
@@ -22,6 +22,8 @@ pub fn all_groups(bindings: &[Binding]) -> Vec<Group> {
         "revisions.details",
         "revisions.details.confirmation",
         "revisions.evolog",
+        "revisions.evolog.restore",
+        "revisions.operation_navigation",
         "revisions.inline_describe",
         "revisions.set_bookmark",
         "revisions.target_picker",
@@ -64,46 +66,17 @@ pub fn all_groups(bindings: &[Binding]) -> Vec<Group> {
     });
     scopes
         .into_iter()
-        .filter_map(|scope| {
-            let mut seen = HashSet::new();
-            let entries: Vec<_> = bindings
-                .iter()
-                .filter(|binding| binding.scope.trim() == scope)
-                .filter_map(|binding| {
-                    let description = if binding.desc.trim().is_empty() {
-                        binding
-                            .action
-                            .rsplit('.')
-                            .next()
-                            .unwrap_or("")
-                            .replace('_', " ")
-                    } else {
-                        binding.desc.trim().to_owned()
-                    };
-                    if binding.action.trim().is_empty()
-                        || !seen.insert((binding.action.trim(), description.clone()))
-                    {
-                        return None;
-                    }
-                    let sequence = !binding.seq.as_slice().is_empty();
-                    let keys = if sequence { &binding.seq } else { &binding.key };
-                    let key = keys
-                        .as_slice()
-                        .iter()
-                        .map(|key| display_key(key))
-                        .collect::<Vec<_>>()
-                        .join(if sequence { " " } else { "/" });
-                    (!key.is_empty()).then_some(Entry {
-                        key,
-                        description,
-                        overridden: false,
-                    })
-                })
-                .collect();
-            (!entries.is_empty()).then(|| Group {
-                name: scope_name(scope),
-                entries,
-            })
+        .flat_map(|name| {
+            groups(
+                &[Scope {
+                    name,
+                    leak: Leak::None,
+                    global: false,
+                    excluded_actions: &[],
+                }],
+                bindings,
+            )
+            .0
         })
         .collect()
 }
@@ -155,26 +128,28 @@ pub fn expanded(
     groups: &[Group],
     width: usize,
     max_lines: usize,
+    controls: &Controls,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let title = theme.style("status", "", "title", false);
     let shortcut = theme.style("status", "", "shortcut", false);
     let dimmed = theme.style("status", "", "dimmed", false);
-    let key = |description: &str, fallback: &str| {
-        groups
-            .iter()
-            .flat_map(|group| &group.entries)
-            .find(|entry| entry.description == description)
-            .map_or_else(|| fallback.to_owned(), |entry| entry.key.clone())
-    };
-    let close = Line::from(vec![
-        Span::styled(format!("{}/esc", key("expand status", "?")), shortcut),
-        Span::styled(" close help", dimmed),
-    ]);
-    let full = Line::from(vec![
-        Span::styled(key("help", "f1"), shortcut),
-        Span::styled(" full help", dimmed),
-    ]);
+    let close_keys = [controls.expand.as_deref(), controls.escape.then_some("esc")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let close = (!close_keys.is_empty()).then(|| {
+        Line::from(vec![
+            Span::styled(close_keys.join("/"), shortcut),
+            Span::styled(" close help", dimmed),
+        ])
+    });
+    let full = controls.full.as_ref().map(|key| {
+        Line::from(vec![
+            Span::styled(key.clone(), shortcut),
+            Span::styled(" full help", dimmed),
+        ])
+    });
     let column_width = groups
         .iter()
         .flat_map(|group| &group.entries)
@@ -222,16 +197,18 @@ pub fn expanded(
             lines.push(Line::from(spans));
         }
     }
-    lines.push(Line::default());
-    lines.push(close.clone());
+    if let Some(close) = &close {
+        lines.push(Line::default());
+        lines.push(close.clone());
+    }
+
     if max_lines > 0 && lines.len() > max_lines {
-        lines.truncate(max_lines.saturating_sub(2));
-        if max_lines > 1 {
-            lines.push(full);
+        let reserved = usize::from(close.is_some()) + usize::from(full.is_some());
+        lines.truncate(max_lines.saturating_sub(reserved));
+        if max_lines > usize::from(close.is_some()) {
+            lines.extend(full);
         }
-        if max_lines > 0 {
-            lines.push(close);
-        }
+        lines.extend(close);
     }
     lines
 }
@@ -283,86 +260,87 @@ pub fn scope_name(scope: &str) -> String {
     }
 }
 
-pub fn groups(scopes: &[Scope<'_>], bindings: &[Binding]) -> Vec<Group> {
-    let mut seen_keys = HashSet::new();
-    visible_scopes(scopes)
-        .iter()
-        .filter_map(|scope| {
-            let mut actions = HashSet::new();
-            let mut entries: Vec<_> = bindings
-                .iter()
-                .rev()
-                .filter(|binding| binding.scope.trim() == scope.name)
-                .filter_map(|binding| {
-                    let identity = format!(
-                        "{}\0{}",
-                        binding.action.trim(),
-                        serde_json::to_string(&binding.args).unwrap_or_default()
-                    );
-                    if !actions.insert(identity) {
-                        return None;
-                    }
-                    let key = if binding.seq.as_slice().is_empty() {
-                        binding
-                            .key
-                            .as_slice()
-                            .iter()
-                            .map(|key| display_key(key))
-                            .collect::<Vec<_>>()
-                            .join("/")
-                    } else {
-                        binding
-                            .seq
-                            .as_slice()
-                            .iter()
-                            .map(|key| display_key(key))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    };
-                    if key.is_empty() {
-                        return None;
-                    }
-                    let description = if binding.desc.trim().is_empty() {
-                        binding
-                            .action
-                            .rsplit('.')
-                            .next()
-                            .unwrap_or("")
-                            .replace('_', " ")
-                    } else {
-                        binding.desc.trim().to_owned()
-                    };
-                    let overridden = seen_keys.contains(&key);
-                    Some(Entry {
-                        key,
-                        description,
-                        overridden,
-                    })
-                })
-                .collect();
-            entries.reverse();
-            for entry in &entries {
-                if !entry.overridden {
-                    seen_keys.insert(entry.key.clone());
-                }
-            }
-            (!entries.is_empty()).then(|| Group {
-                name: scope_name(scope.name),
-                entries,
-            })
-        })
-        .collect()
+#[derive(Default)]
+pub struct Controls {
+    expand: Option<String>,
+    full: Option<String>,
+    escape: bool,
 }
 
-pub fn bar(groups: &[Group], width: usize, theme: &Theme) -> (Line<'static>, bool) {
+pub fn groups(scopes: &[Scope<'_>], bindings: &[Binding]) -> (Vec<Group>, Controls) {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut previous_scope = None;
+    let mut controls = Controls::default();
+    for (binding, keys) in effective_keys(bindings, scopes) {
+        let scope = binding.scope.trim();
+        let action = binding.action.trim();
+        let sequence = !binding.seq.as_slice().is_empty();
+        let key = keys
+            .iter()
+            .map(|key| display_key(key))
+            .collect::<Vec<_>>()
+            .join(if sequence { " " } else { "/" });
+        match action {
+            "ui.expand_status" if controls.expand.is_none() => {
+                controls.expand = Some(if sequence {
+                    key.clone()
+                } else {
+                    display_key(keys[0]).into()
+                });
+            }
+            "ui.open_help" if controls.full.is_none() => {
+                controls.full = Some(if sequence {
+                    key.clone()
+                } else {
+                    display_key(keys[0]).into()
+                });
+            }
+            _ => {}
+        }
+
+        if !sequence && (action.ends_with(".cancel") || action.ends_with(".close")) {
+            let escape = crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Esc,
+                crossterm::event::KeyModifiers::NONE,
+            );
+            controls.escape |= keys.iter().any(|key| key_matches(key, escape));
+        }
+
+        if previous_scope != Some(scope) {
+            groups.push(Group {
+                name: scope_name(scope),
+                entries: Vec::new(),
+            });
+            previous_scope = Some(scope);
+        }
+
+        let description = if binding.desc.trim().is_empty() {
+            action.rsplit('.').next().unwrap_or("").replace('_', " ")
+        } else {
+            binding.desc.trim().to_owned()
+        };
+        groups.last_mut().unwrap().entries.push(Entry {
+            key,
+            description,
+            overridden: false,
+        });
+    }
+
+    (groups, controls)
+}
+
+pub fn bar(
+    groups: &[Group],
+    width: usize,
+    controls: &Controls,
+    theme: &Theme,
+) -> (Line<'static>, bool) {
     let shortcut = theme.style("status", "", "shortcut", false);
     let dimmed = theme.style("status", "", "dimmed", false);
-    let expand_key = groups
-        .iter()
-        .flat_map(|group| &group.entries)
-        .find(|entry| entry.description == "expand status")
-        .map_or("?", |entry| entry.key.as_str());
-    let more_width = expand_key.width() + " •  more".width();
+    let more_width = controls
+        .expand
+        .as_ref()
+        .map_or(0, |key| key.width() + " •  more".width());
     let mut spans = Vec::new();
     let mut used = 0;
     let mut count = 0;
@@ -382,11 +360,13 @@ pub fn bar(groups: &[Group], width: usize, theme: &Theme) -> (Line<'static>, boo
             let entry_width = separator.width() + entry.key.width() + 1 + entry.description.width();
             let last = group_index + 1 == groups.len() && entry_index + 1 == group.entries.len();
             if width > 0 && used + entry_width + if last { 0 } else { more_width } > width {
-                spans.extend([
-                    Span::styled(" • ", dimmed),
-                    Span::styled(expand_key.to_owned(), shortcut),
-                    Span::styled(" more", dimmed),
-                ]);
+                if let Some(key) = &controls.expand {
+                    spans.extend([
+                        Span::styled(" • ", dimmed),
+                        Span::styled(key.clone(), shortcut),
+                        Span::styled(" more", dimmed),
+                    ]);
+                }
                 return (Line::from(spans), true);
             }
             spans.extend([
@@ -406,7 +386,6 @@ pub fn bar(groups: &[Group], width: usize, theme: &Theme) -> (Line<'static>, boo
 mod tests {
     use super::*;
     use crate::tui::bindings::Keys;
-    use crate::tui::bindings::Leak;
 
     #[test]
     fn status_help_cells_match_reference() {
@@ -455,8 +434,20 @@ mod tests {
                         .collect(),
                 })
                 .collect();
+            let fixture_key = |description: &str, fallback: &str| {
+                groups
+                    .iter()
+                    .flat_map(|group| &group.entries)
+                    .find(|entry| entry.description == description)
+                    .map_or_else(|| fallback.to_owned(), |entry| entry.key.clone())
+            };
+            let controls = Controls {
+                expand: Some(fixture_key("expand status", "?")),
+                full: Some(fixture_key("help", "f1")),
+                escape: true,
+            };
             let (lines, truncated) = if fixture.kind == "bar" {
-                let (line, truncated) = bar(&groups, usize::from(fixture.width), &theme);
+                let (line, truncated) = bar(&groups, usize::from(fixture.width), &controls, &theme);
                 (vec![line], truncated)
             } else {
                 (
@@ -464,6 +455,7 @@ mod tests {
                         &groups,
                         usize::from(fixture.width),
                         fixture.max_lines,
+                        &controls,
                         &theme,
                     ),
                     false,
@@ -514,25 +506,27 @@ mod tests {
             binding("revisions", "revisions.move_down", "q"),
             binding("revisions", "revisions.move_up", "up"),
         ];
-        let groups = groups(
+        let (groups, controls) = groups(
             &[
                 Scope {
                     name: "revisions",
                     leak: super::super::bindings::Leak::All,
                     global: false,
+                    excluded_actions: &[],
                 },
                 Scope {
                     name: "ui",
                     leak: Leak::All,
                     global: true,
+                    excluded_actions: &[],
                 },
             ],
             &bindings,
         );
         assert_eq!(groups[0].name, "Revisions");
         assert_eq!(groups[0].entries[1].key, "↑");
-        assert!(groups[1].entries[0].overridden);
-        let (line, truncated) = bar(&groups, 80, &Theme::default());
+        assert_eq!(groups.len(), 1);
+        let (line, truncated) = bar(&groups, 80, &controls, &Theme::default());
         assert_eq!(line.to_string(), "q move down • ↑ move up");
         assert!(!truncated);
     }

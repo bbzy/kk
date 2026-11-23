@@ -132,15 +132,19 @@ impl Rewrite {
         }
     }
 
+    fn descendants_revset(&self) -> String {
+        format!("({})::", self.from.join("|"))
+    }
+
     pub fn highlight_query(&self) -> Option<Request> {
-        if self.kind != RewriteKind::Rebase {
-            return None;
-        }
-        let from = self.from.join("|");
-        let revset = match self.source {
-            Source::Revision => return None,
-            Source::Branch => format!("({}..({from}))::", self.current.change),
-            Source::Descendants => format!("({from})::"),
+        let revset = match (self.kind, self.source) {
+            (RewriteKind::Rebase | RewriteKind::Duplicate, Source::Descendants) => {
+                self.descendants_revset()
+            }
+            (RewriteKind::Rebase, Source::Branch) => {
+                format!("({}..({}))::", self.current.change, self.from.join("|"))
+            }
+            _ => return None,
         };
         Some(backend::query(&revset, backend::CHANGE_IDS))
     }
@@ -157,8 +161,12 @@ impl Rewrite {
             RewriteKind::Revert | RewriteKind::Duplicate => "-r",
         };
         let current = self.target_name.as_deref().unwrap_or(&self.current.change);
-        let mut request = backend::selected(name, source_flag, &self.from)
-            .args(self.target.arguments(current, self.insert_start.as_ref()));
+        let request = if self.kind == RewriteKind::Duplicate && self.source == Source::Descendants {
+            Request::new(name, [source_flag, &self.descendants_revset()])
+        } else {
+            backend::selected(name, source_flag, &self.from)
+        };
+        let mut request = request.args(self.target.arguments(current, self.insert_start.as_ref()));
         if self.kind == RewriteKind::Rebase {
             request = request
                 .flag("--ignore-immutable", force)
