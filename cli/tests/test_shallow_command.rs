@@ -1944,6 +1944,197 @@ fn test_fetch_unshallow_since_recovers_interrupted_shortening() {
 }
 
 #[test]
+fn test_shallow_exact_diffs_use_available_merge_bases() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+
+    let remote = &fixture.remote;
+    let base_tree = remote
+        .find_commit(fixture.tip)
+        .unwrap()
+        .tree_id()
+        .unwrap()
+        .detach();
+    let left = git::write_commit(remote, "refs/heads/left", base_tree, "left", &[fixture.tip]);
+    let right = git::write_commit(
+        remote,
+        "refs/heads/right",
+        base_tree,
+        "right",
+        &[fixture.tip],
+    );
+    let merged = git::add_commit(
+        remote,
+        "refs/heads/merged",
+        "file",
+        b"resolved line\n",
+        "merged",
+        &[left, right],
+    );
+    let other_merge = git::write_commit(
+        remote,
+        "refs/heads/other-merge",
+        merged.tree_id,
+        "other merge",
+        &[right, left],
+    );
+    let criss_cross = git::write_commit(
+        remote,
+        "refs/heads/criss-cross",
+        merged.tree_id,
+        "criss cross",
+        &[merged.commit_id, other_merge],
+    );
+    for id in [left, right, merged.commit_id, other_merge, criss_cross] {
+        work.run_jj(["fetch", "--commit", &id.to_string()])
+            .success();
+    }
+    assert!(
+        git::open(work.git_dir())
+            .find_commit(fixture.boundary)
+            .is_err()
+    );
+
+    let changed = r#"files(file:"file")"#;
+    let added = r#"diff_lines_added(substring:"resolved line", file:"file")"#;
+    let removed = r#"diff_lines_removed(substring:"retained payload", file:"file")"#;
+    let lines = r#"diff_lines(substring:"resolved line", file:"file")"#;
+    for filter in [changed, added, removed, lines] {
+        assert_eq!(
+            target(&work, &format!("{} & {filter}", merged.commit_id)),
+            merged.commit_id.to_string()
+        );
+    }
+    assert_eq!(
+        target(&work, &format!("{} & empty()", merged.commit_id)),
+        ""
+    );
+    assert_eq!(
+        target(&work, &format!("{other_merge} & {changed}")),
+        other_merge.to_string()
+    );
+    work.run_jj(["show", "-r", &criss_cross.to_string(), "--name-only"])
+        .success();
+    work.run_jj(["debug", "index-changed-paths", "-n", "4"])
+        .success();
+    let index_before = work.run_jj(["debug", "index"]).success();
+    let index_error = work.run_jj(["debug", "index-changed-paths"]);
+    assert!(!index_error.status.success());
+    assert!(index_error.stderr.raw().contains("missing parent history"));
+    let index_after = work.run_jj(["debug", "index"]).success();
+    assert_eq!(index_after.stdout.raw(), index_before.stdout.raw());
+    assert_eq!(
+        target(&work, &format!("{} & {changed}", merged.commit_id)),
+        merged.commit_id.to_string()
+    );
+    assert_eq!(
+        target(&work, &format!("{criss_cross} & empty()")),
+        criss_cross.to_string()
+    );
+
+    let boundary = fixture.tip.to_string();
+    for filter in [changed, added, removed, lines, "empty()"] {
+        assert_eq!(target(&work, &format!("{boundary} & {filter}")), "");
+    }
+    let exact = work.run_jj(["diff", "-r", &boundary, "--name-only"]);
+    assert!(!exact.status.success());
+    assert!(exact.stderr.raw().contains("missing parent history"));
+    work.run_jj([
+        "diff",
+        "--from",
+        &boundary,
+        "--to",
+        &merged.commit_id.to_string(),
+    ])
+    .success();
+
+    let annotation = work
+        .run_jj([
+            "file",
+            "annotate",
+            "-r",
+            &left.to_string(),
+            "-T",
+            "commit.commit_id()",
+            "file",
+        ])
+        .success();
+    assert_eq!(annotation.stdout.raw(), "0".repeat(40));
+    assert_eq!(target(&work, "root() & empty()"), "0".repeat(40));
+}
+
+#[test]
+fn test_shallow_search_skips_merges_with_unknown_bases() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+
+    let remote = &fixture.remote;
+    let left = git::add_commit(
+        remote,
+        "refs/heads/left",
+        "file",
+        b"left\n",
+        "left",
+        &[fixture.discarded],
+    );
+    let right = git::add_commit(
+        remote,
+        "refs/heads/right",
+        "file",
+        b"right\n",
+        "right",
+        &[fixture.discarded],
+    );
+    let merge = git::add_commit(
+        remote,
+        "refs/heads/merged",
+        "file",
+        b"resolved\n",
+        "merge",
+        &[left.commit_id, right.commit_id],
+    );
+    for id in [left.commit_id, right.commit_id, merge.commit_id] {
+        work.run_jj(["fetch", "--commit", &id.to_string()])
+            .success();
+    }
+    let id = merge.commit_id.to_string();
+    let files = r#"files(file:"file")"#;
+    let lines = r#"diff_lines_added(substring:"resolved", file:"file")"#;
+    for filter in [files, lines, "empty()"] {
+        assert_eq!(target(&work, &format!("{id} & {filter}")), "");
+    }
+    let exact = work.run_jj(["show", "-r", &id]);
+    assert!(!exact.status.success());
+    assert!(exact.stderr.raw().contains("missing parent history"));
+    let cached = work
+        .run_jj(["log", "-G", "-r", &id, "-T", "empty"])
+        .success();
+    assert!(cached.stdout.raw().contains("missing parent history"));
+    assert_eq!(
+        work.run_jj(["log", "-G", "-r", &id, "-T", "empty_status"])
+            .success()
+            .stdout
+            .raw(),
+        "unknown"
+    );
+    assert_eq!(
+        target(&work, &format!("({id} | @) & empty()")),
+        current(&work)
+    );
+
+    work.run_jj(["fetch", "--commit", &fixture.discarded.to_string()])
+        .success();
+    assert_eq!(target(&work, &format!("{id} & {files}")), id);
+    assert_eq!(target(&work, &format!("{id} & {lines}")), id);
+    assert_eq!(target(&work, &format!("{id} & empty()")), "");
+    work.run_jj(["show", "-r", &id, "--name-only"]).success();
+}
+
+#[test]
 fn test_partial_fetch_reconnects_merge_parents_independently() {
     let env = TestEnvironment::default();
     let fixture = setup(&env);

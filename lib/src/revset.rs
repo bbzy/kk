@@ -428,7 +428,7 @@ impl<St: ExpressionState> RevsetExpression<St> {
 
     /// Find any empty commits.
     pub fn is_empty() -> Arc<Self> {
-        Self::filter(RevsetFilterPredicate::File(FilesetExpression::all())).negated()
+        Self::filter(RevsetFilterPredicate::Empty)
     }
 }
 

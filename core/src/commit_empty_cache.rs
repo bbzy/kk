@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use blake2::Blake2b512;
 use blake2::Digest as _;
 
+use crate::backend::BackendError;
 use crate::backend::BackendResult;
 use crate::backend::CommitId;
 use crate::commit::Commit;
@@ -41,6 +42,7 @@ pub struct CommitEmptyCache {
     boundaries: Vec<CommitId>,
     graph: Vec<u8>,
     data: DerivedData<bool>,
+    missing_history: DerivedData<Vec<u8>>,
 }
 
 impl CommitEmptyCache {
@@ -61,11 +63,15 @@ impl CommitEmptyCache {
         let graph = context.history_graph;
         hash.update(&graph);
         let context = hex_util::encode_hex(&hash.finalize());
+        let data_store = DerivedDataStore::new(repo_path.clone());
         Ok(Some(Self {
-            repo_path: repo_path.clone(),
-            data: DerivedDataStore::new(repo_path)
+            repo_path,
+            data: data_store
                 .namespace("empty-cache", &context)
                 .expect("literal namespace and hex context are valid"),
+            missing_history: data_store
+                .namespace("empty-cache", &format!("{context}-missing-history"))
+                .expect("literal namespace and context are valid"),
             context,
             boundaries,
             graph,
@@ -129,10 +135,32 @@ impl CommitEmptyCache {
         self.data.get(&Self::key(commit))
     }
 
+    pub(crate) fn lookup(&self, commit: &Commit) -> BackendResult<Option<bool>> {
+        let key = Self::key(commit);
+        if let Some(empty) = self.data.get(&key) {
+            return Ok(Some(empty));
+        }
+        if let Some(commit_id) = self.missing_history.get(&key) {
+            return Err(BackendError::MissingParentHistory {
+                commit_id: CommitId::new(commit_id),
+            });
+        }
+        Ok(None)
+    }
+
     /// Records a successful exact answer. Persistence failures are harmless.
     pub fn put(&self, commit: &Commit, empty: bool) {
         if let Err(err) = self.data.put(&Self::key(commit), empty) {
             tracing::debug!(%err, "could not persist merge-empty cache");
+        }
+    }
+
+    pub(crate) fn put_missing_history(&self, commit: &Commit, commit_id: &CommitId) {
+        if let Err(err) = self
+            .missing_history
+            .put(&Self::key(commit), commit_id.to_bytes())
+        {
+            tracing::debug!(%err, "could not persist missing history for merge-empty cache");
         }
     }
 }

@@ -28,6 +28,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use jj_lib::backend::BackendError;
 use jj_lib::backend::CommitId;
 use jj_lib::commit::Commit;
 use jj_lib::config::ConfigLayer;
@@ -380,11 +381,13 @@ async fn process_request(path: &Path) -> Result<(), Box<dyn std::error::Error>> 
         }
         // Operation GC may have removed the snapshot between two calculations.
         loader.op_store().read_operation(repo.op_id()).await?;
-        let result = async {
+        let result: Result<(), Box<dyn std::error::Error>> = async {
             let id = CommitId::try_from_hex(&id).ok_or("invalid commit ID")?;
             let commit = repo.store().get_commit_async(&id).await?;
-            commit.is_empty(repo.index()).await?;
-            Ok::<_, Box<dyn std::error::Error>>(())
+            match commit.is_empty(repo.index()).await {
+                Ok(_) | Err(BackendError::MissingParentHistory { .. }) => Ok(()),
+                Err(err) => Err(err.into()),
+            }
         }
         .await;
         if let Err(err) = result {

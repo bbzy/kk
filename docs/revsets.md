@@ -427,10 +427,12 @@ revsets (expressions) as arguments.
 * `signed()`: Commits that are cryptographically signed.
 
 * `empty()`: Commits modifying no files. This also includes `merges()` without
-  user modifications and `root()`.
+  user modifications and `root()`. Commits with unknown changes due to missing
+  parents in kk-managed partial history are omitted.
 
 * `files(expression)`: Commits modifying paths matching the given [fileset
-  expression](filesets.md).
+  expression](filesets.md). Commits whose diff cannot be determined due to
+  missing parents in kk-managed partial history are omitted.
 
   Paths are relative to the directory `kk` was invoked from. A directory name
   will match all files in that directory and its subdirectories.
@@ -442,7 +444,8 @@ revsets (expressions) as arguments.
   parsable as a revset. For example, `.` has to be quoted in `files(".")`.
 
 * `diff_lines(text, [files])`: Commits containing diffs matching the given
-  `text` pattern line by line.
+  `text` pattern line by line. Commits with unknown diffs are omitted as in
+  `files()`.
 
   The search paths can be narrowed by the `files` expression. All modified files
   are scanned by default, but it is likely to change in future version to

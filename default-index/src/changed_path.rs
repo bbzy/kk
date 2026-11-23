@@ -656,7 +656,7 @@ pub(super) async fn collect_changed_paths(
     index: &dyn Index,
     commit: &Commit,
 ) -> BackendResult<Vec<RepoPathBuf>> {
-    let parents = commit.parents().await?;
+    let parents = commit.complete_parents().await?;
     if let [p] = parents.as_slice()
         && commit.tree_ids() == p.tree_ids()
     {

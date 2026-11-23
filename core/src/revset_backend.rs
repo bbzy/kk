@@ -122,6 +122,10 @@ pub enum RevsetFilterPredicate {
     CommitterDate(DatePattern),
     /// Commits modifying the paths specified by the fileset.
     File(FilesetExpression),
+    /// Changed paths plus commits whose changes cannot be determined.
+    FileOrUnknown(FilesetExpression),
+    /// Commits confirmed to have no changes.
+    Empty,
     /// Commits containing diffs matching the `text` pattern within the `files`.
     DiffLines {
         /// Pattern to match changed lines against.

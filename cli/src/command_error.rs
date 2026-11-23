@@ -491,7 +491,9 @@ impl From<RenameWorkspaceError> for CommandError {
 impl From<BackendError> for CommandError {
     fn from(err: BackendError) -> Self {
         match &err {
-            BackendError::Unsupported(_) => user_error(err),
+            BackendError::Unsupported(_) | BackendError::MissingParentHistory { .. } => {
+                user_error(err)
+            }
             _ => internal_error_with_message("Unexpected error from backend", err),
         }
     }

@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use jj_lib::backend::BackendError;
 use jj_lib::default_index::DefaultIndexStore;
+use jj_lib::default_index::DefaultIndexStoreError;
 use jj_lib::repo::Repo as _;
 
 use crate::cli_util::CommandHelper;
@@ -54,7 +56,13 @@ pub async fn cmd_debug_index_changed_paths(
                 }
             })
             .await
-            .map_err(internal_error)?
+            .map_err(|err| match err {
+                DefaultIndexStoreError::IndexCommits {
+                    source: BackendError::MissingParentHistory { .. },
+                    ..
+                } => user_error(err),
+                _ => internal_error(err),
+            })?
     };
     let stats = index.stats();
     writeln!(

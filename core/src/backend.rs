@@ -294,6 +294,12 @@ impl BackendLoadError {
 /// Commit-backend error that may occur after the backend is loaded.
 #[derive(Debug, Error)]
 pub enum BackendError {
+    /// A missing parent edge prevents an exact comparison.
+    #[error("Commit {commit_id} has missing parent history; fetch the missing commits first")]
+    MissingParentHistory {
+        /// Commit at the incomplete edge.
+        commit_id: CommitId,
+    },
     /// The caller attempted to read an object by specifying an ID with an
     /// invalid hash length for this backend.
     #[error(

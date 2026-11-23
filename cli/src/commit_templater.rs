@@ -29,6 +29,7 @@ use futures::StreamExt as _;
 use futures::TryStreamExt as _;
 use futures::stream::BoxStream;
 use itertools::Itertools as _;
+use jj_lib::backend::BackendError;
 use jj_lib::backend::BackendResult;
 use jj_lib::backend::ChangeId;
 use jj_lib::backend::CommitId;
@@ -875,13 +876,12 @@ fn register_commit_methods(table: &mut CommitTemplateSymbolTable<'_>) {
             function.expect_no_arguments()?;
             let repo = language.repo;
             let out_property = self_property.and_then(move |commit| {
-                if !commit.missing_parent_ids()?.is_empty() {
-                    return Ok("unknown".to_owned());
-                }
-                match commit.cached_is_empty(repo.index()).block_on()? {
-                    Some(true) => Ok("empty".to_owned()),
-                    Some(false) => Ok("nonempty".to_owned()),
-                    None => {
+                match commit.cached_is_empty(repo.index()).block_on() {
+                    Ok(Some(true)) => Ok("empty".to_owned()),
+                    Ok(Some(false)) => Ok("nonempty".to_owned()),
+                    Err(BackendError::MissingParentHistory { .. }) => Ok("unknown".to_owned()),
+                    Err(err) => Err(err.into()),
+                    Ok(None) => {
                         #[cfg(feature = "git")]
                         crate::empty_cache::request(repo, &commit);
                         Ok("calculating".to_owned())

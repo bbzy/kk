@@ -311,7 +311,8 @@ This type cannot be printed. The following methods are defined.
   [the provided revset](revsets.md).
 * `.conflict() -> Boolean`: True if the commit contains merge conflicts.
 * `.empty() -> Boolean`: True if the commit modifies no files.
-* `.empty_status() -> String`: `"empty"`, `"nonempty"`, or `"calculating"`.
+* `.empty_status() -> String`: `"empty"`, `"nonempty"`, `"calculating"`, or
+  `"unknown"` when missing parents prevent a comparison.
   Single-parent commits are checked directly. Merge commits use a persistent
   cache; missing results are calculated in the background without making the
   default log wait for tree merging. Ordinary CLI output reflects completed

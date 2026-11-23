@@ -426,7 +426,8 @@ async fn process_commits(
     domain: &Arc<ResolvedRevsetExpression>,
     file_name: &RepoPath,
 ) -> Result<(), RevsetEvaluationError> {
-    let predicate = RevsetFilterPredicate::File(FilesetExpression::file_path(file_name.to_owned()));
+    let predicate =
+        RevsetFilterPredicate::FileOrUnknown(FilesetExpression::file_path(file_name.to_owned()));
     // TODO: If the domain isn't a contiguous range, changes masked out by it
     // might not be caught by the closest ancestor revision. For example,
     // domain=merges() would pick up almost nothing because merge revisions
@@ -570,14 +571,20 @@ async fn process_commit(
         }
     }
 
-    // Once we've looked at all parents of a commit, any leftover lines must be
-    // original to the current commit, so we save this information in
-    // original_line_map.
-    for (current_line_number, starting_line_number) in current_source.line_map {
-        state.original_line_map[starting_line_number] = Ok(LineOrigin {
-            commit: current_source.commit.clone(),
-            line_number: current_line_number,
-        });
+    // A missing parent could explain any lines left after the visible comparisons.
+    if !current_source.line_map.is_empty() {
+        let has_missing_parents = !current_source.commit.missing_parent_ids()?.is_empty();
+        for (current_line_number, starting_line_number) in current_source.line_map {
+            let origin = LineOrigin {
+                commit: current_source.commit.clone(),
+                line_number: current_line_number,
+            };
+            state.original_line_map[starting_line_number] = if has_missing_parents {
+                Err(origin)
+            } else {
+                Ok(origin)
+            };
+        }
     }
 
     Ok(())

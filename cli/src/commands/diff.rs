@@ -159,7 +159,7 @@ pub(crate) async fn cmd_diff(
             .await?;
 
         // Collect parents outside of revset to preserve parent order
-        let parents = try_join_all(roots.iter().map(|c| c.parents()))
+        let parents = try_join_all(roots.iter().map(|c| c.complete_parents()))
             .await?
             .into_iter()
             .flatten()

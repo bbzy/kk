@@ -31,6 +31,7 @@ use bstr::BString;
 use futures::StreamExt as _;
 use futures::stream::LocalBoxStream;
 use itertools::Itertools as _;
+use jj_core::backend::BackendError;
 use jj_core::backend::BackendResult;
 use jj_core::backend::ChangeId;
 use jj_core::backend::CommitId;
@@ -45,6 +46,7 @@ use jj_core::diff::DiffHunkKind;
 use jj_core::files;
 use jj_core::files::MergeOptions;
 use jj_core::graph::GraphNode;
+use jj_core::matchers::EverythingMatcher;
 use jj_core::matchers::FilesMatcher;
 use jj_core::matchers::Matcher;
 use jj_core::matchers::Visit;
@@ -1709,17 +1711,18 @@ fn build_predicate_fn(
                 Ok(expression.matches(committer_date))
             })
         }
-        RevsetFilterPredicate::File(expr) => {
+        RevsetFilterPredicate::File(expr) | RevsetFilterPredicate::FileOrUnknown(expr) => {
             let matcher: Rc<dyn Matcher> = expr.to_matcher().into();
+            let include_unknown = matches!(predicate, RevsetFilterPredicate::FileOrUnknown(_));
             box_pure_predicate_fn(move |index, pos| {
-                if let Some(mut paths) = index.changed_paths().changed_paths(pos) {
-                    return Ok(paths.any(|path| matcher.matches(path)));
-                }
-                let entry = index.commits().entry_by_pos(pos);
-                let commit = store.get_commit(&entry.commit_id())?;
-                Ok(has_diff_from_parent(&store, index, &commit, &*matcher).block_on()?)
+                let result = has_changed_paths(&store, index, pos, &*matcher);
+                Ok(match_known_diff(result, true, include_unknown)?)
             })
         }
+        RevsetFilterPredicate::Empty => box_pure_predicate_fn(move |index, pos| {
+            let result = has_changed_paths(&store, index, pos, &EverythingMatcher);
+            Ok(match_known_diff(result, false, false)?)
+        }),
         RevsetFilterPredicate::DiffLines { text, files, side } => {
             let text_matcher = Rc::new(text.to_matcher());
             let files_matcher: Rc<dyn Matcher> = files.to_matcher().into();
@@ -1740,7 +1743,7 @@ fn build_predicate_fn(
                 };
                 let entry = index.commits().entry_by_pos(pos);
                 let commit = store.get_commit(&entry.commit_id())?;
-                Ok(matches_diff_from_parent(
+                let result = matches_diff_from_parent(
                     &store,
                     index,
                     &commit,
@@ -1748,7 +1751,8 @@ fn build_predicate_fn(
                     files_matcher,
                     side,
                 )
-                .block_on()?)
+                .block_on();
+                Ok(match_known_diff(result, true, false)?)
             })
         }
         RevsetFilterPredicate::HasConflict => box_pure_predicate_fn(move |index, pos| {
@@ -1772,13 +1776,44 @@ fn build_predicate_fn(
     }
 }
 
+fn match_known_diff(
+    result: BackendResult<bool>,
+    expected: bool,
+    include_unknown: bool,
+) -> BackendResult<bool> {
+    match result {
+        Ok(matched) => Ok(matched == expected),
+        Err(BackendError::MissingParentHistory { .. }) => Ok(include_unknown),
+        Err(err) => Err(err),
+    }
+}
+
+fn has_changed_paths(
+    store: &Arc<Store>,
+    index: &CompositeIndex,
+    pos: GlobalCommitPosition,
+    matcher: &dyn Matcher,
+) -> BackendResult<bool> {
+    let entry = index.commits().entry_by_pos(pos);
+    let id = entry.commit_id();
+    if let Some(mut paths) = index.changed_paths().changed_paths(pos) {
+        // Older indexes may contain a comparison against projected parents.
+        if !store.backend().missing_parent_ids(&id)?.is_empty() {
+            return Err(BackendError::MissingParentHistory { commit_id: id });
+        }
+        return Ok(paths.any(|path| matcher.matches(path)));
+    }
+    let commit = store.get_commit(&id)?;
+    has_diff_from_parent(store, index, &commit, matcher).block_on()
+}
+
 async fn has_diff_from_parent(
     store: &Arc<Store>,
     index: &CompositeIndex,
     commit: &Commit,
     matcher: &dyn Matcher,
 ) -> BackendResult<bool> {
-    let parents = commit.parents().await?;
+    let parents = commit.complete_parents().await?;
     if let [parent] = parents.as_slice() {
         // Fast path: no need to load the root tree
         let unchanged = commit.tree_ids() == parent.tree_ids();
@@ -1814,7 +1849,7 @@ async fn matches_diff_from_parent(
     files_matcher: &dyn Matcher,
     side: DiffMatchSide,
 ) -> BackendResult<bool> {
-    let parents = commit.parents().await?;
+    let parents = commit.complete_parents().await?;
     // Conflict resolution is expensive, try that only for matched files.
     let from_tree = merge_commit_trees_no_resolve(store, index, &parents).await?;
     let to_tree = commit.tree();
