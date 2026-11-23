@@ -92,16 +92,7 @@ pub(crate) async fn cmd_file_show(
     // TODO: No need to add special case for empty paths when switching to
     // parse_union_filesets(). paths = [] should be "none()" if supported.
     let fileset_expression = workspace_command.parse_file_patterns(ui, &args.paths)?;
-    let template = {
-        let language = workspace_command.commit_template_language();
-        let text = match &args.template {
-            Some(value) => value.to_owned(),
-            None => workspace_command.settings().get("templates.file_show")?,
-        };
-        workspace_command
-            .parse_template(ui, &language, &text)?
-            .labeled(["file_show"])
-    };
+    let template = parse_show_template(ui, &workspace_command, args.template.as_deref())?;
 
     // Try fast path for single file entry
     if let Some(path) = get_single_path(&fileset_expression) {
@@ -155,6 +146,50 @@ fn get_single_path(expression: &FilesetExpression) -> Option<&RepoPath> {
     }
 }
 
+fn parse_show_template<'a>(
+    ui: &Ui,
+    workspace_command: &'a WorkspaceCommandHelper,
+    template: Option<&str>,
+) -> Result<TemplateRenderer<'a, TreeEntry>, CommandError> {
+    let language = workspace_command.commit_template_language();
+    let text = match template {
+        Some(value) => value.to_owned(),
+        None => workspace_command.settings().get("templates.file_show")?,
+    };
+    Ok(workspace_command
+        .parse_template(ui, &language, &text)?
+        .labeled(["file_show"]))
+}
+
+#[cfg(feature = "git")]
+pub(crate) async fn render_exact_file(
+    ui: &Ui,
+    workspace_command: &WorkspaceCommandHelper,
+    revision: &RevisionArg,
+    path: &RepoPath,
+) -> Result<bool, CommandError> {
+    let commit = workspace_command.resolve_single_rev(ui, revision).await?;
+    let tree = commit.tree();
+    let value = tree.path_value(path).await?;
+    if value.is_absent() {
+        return Ok(false);
+    }
+    if value.is_tree() {
+        return Err(user_error(format!(
+            "Path '{}' is a directory.",
+            workspace_command.format_file_path(path)
+        )));
+    }
+
+    let template = parse_show_template(ui, workspace_command, None)?;
+    let entry = TreeEntry {
+        path: path.to_owned(),
+        value,
+    };
+    write_tree_entry(ui, workspace_command, &template, &tree, entry, true).await?;
+    Ok(true)
+}
+
 async fn write_tree_entries(
     ui: &Ui,
     workspace_command: &WorkspaceCommandHelper,
@@ -162,50 +197,70 @@ async fn write_tree_entries(
     tree: &MergedTree,
     entries: impl Stream<Item = BackendResult<TreeEntry>>,
 ) -> Result<(), CommandError> {
-    let repo = workspace_command.repo();
     let mut entries = pin!(entries);
     while let Some(entry) = entries.try_next().await? {
-        template.format(&entry, ui.stdout_formatter().as_mut())?;
-        let materialized =
-            materialize_tree_value(repo.store(), &entry.path, entry.value, tree.labels()).await?;
-        match materialized {
-            MaterializedTreeValue::Absent => panic!("absent values should be excluded"),
-            MaterializedTreeValue::AccessDenied(err) => {
-                let ui_path = workspace_command.format_file_path(&entry.path);
-                writeln!(
-                    ui.warning_default(),
-                    "Path '{ui_path}' exists but access is denied: {err}"
-                )?;
+        write_tree_entry(ui, workspace_command, template, tree, entry, false).await?;
+    }
+
+    Ok(())
+}
+
+async fn write_tree_entry(
+    ui: &Ui,
+    workspace_command: &WorkspaceCommandHelper,
+    template: &TemplateRenderer<'_, TreeEntry>,
+    tree: &MergedTree,
+    entry: TreeEntry,
+    strict_access: bool,
+) -> Result<(), CommandError> {
+    let repo = workspace_command.repo();
+    template.format(&entry, ui.stdout_formatter().as_mut())?;
+    let materialized =
+        materialize_tree_value(repo.store(), &entry.path, entry.value, tree.labels()).await?;
+    match materialized {
+        MaterializedTreeValue::Absent => panic!("absent values should be excluded"),
+        MaterializedTreeValue::AccessDenied(err) => {
+            let ui_path = workspace_command.format_file_path(&entry.path);
+            if strict_access {
+                return Err(crate::command_error::user_error_with_message(
+                    format!("Path '{ui_path}' exists but access is denied"),
+                    err,
+                ));
             }
-            MaterializedTreeValue::File(file) => {
-                copy_async_to_sync(file.reader, ui.stdout_formatter().as_mut()).await?;
-            }
-            MaterializedTreeValue::FileConflict(file) => {
-                let options = ConflictMaterializeOptions {
-                    marker_style: workspace_command.env().conflict_marker_style(),
-                    marker_len: None,
-                    merge: repo.store().merge_options().clone(),
-                };
-                materialize_merge_result(
-                    &file.contents,
-                    &file.labels,
-                    &mut ui.stdout_formatter(),
-                    &options,
-                )?;
-            }
-            MaterializedTreeValue::OtherConflict { id, labels } => {
-                ui.stdout_formatter()
-                    .write_all(id.describe(&labels).as_bytes())?;
-            }
-            MaterializedTreeValue::Symlink { .. } | MaterializedTreeValue::GitSubmodule(_) => {
-                let ui_path = workspace_command.format_file_path(&entry.path);
-                writeln!(
-                    ui.warning_default(),
-                    "Path '{ui_path}' exists but is not a file."
-                )?;
-            }
-            MaterializedTreeValue::Tree(_) => panic!("entries should not contain trees"),
+
+            writeln!(
+                ui.warning_default(),
+                "Path '{ui_path}' exists but access is denied: {err}"
+            )?;
         }
+        MaterializedTreeValue::File(file) => {
+            copy_async_to_sync(file.reader, ui.stdout_formatter().as_mut()).await?;
+        }
+        MaterializedTreeValue::FileConflict(file) => {
+            let options = ConflictMaterializeOptions {
+                marker_style: workspace_command.env().conflict_marker_style(),
+                marker_len: None,
+                merge: repo.store().merge_options().clone(),
+            };
+            materialize_merge_result(
+                &file.contents,
+                &file.labels,
+                &mut ui.stdout_formatter(),
+                &options,
+            )?;
+        }
+        MaterializedTreeValue::OtherConflict { id, labels } => {
+            ui.stdout_formatter()
+                .write_all(id.describe(&labels).as_bytes())?;
+        }
+        MaterializedTreeValue::Symlink { .. } | MaterializedTreeValue::GitSubmodule(_) => {
+            let ui_path = workspace_command.format_file_path(&entry.path);
+            writeln!(
+                ui.warning_default(),
+                "Path '{ui_path}' exists but is not a file."
+            )?;
+        }
+        MaterializedTreeValue::Tree(_) => panic!("entries should not contain trees"),
     }
     Ok(())
 }

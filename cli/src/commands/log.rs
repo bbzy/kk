@@ -138,6 +138,20 @@ pub(crate) struct LogArgs {
 }
 
 impl LogArgs {
+    #[cfg(feature = "git")]
+    pub(crate) fn records(revset: Option<&str>, limit: usize, template: &str) -> Self {
+        Self {
+            revisions: revset
+                .map(|revset| RevisionArg::from(revset.to_owned()))
+                .into_iter()
+                .collect(),
+            limit: Some(limit),
+            no_graph: true,
+            template: Some(template.to_owned()),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn history(revset: String, limit: usize, template: String) -> Self {
         Self {
             revisions: (!revset.is_empty())

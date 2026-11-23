@@ -9,8 +9,8 @@ use super::command::CancellationToken;
 use super::repository::finish;
 use crate::cli_util::CommandHelper;
 use crate::cli_util::SnapshotCancellation;
-use crate::cli_util::TuiWriteSeed;
 use crate::cli_util::WorkspaceCommandHelper;
+use crate::cli_util::WorkspaceCommandSeed;
 use crate::command_error::CommandError;
 use crate::ui::OutputBuffer;
 use crate::ui::Ui;
@@ -79,7 +79,7 @@ impl Client {
     }
 }
 
-pub(super) fn serve(seed: TuiWriteSeed, mut requests: mpsc::UnboundedReceiver<Request>) {
+pub(super) fn serve(seed: WorkspaceCommandSeed, mut requests: mpsc::UnboundedReceiver<Request>) {
     let mut snapshot_command = None;
     let mut cached = None;
     while let Some(request) = requests.blocking_recv() {

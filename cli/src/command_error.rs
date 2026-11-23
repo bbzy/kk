@@ -286,6 +286,10 @@ impl From<WorkspaceEnvironmentError> for CommandError {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct UpdateStaleRequired(String);
+
 impl From<RunnerError> for CommandError {
     fn from(err: RunnerError) -> Self {
         match err {
@@ -307,15 +311,17 @@ impl From<RunnerError> for CommandError {
             RunnerError::InvalidImmutableHeads(_) => config_error(err),
             RunnerError::CheckOut { .. } => internal_error(err),
             RunnerError::StaleWorkingCopy(err) => match err {
-                StaleWorkingCopyError::Stale { wc_op_id } => user_error(format!(
-                    "The working copy is stale (not updated since operation {}).",
-                    short_operation_hash(&wc_op_id)
-                ))
-                .hinted(
-                    "Run `kk workspace update-stale` to update it.
+                StaleWorkingCopyError::Stale { wc_op_id } => {
+                    user_error(UpdateStaleRequired(format!(
+                        "The working copy is stale (not updated since operation {}).",
+                        short_operation_hash(&wc_op_id)
+                    )))
+                    .hinted(
+                        "Run `kk workspace update-stale` to update it.
 See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
-                     for more information.",
-                ),
+                         for more information.",
+                    )
+                }
                 StaleWorkingCopyError::SiblingOperation {
                     repo_op_id,
                     wc_op_id,
@@ -330,13 +336,14 @@ See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
                      operation log.",
                     short_operation_hash(&wc_op_id)
                 )),
-                StaleWorkingCopyError::OperationNotFound(_) => {
-                    user_error("Could not read working copy's operation.").hinted(
-                        "Run `kk workspace update-stale` to recover.
+                StaleWorkingCopyError::OperationNotFound(_) => user_error(UpdateStaleRequired(
+                    "Could not read working copy's operation.".to_owned(),
+                ))
+                .hinted(
+                    "Run `kk workspace update-stale` to recover.
 See https://docs.jj-vcs.dev/latest/working-copy/#stale-working-copy \
-                         for more information.",
-                    )
-                }
+                     for more information.",
+                ),
             },
             RunnerError::Environment(err) => err.into(),
             RunnerError::Backend(err) => err.into(),

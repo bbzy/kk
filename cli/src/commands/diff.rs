@@ -18,7 +18,9 @@ use futures::TryStreamExt as _;
 use futures::future::try_join_all;
 use itertools::Itertools as _;
 use jj_lib::copies::CopyRecords;
+use jj_lib::matchers::Matcher;
 use jj_lib::merge::Diff;
+use jj_lib::merged_tree::MergedTree;
 use jj_lib::repo::Repo as _;
 use jj_lib::rewrite::merge_commit_trees;
 use tracing::instrument;
@@ -112,6 +114,23 @@ pub(crate) struct DiffArgs {
 }
 
 impl DiffArgs {
+    #[cfg(feature = "git")]
+    pub(crate) fn change(revset: &str) -> Self {
+        Self {
+            revisions: Some(vec![revset.to_owned().into()]),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(feature = "git")]
+    pub(crate) fn comparison(base: &str, target: &str) -> Self {
+        Self {
+            from: Some(base.to_owned().into()),
+            to: Some(target.to_owned().into()),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn preview(revision: String, path: String) -> Self {
         Self {
             revisions: Some(vec![revision.into()]),
@@ -136,64 +155,11 @@ pub(crate) async fn render(
     workspace_command: &WorkspaceCommandHelper,
     args: &DiffArgs,
 ) -> Result<(), CommandError> {
-    let repo = workspace_command.repo();
     let fileset_expression = workspace_command.parse_file_patterns(ui, &args.paths)?;
     let matcher = fileset_expression.to_matcher();
 
-    let from_tree;
-    let to_tree;
-    let mut copy_records = CopyRecords::default();
-    if args.from.is_some() || args.to.is_some() {
-        let resolve_revision = async |r: &Option<RevisionArg>| {
-            workspace_command
-                .resolve_single_rev(ui, r.as_ref().unwrap_or(&RevisionArg::AT))
-                .await
-        };
-        let from = resolve_revision(&args.from).await?;
-        let to = resolve_revision(&args.to).await?;
-        from_tree = from.tree();
-        to_tree = to.tree();
-
-        let records = get_copy_records(repo.store(), from.id(), to.id(), &matcher).await?;
-        copy_records.add_records(records);
-    } else {
-        let revision_args = args
-            .revisions
-            .as_deref()
-            .unwrap_or(std::slice::from_ref(&RevisionArg::AT));
-        let revisions_evaluator = workspace_command.parse_union_revsets(ui, revision_args)?;
-        let target_expression = revisions_evaluator.expression();
-        check_diff_revset_has_no_gaps(&workspace_command, target_expression).await?;
-        let heads: Vec<_> = workspace_command
-            .attach_revset_evaluator(target_expression.heads())
-            .evaluate_to_commits()
-            .await?
-            .try_collect()
-            .await?;
-        let roots: Vec<_> = workspace_command
-            .attach_revset_evaluator(target_expression.roots())
-            .evaluate_to_commits()
-            .await?
-            .try_collect()
-            .await?;
-
-        // Collect parents outside of revset to preserve parent order
-        let parents = try_join_all(roots.iter().map(|c| c.complete_parents()))
-            .await?
-            .into_iter()
-            .flatten()
-            .unique()
-            .collect_vec();
-        from_tree = merge_commit_trees(repo.as_ref(), &parents).await?;
-        to_tree = merge_commit_trees(repo.as_ref(), &heads).await?;
-
-        for p in &parents {
-            for to in &heads {
-                let records = get_copy_records(repo.store(), p.id(), to.id(), &matcher).await?;
-                copy_records.add_records(records);
-            }
-        }
-    }
+    let (from_tree, to_tree, copy_records) =
+        diff_trees(ui, workspace_command, args, &matcher).await?;
 
     // -T disables both short/long rendering formats, but it might be okay to
     // enable long format if explicitly specified (assuming -T is for short or
@@ -235,4 +201,68 @@ pub(crate) async fn render(
     )
     .await?;
     Ok(())
+}
+pub(crate) async fn diff_trees(
+    ui: &Ui,
+    workspace_command: &WorkspaceCommandHelper,
+    args: &DiffArgs,
+    matcher: &dyn Matcher,
+) -> Result<(MergedTree, MergedTree, CopyRecords), CommandError> {
+    let repo = workspace_command.repo();
+    let from_tree;
+    let to_tree;
+    let mut copy_records = CopyRecords::default();
+    if args.from.is_some() || args.to.is_some() {
+        let resolve_revision = async |r: &Option<RevisionArg>| {
+            workspace_command
+                .resolve_single_rev(ui, r.as_ref().unwrap_or(&RevisionArg::AT))
+                .await
+        };
+        let from = resolve_revision(&args.from).await?;
+        let to = resolve_revision(&args.to).await?;
+        from_tree = from.tree();
+        to_tree = to.tree();
+
+        let records = get_copy_records(repo.store(), from.id(), to.id(), matcher).await?;
+        copy_records.add_records(records);
+    } else {
+        let revision_args = args
+            .revisions
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(&RevisionArg::AT));
+        let revisions_evaluator = workspace_command.parse_union_revsets(ui, revision_args)?;
+        let target_expression = revisions_evaluator.expression();
+        check_diff_revset_has_no_gaps(&workspace_command, target_expression).await?;
+        let heads: Vec<_> = workspace_command
+            .attach_revset_evaluator(target_expression.heads())
+            .evaluate_to_commits()
+            .await?
+            .try_collect()
+            .await?;
+        let roots: Vec<_> = workspace_command
+            .attach_revset_evaluator(target_expression.roots())
+            .evaluate_to_commits()
+            .await?
+            .try_collect()
+            .await?;
+
+        // Collect parents outside of revset to preserve parent order
+        let parents = try_join_all(roots.iter().map(|c| c.complete_parents()))
+            .await?
+            .into_iter()
+            .flatten()
+            .unique()
+            .collect_vec();
+        from_tree = merge_commit_trees(repo.as_ref(), &parents).await?;
+        to_tree = merge_commit_trees(repo.as_ref(), &heads).await?;
+
+        for p in &parents {
+            for to in &heads {
+                let records = get_copy_records(repo.store(), p.id(), to.id(), matcher).await?;
+                copy_records.add_records(records);
+            }
+        }
+    }
+
+    Ok((from_tree, to_tree, copy_records))
 }

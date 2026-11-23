@@ -356,9 +356,9 @@ impl SnapshotCancellation {
     }
 }
 
-/// Sendable session inputs. Extension objects and owner metadata sessions are
-/// constructed on, and confined to, the standalone binary's writer thread.
-pub(crate) struct TuiWriteSeed {
+/// Command inputs that can cross a worker boundary before loading extensions
+/// and opening an owner metadata session.
+pub(crate) struct WorkspaceCommandSeed {
     root: PathBuf,
     cwd: PathBuf,
     globals: Vec<String>,
@@ -366,14 +366,39 @@ pub(crate) struct TuiWriteSeed {
     env: ConfigEnv,
 }
 
-impl TuiWriteSeed {
+impl WorkspaceCommandSeed {
     pub(crate) fn command(
         &self,
         name: &str,
         args: &[String],
     ) -> Result<CommandHelper, CommandError> {
+        let factory = default_workspace_loader_factory();
+        let loader = invoking_workspace_loader(factory.as_ref(), &self.root)
+            .map_err(|err| map_workspace_load_error(err, None))?;
+        self.command_with_loader(Some(name), args, factory, loader)
+    }
+
+    fn command_with_loader(
+        &self,
+        tui_command: Option<&str>,
+        args: &[String],
+        factory: Box<dyn WorkspaceLoaderFactory>,
+        loader: Box<dyn WorkspaceLoader>,
+    ) -> Result<CommandHelper, CommandError> {
+        let app = crate::commands::default_app();
+        let mut string_args = vec!["kk".to_owned()];
+        string_args.extend_from_slice(&self.globals);
+        string_args.extend_from_slice(args);
+        let (matches, parsed) =
+            parse_args(&app, &string_args).map_err(|err| user_error(err.to_string()))?;
+
         let mut config_env = self.env.clone();
-        config_env.set_tui_command(name);
+        if let Some(name) = tui_command {
+            config_env.set_tui_command(name);
+        } else {
+            config_env.set_command_name(command_name(&matches));
+        }
+
         let mut config = config_env.resolve_config(&self.raw)?;
         let config_migrations = crate::config::default_config_migrations();
         jj_lib::config::migrate(&mut config, &config_migrations)?;
@@ -381,15 +406,6 @@ impl TuiWriteSeed {
             config,
             config_env.home_dir().map(ToOwned::to_owned),
         )?;
-        let app = crate::commands::default_app();
-        let mut string_args = vec!["kk".to_owned()];
-        string_args.extend_from_slice(&self.globals);
-        string_args.extend_from_slice(args);
-        let (matches, parsed) =
-            parse_args(&app, &string_args).map_err(|err| user_error(err.to_string()))?;
-        let factory = default_workspace_loader_factory();
-        let loader = invoking_workspace_loader(factory.as_ref(), &self.root)
-            .map_err(|err| map_workspace_load_error(err, None))?;
         Ok(CommandHelper {
             data: Rc::new(CommandHelperData {
                 snapshot_cancel: Default::default(),
@@ -418,8 +434,64 @@ impl TuiWriteSeed {
 }
 
 impl CommandHelper {
-    pub(crate) fn tui_write_seed(&self, root: PathBuf, globals: &[OsString]) -> TuiWriteSeed {
-        TuiWriteSeed {
+    #[cfg(feature = "git")]
+    pub(crate) fn embedded_workspace_root(directory: &Path) -> Result<PathBuf, CommandError> {
+        let path = dunce::canonicalize(directory)?;
+        if !path.is_dir() {
+            return Err(user_error(format!("Not a directory: {}", path.display())));
+        }
+
+        let factory = default_workspace_loader_factory();
+        let loader = invoking_workspace_loader(factory.as_ref(), find_workspace_dir(&path))
+            .map_err(|err| map_workspace_load_error(err, None))?;
+        Ok(loader.workspace_root().to_owned())
+    }
+
+    #[cfg(feature = "git")]
+    pub(crate) fn embedded_request(
+        root: &Path,
+        operation: Option<&str>,
+        args: &[&str],
+    ) -> Result<Self, CommandError> {
+        let mut raw = config_from_environment(crate::config::default_config_layers());
+        let mut env = ConfigEnv::from_environment();
+        let ui = Ui::null();
+        let factory = default_workspace_loader_factory();
+        let loader = invoking_workspace_loader(factory.as_ref(), root)
+            .map_err(|err| map_workspace_load_error(err, None))?;
+        env.reload_system_config(&mut raw)?;
+        env.reload_user_config(&mut raw)?;
+        env.reset_repo_path(loader.repo_path());
+        env.reload_repo_config(&ui, &mut raw)?;
+        env.reset_workspace_path(loader.workspace_root())?;
+        env.reload_workspace_config(&ui, &mut raw)?;
+
+        let mut globals = Vec::new();
+        if let Some(operation) = operation {
+            globals.extend(["--at-operation".to_owned(), operation.to_owned()]);
+        }
+
+        let seed = WorkspaceCommandSeed {
+            root: root.to_owned(),
+            cwd: root.to_owned(),
+            globals,
+            raw,
+            env,
+        };
+        seed.command_with_loader(
+            None,
+            &args.iter().map(|arg| (*arg).to_owned()).collect_vec(),
+            factory,
+            loader,
+        )
+    }
+
+    pub(crate) fn tui_write_seed(
+        &self,
+        root: PathBuf,
+        globals: &[OsString],
+    ) -> WorkspaceCommandSeed {
+        WorkspaceCommandSeed {
             root,
             cwd: self.cwd().to_owned(),
             globals: globals

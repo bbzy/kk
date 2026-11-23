@@ -36,7 +36,7 @@ mod edit;
 pub(crate) mod evolog;
 #[cfg(feature = "git")]
 mod fetch;
-mod file;
+pub(crate) mod file;
 mod fix;
 #[cfg(feature = "git")]
 mod gerrit;
