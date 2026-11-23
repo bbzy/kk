@@ -1,3 +1,5 @@
+pub mod native;
+
 use std::path::PathBuf;
 
 use ansi_to_tui::IntoText as _;
@@ -22,11 +24,25 @@ pub struct Revision {
 }
 
 impl Revision {
+    pub fn full_change_id(&self) -> &str {
+        self.identity
+            .as_ref()
+            .map_or(&self.change_id, |(change, _)| change)
+    }
+
     pub fn full_commit_id(&self) -> &str {
         self.identity
             .as_ref()
             .map_or(&self.commit_id, |(_, commit)| commit)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Query {
+    pub revset: String,
+    pub template: String,
+    pub limit: usize,
+    pub operation: Option<String>,
 }
 
 #[derive(Clone, Debug)]

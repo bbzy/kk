@@ -26,5 +26,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use jj_cli::cli_util::CliRunner;
 
 fn main() -> std::process::ExitCode {
-    CliRunner::init().version(env!("KK_VERSION")).run().into()
+    CliRunner::init()
+        .version(env!("KK_VERSION"))
+        .run_with_builtin_tui_worker()
+        .into()
 }

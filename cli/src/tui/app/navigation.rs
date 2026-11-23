@@ -28,7 +28,9 @@ impl App {
 
     pub(super) fn revision_index(&self, target: &str) -> Option<usize> {
         self.revisions.rows.iter().position(|revision| {
-            revision.change_id.eq_ignore_ascii_case(target)
+            revision.identity.as_ref().is_some_and(|(change, commit)| {
+                change.eq_ignore_ascii_case(target) || commit.eq_ignore_ascii_case(target)
+            }) || revision.change_id.eq_ignore_ascii_case(target)
                 || revision.commit_id.eq_ignore_ascii_case(target)
                 || (target == "@" && revision.working_copy)
         })

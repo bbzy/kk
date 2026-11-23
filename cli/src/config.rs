@@ -433,6 +433,11 @@ impl ConfigEnv {
         self.command = Some(command);
     }
 
+    pub(crate) fn set_tui_command(&mut self, command: &str) {
+        self.set_command_name(command.to_owned());
+        self.environment.insert("KKUI".into(), "1".into());
+    }
+
     /// Loads system-wide config files into the given `config`. The old
     /// system-config layers will be replaced if any.
     #[instrument]

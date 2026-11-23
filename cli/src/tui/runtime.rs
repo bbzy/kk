@@ -27,6 +27,7 @@ use super::config::Configuration;
 use super::terminal::Screen;
 
 enum Message {
+    Config(Result<toml::Table, String>),
     HistoryBatch {
         ticket: super::history::Ticket,
         batch: super::history::stream::Batch,
@@ -80,6 +81,8 @@ enum Mutation {
 }
 
 pub struct Session {
+    pub(super) writer: Option<super::writer::Client>,
+    pub(super) repository: Option<super::repository::Client>,
     input: super::terminal::input::Reader,
     askpass: Option<(
         super::askpass::Server,
@@ -109,11 +112,11 @@ pub struct Session {
 impl Session {
     pub fn initialize(
         executable: PathBuf,
-        directory: PathBuf,
+        working_directory: PathBuf,
+        workspace: PathBuf,
         global_args: Vec<OsString>,
         revset: Option<&str>,
     ) -> Result<(Self, App), String> {
-        let working_directory = directory.clone();
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -123,22 +126,12 @@ impl Session {
         );
         let mut runner = Runner {
             executable,
-            workspace: directory,
-            global_args,
+            workspace,
+            global_args: backend_arguments(global_args, &working_directory),
             environment: Vec::new(),
             cancellation: Cancellation::default(),
             askpass: None,
         };
-        let output = runtime
-            .block_on(
-                runner
-                    .prepare(Request::new("root", ["--ignore-working-copy"]))
-                    .execute(),
-            )
-            .map_err(|error| error.to_string())?
-            .success()?;
-        runner.workspace = PathBuf::from(String::from_utf8_lossy(&output).trim());
-        runner.global_args = backend_arguments(runner.global_args, &working_directory);
         let environment: HashMap<OsString, OsString> = std::env::vars_os().collect();
         let config = Configuration::load(
             ConfigPaths::from_environment(&environment),
@@ -165,6 +158,8 @@ impl Session {
         let (sender, receiver) = mpsc::channel();
         Ok((
             Self {
+                repository: None,
+                writer: None,
                 input,
                 askpass,
                 runtime,
@@ -191,6 +186,13 @@ impl Session {
         ))
     }
 
+    pub fn load_config(&mut self, config: jj_lib::config::StackedConfig) {
+        self.spawn(async move {
+            let document = config.get(jj_lib::config::ConfigNamePathBuf::root());
+            Message::Config(document.map_err(|error| error.to_string()))
+        });
+    }
+
     pub fn run(&mut self, app: &mut App, screen: &mut Screen) -> Result<(), String> {
         let interval = app
             .config
@@ -203,6 +205,7 @@ impl Session {
         let mut last_frame = Instant::now() - Duration::from_secs(1);
         let mut next_color_query = Instant::now();
         let mut screen_generation = 0;
+        let mut preview_visible = app.preview_visible;
         while !self.quitting {
             if screen_generation != screen.resume_count {
                 screen_generation = screen.resume_count;
@@ -237,6 +240,10 @@ impl Session {
                 app.refresh(true);
                 next_refresh = Instant::now() + Duration::from_secs(interval);
             }
+            if preview_visible && !app.preview_visible {
+                self.preview_cancel.cancel_current();
+            }
+            preview_visible = app.preview_visible;
             self.process_effects(app, screen)?;
             dirty |= self.drive_mutations(app, screen)?;
             self.process_effects(app, screen)?;
@@ -428,6 +435,75 @@ impl Session {
                 request,
                 workspace,
             } => {
+                if let Some(client) = self
+                    .repository
+                    .clone()
+                    .filter(|_| workspace == self.backend.workspace)
+                {
+                    if let (Read::History(ticket), Some(query)) = (&kind, request.history.clone()) {
+                        self.history_cancel.cancel_current();
+                        app.revisions.start_stream(ticket);
+                        let (control, receiver) = tokio::sync::mpsc::channel(1);
+                        control.try_send(()).unwrap();
+                        self.history_control = Some((ticket.clone(), control));
+                        let (output, mut batches) = tokio::sync::mpsc::channel(1);
+                        let pages = super::history::native::Pages {
+                            size: app.log_batch_size().unwrap_or(usize::MAX),
+                            control: receiver,
+                            output,
+                        };
+                        let ticket = ticket.clone();
+                        let sender = self.sender.clone();
+                        self.next_job = self.next_job.wrapping_add(1);
+                        let id = self.next_job;
+                        self.spawn_reserved(id, async move {
+                            let (result, ()) = tokio::join!(
+                                client.read(super::repository::Query::History(query, pages)),
+                                async {
+                                    while let Some(event) = batches.recv().await {
+                                        use super::history::native::Event;
+                                        let ticket = ticket.clone();
+                                        let message = match event {
+                                            Event::Batch(batch) => {
+                                                Message::HistoryBatch { ticket, batch }
+                                            }
+                                            Event::Warning(text) => {
+                                                Message::HistoryWarning { ticket, text }
+                                            }
+                                        };
+                                        drop(sender.send(Completed { id, message }));
+                                    }
+                                }
+                            );
+                            Message::HistoryDone {
+                                ticket,
+                                result: result
+                                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+                            }
+                        });
+                        self.read_jobs.insert(id);
+                        return Ok(Some(id));
+                    }
+                    let query = match &kind {
+                        Read::StartupOperation => Some(super::repository::Query::Operation),
+                        Read::Description(_, revision) => {
+                            Some(super::repository::Query::Description(revision.clone()))
+                        }
+                        _ => None,
+                    };
+                    if let Some(query) = query {
+                        let id = self.spawn(async move {
+                            let result = client.read(query).await;
+                            Message::App(Reply::Read {
+                                kind,
+                                workspace,
+                                result,
+                            })
+                        });
+                        self.read_jobs.insert(id);
+                        return Ok(Some(id));
+                    }
+                }
                 let cancellation = match kind {
                     Read::CommandCompletion { .. } => {
                         self.completion_cancel.cancel_current();
@@ -444,6 +520,14 @@ impl Session {
                     }
                     _ => None,
                 };
+                let native_preview = self
+                    .repository
+                    .clone()
+                    .filter(|_| workspace == self.backend.workspace)
+                    .zip(request.preview.clone())
+                    .filter(|_| matches!(kind, Read::Preview(_)));
+                let native_preview = native_preview
+                    .map(|(client, preview)| (client, preview, self.preview_cancel.token()));
                 let runner = self.runner(workspace.clone(), cancellation);
                 let prepared = if matches!(kind, Read::CommandCompletion { .. }) {
                     runner.prepare_completion(request)
@@ -504,26 +588,38 @@ impl Session {
                         return Ok(Some(result));
                     }
                 }
-                let repository_read = !matches!(kind, Read::Config);
                 let delay = matches!(kind, Read::Preview(_) | Read::CommandCompletion { .. });
                 let id = self.spawn(async move {
                     if delay {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
-                    let result = prepared
-                        .execute()
-                        .await
-                        .map_err(|error| error.to_string())
-                        .and_then(|output| output.success());
+                    let external = async move {
+                        prepared
+                            .execute()
+                            .await
+                            .map_err(|error| error.to_string())
+                            .and_then(|output| output.success())
+                    };
+                    let result = if let Some((client, preview, token)) = native_preview {
+                        tokio::select! {
+                            biased;
+                            () = token.clone().cancelled() => Err("Preview cancelled".to_owned()),
+                            result = client.preview(preview, token) => match result {
+                                Ok(Some(bytes)) => Ok(bytes),
+                                Ok(None) => external.await,
+                                Err(error) => Err(error),
+                            },
+                        }
+                    } else {
+                        external.await
+                    };
                     Message::App(Reply::Read {
                         kind,
                         workspace,
                         result,
                     })
                 });
-                if repository_read {
-                    self.read_jobs.insert(id);
-                }
+                self.read_jobs.insert(id);
                 Ok(Some(id))
             }
             Effect::Snapshot(ticket) => {
@@ -536,13 +632,48 @@ impl Session {
                 let snapshot = runner.prepare(backend::snapshot());
                 // Capture both requests before scheduling so cancellation cannot
                 // turn an old synchronization into a new-generation read.
+                let client = self
+                    .repository
+                    .clone()
+                    .filter(|_| ticket.workspace == self.backend.workspace);
                 let operation = runner.prepare(backend::operation_id());
+                let token = self.snapshot_cancel.token();
+                let writer = self
+                    .writer
+                    .clone()
+                    .filter(|_| ticket.workspace == self.backend.workspace);
+                let readonly = runner
+                    .global_args
+                    .iter()
+                    .any(|arg| arg == "--ignore-working-copy");
                 let id = self.spawn(async move {
+                    if let Some(writer) = writer {
+                        let result = if readonly && let Some(client) = client.as_ref() {
+                            client
+                                .read(super::repository::Query::Operation)
+                                .await
+                                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        } else {
+                            writer.snapshot(token.clone()).await
+                        };
+                        let cancelled = result.is_err() && token.is_cancelled();
+                        return Message::App(Reply::Snapshot {
+                            ticket,
+                            result,
+                            cancelled,
+                        });
+                    }
                     let result = snapshot
                         .execute()
                         .await
                         .and_then(|output| output.success().map_err(io::Error::other));
                     let result = match result {
+                        Ok(_) if client.is_some() => client
+                            .unwrap()
+                            .read(super::repository::Query::Operation)
+                            .await
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                            .map_err(io::Error::other),
                         Ok(_) => operation
                             .execute()
                             .await
@@ -629,6 +760,14 @@ impl Session {
                     });
                     return Ok(None);
                 }
+                let native = self
+                    .writer
+                    .clone()
+                    .filter(|_| workspace == self.backend.workspace)
+                    .zip(applied.request.description_base.clone())
+                    .map(|(writer, (revision, original))| {
+                        (writer, applied.request.clone(), revision, original)
+                    });
                 let command = applied.request.display();
                 let prepared = runner.prepare_feedback(applied.request.clone());
                 let id = reserved.unwrap_or_else(|| {
@@ -636,9 +775,8 @@ impl Session {
                     self.next_job
                 });
                 app.flash.running(id, command);
-                let id = self.spawn_reserved(
-                    id,
-                    run_recorded(prepared, move |result| {
+                let id = self.spawn_reserved(id, async move {
+                    let reply = move |result| {
                         Message::App(Reply::Executed {
                             abandon_checked,
                             workspace,
@@ -647,8 +785,19 @@ impl Session {
                             selection_generation,
                             result,
                         })
-                    }),
-                );
+                    };
+                    if let Some((writer, request, revision, original)) = native {
+                        let feedback = writer.describe(request, revision, original).await;
+                        Message::Command {
+                            message: Box::new(reply(
+                                feedback.as_ref().map(|_| Vec::new()).map_err(Clone::clone),
+                            )),
+                            feedback,
+                        }
+                    } else {
+                        run_recorded(prepared, reply).await
+                    }
+                });
                 self.mutation = Some(id);
                 Ok(Some(id))
             }
@@ -824,6 +973,10 @@ impl Session {
                 }
             }
             Message::Command { .. } => unreachable!("command results are not nested"),
+            Message::Config(Ok(document)) => app.apply_config(document),
+            Message::Config(Err(error)) => app
+                .flash
+                .error(format!("Cannot read kk configuration: {error}")),
             Message::App(reply) => app.complete_reply(reply, !reported),
             #[cfg(test)]
             Message::Recorded(_) => {}
@@ -1103,6 +1256,8 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         (
             Session {
+                repository: None,
+                writer: None,
                 input: Default::default(),
                 askpass: None,
                 runtime,
@@ -1141,11 +1296,7 @@ mod tests {
                     _ => None,
                 })
                 .unwrap();
-            app.reply(Reply::Read {
-                kind: Read::Config,
-                workspace: app.revisions.workspace.clone(),
-                result: Ok(b"[templates]\nlog = 'builtin_log_compact'\n".to_vec()),
-            });
+            app.apply_config(toml::from_str("[templates]\nlog = 'builtin_log_compact'\n").unwrap());
             app.drain_effects();
             session.snapshots.insert(1);
             session.read_jobs.insert(2);
@@ -1299,8 +1450,14 @@ mod tests {
     fn interactive_native_tui() {
         let executable = std::env::var_os("KK_TUI_TEST_BINARY").expect("KK_TUI_TEST_BINARY");
         let directory = std::env::var_os("KK_TUI_TEST_REPOSITORY").expect("KK_TUI_TEST_REPOSITORY");
-        let (mut session, mut app) =
-            Session::initialize(executable.into(), directory.into(), Vec::new(), None).unwrap();
+        let (mut session, mut app) = Session::initialize(
+            executable.into(),
+            directory.clone().into(),
+            directory.into(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
         #[cfg(unix)]
         let credentials = std::env::var_os("KK_TUI_TEST_CREDENTIALS").map(|_| {
             let grant = session.askpass.as_ref().unwrap().0.client().register();
@@ -1325,6 +1482,7 @@ mod tests {
             })
         });
         let mut screen = Screen::enter(true, None).unwrap();
+        app.apply_config(toml::Table::new());
         session.run(&mut app, &mut screen).unwrap();
 
         if std::env::var_os("KK_TUI_TEST_APPEARANCE").is_some() {

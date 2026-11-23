@@ -47,7 +47,49 @@ use crate::formatter::PlainTextFormatter;
 
 const BUILTIN_PAGER_NAME: &str = ":builtin";
 
+/// In-process command output. Writers only lock while appending, so a graph
+/// consumer can drain each completed node while the formatter is still alive.
+#[derive(Clone, Default)]
+pub struct OutputBuffer {
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    cancelled: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl OutputBuffer {
+    pub(crate) fn cancellable(cancelled: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            cancelled: Some(std::sync::Arc::new(cancelled)),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.bytes.lock().unwrap())
+    }
+}
+
+impl Write for OutputBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.cancelled.as_ref().is_some_and(|f| f()) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Output cancelled",
+            ));
+        }
+        self.bytes.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 enum UiOutput {
+    Buffered {
+        stdout: OutputBuffer,
+        stderr: OutputBuffer,
+    },
     Terminal {
         stdout: Stdout,
         stderr: Stderr,
@@ -154,7 +196,7 @@ impl UiOutput {
                     }
                 }
             }
-            Self::Null => {}
+            Self::Buffered { .. } | Self::Null => {}
         }
     }
 }
@@ -163,6 +205,7 @@ pub enum UiStdout<'a> {
     Terminal(StdoutLock<'static>),
     Paged(&'a ChildStdin),
     Builtin(&'a PipeWriter),
+    Buffered(OutputBuffer),
     Null(io::Sink),
 }
 
@@ -170,6 +213,7 @@ pub enum UiStderr<'a> {
     Terminal(StderrLock<'static>),
     Paged(&'a ChildStdin),
     Builtin(&'a PipeWriter),
+    Buffered(OutputBuffer),
     Null(io::Sink),
 }
 
@@ -179,6 +223,7 @@ macro_rules! for_outputs {
             $ty::Terminal($pat) => $expr,
             $ty::Paged($pat) => $expr,
             $ty::Builtin($pat) => $expr,
+            $ty::Buffered($pat) => $expr,
             $ty::Null($pat) => $expr,
         }
     };
@@ -351,6 +396,40 @@ impl Ui {
         }
     }
 
+    pub(crate) fn for_tui(
+        config: &StackedConfig,
+        stdout: OutputBuffer,
+        stderr: OutputBuffer,
+    ) -> Result<Self, CommandError> {
+        Ok(Self {
+            formatter_factory: FormatterFactory::color(config, false)?,
+            output: UiOutput::Buffered { stdout, stderr },
+            ..Self::null()
+        })
+    }
+
+    pub(crate) fn for_tui_write(
+        config: &StackedConfig,
+        color: Option<ColorChoice>,
+        stderr: OutputBuffer,
+    ) -> Result<Self, CommandError> {
+        // Command feedback defaults to forced color when captured for the TUI.
+        let formatter_factory = match color.unwrap_or(ColorChoice::Always) {
+            ColorChoice::Never | ColorChoice::Auto => FormatterFactory::plain_text(),
+            ColorChoice::Always => FormatterFactory::color(config, false)?,
+            ColorChoice::Debug => FormatterFactory::color(config, true)?,
+        };
+        Ok(Self {
+            quiet: config.get("ui.quiet")?,
+            formatter_factory,
+            output: UiOutput::Buffered {
+                stdout: Default::default(),
+                stderr,
+            },
+            ..Self::null()
+        })
+    }
+
     pub fn with_config(config: &StackedConfig) -> Result<Self, CommandError> {
         let formatter_factory = prepare_formatter_factory(config, &io::stdout())?;
         Ok(Self {
@@ -431,6 +510,7 @@ impl Ui {
             UiOutput::Terminal { stdout, .. } => UiStdout::Terminal(stdout.lock()),
             UiOutput::Paged { child_stdin, .. } => UiStdout::Paged(child_stdin),
             UiOutput::BuiltinPaged { out_wr, .. } => UiStdout::Builtin(out_wr),
+            UiOutput::Buffered { stdout, .. } => UiStdout::Buffered(stdout.clone()),
             UiOutput::Null => UiStdout::Null(io::sink()),
         }
     }
@@ -449,6 +529,7 @@ impl Ui {
             UiOutput::Terminal { stderr, .. } => UiStderr::Terminal(stderr.lock()),
             UiOutput::Paged { child_stdin, .. } => UiStderr::Paged(child_stdin),
             UiOutput::BuiltinPaged { err_wr, .. } => UiStderr::Builtin(err_wr),
+            UiOutput::Buffered { stderr, .. } => UiStderr::Buffered(stderr.clone()),
             UiOutput::Null => UiStderr::Null(io::sink()),
         }
     }
@@ -464,7 +545,7 @@ impl Ui {
             UiOutput::Terminal { .. } => Ok(Stdio::inherit()),
             UiOutput::Paged { child_stdin, .. } => Ok(duplicate_child_stdin(child_stdin)?.into()),
             UiOutput::BuiltinPaged { err_wr, .. } => Ok(err_wr.try_clone()?.into()),
-            UiOutput::Null => Ok(Stdio::null()),
+            UiOutput::Buffered { .. } | UiOutput::Null => Ok(Stdio::null()),
         }
     }
 
@@ -477,7 +558,7 @@ impl Ui {
             }
             UiOutput::Paged { .. } => false,
             UiOutput::BuiltinPaged { .. } => false,
-            UiOutput::Null => false,
+            UiOutput::Buffered { .. } | UiOutput::Null => false,
         }
     }
 

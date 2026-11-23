@@ -163,6 +163,9 @@ impl dyn LockedWorkingCopy {
 /// An error while snapshotting the working copy.
 #[derive(Debug, Error)]
 pub enum SnapshotError {
+    /// The caller interrupted the scan.
+    #[error("Snapshot cancelled")]
+    Cancelled,
     /// A tracked path contained invalid component such as `..`.
     #[error(transparent)]
     InvalidRepoPath(#[from] InvalidRepoPathError),
@@ -197,6 +200,8 @@ pub enum SnapshotError {
 /// by some `WorkingCopy` implementations.
 #[derive(Clone)]
 pub struct SnapshotOptions<'a> {
+    /// Cancellation predicate for interruptible background working-copy scans.
+    pub cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
     /// Resolved gitlinks collected from child workspaces before locking this one.
     pub submodule_updates: &'a [(RepoPathBuf, CommitId)],
     /// The `.gitignore`s to use while snapshotting. The typically come from the
@@ -217,6 +222,16 @@ pub struct SnapshotOptions<'a> {
     /// on Git backends, unless a filter attribute explicitly selects another policy.
     /// Other backends may leave oversized new files untracked.
     pub max_new_file_size: u64,
+}
+
+impl SnapshotOptions<'_> {
+    /// Stops an interrupted scan before its partial results are used.
+    pub fn check_cancelled(&self) -> Result<(), SnapshotError> {
+        if self.cancelled.is_some_and(|cancel| cancel()) {
+            return Err(SnapshotError::Cancelled);
+        }
+        Ok(())
+    }
 }
 
 /// A callback for getting progress updates.

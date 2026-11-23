@@ -377,6 +377,7 @@ impl WorkspacePool {
 
     fn snapshot_options(&self, base_ignores: Arc<GitIgnoreFile>) -> SnapshotOptions<'_> {
         SnapshotOptions {
+            cancelled: None,
             submodule_updates: &[],
             base_ignores,
             start_tracking_matcher: self.auto_tracking_matcher.as_ref(),
@@ -742,7 +743,7 @@ pub struct RunArgs {
     ///
     /// Any changes made by a failed command will be kept as if the command
     /// succeeded. However, the exit code of the failed command will still impact
-    /// the exit code of `jj run`.
+    /// the exit code of `kk run`.
     #[arg(long)]
     keep_changes: bool,
 

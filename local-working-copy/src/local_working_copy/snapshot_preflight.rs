@@ -361,6 +361,7 @@ mod tests {
 
     fn options() -> SnapshotOptions<'static> {
         SnapshotOptions {
+            cancelled: None,
             submodule_updates: &[],
             base_ignores: GitIgnoreFile::empty(),
             progress: None,

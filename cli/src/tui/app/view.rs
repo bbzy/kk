@@ -665,7 +665,9 @@ impl App {
             };
             if selected && line_index > 0 && highlight {
                 if let Some(Operation::Describe(operation)) = &mut self.operation {
-                    if !description_inserted && operation.revision.change == revision.change_id {
+                    if !description_inserted
+                        && operation.revision.change == revision.full_change_id()
+                    {
                         insert_description(
                             &mut row,
                             operation,
@@ -791,7 +793,7 @@ impl App {
         }
         if selected && !description_inserted {
             if let Some(Operation::Describe(operation)) = &mut self.operation {
-                if operation.revision.change == revision.change_id {
+                if operation.revision.change == revision.full_change_id() {
                     insert_description(
                         &mut row,
                         operation,

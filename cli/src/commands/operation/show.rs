@@ -19,6 +19,7 @@ use super::diff::parse_op_diff_changes_in;
 use super::diff::show_op_diff;
 use crate::cli_util::CommandHelper;
 use crate::cli_util::LogContentFormat;
+use crate::cli_util::WorkspaceCommandHelper;
 use crate::cli_util::merge_operations;
 use crate::command_error::CommandError;
 use crate::complete;
@@ -30,7 +31,7 @@ use crate::templater::TemplateRenderer;
 use crate::ui::Ui;
 
 /// Show changes to the repository in an operation
-#[derive(clap::Args, Clone, Debug)]
+#[derive(clap::Args, Clone, Debug, Default)]
 pub struct OperationShowArgs {
     /// Show repository changes in this operation, compared to its parent(s)
     #[arg(default_value = "@")]
@@ -79,12 +80,29 @@ pub struct OperationShowArgs {
     show_changes_in: Option<String>,
 }
 
+impl OperationShowArgs {
+    pub(crate) fn preview(revision: String) -> Self {
+        Self {
+            operation: revision,
+            ..Default::default()
+        }
+    }
+}
+
 pub async fn cmd_op_show(
     ui: &mut Ui,
     command: &CommandHelper,
     args: &OperationShowArgs,
 ) -> Result<(), CommandError> {
     let workspace_command = command.workspace_helper(ui).await?;
+    render(ui, &workspace_command, args).await
+}
+
+pub(crate) async fn render(
+    ui: &mut Ui,
+    workspace_command: &WorkspaceCommandHelper,
+    args: &OperationShowArgs,
+) -> Result<(), CommandError> {
     let workspace_env = workspace_command.env();
     let repo_loader = workspace_command.workspace().repo_loader();
     let settings = workspace_command.settings();

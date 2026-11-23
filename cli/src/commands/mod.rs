@@ -28,12 +28,12 @@ mod commit;
 mod config;
 mod converge;
 mod debug;
-mod describe;
-mod diff;
+pub(crate) mod describe;
+pub(crate) mod diff;
 mod diffedit;
 mod duplicate;
 mod edit;
-mod evolog;
+pub(crate) mod evolog;
 #[cfg(feature = "git")]
 mod fetch;
 mod file;
@@ -48,13 +48,13 @@ mod init;
 mod interdiff;
 #[cfg(feature = "git")]
 mod lfs;
-mod log;
+pub(crate) mod log;
 mod metaedit;
 #[cfg(feature = "git")]
 mod migrate;
 mod new;
 mod next;
-mod operation;
+pub(crate) mod operation;
 mod parallelize;
 mod prev;
 #[cfg(feature = "git")]
@@ -70,7 +70,7 @@ mod root;
 mod run;
 #[cfg(feature = "git")]
 mod shallow;
-mod show;
+pub(crate) mod show;
 mod sign;
 mod simplify_parents;
 mod sparse;

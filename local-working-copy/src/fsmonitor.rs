@@ -78,6 +78,25 @@ impl FsmonitorSettings {
     }
 }
 
+/// Shares monitor endpoint discovery across the threads of a long-lived client.
+#[derive(Clone, Default)]
+pub struct FsmonitorSession {
+    #[cfg(feature = "watchman")]
+    socket: std::sync::Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
+}
+
+impl FsmonitorSession {
+    /// Reuses discovered endpoints for queries made on this thread.
+    pub fn run<T>(&self, run: impl FnOnce() -> T) -> T {
+        #[cfg(feature = "watchman")]
+        {
+            watchman::SESSION_SOCKET.sync_scope(self.socket.clone(), run)
+        }
+        #[cfg(not(feature = "watchman"))]
+        run()
+    }
+}
+
 /// Filesystem monitor integration using Watchman
 /// (<https://facebook.github.io/watchman/>). Requires `watchman` to already be
 /// installed on the system.
@@ -99,6 +118,48 @@ pub mod watchman {
     use watchman_client::prelude::QueryRequestCommon;
     use watchman_client::prelude::QueryResult;
     use watchman_client::prelude::TriggerRequest;
+
+    tokio::task_local! {
+        pub(super) static SESSION_SOCKET: Arc<std::sync::Mutex<Option<PathBuf>>>;
+    }
+
+    async fn connect() -> Result<watchman_client::Client, watchman_client::Error> {
+        let connector = watchman_client::Connector::new();
+        let Ok(socket) = SESSION_SOCKET.try_with(Arc::clone) else {
+            return connector.connect().await;
+        };
+        if std::env::var_os("WATCHMAN_SOCK").is_some() {
+            return connector.connect().await;
+        }
+        let previous = socket.lock().unwrap().clone();
+        if let Some(path) = &previous {
+            if let Ok(client) = watchman_client::Connector::new()
+                .unix_domain_socket(path)
+                .connect()
+                .await
+            {
+                return Ok(client);
+            }
+            let mut cached = socket.lock().unwrap();
+            if *cached == previous {
+                *cached = None;
+            }
+        }
+
+        let client = connector.connect().await?;
+        // The connected daemon can report the endpoint originally discovered
+        // by the CLI. Cache only the path: each query still gets a live client
+        // on its own Tokio runtime, with its original clock and sync semantics.
+        if let Ok(response) = client
+            .generic_request::<_, watchman_client::pdu::GetSockNameResponse>(["get-sockname"])
+            .await
+            && let Some(path) = response.sockname
+            && path.is_absolute()
+        {
+            *socket.lock().unwrap() = Some(path);
+        }
+        Ok(client)
+    }
 
     /// Represents an instance in time from the perspective of the filesystem
     /// monitor.
@@ -200,7 +261,7 @@ pub mod watchman {
         }
         let query = async {
             info!(queries = count, "Using shared Watchman connection");
-            let client = Arc::new(watchman_client::Connector::new().connect().await?);
+            let client = Arc::new(connect().await?);
             let mut policies = HashMap::new();
             let mut results = Vec::with_capacity(count);
             for request in requests {
@@ -268,11 +329,7 @@ pub mod watchman {
             config: &super::WatchmanConfig,
         ) -> Result<Self, Error> {
             info!("Initializing Watchman filesystem monitor...");
-            let connector = watchman_client::Connector::new();
-            let client = connector
-                .connect()
-                .await
-                .map_err(Error::WatchmanConnectError)?;
+            let client = connect().await.map_err(Error::WatchmanConnectError)?;
             let monitor = Self::resolve(Arc::new(client), working_copy_path).await?;
             monitor.configure(config).await?;
             Ok(monitor)

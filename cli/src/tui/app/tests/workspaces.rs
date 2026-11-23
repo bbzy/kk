@@ -137,11 +137,12 @@ fn stale_workspace_failure_cannot_mark_a_new_refresh_failed() {
 #[test]
 fn configured_workspace_list_template_is_reused() {
     let mut app = loaded();
-    app.reply(Reply::Read {
-        kind: Read::Config,
-        workspace: app.revisions.workspace.clone(),
-        result: Ok(b"[templates]\nworkspace_list = 'name ++ \" custom\\n\"'\nlog = 'builtin_log_compact'\n".to_vec()),
-    });
+    app.apply_config(
+        toml::from_str(
+            "[templates]\nworkspace_list = 'name ++ \" custom\\n\"'\nlog = 'builtin_log_compact'\n",
+        )
+        .unwrap(),
+    );
     app.open_workspaces();
     let request = app
         .drain_effects()

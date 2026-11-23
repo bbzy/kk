@@ -315,6 +315,7 @@ pub struct CommandHelper {
 }
 
 struct CommandHelperData {
+    snapshot_cancel: std::cell::RefCell<Option<Arc<SnapshotCancellation>>>,
     repository_locks: std::cell::RefCell<HashMap<PathBuf, std::fs::File>>,
     released_repository_paths: std::cell::RefCell<BTreeSet<PathBuf>>,
     owner_workspace_lock: std::cell::RefCell<Option<jj_lib::lock::FileLock>>,
@@ -336,7 +337,99 @@ struct CommandHelperData {
     workspace_loader_factory: Box<dyn WorkspaceLoaderFactory>,
 }
 
+/// One background scan has a single asynchronous waiter. Directory workers
+/// only read the atomic flag, including while the executor is busy scanning.
+#[derive(Default)]
+pub(crate) struct SnapshotCancellation {
+    flag: std::sync::atomic::AtomicBool,
+    wake: tokio::sync::Notify,
+}
+
+impl SnapshotCancellation {
+    pub(crate) fn cancel(&self) {
+        self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.wake.notify_one();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.flag.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Sendable session inputs. Extension objects and owner metadata sessions are
+/// constructed on, and confined to, the standalone binary's writer thread.
+pub(crate) struct TuiWriteSeed {
+    root: PathBuf,
+    cwd: PathBuf,
+    globals: Vec<String>,
+    raw: RawConfig,
+    env: ConfigEnv,
+}
+
+impl TuiWriteSeed {
+    pub(crate) fn command(
+        &self,
+        name: &str,
+        args: &[String],
+    ) -> Result<CommandHelper, CommandError> {
+        let mut config_env = self.env.clone();
+        config_env.set_tui_command(name);
+        let mut config = config_env.resolve_config(&self.raw)?;
+        let config_migrations = crate::config::default_config_migrations();
+        jj_lib::config::migrate(&mut config, &config_migrations)?;
+        let settings = UserSettings::from_config_and_home_dir(
+            config,
+            config_env.home_dir().map(ToOwned::to_owned),
+        )?;
+        let app = crate::commands::default_app();
+        let mut string_args = vec!["kk".to_owned()];
+        string_args.extend_from_slice(&self.globals);
+        string_args.extend_from_slice(args);
+        let (matches, parsed) =
+            parse_args(&app, &string_args).map_err(|err| user_error(err.to_string()))?;
+        let factory = default_workspace_loader_factory();
+        let loader = invoking_workspace_loader(factory.as_ref(), &self.root)
+            .map_err(|err| map_workspace_load_error(err, None))?;
+        Ok(CommandHelper {
+            data: Rc::new(CommandHelperData {
+                snapshot_cancel: Default::default(),
+                repository_locks: Default::default(),
+                released_repository_paths: Default::default(),
+                owner_workspace_lock: Default::default(),
+                app,
+                cwd: self.cwd.clone(),
+                string_args,
+                matches,
+                global_args: parsed.global_args,
+                config_env,
+                config_migrations,
+                raw_config: self.raw.clone(),
+                settings,
+                revset_extensions: Default::default(),
+                commit_template_extensions: vec![],
+                operation_template_extensions: vec![],
+                maybe_workspace_loader: Ok(loader),
+                store_factories: default_backend_factories(),
+                working_copy_factories: default_working_copy_factories(),
+                workspace_loader_factory: factory,
+            }),
+        })
+    }
+}
+
 impl CommandHelper {
+    pub(crate) fn tui_write_seed(&self, root: PathBuf, globals: &[OsString]) -> TuiWriteSeed {
+        TuiWriteSeed {
+            root,
+            cwd: self.cwd().to_owned(),
+            globals: globals
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect(),
+            raw: self.data.raw_config.clone(),
+            env: self.data.config_env.clone(),
+        }
+    }
     #[cfg(feature = "git")]
     pub(crate) async fn init_owner_workspace(
         &self,
@@ -453,6 +546,23 @@ impl CommandHelper {
         Ok(())
     }
 
+    /// Keep the shared maintenance locks alive while streaming a loaded operation.
+    pub(crate) fn retain_repository_locks(&self) -> io::Result<Vec<std::fs::File>> {
+        self.data
+            .repository_locks
+            .borrow()
+            .values()
+            .map(std::fs::File::try_clone)
+            .collect()
+    }
+
+    /// Close a request in a long-lived repository session before taking new input.
+    pub(crate) fn finish_session_request(&self, success: bool) -> Result<(), CommandError> {
+        let result = self.data.store_factories.finish_owner_metadata(success);
+        self.release_repository_locks();
+        result.map_err(|err| user_error_with_message("Cannot finish repository request", err))
+    }
+
     fn is_snapshot_import_command(&self) -> bool {
         self.data
             .matches
@@ -481,7 +591,15 @@ impl CommandHelper {
         self.lock_repository_impl(path, false)
     }
 
-    fn lock_repository_impl(&self, path: &Path, read_only: bool) -> Result<(), CommandError> {
+    pub(crate) fn set_snapshot_cancel(&self, cancel: Option<Arc<SnapshotCancellation>>) {
+        *self.data.snapshot_cancel.borrow_mut() = cancel;
+    }
+
+    pub(crate) fn lock_repository_impl(
+        &self,
+        path: &Path,
+        read_only: bool,
+    ) -> Result<(), CommandError> {
         let path = dunce::canonicalize(path).map_err(|err| {
             user_error_with_message(format!("Cannot access repository {}", path.display()), err)
         })?;
@@ -607,7 +725,8 @@ impl CommandHelper {
                 })?;
         } else if jj_lib::migration::owner::pending(&path) {
             return Err(user_error(
-                "Owner metadata migration is incomplete; run a writing command such as `kk status` to resume.",
+                "Owner metadata migration is incomplete; run a writing command such as `kk \
+                 status` to resume.",
             ));
         }
         #[cfg(feature = "git")]
@@ -683,9 +802,24 @@ impl CommandHelper {
         {
             return Ok(());
         }
+        let path = state.join("owner-command.lock");
+        let lock_error = |err| user_error_with_message("Cannot lock owner workspace", err);
         *guard = Some(
-            jj_lib::lock::FileLock::lock(state.join("owner-command.lock"))
-                .map_err(|err| user_error_with_message("Cannot lock owner workspace", err))?,
+            if let Some(cancel) = self.data.snapshot_cancel.borrow().as_ref() {
+                loop {
+                    if cancel.is_cancelled() {
+                        return Err(user_error("Snapshot cancelled"));
+                    }
+                    if let Some(lock) =
+                        jj_lib::lock::FileLock::try_lock(path.clone()).map_err(lock_error)?
+                    {
+                        break lock;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+            } else {
+                jj_lib::lock::FileLock::lock(path).map_err(lock_error)?
+            },
         );
         Ok(())
     }
@@ -750,6 +884,14 @@ impl CommandHelper {
             repo_path
         };
         self.settings_for_workspace_repository(ui, workspace_root, &repo_path)
+    }
+
+    pub(crate) fn tui_command_settings(&self, name: &str) -> Result<UserSettings, CommandError> {
+        let mut env = self.data.config_env.clone();
+        env.set_tui_command(name);
+        let mut config = env.resolve_config(&self.data.raw_config)?;
+        jj_lib::config::migrate(&mut config, &self.data.config_migrations)?;
+        Ok(self.settings().with_new_config(config)?)
     }
 
     pub(crate) fn settings_for_workspace_repository(
@@ -868,9 +1010,17 @@ impl CommandHelper {
     ) -> Result<(WorkspaceCommandHelper, SnapshotStats, bool), CommandError> {
         let workspace = self.load_workspace()?;
         let env = self.workspace_environment(ui, &workspace)?;
-        let mut workspace_command = self
+        let workspace_command = self
             .load_from_workspace_impl(ui, workspace, env, snapshot_only)
             .await?;
+        self.snapshot_loaded_workspace(ui, workspace_command).await
+    }
+
+    pub(crate) async fn snapshot_loaded_workspace(
+        &self,
+        ui: &Ui,
+        mut workspace_command: WorkspaceCommandHelper,
+    ) -> Result<(WorkspaceCommandHelper, SnapshotStats, bool), CommandError> {
         if !self.is_working_copy_writable() {
             return Ok((workspace_command, SnapshotStats::default(), false));
         }
@@ -883,7 +1033,7 @@ impl CommandHelper {
         {
             Ok(stats) => (workspace_command, stats),
             Err(err @ RunnerError::StaleWorkingCopy(_)) => {
-                let auto_update_stale = self.settings().get_bool("snapshot.auto-update-stale")?;
+                let auto_update_stale = workspace_command.settings().get_bool("snapshot.auto-update-stale")?;
                 if !auto_update_stale {
                     return Err(err.into());
                 }
@@ -970,12 +1120,23 @@ impl CommandHelper {
         &self,
         ui: &Ui,
         workspace: Workspace,
-        mut env: WorkspaceCommandEnvironment,
+        env: WorkspaceCommandEnvironment,
         snapshot_only: bool,
     ) -> Result<WorkspaceCommandHelper, CommandError> {
         let op_head =
             self.resolve_operation(ui, workspace.repo_loader(), workspace.workspace_name())?;
         let repo = workspace.load_at(&op_head).await?;
+        self.prepare_loaded_workspace(ui, workspace, repo, env, snapshot_only).await
+    }
+
+    pub(crate) async fn prepare_loaded_workspace(
+        &self,
+        ui: &Ui,
+        workspace: Workspace,
+        repo: Arc<ReadonlyRepo>,
+        mut env: WorkspaceCommandEnvironment,
+        snapshot_only: bool,
+    ) -> Result<WorkspaceCommandHelper, CommandError> {
         if let Err(err) = jj_frontend::revset_util::try_resolve_trunk_alias(
             repo.as_ref(),
             &env.revset_parse_context(),
@@ -1678,6 +1839,7 @@ impl WorkspaceCommandEnvironment {
         start_tracking_matcher: &'a dyn Matcher,
     ) -> Result<SnapshotOptions<'a>, CommandError> {
         Ok(SnapshotOptions {
+            cancelled: None,
             submodule_updates: &[],
             base_ignores: self.base_ignores(store)?,
             progress: None,
@@ -2137,6 +2299,7 @@ impl WorkspaceOperationRunner {
         event_handler: &mut dyn RunnerEventHandler,
         config: &SnapshotConfig,
         locked_wc: Box<dyn LockedWorkingCopy>,
+        cancel: Option<Arc<SnapshotCancellation>>,
         #[cfg(feature = "git")] submodule_owner_scope: Option<jj_lib::metadata::MetadataScope>,
         #[cfg(feature = "git")] snapshotted_submodules: &mut BTreeMap<RepoPathBuf, CommitId>,
         #[cfg(feature = "git")] snapshot: (Vec<crate::commands::submodule::SubmoduleObservation>, jj_lib::submodule::SubmoduleStates),
@@ -2204,7 +2367,24 @@ impl WorkspaceOperationRunner {
             }
             let progress = event_handler.snapshot_progress();
             options.progress = progress.as_deref();
-            locked_ws.locked_wc().snapshot(&options).await?
+            if let Some(cancel) = cancel {
+                let check = || cancel.is_cancelled();
+                options.cancelled = Some(&check);
+                options.check_cancelled()?;
+                // Only interrupt collection. Publication and working-copy
+                // finalization run to completion once they have started.
+                let result = tokio::select! {
+                    biased;
+                    () = cancel.wake.notified() => {
+                        return Err(jj_lib::working_copy::SnapshotError::Cancelled.into());
+                    }
+                    result = locked_ws.locked_wc().snapshot(&options) => result?,
+                };
+                options.check_cancelled()?;
+                result
+            } else {
+                locked_ws.locked_wc().snapshot(&options).await?
+            }
         };
         if new_tree.tree_ids_and_labels() != wc_commit.tree().tree_ids_and_labels() {
             let mut tx = self
@@ -2444,10 +2624,11 @@ impl WorkspaceCommandHelper {
         let snapshot = crate::commands::submodule::finish_submodule_observation(task, ui, self)
             .await
             .map_err(|err| RunnerError::EventHandling(Box::new(CliEventHandlerError(err))))?;
+        let cancel = self.env.command.data.snapshot_cancel.borrow().clone();
         let mut event_handler =
             CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text);
         let stats = self.runner
-            .snapshot_working_copy(&mut event_handler, config, locked_wc, #[cfg(feature = "git")] scope, #[cfg(feature = "git")] &mut self.snapshotted_submodules, #[cfg(feature = "git")] snapshot)
+            .snapshot_working_copy(&mut event_handler, config, locked_wc, cancel, #[cfg(feature = "git")] scope, #[cfg(feature = "git")] &mut self.snapshotted_submodules, #[cfg(feature = "git")] snapshot)
             .await?;
         #[cfg(all(feature = "git", feature = "watchman"))]
         if self.runner.options.integrate_operation && let Some(query) = &self.shared_watchman_query {
@@ -5304,6 +5485,7 @@ impl<'a> CliRunner<'a> {
         self,
         ui: &mut Ui,
         mut raw_config: RawConfig,
+        builtin_tui_worker: bool,
     ) -> Result<(), CommandError> {
         // `cwd` is canonicalized for consistency with `Workspace::workspace_root()` and
         // to easily compute relative paths between them.
@@ -5371,15 +5553,9 @@ impl<'a> CliRunner<'a> {
         for process_global_args_fn in self.process_global_args_fns {
             process_global_args_fn(ui, &matches)?;
         }
-        if matches.subcommand_name().is_none() {
-            return crate::tui::run(
-                cwd,
-                tui_global_args(&self.app, &string_args),
-                args.tui_revset.as_ref().map(AsRef::as_ref),
-            );
+        if matches.subcommand_name().is_some() {
+            config_env.set_command_name(command_name(&matches));
         }
-        config_env.set_command_name(command_name(&matches));
-
         let maybe_workspace_loader = if matches.subcommand_name() == Some("migrate") {
             // Only migration can inspect foreign .jj metadata or interrupted
             // directory moves. Do not load it through the ordinary kk loader.
@@ -5409,6 +5585,20 @@ impl<'a> CliRunner<'a> {
             }
         } else {
             maybe_cwd_workspace_loader
+        };
+
+        let tui_options = if matches.subcommand_name().is_none() {
+            config_env.set_tui_command("config list");
+            let mut config = config_env.resolve_config(&raw_config)?;
+            migrate_config(&mut config)?;
+            config_env.set_tui_command("log");
+            Some((
+                cwd.clone(),
+                tui_global_args(&self.app, &string_args),
+                config,
+            ))
+        } else {
+            None
         };
 
         // Apply workspace configs, --config arguments, and --when.commands.
@@ -5441,7 +5631,17 @@ impl<'a> CliRunner<'a> {
             config,
             config_env.home_dir().map(ToOwned::to_owned),
         )?;
+        // Built-in TUI commands operate from the selected workspace root, just
+        // like the command runner. Preserve the invocation directory for the UI.
+        let cwd = if tui_options.is_some() {
+            maybe_workspace_loader
+                .as_ref()
+                .map_or(cwd, |loader| loader.workspace_root().to_owned())
+        } else {
+            cwd
+        };
         let command_helper_data = CommandHelperData {
+            snapshot_cancel: Default::default(),
             repository_locks: Default::default(),
             released_repository_paths: Default::default(),
             owner_workspace_lock: Default::default(),
@@ -5465,6 +5665,16 @@ impl<'a> CliRunner<'a> {
         let command_helper = CommandHelper {
             data: Rc::new(command_helper_data),
         };
+        if let Some((directory, arguments, config)) = tui_options {
+            return crate::tui::run(
+                &command_helper,
+                builtin_tui_worker,
+                directory,
+                arguments,
+                args.tui_revset.as_ref().map(AsRef::as_ref),
+                config,
+            );
+        }
         let dispatch =
             self.dispatch_hooks
                 .into_iter()
@@ -5485,7 +5695,17 @@ impl<'a> CliRunner<'a> {
 
     #[must_use]
     #[instrument(skip(self))]
-    pub fn run(mut self) -> u8 {
+    pub fn run(self) -> u8 {
+        self.run_impl(false)
+    }
+
+    /// Runs the standalone binary with independent built-in storage factories for TUI writes.
+    /// Embedded runners retain their configured factories and dispatch hooks via `run()`.
+    pub fn run_with_builtin_tui_worker(self) -> u8 {
+        self.run_impl(true)
+    }
+
+    fn run_impl(mut self, builtin_tui_worker: bool) -> u8 {
         match crate::tui::askpass_subprocess() {
             Ok(true) => return 0,
             Ok(false) => {}
@@ -5507,7 +5727,9 @@ impl<'a> CliRunner<'a> {
         // If it had, the configuration will be fixed by the next ui.reset().
         let mut ui = Ui::with_config(config.as_ref())
             .expect("default config should be valid, env vars are stringly typed");
-        let result = self.run_internal(&mut ui, config).block_on();
+        let result = self
+            .run_internal(&mut ui, config, builtin_tui_worker)
+            .block_on();
         #[cfg(feature = "git")]
         crate::empty_cache::finish_pending(&mut ui);
         let exit_code = handle_command_result(&mut ui, result);

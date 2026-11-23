@@ -29,11 +29,7 @@ fn ready() -> (Session, App) {
         });
     }
 
-    app.reply(Reply::Read {
-        kind: Read::Config,
-        workspace: app.revisions.workspace.clone(),
-        result: Ok(b"[templates]\nlog = 'builtin_log_compact'\n".to_vec()),
-    });
+    app.apply_config(toml::from_str("[templates]\nlog = 'builtin_log_compact'\n").unwrap());
     let ticket = take_history(&mut app);
     app.reply(Reply::Read {
         kind: Read::History(ticket),

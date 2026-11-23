@@ -455,6 +455,43 @@ fn test_managed_working_copy_publishes_only_with_owner() -> TestResult {
 }
 
 #[test]
+fn test_cancelled_directory_scan_can_be_retried() -> TestResult {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    use jj_lib::working_copy::SnapshotError;
+
+    let test = TestWorkspace::init();
+    let wc = test.workspace.working_copy();
+    let old = wc.tree()?;
+    for index in 0..32 {
+        std::fs::write(
+            test.workspace
+                .workspace_root()
+                .join(format!("file-{index}")),
+            "contents",
+        )?;
+    }
+    let checks = AtomicUsize::new(0);
+    let cancelled = || checks.fetch_add(1, Ordering::Relaxed) >= 5;
+    let mut locked = wc.start_mutation().block_on()?;
+    let options = SnapshotOptions {
+        cancelled: Some(&cancelled),
+        ..empty_snapshot_options()
+    };
+    assert!(matches!(
+        locked.snapshot(&options).block_on(),
+        Err(SnapshotError::Cancelled)
+    ));
+    drop(locked);
+    assert_eq!(wc.tree()?.tree_ids(), old.tree_ids());
+    let mut retry = wc.start_mutation().block_on()?;
+    let (tree, _) = retry.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_ne!(tree.tree_ids(), old.tree_ids());
+    Ok(())
+}
+
+#[test]
 fn test_managed_working_copy_owner_bootstrap_and_snapshot_publication() -> TestResult {
     use jj_lib::default_backend_factories::default_backend_factories;
     use jj_lib::default_backend_factories::default_working_copy_factories;

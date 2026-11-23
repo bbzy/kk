@@ -154,6 +154,7 @@ pub(crate) async fn cmd_file_edit(
 
     tree_state
         .snapshot(&SnapshotOptions {
+            cancelled: None,
             submodule_updates: &[],
             base_ignores: GitIgnoreFile::empty(),
             progress: None,

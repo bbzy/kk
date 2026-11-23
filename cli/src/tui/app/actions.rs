@@ -597,8 +597,12 @@ impl App {
                 }
             }
             "revisions.open_inline_describe" => {
-                if let Some(current) = self.current() {
-                    let request = backend::query(&current.change, "description");
+                if let Some(mut current) = self.current() {
+                    if let Some(row) = self.revisions.selected() {
+                        current.change = row.full_change_id().to_owned();
+                    }
+                    let revision = current.change.clone();
+                    let request = backend::query(&revision, "description");
                     self.start_operation(Operation::Describe(Describe {
                         revision: current,
                         input: Input::new("", true),
@@ -607,7 +611,10 @@ impl App {
                         discard_confirmation: false,
                         discard_selected: true,
                     }));
-                    self.read(Read::Description(self.operation_generation), request);
+                    self.read(
+                        Read::Description(self.operation_generation, revision),
+                        request,
+                    );
                 }
             }
             "revisions.rebase.set_target"
@@ -725,6 +732,7 @@ impl App {
                         self.execute(Applied {
                             request: backend::set_description(
                                 &revision,
+                                &operation.original,
                                 &operation.input.value(),
                                 false,
                             ),
@@ -893,6 +901,7 @@ impl App {
             Some(Operation::Describe(operation)) if operation.loaded => Some(Applied {
                 request: backend::set_description(
                     &operation.revision.change,
+                    &operation.original,
                     &operation.input.value(),
                     force,
                 ),

@@ -72,11 +72,10 @@ pub enum Read {
         id: u64,
         kind: annotation::Read,
     },
-    Config,
     StartupOperation,
     History(Ticket),
     Preview(u64),
-    Description(u64),
+    Description(u64, String),
     BookmarkSuggestions(u64),
     CommandCompletion {
         generation: u64,
@@ -637,7 +636,6 @@ impl App {
             last_closed_applied: false,
             next_dialog: 0,
         };
-        app.read(Read::Config, backend::config());
         app.read(Read::StartupOperation, backend::operation_id());
         Ok(app)
     }
@@ -918,6 +916,7 @@ impl App {
                 &self.log_template,
             );
             if let Startup::Ready(operation) = &self.startup {
+                request.history.as_mut().unwrap().operation = Some(operation.clone());
                 request.global_args = vec!["--at-operation".into(), operation.into()];
             }
             self.startup = Startup::Complete;
@@ -1304,6 +1303,50 @@ impl App {
         }
     }
 
+    pub(super) fn apply_config(&mut self, document: toml::Table) {
+        let get = |table: &str, key: &str| {
+            document
+                .get(table)
+                .and_then(|value| value.get(key))
+                .and_then(toml::Value::as_str)
+        };
+        self.workspace_template = get("templates", "workspace_list")
+            .unwrap_or("builtin_workspace_list")
+            .to_owned();
+        self.revset_aliases = document
+            .get("revset-aliases")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| {
+                value.as_str().map(|value| (name.clone(), value.to_owned()))
+            })
+            .collect();
+        self.log_template = self
+            .config
+            .get(&["revisions", "template"])
+            .and_then(toml::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .or_else(|| get("templates", "log"))
+            .unwrap_or("builtin_log_compact")
+            .to_owned();
+        if self.default_revset.is_empty() {
+            self.default_revset = get("revsets", "log").unwrap_or("").to_owned();
+            self.revisions.revset.clone_from(&self.default_revset);
+        }
+        self.backend_colors = document
+            .get("colors")
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default();
+        match self.resolve_theme(&self.config) {
+            Ok(theme) => self.install_theme(theme),
+            Err(error) => self.flash.error(error),
+        }
+        self.refresh(false);
+        self.refresh_workspaces();
+    }
+
     fn complete_read(&mut self, kind: Read, result: Result<Vec<u8>, String>) {
         if matches!(kind, Read::StartupOperation) {
             if !matches!(self.startup, Startup::ReadingOperation) {
@@ -1433,7 +1476,7 @@ impl App {
             Read::Preview(generation) => {
                 *generation == self.preview_generation && self.preview_visible
             }
-            Read::Description(generation)
+            Read::Description(generation, _)
             | Read::BookmarkSuggestions(generation)
             | Read::Evolution(generation)
             | Read::Parents(generation)
@@ -1561,57 +1604,6 @@ impl App {
                     self.request_preview();
                 }
             }
-            Read::Config => {
-                let document: toml::Table = match toml::from_str(&text) {
-                    Ok(document) => document,
-                    Err(error) => {
-                        self.flash
-                            .error(format!("Cannot read kk configuration: {error}"));
-                        return;
-                    }
-                };
-                let get = |table: &str, key: &str| {
-                    document
-                        .get(table)
-                        .and_then(|value| value.get(key))
-                        .and_then(toml::Value::as_str)
-                };
-                self.workspace_template = get("templates", "workspace_list")
-                    .unwrap_or("builtin_workspace_list")
-                    .to_owned();
-                self.revset_aliases = document
-                    .get("revset-aliases")
-                    .and_then(toml::Value::as_table)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(name, value)| {
-                        value.as_str().map(|value| (name.clone(), value.to_owned()))
-                    })
-                    .collect();
-                self.log_template = self
-                    .config
-                    .get(&["revisions", "template"])
-                    .and_then(toml::Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .or_else(|| get("templates", "log"))
-                    .unwrap_or("builtin_log_compact")
-                    .to_owned();
-                if self.default_revset.is_empty() {
-                    self.default_revset = get("revsets", "log").unwrap_or("").to_owned();
-                    self.revisions.revset.clone_from(&self.default_revset);
-                }
-                self.backend_colors = document
-                    .get("colors")
-                    .and_then(toml::Value::as_table)
-                    .cloned()
-                    .unwrap_or_default();
-                match self.resolve_theme(&self.config) {
-                    Ok(theme) => self.install_theme(theme),
-                    Err(error) => self.flash.error(error),
-                }
-                self.refresh(false);
-                self.refresh_workspaces();
-            }
             Read::Preview(_) => {
                 if let Err(error) = self.preview.set(&bytes) {
                     self.flash.error(error);
@@ -1631,7 +1623,7 @@ impl App {
                         .collect();
                 }
             }
-            Read::Description(_) => {
+            Read::Description(..) => {
                 if let Some(Operation::Describe(operation)) = &mut self.operation {
                     if !operation.loaded {
                         operation.original = text.to_string();

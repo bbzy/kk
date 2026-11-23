@@ -20,25 +20,18 @@ pub fn exact_pattern(name: &str) -> String {
     )
 }
 
-pub fn config() -> Request {
-    Request::new(
-        "config",
-        [
-            "list",
-            "--color",
-            "never",
-            "--include-defaults",
-            "--ignore-working-copy",
-        ],
-    )
-}
-
 pub fn log(revset: &str, limit: usize, template: &str) -> Request {
     let prefix = r#"stringify('_PREFIX:' ++ separate('_PREFIX:', change_id.shortest() ++ if(divergent, "/" ++ change_offset), commit_id.shortest() ++ ':' ++ change_id ++ if(divergent, "/" ++ change_offset) ++ ':' ++ commit_id))"#;
     let mut request = Request::new(
         "log",
         ["--color", "always", "--quiet", "--ignore-working-copy"],
     );
+    request.history = Some(super::history::Query {
+        revset: revset.into(),
+        template: template.into(),
+        limit,
+        operation: None,
+    });
     if !revset.is_empty() {
         request = request.args(["-r", revset]);
     }
@@ -194,10 +187,12 @@ pub fn files(revision: &str) -> Request {
     )
 }
 
-pub fn set_description(revision: &str, description: &str, force: bool) -> Request {
-    Request::new("describe", ["-r", revision, "--stdin"])
+pub fn set_description(revision: &str, original: &str, description: &str, force: bool) -> Request {
+    let mut request = Request::new("describe", ["-r", revision, "--stdin"])
         .flag("--ignore-immutable", force)
-        .stdin(description.as_bytes())
+        .stdin(description.as_bytes());
+    request.description_base = Some((revision.to_owned(), original.to_owned()));
+    request
 }
 
 pub fn selected(command: &str, prefix: &str, revisions: &[String]) -> Request {
@@ -255,7 +250,9 @@ pub fn preview(
         }
         expanded.push(argument);
     }
-    Request::from_arguments(expanded)
+    let mut request = Request::from_arguments(expanded)?;
+    request.preview = super::preview::Preview::from_template(arguments, replacements);
+    Ok(request)
 }
 
 #[cfg(test)]
@@ -292,7 +289,7 @@ mod tests {
     #[test]
     fn multiline_descriptions_are_sent_on_stdin_without_shell_parsing() {
         let content = "title\n\n$HOME `literal` \"quoted\"\n";
-        let request = set_description("abc", content, true);
+        let request = set_description("abc", "before", content, true);
         assert_eq!(
             request.arguments,
             ["-r", "abc", "--stdin", "--ignore-immutable"]

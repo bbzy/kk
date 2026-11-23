@@ -114,7 +114,7 @@ use crate::ui::Ui;
 /// Dummy filename for commit _descriptions_ in diffs.
 pub const DUMMY_DESCRIPTION_PATH: &str = "KK-COMMIT-DESCRIPTION";
 
-#[derive(clap::Args, Clone, Debug)]
+#[derive(clap::Args, Clone, Debug, Default)]
 #[command(next_help_heading = "Diff Formatting Options")]
 #[command(group(clap::ArgGroup::new("short-format").args(&["summary", "stat", "types", "name_only"])))]
 #[command(group(clap::ArgGroup::new("long-format").args(&["git", "color_words"])))]

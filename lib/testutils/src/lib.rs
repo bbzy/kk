@@ -191,6 +191,7 @@ pub fn user_settings_from_config(config: StackedConfig) -> UserSettings {
 /// Creates [`SnapshotOptions`] for use in tests.
 pub fn empty_snapshot_options() -> SnapshotOptions<'static> {
     SnapshotOptions {
+        cancelled: None,
         submodule_updates: &[],
         base_ignores: GitIgnoreFile::empty(),
         progress: None,

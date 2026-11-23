@@ -25,6 +25,7 @@ use tracing::instrument;
 
 use crate::cli_util::CommandHelper;
 use crate::cli_util::RevisionArg;
+use crate::cli_util::WorkspaceCommandHelper;
 use crate::cli_util::print_unmatched_explicit_paths;
 use crate::command_error::CommandError;
 use crate::complete;
@@ -47,7 +48,7 @@ use crate::ui::Ui;
 /// (perhaps a bookmark name) to the working-copy commit.
 ///
 /// If no option is specified, it defaults to `-r @`.
-#[derive(clap::Args, Clone, Debug)]
+#[derive(clap::Args, Clone, Debug, Default)]
 #[command(mut_arg("ignore_all_space", |a| a.short('w')))]
 #[command(mut_arg("ignore_space_change", |a| a.short('b')))]
 pub(crate) struct DiffArgs {
@@ -110,6 +111,16 @@ pub(crate) struct DiffArgs {
     format: DiffFormatArgs,
 }
 
+impl DiffArgs {
+    pub(crate) fn preview(revision: String, path: String) -> Self {
+        Self {
+            revisions: Some(vec![revision.into()]),
+            paths: vec![path],
+            ..Default::default()
+        }
+    }
+}
+
 #[instrument(skip_all)]
 pub(crate) async fn cmd_diff(
     ui: &mut Ui,
@@ -117,6 +128,14 @@ pub(crate) async fn cmd_diff(
     args: &DiffArgs,
 ) -> Result<(), CommandError> {
     let workspace_command = command.workspace_helper(ui).await?;
+    render(ui, &workspace_command, args).await
+}
+
+pub(crate) async fn render(
+    ui: &mut Ui,
+    workspace_command: &WorkspaceCommandHelper,
+    args: &DiffArgs,
+) -> Result<(), CommandError> {
     let repo = workspace_command.repo();
     let fileset_expression = workspace_command.parse_file_patterns(ui, &args.paths)?;
     let matcher = fileset_expression.to_matcher();
@@ -210,7 +229,7 @@ pub(crate) async fn cmd_diff(
         .await?;
     print_unmatched_explicit_paths(
         ui,
-        &workspace_command,
+        workspace_command,
         &fileset_expression,
         [&from_tree, &to_tree],
     )

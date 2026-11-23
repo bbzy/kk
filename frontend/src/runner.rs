@@ -277,6 +277,7 @@ impl SnapshotConfig {
     /// configuration.
     pub fn snapshot_options(&self) -> SnapshotOptions<'_> {
         SnapshotOptions {
+            cancelled: None,
             submodule_updates: &[],
             base_ignores: self.base_ignores.clone(),
             progress: None,

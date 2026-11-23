@@ -40,6 +40,15 @@ impl Default for Cancellation {
 }
 
 impl Cancellation {
+    pub fn token(&self) -> CancellationToken {
+        let receiver = self.sender.subscribe();
+        let generation = *receiver.borrow();
+        CancellationToken {
+            receiver,
+            generation,
+        }
+    }
+
     pub fn cancel_current(&self) {
         self.sender
             .send_modify(|state| state.number = state.number.wrapping_add(1));
@@ -47,6 +56,24 @@ impl Cancellation {
 
     pub fn close(&self) {
         self.sender.send_modify(|state| state.closed = true);
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct CancellationToken {
+    receiver: watch::Receiver<Generation>,
+    generation: Generation,
+}
+
+impl CancellationToken {
+    pub fn is_cancelled(&self) -> bool {
+        self.generation.closed || *self.receiver.borrow() != self.generation
+    }
+
+    pub async fn cancelled(mut self) {
+        if !self.is_cancelled() {
+            let _ = self.receiver.changed().await;
+        }
     }
 }
 
@@ -62,6 +89,9 @@ pub struct Runner {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
+    pub description_base: Option<(String, String)>,
+    pub preview: Option<super::preview::Preview>,
+    pub history: Option<super::history::Query>,
     pub global_args: Vec<OsString>,
     pub command: String,
     pub arguments: Vec<OsString>,
@@ -91,6 +121,9 @@ impl Request {
         arguments: impl IntoIterator<Item = impl Into<OsString>>,
     ) -> Self {
         Self {
+            description_base: None,
+            preview: None,
+            history: None,
             global_args: Vec::new(),
             command: command.into(),
             arguments: arguments.into_iter().map(Into::into).collect(),

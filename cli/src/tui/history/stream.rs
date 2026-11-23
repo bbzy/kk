@@ -84,6 +84,16 @@ async fn parse(
     })
 }
 
+pub(super) fn node_lines(bytes: &[u8]) -> Vec<Line<'static>> {
+    let mut decoder = Decoder::default();
+    vte::Parser::new().advance(&mut decoder, bytes);
+    decoder.flush();
+    if !decoder.spans.is_empty() {
+        decoder.lines.push_back(Line::from(decoder.spans));
+    }
+    decoder.lines.into()
+}
+
 #[derive(Default)]
 struct Decoder {
     style: Style,

@@ -563,6 +563,7 @@ impl Observer<'_> {
                 module.prepare_shared_watchman_query(previous, config, result);
             }
             let options = SnapshotOptions {
+                cancelled: None,
                 submodule_updates: &updates,
                 base_ignores: base_ignores_for_workspace_with_home(
                     self.home.as_deref(),

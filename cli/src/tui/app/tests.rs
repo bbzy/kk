@@ -38,13 +38,10 @@ fn finish_config(app: &mut App) {
             result: Ok(b"initial-operation".to_vec()),
         });
     }
-    app.reply(Reply::Read {
-        kind: Read::Config,
-        workspace: app.revisions.workspace.clone(),
-        result: Ok(
-            b"[templates]\nlog = 'builtin_log_compact'\n[revsets]\nlog = 'all()'\n".to_vec(),
-        ),
-    });
+    app.apply_config(
+        toml::from_str("[templates]\nlog = 'builtin_log_compact'\n[revsets]\nlog = 'all()'\n")
+            .unwrap(),
+    );
 }
 
 #[test]
@@ -418,7 +415,7 @@ fn inline_description_editor_saves_the_captured_draft_before_handoff() {
         assert!(!applied.interactive);
         assert_eq!(
             applied.request,
-            backend::set_description("one", "draft\n中文", false)
+            backend::set_description("one", "original", "draft\n中文", false)
         );
         match outcome {
             "closed" => app.close_operation(),
@@ -630,11 +627,7 @@ fn theme_changes_preserve_backend_colors_and_terminal_state_and_fail_atomically(
         .terminal
         .palette
         .insert(1, super::super::theme::colors::Rgb([180, 0, 0]));
-    app.reply(Reply::Read {
-        kind: Read::Config,
-        workspace: app.revisions.workspace.clone(),
-        result: Ok(b"[colors]\nbookmark = '#123456'\n".to_vec()),
-    });
+    app.apply_config(toml::from_str("[colors]\nbookmark = '#123456'\n").unwrap());
     app.action(
         "ui.change_theme",
         &toml::Table::from_iter([("name".into(), " test ".into())]),
@@ -2275,7 +2268,7 @@ fn inline_description_survives_background_refresh_and_failed_save() {
         .into_iter()
         .find_map(|effect| match effect {
             Effect::Read {
-                kind: kind @ Read::Description(_),
+                kind: kind @ Read::Description(..),
                 ..
             } => Some(kind),
             _ => None,
@@ -2323,7 +2316,10 @@ fn dirty_description_requires_its_existing_discard_confirmation() {
     let mut app = loaded();
     key(&mut app, KeyCode::Enter, KeyModifiers::empty());
     let generation = app.operation_generation;
-    app.complete_read(Read::Description(generation), Ok(b"original".to_vec()));
+    app.complete_read(
+        Read::Description(generation, "one".into()),
+        Ok(b"original".to_vec()),
+    );
     app.event(Event::Paste(" draft".into()));
     key(&mut app, KeyCode::Esc, KeyModifiers::empty());
     let Some(Operation::Describe(operation)) = &app.operation else {
@@ -2354,7 +2350,7 @@ fn describe_confirmation_clamps_navigation_and_mouse_options_do_not_save() {
         let mut app = loaded();
         key(&mut app, KeyCode::Enter, KeyModifiers::empty());
         app.complete_read(
-            Read::Description(app.operation_generation),
+            Read::Description(app.operation_generation, "one".into()),
             Ok(b"original".to_vec()),
         );
         app.event(Event::Paste(" draft".into()));

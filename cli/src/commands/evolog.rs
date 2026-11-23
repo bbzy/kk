@@ -33,6 +33,8 @@ use crate::cli_util::CommandHelper;
 use crate::cli_util::LogContentFormat;
 use crate::cli_util::RevisionArg;
 use crate::cli_util::check_json_word_wrap_mangling;
+use crate::cli_util::WorkspaceCommandHelper;
+use crate::cli_util::format_template;
 use crate::command_error::CommandError;
 use crate::complete;
 use crate::diff_util::DiffFormatArgs;
@@ -45,7 +47,7 @@ use crate::ui::Ui;
 ///
 /// Lists the previous commits which a change has pointed to. The current commit
 /// of a change evolves when the change is updated, rebased, etc.
-#[derive(clap::Args, Clone, Debug)]
+#[derive(clap::Args, Clone, Debug, Default)]
 pub(crate) struct EvologArgs {
     /// Follow changes from these revisions
     #[arg(
@@ -102,6 +104,17 @@ pub(crate) struct EvologArgs {
     diff_format: DiffFormatArgs,
 }
 
+impl EvologArgs {
+    pub(crate) fn preview(revision: String) -> Self {
+        Self {
+            revisions: vec![revision.into()],
+            limit: Some(1),
+            patch: true,
+            ..Default::default()
+        }
+    }
+}
+
 #[instrument(skip_all)]
 pub(crate) async fn cmd_evolog(
     ui: &mut Ui,
@@ -109,7 +122,14 @@ pub(crate) async fn cmd_evolog(
     args: &EvologArgs,
 ) -> Result<(), CommandError> {
     let workspace_command = command.workspace_helper(ui).await?;
+    render(ui, &workspace_command, args).await
+}
 
+pub(crate) async fn render(
+    ui: &mut Ui,
+    workspace_command: &WorkspaceCommandHelper,
+    args: &EvologArgs,
+) -> Result<(), CommandError> {
     let start_commit_ids: Vec<_> = workspace_command
         .parse_union_revsets(ui, &args.revisions)?
         .evaluate_to_commit_ids()

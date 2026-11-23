@@ -22,13 +22,14 @@ use tracing::instrument;
 
 use crate::cli_util::CommandHelper;
 use crate::cli_util::RevisionArg;
+use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
 use crate::complete;
 use crate::diff_util::DiffFormatArgs;
 use crate::ui::Ui;
 
 /// Show revision metadata and diff
-#[derive(clap::Args, Clone, Debug)]
+#[derive(clap::Args, Clone, Debug, Default)]
 #[command(mut_arg("ignore_all_space", |a| a.short('w')))]
 #[command(mut_arg("ignore_space_change", |a| a.short('b')))]
 pub(crate) struct ShowArgs {
@@ -69,6 +70,15 @@ pub(crate) struct ShowArgs {
     no_patch: bool,
 }
 
+impl ShowArgs {
+    pub(crate) fn preview(revision: String) -> Self {
+        Self {
+            revisions_opt: vec![revision.into()],
+            ..Default::default()
+        }
+    }
+}
+
 #[instrument(skip_all)]
 pub(crate) async fn cmd_show(
     ui: &mut Ui,
@@ -76,7 +86,14 @@ pub(crate) async fn cmd_show(
     args: &ShowArgs,
 ) -> Result<(), CommandError> {
     let workspace_command = command.workspace_helper(ui).await?;
+    render(ui, &workspace_command, args).await
+}
 
+pub(crate) async fn render(
+    ui: &mut Ui,
+    workspace_command: &WorkspaceCommandHelper,
+    args: &ShowArgs,
+) -> Result<(), CommandError> {
     let target_expr = if args.revisions_pos.is_empty() && args.revisions_opt.is_empty() {
         workspace_command.parse_revset(ui, &RevisionArg::AT)?
     } else {

@@ -18,7 +18,7 @@ mod integrate;
 mod log;
 mod restore;
 mod revert;
-mod show;
+pub(crate) mod show;
 
 use abandon::OperationAbandonArgs;
 use abandon::cmd_op_abandon;
