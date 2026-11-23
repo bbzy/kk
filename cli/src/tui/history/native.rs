@@ -16,20 +16,26 @@ use crate::ui::Ui;
 
 pub(crate) struct Pages {
     pub size: usize,
+    pub viewport: usize,
     pub control: mpsc::Receiver<()>,
     pub output: mpsc::Sender<Event>,
 }
 
 pub(crate) enum Event {
-    Batch(Batch),
+    Batch(Batch, bool),
     Warning(String),
 }
 
 impl Pages {
-    async fn publish(&mut self, rows: Vec<Revision>, has_more: bool) -> Result<(), CommandError> {
+    async fn publish(
+        &mut self,
+        rows: Vec<Revision>,
+        has_more: bool,
+        fill_page: bool,
+    ) -> Result<(), CommandError> {
         self.control.recv().await.ok_or_else(cancelled)?;
         self.output
-            .send(Event::Batch(Batch { rows, has_more }))
+            .send(Event::Batch(Batch { rows, has_more }, fill_page))
             .await
             .map_err(|_| cancelled())?;
         Ok(())
@@ -59,6 +65,9 @@ pub(crate) async fn render(
         .get_wc_commit_id(helper.workspace_name());
     let args = LogArgs::history(query.revset, query.limit, query.template);
     let mut rows = Vec::new();
+    let mut lines = 0;
+    let mut page_rows = 0;
+    let mut first_screen = true;
     render_log(&mut ui, helper, &args, async |commit: Commit, indent| {
         if rows.len() % 32 == 31 {
             tokio::task::yield_now().await;
@@ -77,8 +86,15 @@ pub(crate) async fn render(
                 .map_err(|_| cancelled())?;
         }
         // Keep one node of lookahead so an exact page boundary has the correct has_more flag.
-        if rows.len() == pages.size {
-            pages.publish(std::mem::take(&mut rows), true).await?;
+        if page_rows == pages.size || (first_screen && lines >= pages.viewport) {
+            let fill_page = page_rows < pages.size;
+            pages
+                .publish(std::mem::take(&mut rows), true, fill_page)
+                .await?;
+            first_screen = false;
+            if !fill_page {
+                page_rows = 0;
+            }
         }
         let change_id = String::from_utf8_lossy(&change.format_plain_text(&commit)).into_owned();
         let mut full_change = commit.change_id().reverse_hex();
@@ -87,6 +103,9 @@ pub(crate) async fn render(
             full_change.push_str(offset);
         }
         let targets = helper.repo().resolve_change_id(commit.change_id()).await?;
+        let node_lines = super::stream::node_lines(&bytes.take());
+        lines += node_lines.len().max(1);
+        page_rows += 1;
         rows.push(Revision {
             change_id,
             commit_id: String::from_utf8_lossy(&short_commit.format_plain_text(&commit))
@@ -95,11 +114,11 @@ pub(crate) async fn render(
             working_copy: wc == Some(commit.id()),
             hidden: targets.is_none_or(|targets| !targets.has_visible(commit.id())),
             indent,
-            lines: super::stream::node_lines(&bytes.take()),
+            lines: node_lines,
         });
         Ok(())
     })
     .await?;
-    pages.publish(rows, false).await?;
+    pages.publish(rows, false, false).await?;
     Ok(String::from_utf8_lossy(&warnings.take()).into_owned())
 }

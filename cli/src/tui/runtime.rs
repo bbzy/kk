@@ -31,6 +31,7 @@ enum Message {
     HistoryBatch {
         ticket: super::history::Ticket,
         batch: super::history::stream::Batch,
+        fill_page: bool,
     },
     HistoryDone {
         ticket: super::history::Ticket,
@@ -448,6 +449,7 @@ impl Session {
                         self.history_control = Some((ticket.clone(), control));
                         let (output, mut batches) = tokio::sync::mpsc::channel(1);
                         let pages = super::history::native::Pages {
+                            viewport: usize::from(app.history_height.max(1)),
                             size: app.log_batch_size().unwrap_or(usize::MAX),
                             control: receiver,
                             output,
@@ -464,8 +466,12 @@ impl Session {
                                         use super::history::native::Event;
                                         let ticket = ticket.clone();
                                         let message = match event {
-                                            Event::Batch(batch) => {
-                                                Message::HistoryBatch { ticket, batch }
+                                            Event::Batch(batch, fill_page) => {
+                                                Message::HistoryBatch {
+                                                    ticket,
+                                                    batch,
+                                                    fill_page,
+                                                }
                                             }
                                             Event::Warning(text) => {
                                                 Message::HistoryWarning { ticket, text }
@@ -566,6 +572,7 @@ impl Session {
                                     drop(sender.send(Completed {
                                         id,
                                         message: Message::HistoryBatch {
+                                            fill_page: false,
                                             ticket: ticket.clone(),
                                             batch,
                                         },
@@ -590,7 +597,7 @@ impl Session {
                 }
                 let delay = matches!(kind, Read::Preview(_) | Read::CommandCompletion { .. });
                 let id = self.spawn(async move {
-                    if delay {
+                    if delay && native_preview.is_none() {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     let external = async move {
@@ -604,7 +611,13 @@ impl Session {
                         tokio::select! {
                             biased;
                             () = token.clone().cancelled() => Err("Preview cancelled".to_owned()),
-                            result = client.preview(preview, token) => match result {
+                            result = async {
+                                if let Some(bytes) = client.cached_preview(preview.clone()).await? {
+                                    return Ok(Some(bytes));
+                                }
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                                client.preview(preview, token).await
+                            } => match result {
                                 Ok(Some(bytes)) => Ok(bytes),
                                 Ok(None) => external.await,
                                 Err(error) => Err(error),
@@ -905,10 +918,18 @@ impl Session {
 
         let completed = match completed {
             Completed {
-                message: Message::HistoryBatch { ticket, batch },
+                message:
+                    Message::HistoryBatch {
+                        ticket,
+                        batch,
+                        fill_page,
+                    },
                 ..
             } => {
                 app.history_batch(&ticket, batch);
+                if fill_page && app.revisions.accepts(&ticket) {
+                    app.more_history();
+                }
                 return;
             }
             Completed {

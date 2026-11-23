@@ -470,6 +470,7 @@ impl App {
     }
 
     fn render_revisions(&mut self, area: Rect) {
+        self.history_height = area.height;
         if self.oplog.is_some() {
             self.render_oplog(area);
             return;
@@ -488,12 +489,26 @@ impl App {
             }
             return;
         }
-        let mut rows: Vec<_> = (0..self.revisions.rows.len())
-            .map(|index| self.compose_row(index, area.width, None))
-            .collect();
-        let heights: Vec<_> = rows.iter().map(|row| row.lines.len()).collect();
+        // Plain history rows already carry their layout height. Only embedded
+        // operations can insert additional lines during composition.
+        let mut composed = Vec::new();
+        let heights: Vec<_> = if self.operation.is_some() {
+            composed = (0..self.revisions.rows.len())
+                .map(|index| self.compose_row(index, area.width, None))
+                .collect();
+            composed.iter().map(|row| row.lines.len()).collect()
+        } else {
+            self.revisions
+                .rows
+                .iter()
+                .map(|row| row.lines.len())
+                .collect()
+        };
         let mut cursor = self.ensure_visible.then_some(self.revisions.cursor);
-        if let Some(range) = rows[self.revisions.cursor].embedded_lines.as_ref() {
+        if let Some(range) = composed
+            .get(self.revisions.cursor)
+            .and_then(|row| row.embedded_lines.as_ref())
+        {
             let start = heights[..self.revisions.cursor].iter().sum::<usize>();
             let height = usize::from(area.height);
             let total = heights.iter().sum::<usize>();
@@ -510,8 +525,8 @@ impl App {
             }
         }
         if let Some(index) = cursor {
-            if rows[index].lines.len() > usize::from(area.height) {
-                if let Some(focus) = rows[index].focus {
+            if heights[index] > usize::from(area.height) {
+                if let Some(focus) = composed.get(index).and_then(|row| row.focus) {
                     let line = heights[..index].iter().sum::<usize>() + focus;
                     if line < self.history_list.start_line {
                         self.history_list.start_line = line;
@@ -528,11 +543,18 @@ impl App {
         let selected_style = self.theme.blended("revisions", "", "", true);
         let plain_style = self.theme.style("revisions", "", "text", false);
         for item in visible {
-            if item.line_offset == 0 && rows[item.index].embedded_lines.is_some() {
-                rows[item.index] =
-                    self.compose_row(item.index, area.width, Some(usize::from(item.area.height)));
-            }
-            let row = &rows[item.index];
+            let visible_row;
+            let row = match composed.get(item.index) {
+                Some(row) if item.line_offset != 0 || row.embedded_lines.is_none() => row,
+                _ => {
+                    visible_row = self.compose_row(
+                        item.index,
+                        area.width,
+                        Some(usize::from(item.area.height)),
+                    );
+                    &visible_row
+                }
+            };
             let selected = item.index == self.revisions.cursor && !self.split.focused;
             for offset in 0..usize::from(item.area.height) {
                 let line_index = item.line_offset + offset;

@@ -494,6 +494,7 @@ pub struct App {
     password: Option<super::password::Password>,
     pub size: Rect,
     pub history_list: List,
+    pub history_height: u16,
     pub histories: Histories,
     pub display: Display<MouseAction>,
     dispatcher: Dispatcher,
@@ -612,6 +613,7 @@ impl App {
             pending_search: None,
             size: Rect::default(),
             history_list: List::default(),
+            history_height: 0,
             display: Display::default(),
             effects: Vec::new(),
             log_template: String::new(),
@@ -955,7 +957,7 @@ impl App {
         )
     }
 
-    fn more_history(&mut self) {
+    pub(super) fn more_history(&mut self) {
         if let Some(ticket) = self.revisions.request_more() {
             self.effects.push(Effect::HistoryMore(ticket));
         }
@@ -1810,7 +1812,20 @@ impl App {
             replacements.insert("$file", file);
         }
         match backend::preview(&arguments, &replacements) {
-            Ok(request) => {
+            Ok(mut request) => {
+                // Keep custom command substitutions as configured. Native readers can
+                // use the unambiguous identity already attached to each history row.
+                if let Some(row) = self.revisions.selected() {
+                    match &mut request.preview {
+                        Some(
+                            super::preview::Preview::Revision(id)
+                            | super::preview::Preview::File(id, _),
+                        ) => {
+                            *id = row.full_change_id().to_owned();
+                        }
+                        _ => {}
+                    }
+                }
                 self.preview_generation = self.preview_generation.wrapping_add(1);
                 self.read(Read::Preview(self.preview_generation), request);
             }

@@ -1,4 +1,8 @@
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use jj_lib::op_store::OperationId;
 
 use super::command::CancellationToken;
 use crate::cli_util::CommandHelper;
@@ -80,12 +84,50 @@ impl Preview {
     }
 }
 
+// Command settings and the repository are fixed for this worker's lifetime.
+struct RenderedPreview {
+    operation: OperationId,
+    preview: Preview,
+    rendered_at: Instant,
+    bytes: Vec<u8>,
+}
+
 #[derive(Default)]
 pub(super) struct PreviewCache {
+    rendered: VecDeque<RenderedPreview>,
     commands: HashMap<&'static str, (UserSettings, Option<WorkspaceCommandHelper>)>,
 }
 
 impl PreviewCache {
+    const MAX_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_ENTRIES: usize = 16;
+    // Bound staleness of relative dates in user templates.
+    const MAX_AGE: Duration = Duration::from_secs(60);
+
+    pub async fn lookup(&self, command: &CommandHelper, preview: &Preview) -> Option<Vec<u8>> {
+        let entry = self.rendered.iter().rev().find(|entry| {
+            entry.preview == *preview && entry.rendered_at.elapsed() < Self::MAX_AGE
+        })?;
+        let (_, helper) = self.commands.get(preview.command())?;
+        let workspace = helper.as_ref()?.workspace();
+        let loader = workspace.repo_loader();
+        let current = async {
+            command.lock_repository_impl(command.workspace_loader()?.repo_path(), true)?;
+            if command.is_at_head_operation() {
+                let heads = loader.op_heads_store().get_op_heads().await?;
+                Ok(heads.as_slice() == std::slice::from_ref(&entry.operation))
+            } else {
+                Ok(command
+                    .resolve_operation(&Ui::null(), loader, workspace.workspace_name())?
+                    .id()
+                    == &entry.operation)
+            }
+        }
+        .await;
+        let current = super::repository::finish(command, current).ok()?;
+        current.then(|| entry.bytes.clone())
+    }
+
     /// None delegates a configured external formatter to the cancellable process runner.
     pub async fn render(
         &mut self,
@@ -116,7 +158,35 @@ impl PreviewCache {
             prepared.and_then(|()| Ok(command.retain_repository_locks()?)),
         )?;
         if !token.is_cancelled() {
-            preview.render(&mut ui, cache.as_ref().unwrap()).await?;
+            let workspace = cache.as_ref().unwrap();
+            preview.clone().render(&mut ui, workspace).await?;
+            let bytes = output.take();
+            if !command.is_working_copy_writable()
+                && !token.is_cancelled()
+                && bytes.len() <= Self::MAX_BYTES
+                && settings
+                    .get_string("ui.diff-formatter")
+                    .is_ok_and(|s| s.starts_with(':'))
+            {
+                while self.rendered.len() >= Self::MAX_ENTRIES
+                    || self
+                        .rendered
+                        .iter()
+                        .map(|entry| entry.bytes.len())
+                        .sum::<usize>()
+                        + bytes.len()
+                        > Self::MAX_BYTES
+                {
+                    self.rendered.pop_front();
+                }
+                self.rendered.push_back(RenderedPreview {
+                    operation: workspace.repo().operation().id().clone(),
+                    preview,
+                    rendered_at: Instant::now(),
+                    bytes: bytes.clone(),
+                });
+            }
+            return Ok(Some(bytes));
         }
         Ok(Some(output.take()))
     }

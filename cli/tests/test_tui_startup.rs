@@ -203,8 +203,18 @@ fn start_terminal(
     root: &std::path::Path,
     configuration: &std::path::Path,
 ) -> (Running, File, File, nix::sys::termios::Termios) {
+    start_terminal_with(env, root, configuration, 24, &[])
+}
+
+fn start_terminal_with(
+    env: &TestEnvironment,
+    root: &std::path::Path,
+    configuration: &std::path::Path,
+    height: u16,
+    args: &[&str],
+) -> (Running, File, File, nix::sys::termios::Termios) {
     let size = nix::pty::Winsize {
-        ws_row: 24,
+        ws_row: height,
         ws_col: 80,
         ws_xpixel: 0,
         ws_ypixel: 0,
@@ -215,7 +225,7 @@ fn start_terminal(
     let original = nix::sys::termios::tcgetattr(&master).unwrap();
     let environment = env.new_jj_cmd();
     let mut command = Command::new(environment.get_program());
-    command.env_clear().current_dir(root);
+    command.env_clear().current_dir(root).args(args);
     for (name, value) in environment.get_envs() {
         if let Some(value) = value {
             command.env(name, value);
@@ -382,4 +392,99 @@ fn history_pages_and_quit_while_watchman_is_unresponsive() {
         .run_jj(["--ignore-working-copy", "file", "list"])
         .success();
     assert_eq!(files.stdout.raw(), "");
+}
+
+#[test]
+fn read_only_preview_tracks_external_rewrites_after_returning_to_a_row() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.run_jj(["describe", "-m", "PARENT"]).success();
+    work.run_jj(["new", "-m", "CHILD"]).success();
+    env.add_config(r#"
+        templates.log = '"HISTORY " ++ description.first_line() ++ "\nsecond line\n"'
+        templates.show = 'if(description.first_line() == "PARENT", "BBBBBBBB", if(description.first_line() == "CHILD", "AAAAAAAA", "ZZZZZZZZ"))'
+        ui.diff-formatter = ":summary"
+    "#);
+    let config = env.env_root().join("tui");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[askpass]\nenabled = false\n[revisions]\nlog_batch_size = 2\n",
+    )
+    .unwrap();
+    let (mut child, mut master, _slave, _original) = start_terminal_with(
+        &env,
+        work.root(),
+        &config,
+        12,
+        &["--ignore-working-copy", "-r", "@ | @-"],
+    );
+    wait_for(&mut master, "HISTORY");
+    master.write_all(b"p").unwrap();
+    wait_for(&mut master, "AAAAAAAA");
+    master.write_all(b"j").unwrap();
+    wait_for(&mut master, "BBBBBBBB");
+    master.write_all(b"k").unwrap();
+    wait_for(&mut master, "AAAAAAAA");
+    work.run_jj(["describe", "-m", "CHANGED"]).success();
+    master.write_all(b"jk").unwrap();
+    wait_for(&mut master, "ZZZZZZZZ");
+    master.write_all(b"q").unwrap();
+    wait_for(&mut master, "\x1b[?1049l");
+    assert!(child.0.wait().unwrap().success());
+}
+
+#[test]
+fn multiline_merge_history_pages_on_a_small_terminal() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.run_jj(["describe", "-m", "COMMON_BASE"]).success();
+    work.run_jj(["new", "-m", "LEFT_PARENT"]).success();
+    work.run_jj(["new", "@-", "-m", "RIGHT_PARENT"]).success();
+    work.run_jj(["new", "@", "description(LEFT_PARENT)", "-m", "MERGE_TIP"])
+        .success();
+    env.add_config(r#"templates.log = 'description.first_line() ++ "\nline two\nline three\n"'"#);
+    let config = env.env_root().join("tui");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[askpass]\nenabled = false\n[revisions]\nlog_batch_size = 4\n",
+    )
+    .unwrap();
+    let (mut child, mut master, _slave, _original) = start_terminal_with(
+        &env,
+        work.root(),
+        &config,
+        7,
+        &["--ignore-working-copy", "-r", "::@ ~ root()"],
+    );
+    wait_for(&mut master, "MERGE_TIP");
+    // Let navigation and the automatically requested page remainder interleave.
+    let start = Instant::now();
+    let mut output = Vec::new();
+    loop {
+        master.write_all(b"j").unwrap();
+        let mut fd = libc::pollfd {
+            fd: master.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&raw mut fd, 1, 50) } > 0 {
+            let mut buf = [0; 8192];
+            let n = master.read(&mut buf).unwrap();
+            output.extend_from_slice(&buf[..n]);
+            if String::from_utf8_lossy(&output).contains("COMMON_BASE") {
+                break;
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "missing merge ancestor"
+        );
+    }
+    master.write_all(b"q").unwrap();
+    wait_for(&mut master, "\x1b[?1049l");
+    assert!(child.0.wait().unwrap().success());
 }

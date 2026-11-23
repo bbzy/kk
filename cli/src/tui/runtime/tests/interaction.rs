@@ -188,6 +188,7 @@ fn streaming_publication_unlocks_before_the_history_process_exits() {
             Completed {
                 id: 2,
                 message: Message::HistoryBatch {
+                    fill_page: false,
                     ticket: ticket.clone(),
                     batch: Batch {
                         rows: vec![row],

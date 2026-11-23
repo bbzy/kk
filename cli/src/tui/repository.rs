@@ -25,6 +25,7 @@ pub(super) enum Query {
 type Response = Result<Vec<u8>, String>;
 
 pub(super) enum Request {
+    CachedPreview(Preview, oneshot::Sender<Result<Option<Vec<u8>>, String>>),
     Read(Query, oneshot::Sender<Response>),
     Preview(
         Preview,
@@ -44,6 +45,11 @@ pub(super) fn channel() -> (Client, mpsc::UnboundedReceiver<Request>) {
 impl Client {
     pub async fn read(&self, query: Query) -> Response {
         self.request(|reply| Request::Read(query, reply)).await
+    }
+
+    pub async fn cached_preview(&self, preview: Preview) -> Result<Option<Vec<u8>>, String> {
+        self.request(|reply| Request::CachedPreview(preview, reply))
+            .await
     }
 
     pub async fn preview(
@@ -84,6 +90,12 @@ pub(super) fn serve(command: &CommandHelper, mut requests: mpsc::UnboundedReceiv
                 }
             };
             let (query, reply) = match request {
+                Request::CachedPreview(preview, reply) => {
+                    if !reply.is_closed() {
+                        drop(reply.send(Ok(previews.lookup(command, &preview).await)));
+                    }
+                    continue;
+                }
                 Request::Read(query, reply) => (query, reply),
                 Request::Preview(preview, token, reply) => {
                     if !reply.is_closed() && !token.is_cancelled() {
