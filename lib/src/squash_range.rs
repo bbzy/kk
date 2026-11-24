@@ -406,7 +406,7 @@ impl RangeSquashPlan {
             first.id()
         }
         .clone();
-        let mut trees = HashMap::new();
+        let mut builders: Vec<_> = chain.iter().map(|_| None).collect();
         let mut processed = HashMap::new();
         for file in files {
             let path = file.path.as_ref();
@@ -574,11 +574,9 @@ impl RangeSquashPlan {
                             continue;
                         }
 
-                        let commit = &chain[index];
-                        let tree = trees.remove(commit.id()).unwrap_or_else(|| commit.tree());
-                        let mut builder = MergedTreeBuilder::new(tree);
+                        let builder = builders[index]
+                            .get_or_insert_with(|| MergedTreeBuilder::new(chain[index].tree()));
                         builder.set_or_remove(path.clone(), value);
-                        trees.insert(commit.id().clone(), builder.write_tree().await?);
                     }
                 }
 
@@ -597,6 +595,13 @@ impl RangeSquashPlan {
                 }
                 error => error,
             })?;
+        }
+
+        let mut trees = HashMap::new();
+        for (commit, builder) in chain.iter().zip(builders) {
+            if let Some(builder) = builder {
+                trees.insert(commit.id().clone(), builder.write_tree().await?);
+            }
         }
 
         if forward && let Some(remaining) = trees.get(head.id()).cloned() {
