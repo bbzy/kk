@@ -27,6 +27,7 @@ use crate::backend::BackendError;
 use crate::backend::BackendResult;
 use crate::backend::CommitId;
 use crate::backend::CopyRecord;
+use crate::backend::FileId;
 use crate::backend::TreeValue;
 use crate::commit::Commit;
 use crate::merge::Merge;
@@ -81,6 +82,12 @@ pub enum SquashRangeError {
 struct FileSnapshot {
     value: Option<TreeValue>,
     bytes: Option<Vec<u8>>,
+}
+
+struct WrittenBlob<'a> {
+    path: &'a RepoPath,
+    bytes: Vec<u8>,
+    id: FileId,
 }
 
 impl FileSnapshot {
@@ -155,13 +162,14 @@ impl FileSnapshot {
         })
     }
 
-    async fn with_content(
+    async fn with_content<'a>(
         &self,
         repo: &dyn Repo,
-        path: &RepoPath,
+        path: &'a RepoPath,
         bytes: Option<Vec<u8>>,
         executable: bool,
         creation: &Self,
+        last_write: &mut Option<WrittenBlob<'a>>,
     ) -> BackendResult<Option<TreeValue>> {
         let Some(bytes) = bytes else {
             return Ok(None);
@@ -172,8 +180,19 @@ impl FileSnapshot {
         };
         let id = if template.bytes.as_ref() == Some(&bytes) {
             id.clone()
+        } else if let Some(blob) = last_write.as_ref()
+            && blob.path == path
+            && blob.bytes == bytes
+        {
+            blob.id.clone()
         } else {
-            repo.store().write_file(path, &mut bytes.as_slice()).await?
+            let id = repo.store().write_file(path, &mut bytes.as_slice()).await?;
+            *last_write = Some(WrittenBlob {
+                path,
+                bytes,
+                id: id.clone(),
+            });
+            id
         };
         Ok(Some(TreeValue::File {
             id,
@@ -584,6 +603,7 @@ impl RangeSquashPlan {
                             .collect()
                     };
                     let target = &snapshots[if forward { base_index } else { head_index }];
+                    let mut last_write = None;
                     for (index, bytes) in projected.into_iter().enumerate() {
                         if forward && index == base_index {
                             continue;
@@ -603,7 +623,7 @@ impl RangeSquashPlan {
                             creation.executable()
                         };
                         let value = old
-                            .with_content(repo, path, bytes, executable, creation)
+                            .with_content(repo, path, bytes, executable, creation, &mut last_write)
                             .await?;
                         if value == old.value {
                             continue;
