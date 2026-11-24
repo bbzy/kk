@@ -663,7 +663,13 @@ impl<'matcher> TreeWalkVisitor<'matcher> for TreeDiffVisitor<'matcher> {
         (trees1, trees2): Self::Work,
         queue: &mut TreeWalkQueue<'matcher, Self::Work, Self::Item>,
     ) {
-        for (basename, diff) in merged_tree_entry_diff(&trees1, &trees2) {
+        let entries = if let Some(name) = self.matcher.single_child(dir) {
+            let diff = Diff::new(trees1.value(name), trees2.value(name));
+            Either::Left(diff.is_changed().then_some((name, diff)).into_iter())
+        } else {
+            Either::Right(merged_tree_entry_diff(&trees1, &trees2))
+        };
+        for (basename, diff) in entries {
             let path = dir.join(basename);
             let tree_before = diff.before.is_tree();
             let tree_after = diff.after.is_tree();
