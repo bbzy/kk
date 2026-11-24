@@ -47,6 +47,12 @@ struct Pending {
     bytes: usize,
 }
 
+impl Pending {
+    fn fits(&self, size: usize) -> bool {
+        self.bytes.saturating_add(size) <= MAX_BYTES && self.blobs.len() < 8192
+    }
+}
+
 impl<'a> Batch<'a> {
     pub(crate) fn new(backend: &'a GitBackend, state: &'a State) -> Self {
         Self {
@@ -57,7 +63,23 @@ impl<'a> Batch<'a> {
     }
 
     /// Returns the blob ID after retaining its converted contents or writing it normally.
-    pub async fn stage(&self, mut input: impl AsyncRead + Send + Unpin) -> BackendResult<FileId> {
+    pub async fn stage(&self, input: impl AsyncRead + Send + Unpin) -> BackendResult<FileId> {
+        self.stage_inner(input, false).await
+    }
+
+    /// Conversions can span the whole tree. Publish full segments as the scan proceeds.
+    pub async fn stage_lfs_conversion(
+        &self,
+        input: impl AsyncRead + Send + Unpin,
+    ) -> BackendResult<FileId> {
+        self.stage_inner(input, true).await
+    }
+
+    async fn stage_inner(
+        &self,
+        mut input: impl AsyncRead + Send + Unpin,
+        flush_full: bool,
+    ) -> BackendResult<FileId> {
         let mut bytes = Vec::new();
         input.read_to_end(&mut bytes).await.map_err(write_error)?;
         let oid = gix::objs::compute_hash(
@@ -68,8 +90,14 @@ impl<'a> Batch<'a> {
         .map_err(write_error)?;
         let mut pending = self.objects.lock().unwrap();
         if !pending.blobs.contains_key(&oid) {
-            if pending.bytes.saturating_add(bytes.len()) <= MAX_BYTES && pending.blobs.len() < 8192
+            if flush_full
+                && bytes.len() <= MAX_BYTES
+                && pending.blobs.len() >= MIN_BLOBS
+                && !pending.fits(bytes.len())
             {
+                self.write_pending(std::mem::take(&mut *pending))?;
+            }
+            if pending.fits(bytes.len()) {
                 pending.bytes += bytes.len();
                 pending.blobs.insert(oid, bytes);
             } else {
@@ -81,8 +109,13 @@ impl<'a> Batch<'a> {
     }
 
     /// Makes every staged blob visible through the standard Git object store.
-    pub fn finish(self) -> BackendResult<()> {
-        let mut blobs = self.objects.into_inner().unwrap().blobs;
+    pub fn finish(mut self) -> BackendResult<()> {
+        let pending = std::mem::take(self.objects.get_mut().unwrap());
+        self.write_pending(pending)
+    }
+
+    fn write_pending(&self, pending: Pending) -> BackendResult<()> {
+        let mut blobs = pending.blobs;
         if blobs.len() >= MIN_BLOBS {
             let repo = self.backend.git_repo();
             // Search one view of the indexes. A concurrent insertion of identical bytes is harmless.
@@ -314,6 +347,35 @@ mod tests {
         drop(batch);
         let oid = ObjectId::try_from(id.as_bytes())?;
         assert_eq!(backend.git_repo().find_blob(oid)?.data, oversized);
+        Ok(())
+    }
+
+    #[test]
+    fn converted_blobs_publish_full_segments_at_the_byte_limit() -> TestResult {
+        let dir = new_temp_dir();
+        let backend = GitBackend::init_internal(&settings(), dir.path(), Kind::Sha1)?;
+        let batch = backend.snapshot_blob_batch();
+        let mut ids = Vec::new();
+        for i in 0..=MIN_BLOBS {
+            let bytes = vec![i as u8; MAX_BYTES / MIN_BLOBS];
+            ids.push(block_on(batch.stage_lfs_conversion(bytes.as_slice()))?);
+        }
+
+        let git = gix::open(backend.git_repo_path())?;
+        for (i, id) in ids[..MIN_BLOBS].iter().enumerate() {
+            let oid = ObjectId::try_from(id.as_bytes())?;
+            assert_eq!(
+                git.find_blob(oid)?.data,
+                vec![i as u8; MAX_BYTES / MIN_BLOBS]
+            );
+        }
+        let last = ObjectId::try_from(ids[MIN_BLOBS].as_bytes())?;
+        assert!(git.try_find_object(last)?.is_none());
+        batch.finish()?;
+        assert_eq!(
+            git.find_blob(last)?.data,
+            vec![MIN_BLOBS as u8; MAX_BYTES / MIN_BLOBS]
+        );
         Ok(())
     }
 

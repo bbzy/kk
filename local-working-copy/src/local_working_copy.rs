@@ -4060,11 +4060,13 @@ impl FileSnapshotter<'_> {
             })?;
         #[cfg(feature = "git")]
         if !conversion.is_lfs
-            && !conversion.was_recorded_lfs
             && let Some(batch) = self.blob_batch
             && let Some((_, name)) = path.split()
             && !matches!(name.as_internal_str(), ".gitattributes" | ".gitignore" | ".kklfs")
         {
+            if conversion.was_recorded_lfs {
+                return Ok(batch.stage_lfs_conversion(contents).await?);
+            }
             return Ok(batch.stage(contents).await?);
         }
         Ok(self.store().write_file(path, &mut contents).await?)
