@@ -86,7 +86,11 @@ impl SharedSkeleton {
     }
 
     pub(super) fn hop(&self, pos: Pos) -> Option<(i64, Pos)> {
-        self.0.hop(pos).ok().flatten()
+        self.0
+            .chain_edge_at(pos.0)
+            .ok()
+            .flatten()
+            .map(|(chain, edge)| (chain, Pos(edge.tail)))
     }
 
     /// Race the two available locators: membership in an already reached chain
@@ -119,9 +123,8 @@ impl SharedSkeleton {
             head = child;
             link = self.0.link(head)?;
             if link & ORDINARY == 0 {
-                return Ok(self
-                    .0
-                    .chain_from_head(head, pos.0)?
+                let (chain, _) = self.0.chain_from_head(head, link, pos.0)?;
+                return Ok(Some(chain)
                     .filter(|chain| chains.get(chain).is_some_and(|&first| pos <= first)));
             }
         }
@@ -167,12 +170,15 @@ impl QuerySkeleton {
         if targets.contains(&pos) {
             return Ok(pos);
         }
-        let Some((chain, tail)) = self.hop(pos) else {
+        let Some((_, edge)) = self.shared.0.chain_edge_at(pos.0).ok().flatten() else {
             return Ok(pos);
         };
-        let mut next = tail;
+        let mut next = Pos(edge.tail);
         for &target in targets {
-            if target > next && target < pos && self.in_chain(target, chain)? {
+            if target > next
+                && target < pos
+                && self.shared.0.data.tree_contains(edge.members, target.0)?
+            {
                 next = target;
             }
         }
@@ -514,8 +520,11 @@ impl Skeleton {
         Ok(())
     }
 
-    fn node(&self, pos: u32) -> io::Result<(u32, Vec<u64>)> {
-        let link = self.link(pos)?;
+    fn node_edge_refs(
+        &self,
+        pos: u32,
+        link: u64,
+    ) -> io::Result<(u32, impl Iterator<Item = u64> + use<>)> {
         if link & ORDINARY != 0 {
             return Err(invalid());
         }
@@ -525,18 +534,15 @@ impl Skeleton {
         }
         let count = u32_at(bytes, 8)? as usize;
         let edges = u64_at(bytes, 16)?;
-        let mut result = Vec::with_capacity(count.min(1024));
         if count != 0 {
             self.data.read(
                 false,
                 edges,
                 count.checked_mul(EDGE_SIZE).ok_or_else(invalid)?,
             )?;
-            for i in 0..count {
-                result.push(edges + (i * EDGE_SIZE) as u64);
-            }
         }
-        Ok((u32_at(bytes, 4)?, result))
+        let references = (0..count).map(move |i| edges + (i * EDGE_SIZE) as u64);
+        Ok((u32_at(bytes, 4)?, references))
     }
 
     fn put_node(&mut self, pos: u32, children: u32, edges: &[Edge]) -> io::Result<()> {
@@ -585,17 +591,20 @@ impl Skeleton {
     }
 
     fn edges(&self, pos: u32) -> io::Result<(u32, Vec<Edge>)> {
-        let (children, references) = self.node(pos)?;
+        let (children, references) = self.node_edge_refs(pos, self.link(pos)?)?;
         Ok((
             children,
             references
-                .into_iter()
                 .map(|r| self.edge(r))
                 .collect::<io::Result<Vec<_>>>()?,
         ))
     }
 
     fn chain_at(&self, pos: u32) -> io::Result<Option<i64>> {
+        Ok(self.chain_edge_at(pos)?.map(|(chain, _)| chain))
+    }
+
+    fn chain_edge_at(&self, pos: u32) -> io::Result<Option<(i64, Edge)>> {
         let mut head = pos;
         let mut link = self.link(head)?;
         if link & ORDINARY == 0 {
@@ -612,24 +621,17 @@ impl Skeleton {
                 break;
             }
         }
-        self.chain_from_head(head, pos)
+        self.chain_from_head(head, link, pos).map(Some)
     }
 
-    fn chain_from_head(&self, head: u32, pos: u32) -> io::Result<Option<i64>> {
-        for reference in self.node(head)?.1 {
+    fn chain_from_head(&self, head: u32, link: u64, pos: u32) -> io::Result<(i64, Edge)> {
+        for reference in self.node_edge_refs(head, link)?.1 {
             let edge = self.edge(reference)?;
             if edge.tail < pos && pos <= edge.first && self.data.tree_contains(edge.members, pos)? {
-                return Ok(Some(reference as i64));
+                return Ok((reference as i64, edge));
             }
         }
         Err(invalid())
-    }
-
-    fn hop(&self, pos: Pos) -> io::Result<Option<(i64, Pos)>> {
-        let Some(chain) = self.chain_at(pos.0)? else {
-            return Ok(None);
-        };
-        Ok(Some((chain, Pos(self.edge(chain as u64)?.tail))))
     }
 
     fn build(index: &CompositeCommitIndex) -> io::Result<Self> {
