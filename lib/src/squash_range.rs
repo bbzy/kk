@@ -84,7 +84,11 @@ struct FileSnapshot {
 }
 
 impl FileSnapshot {
-    async fn read(tree: &MergedTree, path: &RepoPath) -> Result<Self, SquashRangeError> {
+    async fn read(
+        tree: &MergedTree,
+        path: &RepoPath,
+        previous_at_path: Option<&Self>,
+    ) -> Result<Self, SquashRangeError> {
         let mut parent = path.parent();
         while let Some(dir) = parent.filter(|dir| !dir.is_root()) {
             if !matches!(
@@ -105,6 +109,16 @@ impl FileSnapshot {
         let bytes = match &value {
             None => None,
             Some(TreeValue::File { id, .. }) => {
+                if let Some(previous) = previous_at_path
+                    && let Some(TreeValue::File { id: old_id, .. }) = &previous.value
+                    && old_id == id
+                {
+                    return Ok(Self {
+                        value,
+                        bytes: previous.bytes.clone(),
+                    });
+                }
+
                 let mut bytes = Vec::new();
                 tree.store()
                     .read_file(path, id)
@@ -478,6 +492,7 @@ impl RangeSquashPlan {
                         vec![path.clone(); head_index + 1]
                     };
                     let mut snapshots = Vec::new();
+                    let mut previous_path = None;
                     let mut overlapping = false;
                     for (commit, historical_path) in chain.iter().zip(&historical_paths) {
                         if historical_path
@@ -504,7 +519,13 @@ impl RangeSquashPlan {
                             overlapping = true;
                         }
 
-                        snapshots.push(FileSnapshot::read(&commit.tree(), historical_path).await?);
+                        let previous = snapshots
+                            .last()
+                            .filter(|_| previous_path == Some(historical_path));
+                        let snapshot =
+                            FileSnapshot::read(&commit.tree(), historical_path, previous).await?;
+                        snapshots.push(snapshot);
+                        previous_path = Some(historical_path);
                     }
 
                     found_file |= snapshots[base_index..]
