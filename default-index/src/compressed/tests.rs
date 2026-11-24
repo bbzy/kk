@@ -27,6 +27,13 @@ fn repeated_sweeps_share_exact_parents_including_octopus_merges() {
         assert_eq!(query(), vec![Pos(2)]);
     }
     let table = cache.table.get().unwrap().as_ref().unwrap();
+    let targets = vec![Pos(5), Pos(3), Pos(2), Pos(1), Pos(0)];
+    assert_eq!(
+        index
+            .commits()
+            .wide_merge_heads(targets.clone(), cache.loaded()),
+        index.commits().heads_pos(targets)
+    );
     for i in 0..index.commits().num_commits() {
         let pos = Pos(i);
         assert_eq!(

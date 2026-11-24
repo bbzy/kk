@@ -25,8 +25,14 @@ pub(super) struct SweepParentCache {
     table: OnceLock<Option<CompactParents>>,
 }
 
+impl SweepParentCache {
+    pub(super) fn loaded(&self) -> Option<&CompactParents> {
+        self.table.get()?.as_ref()
+    }
+}
+
 #[derive(Debug)]
-struct CompactParents {
+pub(super) struct CompactParents {
     offsets: Vec<u32>,
     parents: Vec<Pos>,
 }
@@ -60,7 +66,7 @@ impl CompactParents {
         Some(Self { offsets, parents })
     }
 
-    fn at(&self, pos: Pos) -> &[Pos] {
+    pub(super) fn at(&self, pos: Pos) -> &[Pos] {
         let i = pos.0 as usize;
         &self.parents[self.offsets[i] as usize..self.offsets[i + 1] as usize]
     }

@@ -277,7 +277,6 @@ fn no_cache_is_built_when_no_selected_ancestor_can_be_reached() {
 fn repeated_target_positions_keep_current_edge_kinds_and_missing_edges() {
     let dir = TempDir::new().unwrap();
     let index = cached_index(dir.path(), &[vec![], vec![0], vec![0], vec![1]]);
-    let commits = index.as_composite().commits();
     let mut walk = RevsetGraphWalk::new(Box::new(EagerRevWalk::new(std::iter::empty())), true);
     let ancestor = GlobalCommitPosition(1);
     let tip = GlobalCommitPosition(3);
@@ -287,7 +286,7 @@ fn repeated_target_positions_keep_current_edge_kinds_and_missing_edges() {
         GraphEdge::direct(ancestor),
         GraphEdge::indirect(sibling),
     ];
-    walk.remove_transitive_edges(commits, &mut first);
+    walk.remove_transitive_edges(index.as_composite(), &mut first);
     assert_eq!(
         first,
         [GraphEdge::indirect(tip), GraphEdge::indirect(sibling)]
@@ -298,7 +297,7 @@ fn repeated_target_positions_keep_current_edge_kinds_and_missing_edges() {
         GraphEdge::indirect(ancestor),
         GraphEdge::direct(sibling),
     ];
-    walk.remove_transitive_edges(commits, &mut second);
+    walk.remove_transitive_edges(index.as_composite(), &mut second);
     assert_eq!(
         second,
         [
@@ -331,7 +330,7 @@ fn wide_merge_keeps_order_edge_kinds_and_missing_ancestors() {
         GraphEdge::direct(pos(7)),
         GraphEdge::indirect(pos(3)),
     ];
-    walk.remove_transitive_edges(index.as_composite().commits(), &mut edges);
+    walk.remove_transitive_edges(index.as_composite(), &mut edges);
     assert_eq!(
         edges,
         [
@@ -349,7 +348,7 @@ fn wide_merge_keeps_order_edge_kinds_and_missing_ancestors() {
 
     let mut reordered: Vec<_> = (1..=9).map(|n| GraphEdge::indirect(pos(n))).collect();
     reordered.extend([GraphEdge::missing(pos(5)), GraphEdge::direct(pos(9))]);
-    walk.remove_transitive_edges(index.as_composite().commits(), &mut reordered);
+    walk.remove_transitive_edges(index.as_composite(), &mut reordered);
     assert_eq!(walk.wide_heads.len(), 1);
     assert_eq!(
         reordered,
@@ -387,7 +386,7 @@ fn wide_heads_match_heap_across_bitmap_words() {
     ] {
         let targets: Vec<_> = positions.into_iter().map(GlobalCommitPosition).collect();
         assert_eq!(
-            commits.wide_merge_heads(targets.clone()),
+            commits.wide_merge_heads(targets.clone(), None),
             commits.heads_pos(targets)
         );
     }
