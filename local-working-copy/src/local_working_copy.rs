@@ -1074,6 +1074,16 @@ fn sparse_patterns_from_proto(
     sparse_patterns
 }
 
+#[cfg(feature = "git")]
+const MIN_PARALLEL_SPARSE_REMOVALS: usize = 4096;
+
+struct CheckoutChanges {
+    stats: CheckoutStats,
+    preserves_coverage: bool,
+    changed: Vec<(RepoPathBuf, FileState)>,
+    deleted: HashSet<RepoPathBuf>,
+}
+
 /// Defers empty-parent removal while adjacent entries use the same directory.
 /// Dropping this guard also completes cleanup on a failed checkout.
 #[derive(Default)]
@@ -4275,9 +4285,8 @@ impl TreeState {
             .await?
             .0;
         let removed_stats = self
-            .update(&tree, &empty_tree, &removed_matcher, false)
-            .await?
-            .0;
+            .remove_sparse_paths(&tree, &empty_tree, &removed_matcher)
+            .await?;
         self.sparse_patterns = sparse_patterns;
         assert_eq!(added_stats.updated_files, 0);
         assert_eq!(added_stats.removed_files, 0);
@@ -4292,13 +4301,148 @@ impl TreeState {
         })
     }
 
+    async fn remove_sparse_paths(
+        &mut self,
+        tree: &MergedTree,
+        empty: &MergedTree,
+        matcher: &dyn Matcher,
+    ) -> Result<CheckoutStats, CheckoutError> {
+        #[cfg(feature = "git")]
+        if self.file_states.all().paths().len() >= MIN_PARALLEL_SPARSE_REMOVALS
+            && self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>().is_some()
+            && tree.tree_ids().is_resolved()
+            && let Some(groups) = self.sparse_removal_groups(tree, matcher).await?
+        {
+            let state = &*self;
+            let stop = AtomicBool::new(false);
+            let cancelled = &stop;
+            let results = std::thread::scope(|scope| {
+                let mut workers = Vec::new();
+                for paths in groups {
+                    let worker = std::thread::Builder::new()
+                        .spawn_scoped(scope, move || {
+                            let partition = PrefixMatcher::new(paths);
+                            let selection = IntersectionMatcher::new(matcher, partition);
+                            state
+                                .update_files(tree, empty, &selection, false, Some(cancelled))
+                                .block_on()
+                                .inspect_err(|_| cancelled.store(true, AtomicOrdering::Relaxed))
+                        })
+                        .map_err(|err| {
+                            cancelled.store(true, AtomicOrdering::Relaxed);
+                            CheckoutError::Other {
+                                message: "Failed to start sparse checkout worker".to_owned(),
+                                err: err.into(),
+                            }
+                        })?;
+                    workers.push(worker);
+                }
+                workers
+                    .into_iter()
+                    .map(|worker| worker.join().unwrap())
+                    .collect::<Result<Vec<_>, _>>()
+            })?;
+            let mut changed = Vec::new();
+            let mut deleted = HashSet::new();
+            let mut stats = CheckoutStats::default();
+            for result in results {
+                stats.removed_files += result.stats.removed_files;
+                stats.skipped_files += result.stats.skipped_files;
+                changed.extend(result.changed);
+                deleted.extend(result.deleted);
+            }
+            changed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            self.file_states.merge_in(changed, &deleted);
+            return Ok(stats);
+        }
+        Ok(self.update(tree, empty, matcher, false).await?.0)
+    }
+
+    #[cfg(feature = "git")]
+    async fn sparse_removal_groups(
+        &self,
+        tree: &MergedTree,
+        matcher: &dyn Matcher,
+    ) -> Result<Option<Vec<Vec<RepoPathBuf>>>, CheckoutError> {
+        let count = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4);
+        if count < 2 || matcher.visit(RepoPath::root()).is_nothing() {
+            return Ok(None);
+        }
+        let roots = tree.trees().await?;
+        let root = roots.as_resolved().expect("resolved tree");
+        let mut groups = vec![(0, Vec::new()); count];
+        let mut selected = 0;
+        for entry in root.data().entries() {
+            let path = RepoPath::root().join(entry.name());
+            let directory = matches!(entry.value(), TreeValue::Tree(_));
+            let length = if directory {
+                let visit = matcher.visit(&path);
+                if visit.is_nothing() {
+                    continue;
+                }
+                let states = self.file_states.all().prefixed(&path);
+                if matches!(visit, jj_core::matchers::Visit::AllRecursively) {
+                    states.paths().len()
+                } else {
+                    states.paths().filter(|leaf| matcher.matches(leaf)).count()
+                }
+            } else if matcher.matches(&path) {
+                1
+            } else {
+                continue;
+            };
+            selected += length;
+            let group = if directory {
+                groups.iter_mut().min_by_key(|(weight, _)| *weight).unwrap()
+            } else {
+                &mut groups[0]
+            };
+            group.0 += length;
+            group.1.push(path);
+        }
+        groups.retain(|(_, paths)| !paths.is_empty());
+        if selected < MIN_PARALLEL_SPARSE_REMOVALS || groups.len() < 2 {
+            return Ok(None);
+        }
+        let mut identities = HashSet::new();
+        for path in groups.iter().flat_map(|(_, paths)| paths) {
+            // Different Git names may refer to the same on-disk directory.
+            // Keep the normal ordered update for missing or aliased root entries.
+            let disk_path = path.to_fs_path(self.working_copy_path())?;
+            let Ok(identity) = FileIdentity::from_symlink_path(disk_path) else {
+                return Ok(None);
+            };
+            if !identities.insert(identity) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(groups.into_iter().map(|(_, paths)| paths).collect()))
+    }
+
     async fn update(
         &mut self,
         old_tree: &MergedTree,
         new_tree: &MergedTree,
         matcher: &dyn Matcher,
-        mut preserves_coverage: bool,
+        preserves_coverage: bool,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
+        let changes = self
+            .update_files(old_tree, new_tree, matcher, preserves_coverage, None)
+            .await?;
+        self.file_states.merge_in(changes.changed, &changes.deleted);
+        Ok((changes.stats, changes.preserves_coverage))
+    }
+
+    async fn update_files(
+        &self,
+        old_tree: &MergedTree,
+        new_tree: &MergedTree,
+        matcher: &dyn Matcher,
+        mut preserves_coverage: bool,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<CheckoutChanges, CheckoutError> {
         // TODO: maybe it's better not include the skipped counts in the "intended"
         // counts
         let mut stats = CheckoutStats {
@@ -4717,6 +4861,9 @@ impl TreeState {
             };
 
         while let Some((path, data)) = diff_stream.next().await {
+            if cancelled.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+                break;
+            }
             let (before, after) = data?;
             let apply_eol_conversion = true;
             #[cfg(feature = "git")]
@@ -4759,10 +4906,13 @@ impl TreeState {
             changed_file_states.sort_unstable_by(|(path1, _), (path2, _)| path1.cmp(path2));
         }
 
-        self.file_states
-            .merge_in(changed_file_states, &deleted_files);
         preserves_coverage &= stats.skipped_files == 0;
-        Ok((stats, preserves_coverage))
+        Ok(CheckoutChanges {
+            stats,
+            preserves_coverage,
+            changed: changed_file_states,
+            deleted: deleted_files,
+        })
     }
 
     /// Sets the current tree to `new_tree` without touching the files on
