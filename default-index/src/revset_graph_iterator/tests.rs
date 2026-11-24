@@ -272,3 +272,39 @@ fn no_cache_is_built_when_no_selected_ancestor_can_be_reached() {
     );
     assert!(!dir.path().join("skeleton.sqlite").exists());
 }
+
+#[test]
+fn repeated_target_positions_keep_current_edge_kinds_and_missing_edges() {
+    let dir = TempDir::new().unwrap();
+    let index = cached_index(dir.path(), &[vec![], vec![0], vec![0], vec![1]]);
+    let commits = index.as_composite().commits();
+    let mut walk = RevsetGraphWalk::new(Box::new(EagerRevWalk::new(std::iter::empty())), true);
+    let ancestor = GlobalCommitPosition(1);
+    let tip = GlobalCommitPosition(3);
+    let sibling = GlobalCommitPosition(2);
+    let mut first = vec![
+        GraphEdge::indirect(tip),
+        GraphEdge::direct(ancestor),
+        GraphEdge::indirect(sibling),
+    ];
+    walk.remove_transitive_edges(commits, &mut first);
+    assert_eq!(
+        first,
+        [GraphEdge::indirect(tip), GraphEdge::indirect(sibling)]
+    );
+    let mut second = vec![
+        GraphEdge::direct(tip),
+        GraphEdge::missing(ancestor),
+        GraphEdge::indirect(ancestor),
+        GraphEdge::direct(sibling),
+    ];
+    walk.remove_transitive_edges(commits, &mut second);
+    assert_eq!(
+        second,
+        [
+            GraphEdge::direct(tip),
+            GraphEdge::missing(ancestor),
+            GraphEdge::direct(sibling)
+        ]
+    );
+}

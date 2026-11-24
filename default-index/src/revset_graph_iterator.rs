@@ -17,8 +17,10 @@ use std::cmp::min;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 
+use clru::CLruCache;
 use itertools::Itertools as _;
 use jj_core::backend::CommitId;
 use jj_core::graph::GraphEdge;
@@ -142,6 +144,9 @@ pub(super) struct RevsetGraphWalk<'a> {
     /// Edges for commits not in the input set.
     edges: BTreeMap<GlobalCommitPosition, Rc<[CommitGraphEdge]>>,
     target_ids: TargetIds,
+    // Target ancestry is fixed for this walk. Cache only positions to remove;
+    // each caller supplies its own edge order, kinds, and missing edges.
+    transitive_targets: CLruCache<Vec<GlobalCommitPosition>, SmallVec<[GlobalCommitPosition; 4]>>,
     skip_transitive_edges: bool,
     skeleton: Option<QuerySkeleton>,
     cache_attempted: bool,
@@ -155,6 +160,7 @@ impl<'a> RevsetGraphWalk<'a> {
             min_position: GlobalCommitPosition::MAX,
             edges: Default::default(),
             target_ids: TargetIds::new(),
+            transitive_targets: CLruCache::new(NonZeroUsize::new(128).unwrap()),
             skip_transitive_edges,
             skeleton: None,
             cache_attempted: false,
@@ -419,7 +425,15 @@ impl<'a> RevsetGraphWalk<'a> {
             return;
         };
 
+        if min_pos == max_pos {
+            return;
+        }
         let targets: Vec<_> = reachable_positions(edges).collect();
+        let cacheable = targets.len() <= 8;
+        if cacheable && let Some(unwanted) = self.transitive_targets.get(&targets) {
+            edges.retain(|edge| edge.is_missing() || !unwanted.contains(&edge.target));
+            return;
+        }
         let cached_edges = &self.edges;
         let skeleton = &mut self.skeleton;
         let mut enqueue_parents = |work: &mut Vec<GlobalCommitPosition>,
@@ -430,6 +444,9 @@ impl<'a> RevsetGraphWalk<'a> {
                 work.extend(reachable_positions(edges).filter(|&pos| pos >= min_pos));
             } else {
                 for parent in entry.parent_positions() {
+                    if parent < min_pos {
+                        continue;
+                    }
                     let next = match skeleton.as_mut() {
                         Some(cache) => cache.next_on_chain(parent, &targets),
                         None => Ok(parent),
@@ -474,6 +491,14 @@ impl<'a> RevsetGraphWalk<'a> {
         }
 
         edges.retain(|edge| edge.is_missing() || !unwanted.get(edge.target));
+        if cacheable {
+            let removed = targets
+                .iter()
+                .copied()
+                .filter(|&pos| unwanted.get(pos))
+                .collect();
+            self.transitive_targets.put(targets, removed);
+        }
     }
 
     fn consume_to(
