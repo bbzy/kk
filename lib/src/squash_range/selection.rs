@@ -172,8 +172,14 @@ pub(super) fn project(
     selection: Option<&[LineSelection]>,
     forward: bool,
 ) -> Result<Vec<Option<Vec<u8>>>, SquashRangeError> {
-    let text = |index: usize| snapshots[index].as_deref().unwrap_or_default();
-    let head_index = snapshots.len() - 1;
+    // Equal neighbors have identical line identities and projections. Keep the
+    // base as a run boundary because whole-file selection treats it separately.
+    let (earlier, source) = snapshots.split_at(base_index);
+    let mut runs: Vec<_> = earlier.chunk_by(|a, b| a == b).collect();
+    let base_index = runs.len();
+    runs.extend(source.chunk_by(|a, b| a == b));
+    let text = |index: usize| runs[index][0].as_deref().unwrap_or_default();
+    let head_index = runs.len() - 1;
     let base = text(base_index);
     let head = text(head_index);
     for (index, selection) in selection.unwrap_or_default().iter().enumerate() {
@@ -194,7 +200,7 @@ pub(super) fn project(
     // together, while unrelated intermediate edits keep their own history.
     let mut next_id = lines(text(0)).len();
     let mut identities: Vec<Vec<usize>> = vec![(0..next_id).collect()];
-    for i in 1..snapshots.len() {
+    for i in 1..runs.len() {
         let before = &identities[i - 1];
         let mut after = Vec::new();
         let mut offset = 0;
@@ -276,10 +282,13 @@ pub(super) fn project(
 
     let target_index = if forward { base_index } else { head_index };
     let target = text(target_index);
-    let mut result = Vec::new();
-    for (i, snapshot) in snapshots.iter().enumerate() {
+    let mut result = Vec::with_capacity(snapshots.len());
+    for (i, run) in runs.iter().enumerate() {
         if selection.is_none() && (forward || i >= base_index) {
-            result.push(snapshots[target_index].clone());
+            result.extend(std::iter::repeat_n(
+                runs[target_index][0].clone(),
+                run.len(),
+            ));
             continue;
         }
 
@@ -298,13 +307,13 @@ pub(super) fn project(
         })
         .collect();
         let projected = apply(text(i), target, &changes)?;
-        let exists =
-            snapshots[target_index].is_some() && (snapshot.is_some() || selection.is_none());
-        result.push(if projected.is_empty() && !exists {
+        let exists = runs[target_index][0].is_some() && (run[0].is_some() || selection.is_none());
+        let value = if projected.is_empty() && !exists {
             None
         } else {
             Some(projected)
-        });
+        };
+        result.extend(std::iter::repeat_n(value, run.len()));
     }
 
     Ok(result)
@@ -361,6 +370,42 @@ mod tests {
         assert_eq!(
             project(&snapshots, 1, None, false).unwrap(),
             history(&["a\nB\n", "A\nB\n", "A\nB\n"])
+        );
+    }
+
+    #[test]
+    fn identical_snapshots_across_base_preserve_earlier_edits() {
+        let snapshots = history(&["a\nb\n", "A\nb\n", "A\nb\n", "A\nb\n", "A\nB\n"]);
+        assert_eq!(
+            project(&snapshots, 2, None, false).unwrap(),
+            history(&["a\nB\n", "A\nB\n", "A\nB\n", "A\nB\n", "A\nB\n"])
+        );
+    }
+
+    #[test]
+    fn adjacent_empty_and_absent_snapshots_keep_their_existence() {
+        let snapshots = vec![
+            Some(vec![]),
+            Some(vec![]),
+            None,
+            None,
+            Some(b"x\n".to_vec()),
+            Some(b"x\n".to_vec()),
+        ];
+        let selection = LineSelection {
+            side: SelectionSide::Modified,
+            lines: 0..1,
+        };
+        assert_eq!(
+            project(&snapshots, 0, Some(&[selection]), true).unwrap(),
+            vec![
+                Some(vec![]),
+                Some(vec![]),
+                None,
+                None,
+                Some(vec![]),
+                Some(vec![])
+            ]
         );
     }
 
