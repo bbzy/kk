@@ -674,7 +674,7 @@ impl GitBackend {
                 .collect());
         }
         let git = self.lock_git_repo();
-        Ok(if self.shallow_root_ids(&git)?.contains(id) {
+        Ok(if self.shallow_root_ids(&git)?.binary_search(id).is_ok() {
             drop(git);
             self.raw_parent_ids(id)?
         } else {
@@ -710,11 +710,12 @@ impl GitBackend {
                 let maybe_oids = git_repo
                     .shallow_commits()
                     .map_err(|err| BackendError::Other(err.into()))?;
-                let commit_ids = maybe_oids.map_or(vec![], |oids| {
+                let mut commit_ids: Vec<_> = maybe_oids.map_or(vec![], |oids| {
                     oids.iter()
                         .map(|oid| CommitId::from_bytes(oid.as_bytes()))
                         .collect()
                 });
+                commit_ids.sort_unstable();
                 Ok(commit_ids)
             })
             .map(AsRef::as_ref)
@@ -1258,7 +1259,7 @@ impl GitBackend {
                 .map_err(|err| to_read_object_err(err, id))?
                 .ok_or_else(|| not_found_err(id))?;
             let is_shallow = self.history_graph()?.is_none()
-                && self.shallow_root_ids(&locked_repo)?.contains(id);
+                && self.shallow_root_ids(&locked_repo)?.binary_search(id).is_ok();
             commit_from_git_without_root_parent(id, &git_object, is_shallow)?
         };
         self.project_parents(id, &mut commit)?;
@@ -1786,7 +1787,7 @@ fn import_extra_metadata_entries_from_heads(
             .try_find_object(validate_git_object_id(git_repo, &id)?)
             .map_err(|err| to_read_object_err(err, &id))?
             .ok_or_else(|| not_found_err(&id))?;
-        let is_shallow = graph.is_none() && shallow_roots.contains(&id);
+        let is_shallow = graph.is_none() && shallow_roots.binary_search(&id).is_ok();
         // TODO(#1624): Should we read the root tree here and check if it has a
         // `.jjconflict-...` entries? That could happen if the user used `git` to e.g.
         // change the description of a commit with tree-level conflicts.
