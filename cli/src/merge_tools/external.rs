@@ -34,7 +34,6 @@ use super::MergeToolPartialResolutionError;
 use super::diff_working_copies::DiffEditWorkingCopies;
 use super::diff_working_copies::DiffType;
 use super::diff_working_copies::check_out_trees;
-use super::diff_working_copies::set_readonly_recursively;
 use super::resolve_files_one_by_one;
 use crate::config::CommandNameAndArgs;
 use crate::config::find_all_variables;
@@ -181,6 +180,26 @@ pub enum ExternalToolError {
     Io(#[source] std::io::Error),
 }
 
+fn write_merge_input(path: &Path, contents: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        // The initial descriptor can fill the file even though its mode is read-only.
+        std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o444)
+            .open(path)?
+            .write_all(contents)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, contents)?;
+        super::diff_working_copies::set_readonly_recursively(path)
+    }
+}
+
 async fn run_mergetool_external_single_file(
     editor: &ExternalMergeTool,
     store: &Store,
@@ -241,11 +260,12 @@ async fn run_mergetool_external_single_file(
         .iter()
         .map(|(role, contents)| -> Result<_, ConflictResolveError> {
             let path = temp_dir.path().join(format!("{role}{suffix}"));
-            std::fs::write(&path, contents).map_err(ExternalToolError::SetUpDir)?;
-            if *role != "output" {
-                // TODO: Should actually ignore the error here, or have a warning.
-                set_readonly_recursively(&path).map_err(ExternalToolError::SetUpDir)?;
+            if *role == "output" {
+                std::fs::write(&path, contents)
+            } else {
+                write_merge_input(&path, contents)
             }
+            .map_err(ExternalToolError::SetUpDir)?;
             Ok((*role, path.into()))
         })
         .try_collect()?;
