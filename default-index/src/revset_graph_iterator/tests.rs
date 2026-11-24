@@ -308,3 +308,42 @@ fn repeated_target_positions_keep_current_edge_kinds_and_missing_edges() {
         ]
     );
 }
+
+#[test]
+fn wide_merge_keeps_order_edge_kinds_and_missing_ancestors() {
+    let dir = TempDir::new().unwrap();
+    let mut parents = vec![vec![]];
+    parents.extend((1..=8).map(|_| vec![0]));
+    parents.push(vec![2, 5]);
+    let index = cached_index(dir.path(), &parents);
+    let mut walk = RevsetGraphWalk::new(Box::new(EagerRevWalk::new(std::iter::empty())), true);
+    let pos = GlobalCommitPosition;
+    let mut edges = vec![
+        GraphEdge::direct(pos(3)),
+        GraphEdge::missing(pos(2)),
+        GraphEdge::indirect(pos(8)),
+        GraphEdge::direct(pos(2)),
+        GraphEdge::indirect(pos(1)),
+        GraphEdge::direct(pos(9)),
+        GraphEdge::direct(pos(4)),
+        GraphEdge::direct(pos(5)),
+        GraphEdge::indirect(pos(6)),
+        GraphEdge::direct(pos(7)),
+        GraphEdge::indirect(pos(3)),
+    ];
+    walk.remove_transitive_edges(index.as_composite().commits(), &mut edges);
+    assert_eq!(
+        edges,
+        [
+            GraphEdge::direct(pos(3)),
+            GraphEdge::missing(pos(2)),
+            GraphEdge::indirect(pos(8)),
+            GraphEdge::indirect(pos(1)),
+            GraphEdge::direct(pos(9)),
+            GraphEdge::direct(pos(4)),
+            GraphEdge::indirect(pos(6)),
+            GraphEdge::direct(pos(7)),
+            GraphEdge::indirect(pos(3)),
+        ]
+    );
+}

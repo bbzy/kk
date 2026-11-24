@@ -428,9 +428,19 @@ impl<'a> RevsetGraphWalk<'a> {
         if min_pos == max_pos {
             return;
         }
-        let targets: Vec<_> = reachable_positions(edges).collect();
-        let cacheable = targets.len() <= 8;
-        if cacheable && let Some(unwanted) = self.transitive_targets.get(&targets) {
+        let mut targets: Vec<_> = reachable_positions(edges).collect();
+        if targets.len() > 8 {
+            // A reachable edge survives precisely when no other target descends
+            // from it. For wide merges, find all heads in one ordered walk.
+            targets.sort_unstable_by(|a, b| b.cmp(a));
+            targets.dedup();
+            let heads = index.heads_pos(targets);
+            edges.retain(|edge| {
+                edge.is_missing() || heads.binary_search_by(|pos| edge.target.cmp(pos)).is_ok()
+            });
+            return;
+        }
+        if let Some(unwanted) = self.transitive_targets.get(&targets) {
             edges.retain(|edge| edge.is_missing() || !unwanted.contains(&edge.target));
             return;
         }
@@ -491,14 +501,12 @@ impl<'a> RevsetGraphWalk<'a> {
         }
 
         edges.retain(|edge| edge.is_missing() || !unwanted.get(edge.target));
-        if cacheable {
-            let removed = targets
-                .iter()
-                .copied()
-                .filter(|&pos| unwanted.get(pos))
-                .collect();
-            self.transitive_targets.put(targets, removed);
-        }
+        let removed = targets
+            .iter()
+            .copied()
+            .filter(|&pos| unwanted.get(pos))
+            .collect();
+        self.transitive_targets.put(targets, removed);
     }
 
     fn consume_to(
