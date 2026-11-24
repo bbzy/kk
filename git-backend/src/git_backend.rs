@@ -285,6 +285,7 @@ impl GitBackend {
     ) -> Self {
         let mut repo = base_repo.to_thread_local();
         crate::tree_cache::configure(&mut repo);
+        crate::pack_cache::configure(&mut repo);
         let root_commit_id = CommitId::from_bytes(repo.object_hash().null_ref().as_bytes());
         let root_change_id = ChangeId::from_bytes(&[0; CHANGE_ID_LENGTH]);
         let empty_tree_id =

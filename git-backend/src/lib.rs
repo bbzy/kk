@@ -27,6 +27,7 @@ mod protos;
 #[cfg(feature = "testing")]
 pub mod secret_backend;
 pub mod snapshot_pack;
+mod pack_cache;
 mod tree_cache;
 
 #[cfg(test)]
