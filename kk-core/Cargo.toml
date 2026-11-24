@@ -1,0 +1,20 @@
+[package]
+name = "kk-core"
+description = "Embeddable repository API for kk"
+
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+
+[dependencies]
+jj-cli = { path = "../cli", default-features = false, optional = true }
+
+[features]
+default = ["watchman", "git", "git-network"]
+git = ["dep:jj-cli", "jj-cli/git"]
+git-network = ["git", "jj-cli/git-network"]
+watchman = ["jj-cli?/watchman"]
+
+[lints]
+workspace = true
