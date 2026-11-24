@@ -1030,6 +1030,22 @@ impl GitBackend {
         root_tree: &gix::Tree<'_>,
         head_tree: &gix::Tree<'_>,
     ) -> BackendResult<Vec<crate::copy_records::TreeCopyRecord>> {
+        let mut platform = self.new_diff_platform()?;
+        if let Some(records) = crate::copy_matcher::detect(root_tree, head_tree, &mut platform)
+            .map_err(|err| BackendError::Other(err.into()))?
+        {
+            return Ok(records);
+        }
+
+        // Very large change sets use gix's per-pass iteration guard.
+        Self::detect_copy_records_with_gix(root_tree, head_tree, &mut platform)
+    }
+
+    fn detect_copy_records_with_gix(
+        root_tree: &gix::Tree<'_>,
+        head_tree: &gix::Tree<'_>,
+        platform: &mut gix::diff::blob::Platform,
+    ) -> BackendResult<Vec<crate::copy_records::TreeCopyRecord>> {
         let mut records = Vec::new();
         root_tree
             .changes()
@@ -1038,32 +1054,28 @@ impl GitBackend {
                 opts.track_path()
                     .track_rewrites(Some(crate::copy_records::rewrites()));
             })
-            .for_each_to_obtain_tree_with_cache(
-                head_tree,
-                &mut self.new_diff_platform()?,
-                |change| {
-                    if let gix::object::tree::diff::Change::Rewrite {
-                        source_location,
-                        source_entry_mode,
-                        source_id,
-                        entry_mode,
-                        location,
-                        ..
-                    } = change
-                    {
-                        // CopyRecord cannot represent symlink sources.
-                        if source_entry_mode.is_blob() && entry_mode.is_blob() {
-                            records.push(crate::copy_records::TreeCopyRecord {
-                                source: source_location.to_vec(),
-                                target: location.to_vec(),
-                                source_file: source_id.as_bytes().to_vec(),
-                            });
-                        }
+            .for_each_to_obtain_tree_with_cache(head_tree, platform, |change| {
+                if let gix::object::tree::diff::Change::Rewrite {
+                    source_location,
+                    source_entry_mode,
+                    source_id,
+                    entry_mode,
+                    location,
+                    ..
+                } = change
+                {
+                    // CopyRecord cannot represent symlink sources.
+                    if source_entry_mode.is_blob() && entry_mode.is_blob() {
+                        records.push(crate::copy_records::TreeCopyRecord {
+                            source: source_location.to_vec(),
+                            target: location.to_vec(),
+                            source_file: source_id.as_bytes().to_vec(),
+                        });
                     }
+                }
 
-                    Ok(gix::object::tree::diff::Action::Continue(()))
-                },
-            )
+                Ok(gix::object::tree::diff::Action::Continue(()))
+            })
             .map_err(|err| BackendError::Other(err.into()))?;
         Ok(records)
     }
@@ -2527,8 +2539,7 @@ mod tests {
     fn legacy_metadata_import_preserves_identity_and_wire_bytes(
         object_hash: gix::hash::Kind,
     ) -> TestResult {
-        use jj_local_util::metadata::MetadataStore;
-        use jj_local_util::metadata::ROOT;
+        use jj_local_util::metadata::{MetadataStore, ROOT};
 
         let directory = new_temp_dir();
         let database = tempfile::NamedTempFile::new_in(directory.path())?;
@@ -2677,8 +2688,7 @@ mod tests {
         use jj_core::revset_backend::RevsetStreamExt as _;
         use jj_core::signing::Signer;
         use jj_core::store::Store;
-        use jj_local_util::metadata::MetadataStore;
-        use jj_local_util::metadata::ROOT;
+        use jj_local_util::metadata::{MetadataStore, ROOT};
 
         let directory = new_temp_dir();
         let database = tempfile::NamedTempFile::new_in(directory.path())?;
@@ -2781,8 +2791,7 @@ mod tests {
     fn prefetched_git_extras_follow_pending_changes_and_publication(
         object_hash: gix::hash::Kind,
     ) -> TestResult {
-        use jj_local_util::metadata::MetadataStore;
-        use jj_local_util::metadata::ROOT;
+        use jj_local_util::metadata::{MetadataStore, ROOT};
 
         let directory = new_temp_dir();
         let database = tempfile::NamedTempFile::new_in(directory.path())?;
@@ -2848,8 +2857,7 @@ mod tests {
 
     #[test]
     fn managed_git_extras_share_publication_and_preserve_module_identity() -> TestResult {
-        use jj_local_util::metadata::MetadataStore;
-        use jj_local_util::metadata::ROOT;
+        use jj_local_util::metadata::{MetadataStore, ROOT};
 
         let directory = new_temp_dir();
         let database = tempfile::NamedTempFile::new_in(directory.path())?;
@@ -2924,8 +2932,7 @@ mod tests {
 
     #[test]
     fn managed_history_is_published_and_rolled_back_with_owner() -> TestResult {
-        use jj_local_util::metadata::MetadataStore;
-        use jj_local_util::metadata::ROOT;
+        use jj_local_util::metadata::{MetadataStore, ROOT};
 
         let directory = new_temp_dir();
         let database = tempfile::NamedTempFile::new_in(directory.path())?;
@@ -3446,6 +3453,72 @@ mod tests {
             .read_tree(RepoPath::root(), &TreeId::from_bytes(tree_id.as_bytes()))
             .block_on();
         assert_matches!(result, Err(BackendError::ReadObject { .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn copy_matcher_agrees_with_gix_on_generated_tree_pairs() -> TestResult {
+        use gix::object::tree::EntryKind;
+
+        let dir = new_temp_dir();
+        let backend =
+            GitBackend::init_internal(&backend_settings(), dir.path(), gix::hash::Kind::Sha1)?;
+        let git = backend.git_repo();
+        let contents = [
+            b"first line\nshared long line\nlast line\n".as_slice(),
+            b"other line\nshared long line\nlast line\n",
+            b"other line\nshared long line\nlast line",
+            b"shared long line\r\nlast line\n",
+            b"first line\nshared long line\nlast line\nlast line\n",
+            b"",
+            b"\0binary",
+            b"link-target",
+        ];
+        let blobs = contents
+            .into_iter()
+            .map(|data| git.write_blob(data).map(|id| id.detach()))
+            .try_collect::<_, Vec<_>, _>()?;
+        let mut seed = 0x4350_5952_u32;
+        let mut draw = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 16) as usize
+        };
+        let mut previous = git.empty_tree();
+        for _ in 0..64 {
+            let mut editor = git.empty_tree().edit()?;
+            for prefix in ["old", "new", "nested/x", "nested/y", ""] {
+                for name in ["a", "b", "c", "d"] {
+                    if draw() % 3 == 0 {
+                        continue;
+                    }
+                    let path = if prefix.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    let mode = match draw() % 8 {
+                        0 => EntryKind::Link,
+                        1 => EntryKind::BlobExecutable,
+                        _ => EntryKind::Blob,
+                    };
+                    editor.upsert(path.as_str(), mode, blobs[draw() % blobs.len()])?;
+                }
+            }
+            let current = git.find_tree(editor.write()?)?;
+            let expected = GitBackend::detect_copy_records_with_gix(
+                &previous,
+                &current,
+                &mut backend.new_diff_platform()?,
+            )?;
+            let actual = crate::copy_matcher::detect(
+                &previous,
+                &current,
+                &mut backend.new_diff_platform()?,
+            )?
+            .unwrap();
+            assert_eq!(actual, expected, "{} -> {}", previous.id, current.id);
+            previous = current;
+        }
         Ok(())
     }
 

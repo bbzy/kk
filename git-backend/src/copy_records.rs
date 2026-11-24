@@ -17,7 +17,7 @@ use jj_core::repo_path::RepoPath;
 use serde::Deserialize;
 use serde::Serialize;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub(crate) struct TreeCopyRecord {
     pub source: Vec<u8>,
     pub target: Vec<u8>,
