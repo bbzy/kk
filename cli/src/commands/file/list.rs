@@ -114,47 +114,56 @@ pub(crate) async fn cmd_file_list(
                 )?;
             }
         }
-        for (path, value) in
-            futures::executor::block_on_stream(tree.entries_matching(matcher.as_ref()))
-        {
-            value?;
-            let inspection = inspector.inspect(&path).await.map_err(|err| {
-                user_error_with_message(
-                    format!(
-                        "Failed to inspect EOL for {}",
-                        workspace_command.format_file_path(&path)
-                    ),
-                    err,
-                )
-            })?;
-            writeln!(
-                formatter,
-                "recorded/{} working/{} snapshot/{} checkout/{}\t{}",
-                inspection.recorded,
-                inspection.working,
-                inspection.snapshot,
-                inspection.checkout,
-                workspace_command.format_file_path(&path)
-            )?;
-            if inspection.snapshot_sources == inspection.checkout_sources {
-                if !inspection.snapshot_sources.is_empty() {
+        let mut batches = tree.entries_matching(matcher.as_ref()).ready_chunks(64);
+        while let Some(batch) = batches.next().await {
+            let mut paths = Vec::with_capacity(batch.len());
+            let mut entries = batch.into_iter().peekable();
+            while let Some((path, _)) = entries.next_if(|(_, value)| value.is_ok()) {
+                paths.push(path);
+            }
+            let mut inspected = std::pin::pin!(inspector.inspect_paths(&paths));
+            while let Some((path, result)) = inspected.next().await {
+                let inspection = result.map_err(|err| {
+                    user_error_with_message(
+                        format!(
+                            "Failed to inspect EOL for {}",
+                            workspace_command.format_file_path(path)
+                        ),
+                        err,
+                    )
+                })?;
+                writeln!(
+                    formatter,
+                    "recorded/{} working/{} snapshot/{} checkout/{}\t{}",
+                    inspection.recorded,
+                    inspection.working,
+                    inspection.snapshot,
+                    inspection.checkout,
+                    workspace_command.format_file_path(path)
+                )?;
+                if inspection.snapshot_sources == inspection.checkout_sources {
+                    if !inspection.snapshot_sources.is_empty() {
+                        writeln!(
+                            formatter,
+                            "  attributes: {}",
+                            inspection.snapshot_sources.join("; ")
+                        )?;
+                    }
+                } else {
                     writeln!(
                         formatter,
-                        "  attributes: {}",
+                        "  snapshot attributes: {}",
                         inspection.snapshot_sources.join("; ")
                     )?;
+                    writeln!(
+                        formatter,
+                        "  checkout attributes: {}",
+                        inspection.checkout_sources.join("; ")
+                    )?;
                 }
-            } else {
-                writeln!(
-                    formatter,
-                    "  snapshot attributes: {}",
-                    inspection.snapshot_sources.join("; ")
-                )?;
-                writeln!(
-                    formatter,
-                    "  checkout attributes: {}",
-                    inspection.checkout_sources.join("; ")
-                )?;
+            }
+            if let Some((_, value)) = entries.next() {
+                value?;
             }
         }
         print_unmatched_explicit_paths(ui, &workspace_command, &fileset_expression, [&tree])

@@ -19,7 +19,11 @@ use std::path::PathBuf;
 
 use futures::AsyncRead;
 use futures::AsyncReadExt as _;
+use futures::Stream;
+use futures::StreamExt as _;
 use gix_filter::eol;
+use pollster::FutureExt as _;
+use rayon::prelude::*;
 
 use super::EolConversionMode;
 use super::EolPolicy;
@@ -30,6 +34,9 @@ use jj_core::backend::TreeValue;
 use jj_core::merged_tree::MergedTree;
 use crate::repo_attributes::AttributeSource;
 use jj_core::repo_path::RepoPath;
+use jj_core::repo_path::RepoPathBuf;
+
+type WorkingContent = (&'static str, Option<ContentInfo>);
 
 /// Actual content and policies for one path. Inspection does not modify files.
 pub struct EolInspection {
@@ -102,19 +109,56 @@ impl EolInspector {
 
     /// Inspect actual bytes and resolve policies for `path`.
     pub async fn inspect(&self, path: &RepoPath) -> io::Result<EolInspection> {
-        let (recorded, recorded_info) = read_recorded(&self.recorded, path, false).await?;
-        let disk = path.to_fs_path(&self.root).map_err(io::Error::other)?;
-        let (working, working_info) = match fs::symlink_metadata(&disk) {
+        self.inspect_prepared(path, None).await
+    }
+
+    fn read_working(root: &Path, path: &RepoPath) -> io::Result<WorkingContent> {
+        let disk = path.to_fs_path(root).map_err(io::Error::other)?;
+        Ok(match fs::symlink_metadata(&disk) {
             Ok(metadata) if metadata.is_file() => {
-                let info =
-                    ContentInfo::read(futures::io::AllowStdIo::new(fs::File::open(disk)?)).await?;
+                let info = ContentInfo::read(futures::io::AllowStdIo::new(fs::File::open(disk)?))
+                    .block_on()?;
                 (info.endings(), Some(info))
             }
             Ok(metadata) if metadata.is_symlink() => ("symlink", None),
             Ok(_) => ("non-file", None),
             Err(err) if err.kind() == io::ErrorKind::NotFound => ("missing", None),
             Err(err) => return Err(err),
+        })
+    }
+
+    /// Inspect a batch in input order. Only worktree reads run concurrently;
+    /// each recorded blob is consumed before opening the next one.
+    pub fn inspect_paths<'a>(
+        &'a self,
+        paths: &'a [RepoPathBuf],
+    ) -> impl Stream<Item = (&'a RepoPath, io::Result<EolInspection>)> + 'a {
+        let root = self.root.as_path();
+        let working = if paths.len() >= 16 {
+            paths
+                .par_iter()
+                .with_min_len(paths.len().div_ceil(4))
+                .map(|path| Self::read_working(root, path))
+                .collect()
+        } else {
+            Vec::new()
         };
+        let mut working = working.into_iter();
+        let paths = paths
+            .iter()
+            .map(move |path| (path.as_ref(), working.next()));
+        futures::stream::iter(paths)
+            .then(async move |(path, working)| (path, self.inspect_prepared(path, working).await))
+    }
+
+    async fn inspect_prepared(
+        &self,
+        path: &RepoPath,
+        working: Option<io::Result<WorkingContent>>,
+    ) -> io::Result<EolInspection> {
+        let (recorded, recorded_info) = read_recorded(&self.recorded, path, false).await?;
+        let (working, working_info) =
+            working.unwrap_or_else(|| Self::read_working(&self.root, path))?;
         #[cfg_attr(not(feature = "git"), expect(unused_mut))]
         let mut snapshot_rules = self.snapshot.attributes.resolve(path, true)?;
         #[cfg_attr(not(feature = "git"), expect(unused_mut))]
