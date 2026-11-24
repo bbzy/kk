@@ -25,6 +25,7 @@ fn test_large_sparse_shrink_preserves_untracked_siblings() -> TestResult {
     let work = test_env.work_dir("repo");
     work.write_file(".gitignore", "scratch.tmp\n");
     work.write_file("kept/file", "keep");
+    work.write_file("root-extra", "tracked root contents");
     for dir in ["a", "b", "c", "d"] {
         let nested = work.root().join(dir).join("nested");
         std::fs::create_dir_all(&nested)?;
@@ -56,7 +57,15 @@ fn test_large_sparse_shrink_preserves_untracked_siblings() -> TestResult {
         assert!(!disk.join(dir).exists());
     }
 
+    // Expansion must preserve an existing untracked path even when the other
+    // additions are distributed among several directory workers.
+    assert!(!disk.join("root-extra").exists());
+    std::fs::write(disk.join("root-extra"), b"untracked root contents")?;
     work.run_jj(["sparse", "reset"]).success();
+    assert_eq!(
+        std::fs::read(disk.join("root-extra"))?,
+        b"untracked root contents"
+    );
     for dir in ["a", "b", "c", "d"] {
         let nested = disk.join(dir).join("nested");
         for n in 0..1024 {
