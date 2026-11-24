@@ -1075,7 +1075,27 @@ fn sparse_patterns_from_proto(
 }
 
 #[cfg(feature = "git")]
-const MIN_PARALLEL_SPARSE_REMOVALS: usize = 4096;
+const MIN_PARALLEL_CHECKOUT_FILES: usize = 4096;
+
+// Only remove empty directories made by this checkout, including on fallback
+// when two different tree names resolve to the same directory.
+#[cfg(all(unix, feature = "git"))]
+#[derive(Default)]
+struct CheckoutDirectories(Vec<(PathBuf, [u8; 16])>);
+
+#[cfg(all(unix, feature = "git"))]
+impl Drop for CheckoutDirectories {
+    fn drop(&mut self) {
+        for (path, id) in &self.0 {
+            if FileIdentity::from_symlink_path(path)
+                .and_then(|current| current.persistent_id())
+                .is_ok_and(|current| current == *id)
+            {
+                let _ = fs::remove_dir(path);
+            }
+        }
+    }
+}
 
 struct CheckoutChanges {
     stats: CheckoutStats,
@@ -4308,54 +4328,76 @@ impl TreeState {
         matcher: &dyn Matcher,
     ) -> Result<CheckoutStats, CheckoutError> {
         #[cfg(feature = "git")]
-        if self.file_states.all().paths().len() >= MIN_PARALLEL_SPARSE_REMOVALS
+        if self.file_states.all().paths().len() >= MIN_PARALLEL_CHECKOUT_FILES
             && self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>().is_some()
             && tree.tree_ids().is_resolved()
             && let Some(groups) = self.sparse_removal_groups(tree, matcher).await?
         {
-            let state = &*self;
-            let stop = AtomicBool::new(false);
-            let cancelled = &stop;
-            let results = std::thread::scope(|scope| {
-                let mut workers = Vec::new();
-                for paths in groups {
-                    let worker = std::thread::Builder::new()
-                        .spawn_scoped(scope, move || {
-                            let partition = PrefixMatcher::new(paths);
-                            let selection = IntersectionMatcher::new(matcher, partition);
-                            state
-                                .update_files(tree, empty, &selection, false, Some(cancelled))
-                                .block_on()
-                                .inspect_err(|_| cancelled.store(true, AtomicOrdering::Relaxed))
-                        })
-                        .map_err(|err| {
-                            cancelled.store(true, AtomicOrdering::Relaxed);
-                            CheckoutError::Other {
-                                message: "Failed to start sparse checkout worker".to_owned(),
-                                err: err.into(),
-                            }
-                        })?;
-                    workers.push(worker);
-                }
-                workers
-                    .into_iter()
-                    .map(|worker| worker.join().unwrap())
-                    .collect::<Result<Vec<_>, _>>()
-            })?;
-            let mut changed = Vec::new();
-            let mut deleted = HashSet::new();
-            let mut stats = CheckoutStats::default();
-            for result in results {
-                stats.removed_files += result.stats.removed_files;
-                stats.skipped_files += result.stats.skipped_files;
-                changed.extend(result.changed);
-                deleted.extend(result.deleted);
-            }
-            changed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-            self.file_states.merge_in(changed, &deleted);
-            return Ok(stats);
+            return Ok(self.update_groups(tree, empty, matcher, false, groups)?.0);
         }
         Ok(self.update(tree, empty, matcher, false).await?.0)
+    }
+
+    #[cfg(feature = "git")]
+    fn update_groups(
+        &mut self,
+        old_tree: &MergedTree,
+        new_tree: &MergedTree,
+        matcher: &dyn Matcher,
+        preserve_coverage: bool,
+        groups: Vec<Vec<RepoPathBuf>>,
+    ) -> Result<(CheckoutStats, bool), CheckoutError> {
+        let state = &*self;
+        let stop = AtomicBool::new(false);
+        let cancelled = &stop;
+        let results = std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for paths in groups {
+                let worker = std::thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        let partition = PrefixMatcher::new(paths);
+                        let selection = IntersectionMatcher::new(matcher, partition);
+                        state
+                            .update_files(
+                                old_tree,
+                                new_tree,
+                                &selection,
+                                preserve_coverage,
+                                Some(cancelled),
+                            )
+                            .block_on()
+                            .inspect_err(|_| cancelled.store(true, AtomicOrdering::Relaxed))
+                    })
+                    .map_err(|err| {
+                        cancelled.store(true, AtomicOrdering::Relaxed);
+                        CheckoutError::Other {
+                            message: "Failed to start checkout worker".to_owned(),
+                            err: err.into(),
+                        }
+                    })?;
+                workers.push(worker);
+            }
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        let mut changed = Vec::new();
+        let mut deleted = HashSet::new();
+        let mut stats = CheckoutStats::default();
+        let mut coverage = preserve_coverage;
+        for result in results {
+            coverage &= result.preserves_coverage;
+            stats.updated_files += result.stats.updated_files;
+            stats.added_files += result.stats.added_files;
+            stats.removed_files += result.stats.removed_files;
+            stats.skipped_files += result.stats.skipped_files;
+            changed.extend(result.changed);
+            deleted.extend(result.deleted);
+        }
+        changed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        self.file_states.merge_in(changed, &deleted);
+        Ok((stats, coverage))
     }
 
     #[cfg(feature = "git")]
@@ -4403,7 +4445,7 @@ impl TreeState {
             group.1.push(path);
         }
         groups.retain(|(_, paths)| !paths.is_empty());
-        if selected < MIN_PARALLEL_SPARSE_REMOVALS || groups.len() < 2 {
+        if selected < MIN_PARALLEL_CHECKOUT_FILES || groups.len() < 2 {
             return Ok(None);
         }
         let mut identities = HashSet::new();
@@ -4421,6 +4463,101 @@ impl TreeState {
         Ok(Some(groups.into_iter().map(|(_, paths)| paths).collect()))
     }
 
+    #[cfg(all(unix, feature = "git"))]
+    async fn addition_groups(
+        &self,
+        tree: &MergedTree,
+        matcher: &dyn Matcher,
+    ) -> Result<Option<(Vec<Vec<RepoPathBuf>>, CheckoutDirectories)>, CheckoutError> {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4);
+        if workers < 2 || matcher.visit(RepoPath::root()).is_nothing() {
+            return Ok(None);
+        }
+        let roots = tree.trees().await?;
+        if roots
+            .as_resolved()
+            .unwrap()
+            .data()
+            .entries()
+            .take(2)
+            .count()
+            < 2
+        {
+            return Ok(None);
+        }
+
+        // Count actual additions so sparse-excluded directories stay absent.
+        let mut directories = BTreeMap::new();
+        let mut root_files = Vec::new();
+        let mut total = 0;
+        let mut entries = tree.entries_matching(matcher);
+        while let Some((path, value)) = entries.next().await {
+            if !matches!(value?.as_normal(), Some(TreeValue::File { .. })) {
+                return Ok(None);
+            }
+            let mut parts = path.components();
+            let first = parts.next().expect("tree entry has a name");
+            if parts.next().is_none() {
+                root_files.push(path);
+            } else if let Some(count) = directories.get_mut(first) {
+                *count += 1;
+            } else {
+                directories.insert(first.to_owned(), 1usize);
+            }
+            total += 1;
+        }
+        if total < MIN_PARALLEL_CHECKOUT_FILES || directories.len() < 2 {
+            return Ok(None);
+        }
+
+        let mut created = CheckoutDirectories::default();
+        let mut identities = HashSet::new();
+        let mut groups = vec![(0, Vec::new()); workers];
+        for (name, files) in directories {
+            let path = RepoPath::root().join(&name);
+            let disk = path.to_fs_path(self.working_copy_path())?;
+            let new = match fs::create_dir(&disk) {
+                Ok(()) => true,
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => false,
+                Err(_) => return Ok(None),
+            };
+            let id = FileIdentity::from_symlink_path(&disk)
+                .and_then(|identity| identity.persistent_id())
+                .map_err(|err| checkout_error_for_stat_error(err, &disk))?;
+            if new {
+                created.0.push((disk.clone(), id));
+            }
+            if !disk.symlink_metadata().is_ok_and(|m| m.is_dir())
+                || reject_reserved_existing_path(&disk).is_err()
+                || !identities.insert(id)
+            {
+                return Ok(None);
+            }
+            let group = groups.iter_mut().min_by_key(|(weight, _)| *weight).unwrap();
+            group.0 += files;
+            group.1.push(path);
+        }
+        // All root files use the same ordered worker. If a root file name is
+        // an alias for a scheduled directory, defer to the serial checkout.
+        for path in &root_files {
+            let disk = path.to_fs_path(self.working_copy_path())?;
+            match FileIdentity::from_symlink_path(disk).and_then(|id| id.persistent_id()) {
+                Ok(id) if identities.contains(&id) => return Ok(None),
+                Err(err) if err.kind() != io::ErrorKind::NotFound => return Ok(None),
+                _ => {}
+            }
+        }
+        groups.iter_mut().min_by_key(|(weight, _)| *weight).unwrap().1.extend(root_files);
+        let groups = groups
+            .into_iter()
+            .filter(|(_, paths)| !paths.is_empty())
+            .map(|(_, paths)| paths)
+            .collect();
+        Ok(Some((groups, created)))
+    }
+
     async fn update(
         &mut self,
         old_tree: &MergedTree,
@@ -4428,6 +4565,19 @@ impl TreeState {
         matcher: &dyn Matcher,
         preserves_coverage: bool,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
+        #[cfg(all(unix, feature = "git"))]
+        if old_tree.tree_ids().as_resolved() == Some(self.store.empty_tree_id())
+            && new_tree.tree_ids().is_resolved()
+            && self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>().is_some()
+            && let Some((groups, mut directories)) = self.addition_groups(new_tree, matcher).await?
+        {
+            let result =
+                self.update_groups(old_tree, new_tree, matcher, preserves_coverage, groups);
+            if result.is_ok() {
+                directories.0.clear();
+            }
+            return result;
+        }
         let changes = self
             .update_files(old_tree, new_tree, matcher, preserves_coverage, None)
             .await?;
