@@ -386,40 +386,6 @@ fn parents_toward(
         .collect()
 }
 
-const LEFT: u8 = 1;
-const RIGHT: u8 = 2;
-const DOMINATED: u8 = 4;
-
-struct MergeBaseFrontier {
-    marks: Vec<u8>,
-    occupied: Vec<u64>,
-    live_left: usize,
-    live_right: usize,
-}
-
-fn live_on(mark: u8, side: u8) -> usize {
-    usize::from(mark & (side | DOMINATED) == side)
-}
-
-impl MergeBaseFrontier {
-    fn mark(&mut self, pos: Pos, mark: u8) {
-        let slot = pos.0 as usize;
-        let old = self.marks[slot];
-        let new = old | mark;
-        if old == new {
-            return;
-        }
-        self.marks[slot] = new;
-        if old == 0 {
-            self.occupied[slot / 64] |= 1 << (slot % 64);
-        }
-        self.live_left = self.live_left - live_on(old, LEFT) + live_on(new, LEFT);
-        self.live_right = self.live_right - live_on(old, RIGHT) + live_on(new, RIGHT);
-    }
-}
-
-/// Process children before their parents. A common node is maximal exactly
-/// when no previously emitted common descendant has marked it as dominated.
 fn sweep_merge_bases(
     index: &CompositeIndex,
     max: Pos,
@@ -427,25 +393,6 @@ fn sweep_merge_bases(
     right: BinaryHeap<Pos>,
     common: Vec<Pos>,
 ) -> Vec<Pos> {
-    let len = max.0 as usize + 1;
-    let mut frontier = MergeBaseFrontier {
-        marks: vec![0; len],
-        occupied: vec![0; len.div_ceil(64)],
-        live_left: 0,
-        live_right: 0,
-    };
-    for pos in left {
-        frontier.mark(pos, LEFT);
-    }
-    for pos in right {
-        frontier.mark(pos, RIGHT);
-    }
-    // Equality in the heap walk removes the node from both queues without
-    // expanding its parents. Seed it on both sides to cover its ancestry.
-    for pos in common {
-        frontier.mark(pos, LEFT | RIGHT);
-    }
-    let mut bases = Vec::new();
     let cache = index.sweep_parents.as_deref();
     let compact = cache.and_then(|cache| {
         // Building takes two passes over the index. Amortize them across queries.
@@ -457,37 +404,16 @@ fn sweep_merge_bases(
             .get_or_init(|| CompactParents::build(index))
             .as_ref()
     });
-    let mut expanded = 0u64;
-    'scan: for word in (0..frontier.occupied.len()).rev() {
-        while frontier.occupied[word] != 0 {
-            if frontier.live_left == 0 || frontier.live_right == 0 {
-                break 'scan;
-            }
-            let bit = 63 - frontier.occupied[word].leading_zeros();
-            frontier.occupied[word] &= !(1_u64 << bit);
-            let slot = word * 64 + bit as usize;
-            let pos = Pos(slot as u32);
-            let mark = frontier.marks[slot];
-            frontier.live_left -= live_on(mark, LEFT);
-            frontier.live_right -= live_on(mark, RIGHT);
-            let inherited = if mark == LEFT | RIGHT {
-                bases.push(pos);
-                DOMINATED
-            } else {
-                mark
-            };
-            if let Some(table) = compact {
-                for &parent in table.at(pos) {
-                    frontier.mark(parent, inherited);
-                }
-            } else {
-                expanded += 1;
-                for parent in index.commits().entry_by_pos(pos).parent_positions() {
-                    frontier.mark(parent, inherited);
-                }
-            }
-        }
+    if let Some(table) = compact {
+        return super::merge_base::sweep(max, left, right, common, |pos| {
+            table.at(pos).iter().copied()
+        });
     }
+    let mut expanded = 0u64;
+    let bases = super::merge_base::sweep(max, left, right, common, |pos| {
+        expanded += 1;
+        index.commits().entry_by_pos(pos).parent_positions()
+    });
     if let Some(cache) = cache
         && expanded != 0
         && cache.table.get().is_none()
@@ -498,7 +424,7 @@ fn sweep_merge_bases(
 }
 
 pub(super) fn common_ancestors(index: &CompositeIndex, set1: Vec<Pos>, set2: Vec<Pos>) -> Vec<Pos> {
-    common_ancestors_with_heap_limit::<512>(index, set1, set2)
+    common_ancestors_with_heap_limit::<{ super::merge_base::HEAP_STEPS }>(index, set1, set2)
 }
 
 fn common_ancestors_with_heap_limit<const LIMIT: usize>(
@@ -520,13 +446,10 @@ fn common_ancestors_with_heap_limit<const LIMIT: usize>(
     let mut result = Vec::new();
     let mut steps = 0;
     while let (Some(&a), Some(&b)) = (left.peek(), right.peek()) {
-        if steps == LIMIT {
-            let max = result.first().copied().unwrap_or(a.max(b)).max(a).max(b);
-            // One byte and one bit per position. Keep the heap walk when a
-            // dense frontier would require more than 9 MiB of scratch space.
-            if max.0 < 8 * 1024 * 1024 {
-                return sweep_merge_bases(index, max, left, right, result);
-            }
+        if steps == LIMIT
+            && let Some(max) = super::merge_base::bounded_max(a.max(b), &result)
+        {
+            return sweep_merge_bases(index, max, left, right, result);
         }
         steps += 1;
         if a == b {

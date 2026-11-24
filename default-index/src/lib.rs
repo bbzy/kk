@@ -31,6 +31,7 @@ mod changed_path;
 mod composite;
 mod compressed;
 mod entry;
+mod merge_base;
 mod mutable;
 mod readonly;
 mod rev_walk;

@@ -419,7 +419,16 @@ impl CompositeCommitIndex {
         let mut items1 = BinaryHeap::from(set1);
         let mut items2 = BinaryHeap::from(set2);
         let mut result = Vec::new();
+        let mut steps = 0;
         while let (Some(&pos1), Some(&pos2)) = (items1.peek(), items2.peek()) {
+            if steps == super::merge_base::HEAP_STEPS
+                && let Some(max) = super::merge_base::bounded_max(pos1.max(pos2), &result)
+            {
+                return super::merge_base::sweep(max, items1, items2, result, |pos| {
+                    self.entry_by_pos(pos).parent_positions()
+                });
+            }
+            steps += 1;
             match pos1.cmp(&pos2) {
                 Ordering::Greater => shift_to_parents(
                     &mut items1,
