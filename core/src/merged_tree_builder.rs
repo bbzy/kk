@@ -112,6 +112,42 @@ impl MergedTreeBuilder {
         Ok(())
     }
 
+    /// Retarget edits of existing regular files when a three-way merge would
+    /// take every edited entry from this builder and every other entry from
+    /// the destination. On a mismatch the builder keeps its original base.
+    pub async fn try_retarget_file_edits(
+        &mut self,
+        merge_base: &MergedTree,
+        destination: &MergedTree,
+    ) -> BackendResult<bool> {
+        if self.cache_scope.is_some()
+            || self.base_tree.tree_ids() != merge_base.tree_ids()
+            || !merge_base.tree_ids().is_resolved()
+            || !destination.tree_ids().is_resolved()
+            || !std::sync::Arc::ptr_eq(self.base_tree.store(), merge_base.store())
+            || !std::sync::Arc::ptr_eq(merge_base.store(), destination.store())
+        {
+            return Ok(false);
+        }
+
+        for (path, edited) in &self.overrides {
+            if !matches!(
+                edited.as_resolved(),
+                Some(None | Some(TreeValue::File { .. }))
+            ) {
+                return Ok(false);
+            }
+            let original = merge_base.path_value(path).await?;
+            if !matches!(original.as_resolved(), Some(Some(TreeValue::File { .. })))
+                || destination.path_value(path).await? != original
+            {
+                return Ok(false);
+            }
+        }
+        self.base_tree = destination.clone();
+        Ok(true)
+    }
+
     /// Create new tree(s) from the base tree(s) and overrides.
     pub async fn write_tree(self) -> BackendResult<MergedTree> {
         if self.overrides.is_empty() {

@@ -348,31 +348,38 @@ pub async fn absorb_hunks(
             }
             return Ok(());
         }
-        let Some(tree_builder) = selected_trees.remove(rewriter.old_commit().id()) else {
+        let Some(mut tree_builder) = selected_trees.remove(rewriter.old_commit().id()) else {
             rewriter.rebase().await?.write().await?;
             num_rebased += 1;
             return Ok(());
         };
         // Merge hunks between source parent tree and selected tree
-        let selected_tree = tree_builder.write_tree().await?;
         let destination_label = rewriter.old_commit().conflict_label();
         let commit_builder = rewriter.rebase().await?;
         let destination_tree = commit_builder.tree();
-        let new_tree = MergedTree::merge(Merge::from_vec(vec![
-            (
-                destination_tree,
-                format!("{destination_label} (absorb destination)"),
-            ),
-            (
-                source.parent_tree.clone(),
-                format!("{parents_label} (parents of absorbed revision)"),
-            ),
-            (
-                selected_tree,
-                format!("absorbed changes (from {source_commit_label})"),
-            ),
-        ]))
-        .await?;
+        let new_tree = if tree_builder
+            .try_retarget_file_edits(&source.parent_tree, &destination_tree)
+            .await?
+        {
+            tree_builder.write_tree().await?
+        } else {
+            let selected_tree = tree_builder.write_tree().await?;
+            MergedTree::merge(Merge::from_vec(vec![
+                (
+                    destination_tree,
+                    format!("{destination_label} (absorb destination)"),
+                ),
+                (
+                    source.parent_tree.clone(),
+                    format!("{parents_label} (parents of absorbed revision)"),
+                ),
+                (
+                    selected_tree,
+                    format!("absorbed changes (from {source_commit_label})"),
+                ),
+            ]))
+            .await?
+        };
         let mut predecessors = commit_builder.predecessors().to_vec();
         predecessors.push(source.commit.id().clone());
         let new_commit = commit_builder
