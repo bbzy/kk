@@ -119,32 +119,15 @@ impl EolInspector {
         let mut snapshot_rules = self.snapshot.attributes.resolve(path, true)?;
         #[cfg_attr(not(feature = "git"), expect(unused_mut))]
         let mut checkout_rules = self.checkout.attributes.resolve(path, true)?;
-        let snapshot_lfs = false;
-        let checkout_lfs = false;
         #[cfg(feature = "git")]
-        let snapshot_lfs = match &self.snapshot_lfs {
-            Some(attributes) => {
-                let is_lfs = attributes.matches(path)?;
-                if is_lfs && attributes.filter(path)?.is_none() {
-                    snapshot_rules.sources.push(".kklfs".to_owned());
-                }
-                is_lfs
-            }
-            None => snapshot_lfs,
-        };
-        #[cfg(feature = "git")]
-        let checkout_lfs = match &self.checkout_lfs {
-            Some(attributes) => {
-                let is_lfs = attributes.matches(path)?;
-                if is_lfs && attributes.filter(path)?.is_none() {
-                    checkout_rules.sources.push(".kklfs".to_owned());
-                }
-                is_lfs
-            }
-            None => checkout_lfs,
-        };
-        let snapshot_policy = self.snapshot.policy(path)?;
-        let checkout_policy = self.checkout.policy(path)?;
+        let (snapshot_lfs, checkout_lfs) = (
+            inspect_lfs(self.snapshot_lfs.as_ref(), path, &mut snapshot_rules),
+            inspect_lfs(self.checkout_lfs.as_ref(), path, &mut checkout_rules),
+        );
+        #[cfg(not(feature = "git"))]
+        let (snapshot_lfs, checkout_lfs) = (false, false);
+        let snapshot_policy = self.snapshot.policy_for_attributes(snapshot_rules.values);
+        let checkout_policy = self.checkout.policy_for_attributes(checkout_rules.values);
         let previous = if working_info
             .as_ref()
             .is_some_and(|info| info.stats.crlf > 0 && !info.stats.is_binary())
@@ -190,6 +173,27 @@ impl EolInspector {
             checkout_sources: checkout_rules.sources,
         })
     }
+}
+
+#[cfg(feature = "git")]
+fn inspect_lfs(
+    conversion: Option<&crate::lfs::WorkingCopyConversion>,
+    path: &RepoPath,
+    rules: &mut crate::repo_attributes::ResolvedAttributes,
+) -> bool {
+    let Some(conversion) = conversion else {
+        return false;
+    };
+    if crate::lfs_manifest::is_control_file(path) {
+        return false;
+    }
+    rules.values.lfs.unwrap_or_else(|| {
+        let recorded = conversion.is_recorded(path);
+        if recorded {
+            rules.sources.push(".kklfs".to_owned());
+        }
+        recorded
+    })
 }
 
 fn action(
