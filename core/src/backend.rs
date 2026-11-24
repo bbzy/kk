@@ -820,12 +820,28 @@ pub struct MergeCacheContext {
     pub history_graph: Vec<u8>,
 }
 
+/// Optional lookup for backends that can validate a tree and extract just one entry.
+pub trait TreeEntryReader {
+    /// Reads the same value as a full tree lookup, including the tree's validation errors.
+    fn read_tree_entry(
+        &self,
+        dir: &RepoPath,
+        id: &TreeId,
+        name: &RepoPathComponent,
+    ) -> BackendResult<Option<TreeValue>>;
+}
+
 /// Defines the interface for commit backends.
 #[async_trait]
 pub trait Backend: Any + Send + Sync + Debug {
     /// A unique name that identifies this backend. Written to
     /// `.kk/repo/store/type` when the repo is created.
     fn name(&self) -> &str;
+
+    /// Returns an optimized reader for queries that need one child of a directory.
+    fn tree_entry_reader(&self) -> Option<&dyn TreeEntryReader> {
+        None
+    }
 
     /// Returns the persistent context for rebuildable merge results, if supported.
     fn merge_cache_context(&self) -> BackendResult<Option<MergeCacheContext>> {

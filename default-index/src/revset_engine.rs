@@ -84,8 +84,10 @@ use super::revset_graph_iterator::RevsetGraphWalk;
 use crate::bit_set::AncestorsBitSet;
 
 mod annotation_paths;
+mod selected_file;
 
 use self::annotation_paths::AnnotationPaths;
+use self::selected_file::SelectedFile;
 
 type BoxedPredicateFn<'a> = Box<
     dyn FnMut(&CompositeIndex, GlobalCommitPosition) -> Result<bool, RevsetEvaluationError> + 'a,
@@ -1727,15 +1729,30 @@ fn build_predicate_fn(
                 )) => Some((store.extension_cache::<AnnotationPaths>(), path.clone())),
                 _ => None,
             };
+            let selected_file = match predicate {
+                RevsetFilterPredicate::FileOrUnknown(FilesetExpression::Pattern(
+                    FilePattern::FilePath(path),
+                )) if !path.is_root() && store.backend().tree_entry_reader().is_some() => {
+                    Some(Rc::new(SelectedFile::new(path)))
+                }
+                _ => None,
+            };
             let matcher: Rc<dyn Matcher> = expr.to_matcher().into();
             let include_unknown = !matches!(predicate, RevsetFilterPredicate::File(_));
             box_pure_predicate_fn(move |index, pos| {
-                let result = has_changed_paths(&store, index, pos, &*matcher, cached_path.as_ref());
+                let result = has_changed_paths(
+                    &store,
+                    index,
+                    pos,
+                    &*matcher,
+                    cached_path.as_ref(),
+                    selected_file.as_deref(),
+                );
                 Ok(match_known_diff(result, true, include_unknown)?)
             })
         }
         RevsetFilterPredicate::Empty => box_pure_predicate_fn(move |index, pos| {
-            let result = has_changed_paths(&store, index, pos, &EverythingMatcher, None);
+            let result = has_changed_paths(&store, index, pos, &EverythingMatcher, None, None);
             Ok(match_known_diff(result, false, false)?)
         }),
         RevsetFilterPredicate::DiffLines { text, files, side } => {
@@ -1809,6 +1826,7 @@ fn has_changed_paths(
     pos: GlobalCommitPosition,
     matcher: &dyn Matcher,
     cached_path: Option<&(Arc<AnnotationPaths>, RepoPathBuf)>,
+    selected_file: Option<&SelectedFile>,
 ) -> BackendResult<bool> {
     let entry = index.commits().entry_by_pos(pos);
     let id = entry.commit_id();
@@ -1829,7 +1847,7 @@ fn has_changed_paths(
         return Ok(matched);
     }
     let commit = store.get_commit(&id)?;
-    has_diff_from_parent(store, index, &commit, matcher).block_on()
+    has_diff_from_parent(store, index, &commit, matcher, selected_file).block_on()
 }
 
 async fn has_diff_from_parent(
@@ -1837,6 +1855,7 @@ async fn has_diff_from_parent(
     index: &CompositeIndex,
     commit: &Commit,
     matcher: &dyn Matcher,
+    selected_file: Option<&SelectedFile>,
 ) -> BackendResult<bool> {
     let parents = commit.complete_parents().await?;
     if let [parent] = parents.as_slice() {
@@ -1852,6 +1871,13 @@ async fn has_diff_from_parent(
     // Conflict resolution is expensive, try that only for matched files.
     let from_tree = merge_commit_trees_no_resolve(store, index, &parents).await?;
     let to_tree = commit.tree();
+    if let Some(file) = selected_file
+        && let Some(reader) = store.backend().tree_entry_reader()
+        && let Some(before) = from_tree.tree_ids().as_resolved()
+        && let Some(after) = to_tree.tree_ids().as_resolved()
+    {
+        return file.changed(reader, before, after);
+    }
     // TODO: handle copy tracking
     let mut tree_diff = from_tree.diff(&to_tree, matcher);
     // TODO: Resolve values concurrently

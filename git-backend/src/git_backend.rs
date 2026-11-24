@@ -63,6 +63,7 @@ use jj_core::backend::SigningFn;
 use jj_core::backend::SymlinkId;
 use jj_core::backend::Timestamp;
 use jj_core::backend::Tree;
+use jj_core::backend::TreeEntryReader;
 use jj_core::backend::TreeId;
 use jj_core::backend::TreeValue;
 use jj_core::backend::make_root_commit;
@@ -72,7 +73,7 @@ use jj_core::merge::MergeBuilder;
 use jj_core::object_id::ObjectId;
 use jj_core::repo_path::RepoPath;
 use jj_core::repo_path::RepoPathBuf;
-use jj_core::repo_path::RepoPathComponentBuf;
+use jj_core::repo_path::RepoPathComponent;
 use jj_local_util::file_util;
 use jj_local_util::file_util::BadPathEncoding;
 use jj_local_util::file_util::IoResultExt as _;
@@ -1815,8 +1816,88 @@ impl Debug for GitBackend {
     }
 }
 
+fn tree_entry_name<'a>(bytes: &'a [u8], id: &TreeId) -> BackendResult<&'a RepoPathComponent> {
+    let text = str::from_utf8(bytes).map_err(|err| to_invalid_utf8_err(err, id))?;
+    RepoPathComponent::new(text).map_err(|err| to_read_object_err(err, id))
+}
+
+fn tree_entry_value(kind: gix::object::tree::EntryKind, bytes: &[u8]) -> TreeValue {
+    use gix::object::tree::EntryKind;
+
+    match kind {
+        EntryKind::Tree => TreeValue::Tree(TreeId::from_bytes(bytes)),
+        EntryKind::Blob | EntryKind::BlobExecutable => TreeValue::File {
+            id: FileId::from_bytes(bytes),
+            executable: kind == EntryKind::BlobExecutable,
+            copy_id: CopyId::placeholder(),
+        },
+        EntryKind::Link => TreeValue::Symlink(SymlinkId::from_bytes(bytes)),
+        EntryKind::Commit => TreeValue::GitSubmodule(CommitId::from_bytes(bytes)),
+    }
+}
+
+fn parse_git_tree(git_tree: &gix::Tree<'_>, id: &TreeId) -> BackendResult<Tree> {
+    let mut entries: Vec<_> = git_tree
+        .iter()
+        .map(|entry| -> BackendResult<_> {
+            let entry = entry.map_err(|err| to_read_object_err(err, id))?;
+            let name = tree_entry_name(entry.filename(), id)?.to_owned();
+            let value = tree_entry_value(entry.mode().kind(), entry.oid().as_bytes());
+            Ok((name, value))
+        })
+        .try_collect()?;
+    // While Git tree entries are sorted, the rule is slightly different.
+    // Directory names are sorted as if they had trailing "/".
+    if !entries.is_sorted_by_key(|(name, _)| name) {
+        entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    }
+    Ok(Tree::from_sorted_entries(entries))
+}
+
+impl TreeEntryReader for GitBackend {
+    fn read_tree_entry(
+        &self,
+        _dir: &RepoPath,
+        id: &TreeId,
+        name: &RepoPathComponent,
+    ) -> BackendResult<Option<TreeValue>> {
+        if id == &self.empty_tree_id {
+            return Ok(None);
+        }
+        let repo = self.lock_git_repo();
+        let tree = Self::read_tree_object(&repo, id)?;
+        let mut matched = None;
+        #[cfg(debug_assertions)]
+        let mut seen = std::collections::HashSet::new();
+        for entry in tree.iter() {
+            let entry = entry.map_err(|err| to_read_object_err(err, id))?;
+            let entry_name = tree_entry_name(entry.filename(), id)?;
+            #[cfg(debug_assertions)]
+            if !seen.insert(entry_name.to_owned()) {
+                return Ok(parse_git_tree(&tree, id)?.value(name).cloned());
+            }
+            if entry_name == name {
+                // For malformed trees with duplicate entries preserve the
+                // selection made by sorting and binary-searching the full tree.
+                if matched.is_some() {
+                    return Ok(parse_git_tree(&tree, id)?.value(name).cloned());
+                }
+                matched = Some(tree_entry_value(
+                    entry.mode().kind(),
+                    entry.oid().as_bytes(),
+                ));
+            }
+        }
+        Ok(matched)
+    }
+}
+
 #[async_trait]
 impl Backend for GitBackend {
+    fn tree_entry_reader(&self) -> Option<&dyn TreeEntryReader> {
+        Some(self)
+    }
+
     fn name(&self) -> &str {
         if self.owner_metadata.is_some() {
             Self::MANAGED_NAME
@@ -1948,61 +2029,9 @@ impl Backend for GitBackend {
             return Ok(Tree::default());
         }
 
-        let locked_repo = self.lock_git_repo();
-        let git_tree_id = validate_git_object_id(&locked_repo, id)?;
-        let git_tree = locked_repo
-            .try_find_object(git_tree_id)
-            .map_err(|err| to_read_object_err(err, id))?
-            .ok_or_else(|| not_found_err(id))?
-            .try_into_tree()
-            .map_err(|err| to_read_object_err(err, id))?;
-        let mut entries: Vec<_> = git_tree
-            .iter()
-            .map(|entry| -> BackendResult<_> {
-                let entry = entry.map_err(|err| to_read_object_err(err, id))?;
-                let name = RepoPathComponentBuf::new(
-                    str::from_utf8(entry.filename()).map_err(|err| to_invalid_utf8_err(err, id))?,
-                )
-                .map_err(|err| to_read_object_err(err, id))?;
-                let value = match entry.mode().kind() {
-                    gix::object::tree::EntryKind::Tree => {
-                        let id = TreeId::from_bytes(entry.oid().as_bytes());
-                        TreeValue::Tree(id)
-                    }
-                    gix::object::tree::EntryKind::Blob => {
-                        let id = FileId::from_bytes(entry.oid().as_bytes());
-                        TreeValue::File {
-                            id,
-                            executable: false,
-                            copy_id: CopyId::placeholder(),
-                        }
-                    }
-                    gix::object::tree::EntryKind::BlobExecutable => {
-                        let id = FileId::from_bytes(entry.oid().as_bytes());
-                        TreeValue::File {
-                            id,
-                            executable: true,
-                            copy_id: CopyId::placeholder(),
-                        }
-                    }
-                    gix::object::tree::EntryKind::Link => {
-                        let id = SymlinkId::from_bytes(entry.oid().as_bytes());
-                        TreeValue::Symlink(id)
-                    }
-                    gix::object::tree::EntryKind::Commit => {
-                        let id = CommitId::from_bytes(entry.oid().as_bytes());
-                        TreeValue::GitSubmodule(id)
-                    }
-                };
-                Ok((name, value))
-            })
-            .try_collect()?;
-        // While Git tree entries are sorted, the rule is slightly different.
-        // Directory names are sorted as if they had trailing "/".
-        if !entries.is_sorted_by_key(|(name, _)| name) {
-            entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-        }
-        Ok(Tree::from_sorted_entries(entries))
+        let repo = self.lock_git_repo();
+        let tree = Self::read_tree_object(&repo, id)?;
+        parse_git_tree(&tree, id)
     }
 
     async fn write_tree(&self, path: &RepoPath, contents: &Tree) -> BackendResult<TreeId> {
