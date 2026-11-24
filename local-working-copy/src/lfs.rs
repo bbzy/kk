@@ -204,13 +204,14 @@ impl WorkingCopyConversion {
         self,
         root: &Path,
         tree: &MergedTree,
+        only_ordinary_file_edits: bool,
     ) -> io::Result<Manifest> {
         let mut manifest = self.manifest;
         let added = self.added_files.into_inner();
         if added.is_none()
             && let Some((original, files, rules_unchanged)) = self.snapshot_manifest
             && (original.tree_ids_and_labels() == tree.tree_ids_and_labels()
-                || (rules_unchanged && files.is_empty()))
+                || ((rules_unchanged || only_ordinary_file_edits) && files.is_empty()))
         {
             // Unchanged rules cannot create a manifest record if there were no
             // records or new LFS associations before this scan.
