@@ -71,3 +71,51 @@ impl SelectedFile {
         Ok(file(before) != file(after))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use jj_core::backend::SymlinkId;
+    use jj_core::object_id::ObjectId as _;
+    use jj_core::repo_path::RepoPathComponent;
+
+    use super::*;
+
+    #[test]
+    fn shared_tree_at_different_depths_looks_up_different_names() {
+        // Tree 1 contains d pointing to tree 2. Tree 2 contains only f.
+        struct Reader(Cell<usize>);
+
+        impl TreeEntryReader for Reader {
+            fn read_tree_entry(
+                &self,
+                dir: &RepoPath,
+                id: &TreeId,
+                name: &RepoPathComponent,
+            ) -> BackendResult<Option<TreeValue>> {
+                self.0.set(self.0.get() + 1);
+                let value = match (
+                    dir.as_internal_file_string(),
+                    id.as_bytes(),
+                    name.as_internal_str(),
+                ) {
+                    ("", [1], "d") => Some(TreeValue::Tree(TreeId::new(vec![2]))),
+                    ("", [2], "d") => None,
+                    ("d", [2], "f") => Some(TreeValue::Symlink(SymlinkId::new(vec![3]))),
+                    path => panic!("unexpected tree lookup: {path:?}"),
+                };
+                Ok(value)
+            }
+        }
+
+        let reader = Reader(Cell::new(0));
+        let file = SelectedFile::new(RepoPath::from_internal_string("d/f").unwrap());
+        let first = TreeId::new(vec![1]);
+        let second = TreeId::new(vec![2]);
+        assert!(file.changed(&reader, &first, &second).unwrap());
+        assert!(file.changed(&reader, &second, &first).unwrap());
+        assert!(!file.changed(&reader, &second, &second).unwrap());
+        assert_eq!(reader.0.get(), 3);
+    }
+}
