@@ -387,16 +387,20 @@ impl ExecBit {
     }
 }
 
-/// Set the executable bit of a file on-disk. This is a no-op on Windows.
-///
-/// On Unix, we manually set the executable bit to the previous value on-disk.
-/// This is necessary because we write all files by creating them new, so files
-/// won't preserve their permissions naturally.
-#[cfg_attr(not(unix), expect(unused_variables))]
-fn set_executable(exec_bit: ExecBit, disk_path: &Path) -> Result<(), io::Error> {
+/// Read the mtime after writing, and normalize the new file's Unix mode if needed.
+fn checkout_file_metadata(file: &File, exec_bit: ExecBit) -> io::Result<Metadata> {
+    let metadata = file.metadata()?;
     #[cfg(unix)]
-    fs::set_permissions(disk_path, executable_permissions(exec_bit))?;
-    Ok(())
+    {
+        let desired = executable_permissions(exec_bit);
+        if metadata.permissions().mode() & 0o7777 != desired.mode() {
+            file.set_permissions(desired)?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = exec_bit;
+    // FileState uses the mtime, which changing permissions does not update.
+    Ok(metadata)
 }
 
 #[cfg(unix)]
@@ -4140,14 +4144,7 @@ impl TreeState {
                 ),
                 err: err.into(),
             })?;
-        set_executable(exec_bit, disk_path)
-            .map_err(|err| checkout_error_for_stat_error(err, disk_path))?;
-        // Read the file state from the file descriptor. That way, know that the file
-        // exists and is of the expected type, and the stat information is most likely
-        // accurate, except for other processes modifying the file concurrently (The
-        // mtime is set at write time and won't change when we close the file.)
-        let metadata = file
-            .metadata()
+        let metadata = checkout_file_metadata(&file, exec_bit)
             .map_err(|err| checkout_error_for_stat_error(err, disk_path))?;
         FileState::for_file(exec_bit, size as u64, &metadata)
             .map_err(|err| checkout_error_for_mtime_out_of_range(err, disk_path))
@@ -4212,10 +4209,7 @@ impl TreeState {
                 message: format!("Failed to write conflict to file {}", disk_path.display()),
                 err: err.into(),
             })? as u64;
-        set_executable(exec_bit, disk_path)
-            .map_err(|err| checkout_error_for_stat_error(err, disk_path))?;
-        let metadata = file
-            .metadata()
+        let metadata = checkout_file_metadata(&file, exec_bit)
             .map_err(|err| checkout_error_for_stat_error(err, disk_path))?;
         FileState::for_file(exec_bit, size, &metadata)
             .map_err(|err| checkout_error_for_mtime_out_of_range(err, disk_path))
