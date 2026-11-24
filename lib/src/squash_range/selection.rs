@@ -40,6 +40,10 @@ fn lines(text: &[u8]) -> Vec<&[u8]> {
 }
 
 fn edits(before: &[u8], after: &[u8]) -> Vec<Edit> {
+    if before == after {
+        return Vec::new();
+    }
+
     let mut old = 0;
     let mut new = 0;
     let mut result = Vec::new();
@@ -175,6 +179,16 @@ pub(super) fn project(
     // Equal neighbors have identical line identities and projections. Keep the
     // base as a run boundary because whole-file selection treats it separately.
     let (earlier, source) = snapshots.split_at(base_index);
+    // A whole-file move needs line identities only to preserve distinct earlier edits.
+    if selection.is_none() && (forward || earlier.iter().all(|value| value == &source[0])) {
+        let target = if forward {
+            &source[0]
+        } else {
+            source.last().unwrap()
+        };
+        return Ok(vec![target.clone(); snapshots.len()]);
+    }
+
     let mut runs: Vec<_> = earlier.chunk_by(|a, b| a == b).collect();
     let base_index = runs.len();
     runs.extend(source.chunk_by(|a, b| a == b));
@@ -284,7 +298,7 @@ pub(super) fn project(
     let target = text(target_index);
     let mut result = Vec::with_capacity(snapshots.len());
     for (i, run) in runs.iter().enumerate() {
-        if selection.is_none() && (forward || i >= base_index) {
+        if selection.is_none() && i >= base_index {
             result.extend(std::iter::repeat_n(
                 runs[target_index][0].clone(),
                 run.len(),
