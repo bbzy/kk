@@ -16,6 +16,7 @@ use std::env;
 use std::error;
 use std::fmt;
 use std::io;
+use std::io::BufWriter;
 use std::io::IsTerminal as _;
 use std::io::PipeWriter;
 use std::io::Stderr;
@@ -540,6 +541,24 @@ impl Ui {
             UiOutput::Buffered { stdout, .. } => UiStdout::Buffered(stdout.clone()),
             UiOutput::Null => UiStdout::Null(io::sink()),
         }
+    }
+
+    /// Buffers formatted output when stdout is redirected to a regular file.
+    pub(crate) async fn with_buffered_stdout_formatter(
+        &self,
+        render: impl AsyncFnOnce(&mut dyn Formatter) -> Result<(), CommandError>,
+    ) -> Result<(), CommandError> {
+        let stdout = self.stdout();
+        if stdout.is_regular_file() {
+            let mut output = BufWriter::with_capacity(64 * 1024, stdout);
+            let result = render(self.new_formatter(&mut output).as_mut()).await;
+            // Flush earlier output even if rendering a later entry failed.
+            output.flush()?;
+            result?;
+        } else {
+            render(self.new_formatter(stdout).as_mut()).await?;
+        }
+        Ok(())
     }
 
     /// Creates a formatter for the locked stdout stream.

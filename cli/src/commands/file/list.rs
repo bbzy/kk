@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::io::BufWriter;
 use std::io::Write as _;
 
 use clap_complete::ArgValueCandidates;
@@ -31,7 +30,6 @@ use crate::command_error::user_error_with_message;
 use crate::commit_templater::TreeEntry;
 use crate::complete;
 use crate::config::resolved_config_values;
-use crate::formatter::Formatter;
 use crate::templater::TemplateRenderer;
 use crate::ui::Ui;
 
@@ -97,7 +95,7 @@ pub(crate) async fn cmd_file_list(
         .await
         .map_err(|err| user_error_with_message("Failed to load EOL rules", err))?;
         ui.request_pager();
-        write_list(ui, async |formatter| {
+        ui.with_buffered_stdout_formatter(async |formatter| {
             for key in ["eol-conversion", "checkout-eol"] {
                 let name = ConfigNamePathBuf::from_iter(["working-copy", key]);
                 for value in resolved_config_values(workspace_command.settings().config(), &name)
@@ -187,7 +185,7 @@ pub(crate) async fn cmd_file_list(
     };
 
     ui.request_pager();
-    write_list(ui, async |formatter| {
+    ui.with_buffered_stdout_formatter(async |formatter| {
         let mut entries = tree.entries_matching(matcher.as_ref());
         while let Some((path, value)) = entries.next().await {
             let entry = TreeEntry {
@@ -200,22 +198,5 @@ pub(crate) async fn cmd_file_list(
     })
     .await?;
     print_unmatched_explicit_paths(ui, &workspace_command, &fileset_expression, [&tree]).await?;
-    Ok(())
-}
-
-async fn write_list(
-    ui: &Ui,
-    render: impl AsyncFnOnce(&mut dyn Formatter) -> Result<(), CommandError>,
-) -> Result<(), CommandError> {
-    let stdout = ui.stdout();
-    if stdout.is_regular_file() {
-        let mut output = BufWriter::with_capacity(64 * 1024, stdout);
-        let result = render(ui.new_formatter(&mut output).as_mut()).await;
-        // Preserve preceding entries if reading a later tree fails.
-        output.flush()?;
-        result?;
-    } else {
-        render(ui.new_formatter(stdout).as_mut()).await?;
-    }
     Ok(())
 }
