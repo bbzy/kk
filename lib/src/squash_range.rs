@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::hash_map::Entry;
 use std::ops::Range;
 
 use futures::AsyncReadExt as _;
@@ -215,9 +216,33 @@ async fn include_rename_origins(
     Ok(())
 }
 
+/// Unfiltered copy records shared by all selections in one range squash.
+struct RangeCopyRecords<'a> {
+    repo: &'a dyn Repo,
+    chain: &'a [Commit],
+    records: HashMap<(usize, usize), Vec<CopyRecord>>,
+}
+
+impl RangeCopyRecords<'_> {
+    async fn between(&mut self, from: usize, to: usize) -> BackendResult<&[CopyRecord]> {
+        Ok(match self.records.entry((from, to)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let records = self
+                    .repo
+                    .store()
+                    .get_copy_records(None, self.chain[from].id(), self.chain[to].id())?
+                    .try_collect()
+                    .await?;
+                entry.insert(records)
+            }
+        })
+    }
+}
+
 /// Resolves each snapshot path without moving the rename itself.
 async fn trace_partial_paths(
-    repo: &dyn Repo,
+    copies: &mut RangeCopyRecords<'_>,
     chain: &[Commit],
     path: &RepoPath,
 ) -> Result<Vec<RepoPathBuf>, SquashRangeError> {
@@ -225,11 +250,7 @@ async fn trace_partial_paths(
     for index in (1..chain.len()).rev() {
         let before = &chain[index - 1];
         let after = &chain[index];
-        let records: Vec<_> = repo
-            .store()
-            .get_copy_records(None, before.id(), after.id())?
-            .try_collect()
-            .await?;
+        let records = copies.between(index - 1, index).await?;
         let mut matches = records
             .iter()
             .filter(|record| record.target == paths[index] && record.source != record.target);
@@ -407,17 +428,18 @@ impl RangeSquashPlan {
         }
         .clone();
         let mut builders: Vec<_> = chain.iter().map(|_| None).collect();
+        let mut copies = RangeCopyRecords {
+            repo,
+            chain: &chain,
+            records: HashMap::new(),
+        };
         let mut processed = HashMap::new();
         for file in files {
             let path = file.path.as_ref();
             let selection = file.ranges.as_deref();
             let result: Result<(), SquashRangeError> = async {
                 let mut paths = vec![path.to_owned()];
-                let records: Vec<_> = repo
-                    .store()
-                    .get_copy_records(None, base.id(), head.id())?
-                    .try_collect()
-                    .await?;
+                let records = copies.between(base_index, head_index).await?;
                 if head.tree().path_value(path).await?.is_absent()
                     && let Some(record) =
                         records.iter().find(|record| record.source.as_ref() == path)
@@ -429,23 +451,15 @@ impl RangeSquashPlan {
                 }
 
                 if selection.is_none() {
-                    include_rename_origins(&mut paths, &records, head).await?;
+                    include_rename_origins(&mut paths, records, head).await?;
                     // Endpoint records can hide temporary names and rename-then-restore edits.
-                    for pair in chain[base_index..=head_index].windows(2).rev() {
-                        let records: Vec<_> = repo
-                            .store()
-                            .get_copy_records(None, pair[0].id(), pair[1].id())?
-                            .try_collect()
-                            .await?;
-                        include_rename_origins(&mut paths, &records, &pair[1]).await?;
+                    for index in (base_index + 1..=head_index).rev() {
+                        let records = copies.between(index - 1, index).await?;
+                        include_rename_origins(&mut paths, records, &chain[index]).await?;
                     }
 
-                    for pair in chain[..=base_index].windows(2) {
-                        let records: Vec<_> = repo
-                            .store()
-                            .get_copy_records(None, pair[0].id(), pair[1].id())?
-                            .try_collect()
-                            .await?;
+                    for index in 1..=base_index {
+                        let records = copies.between(index - 1, index).await?;
                         if records.iter().any(|record| {
                             paths.contains(&record.target) && record.source != record.target
                         }) {
@@ -459,7 +473,7 @@ impl RangeSquashPlan {
                 let mut found_file = false;
                 for path in &paths {
                     let historical_paths = if selection.is_some() {
-                        trace_partial_paths(repo, &chain[..=head_index], path).await?
+                        trace_partial_paths(&mut copies, &chain[..=head_index], path).await?
                     } else {
                         vec![path.clone(); head_index + 1]
                     };
