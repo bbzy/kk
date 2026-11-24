@@ -346,6 +346,25 @@ fn wide_merge_keeps_order_edge_kinds_and_missing_ancestors() {
             GraphEdge::indirect(pos(3)),
         ]
     );
+
+    let mut reordered: Vec<_> = (1..=9).map(|n| GraphEdge::indirect(pos(n))).collect();
+    reordered.extend([GraphEdge::missing(pos(5)), GraphEdge::direct(pos(9))]);
+    walk.remove_transitive_edges(index.as_composite().commits(), &mut reordered);
+    assert_eq!(walk.wide_heads.len(), 1);
+    assert_eq!(
+        reordered,
+        [
+            GraphEdge::indirect(pos(1)),
+            GraphEdge::indirect(pos(3)),
+            GraphEdge::indirect(pos(4)),
+            GraphEdge::indirect(pos(6)),
+            GraphEdge::indirect(pos(7)),
+            GraphEdge::indirect(pos(8)),
+            GraphEdge::indirect(pos(9)),
+            GraphEdge::missing(pos(5)),
+            GraphEdge::direct(pos(9)),
+        ]
+    );
 }
 
 #[test]

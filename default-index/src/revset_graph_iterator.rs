@@ -147,6 +147,8 @@ pub(super) struct RevsetGraphWalk<'a> {
     // Target ancestry is fixed for this walk. Cache only positions to remove;
     // each caller supplies its own edge order, kinds, and missing edges.
     transitive_targets: CLruCache<Vec<GlobalCommitPosition>, SmallVec<[GlobalCommitPosition; 4]>>,
+    // Per-walk, so position keys always refer to the same immutable commit graph.
+    wide_heads: CLruCache<Box<[GlobalCommitPosition]>, Box<[GlobalCommitPosition]>>,
     skip_transitive_edges: bool,
     skeleton: Option<QuerySkeleton>,
     cache_attempted: bool,
@@ -161,6 +163,7 @@ impl<'a> RevsetGraphWalk<'a> {
             edges: Default::default(),
             target_ids: TargetIds::new(),
             transitive_targets: CLruCache::new(NonZeroUsize::new(128).unwrap()),
+            wide_heads: CLruCache::new(NonZeroUsize::new(16).unwrap()),
             skip_transitive_edges,
             skeleton: None,
             cache_attempted: false,
@@ -434,7 +437,20 @@ impl<'a> RevsetGraphWalk<'a> {
             // from it. For wide merges, find all heads in one ordered walk.
             targets.sort_unstable_by(|a, b| b.cmp(a));
             targets.dedup();
-            let heads = index.wide_merge_heads(targets);
+            let uncached;
+            // With 16 entries, keys and results together hold at most 32 KiB
+            // of positions. Larger sets still use the same heads computation.
+            let heads: &[GlobalCommitPosition] = if targets.len() <= 256 {
+                self.wide_heads.put_or_modify(
+                    targets.into_boxed_slice(),
+                    |key, ()| index.wide_merge_heads(key.to_vec()).into_boxed_slice(),
+                    |_, _, ()| {},
+                    (),
+                )
+            } else {
+                uncached = index.wide_merge_heads(targets);
+                &uncached
+            };
             edges.retain(|edge| {
                 edge.is_missing() || heads.binary_search_by(|pos| edge.target.cmp(pos)).is_ok()
             });
