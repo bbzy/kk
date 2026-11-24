@@ -124,6 +124,8 @@ pub enum RevsetFilterPredicate {
     File(FilesetExpression),
     /// Changed paths plus commits whose changes cannot be determined.
     FileOrUnknown(FilesetExpression),
+    /// As `FileOrUnknown`, for a path in a series of file annotations.
+    RepeatedFileOrUnknown(FilesetExpression),
     /// Commits confirmed to have no changes.
     Empty,
     /// Commits containing diffs matching the `text` pattern within the `files`.

@@ -45,6 +45,7 @@ use jj_core::merged_tree::MergedTree;
 use jj_core::merged_tree_builder::MergedTreeBuilder;
 use jj_core::repo_path::RepoPathBuf;
 use jj_core::revset_backend::RevsetEvaluationError;
+use jj_core::revset_backend::RevsetFilterPredicate;
 use thiserror::Error;
 
 use crate::annotate::FileAnnotator;
@@ -129,6 +130,7 @@ pub async fn split_hunks_to_trees(
         tree_diff,
         Diff::new(left_tree.labels(), right_tree.labels()),
     );
+    let mut annotated_file = false;
     while let Some(entry) = diff_stream.next().await {
         let left_path = entry.path.source();
         let right_path = entry.path.target();
@@ -162,7 +164,18 @@ pub async fn split_hunks_to_trees(
         // Compute annotation of parent (= left) content to map right hunks
         let mut annotator =
             FileAnnotator::with_file_content(&source.commit, left_path, left_text.clone());
-        annotator.compute(repo, destinations).await?;
+        if annotated_file {
+            annotator
+                .compute_with_predicate(
+                    repo,
+                    destinations,
+                    RevsetFilterPredicate::RepeatedFileOrUnknown,
+                )
+                .await?;
+        } else {
+            annotator.compute(repo, destinations).await?;
+            annotated_file = true;
+        }
         let annotation = annotator.to_annotation();
         let annotation_ranges = annotation
             .compact_line_ranges()

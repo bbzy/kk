@@ -45,6 +45,8 @@ use jj_core::diff::ContentDiff;
 use jj_core::diff::DiffHunkKind;
 use jj_core::files;
 use jj_core::files::MergeOptions;
+use jj_core::fileset_backend::FilePattern;
+use jj_core::fileset_backend::FilesetExpression;
 use jj_core::graph::GraphNode;
 use jj_core::matchers::EverythingMatcher;
 use jj_core::matchers::FilesMatcher;
@@ -54,6 +56,7 @@ use jj_core::merge::Merge;
 use jj_core::object_id::HexPrefix;
 use jj_core::object_id::PrefixResolution;
 use jj_core::repo_path::RepoPath;
+use jj_core::repo_path::RepoPathBuf;
 use jj_core::revset_backend::DiffMatchSide;
 use jj_core::revset_backend::GENERATION_RANGE_FULL;
 use jj_core::revset_backend::PARENTS_RANGE_FULL;
@@ -79,6 +82,10 @@ use super::rev_walk::RevWalk;
 use super::rev_walk::RevWalkBuilder;
 use super::revset_graph_iterator::RevsetGraphWalk;
 use crate::bit_set::AncestorsBitSet;
+
+mod annotation_paths;
+
+use self::annotation_paths::AnnotationPaths;
 
 type BoxedPredicateFn<'a> = Box<
     dyn FnMut(&CompositeIndex, GlobalCommitPosition) -> Result<bool, RevsetEvaluationError> + 'a,
@@ -1711,16 +1718,24 @@ fn build_predicate_fn(
                 Ok(expression.matches(committer_date))
             })
         }
-        RevsetFilterPredicate::File(expr) | RevsetFilterPredicate::FileOrUnknown(expr) => {
+        RevsetFilterPredicate::File(expr)
+        | RevsetFilterPredicate::FileOrUnknown(expr)
+        | RevsetFilterPredicate::RepeatedFileOrUnknown(expr) => {
+            let cached_path = match predicate {
+                RevsetFilterPredicate::RepeatedFileOrUnknown(FilesetExpression::Pattern(
+                    FilePattern::FilePath(path),
+                )) => Some((store.extension_cache::<AnnotationPaths>(), path.clone())),
+                _ => None,
+            };
             let matcher: Rc<dyn Matcher> = expr.to_matcher().into();
-            let include_unknown = matches!(predicate, RevsetFilterPredicate::FileOrUnknown(_));
+            let include_unknown = !matches!(predicate, RevsetFilterPredicate::File(_));
             box_pure_predicate_fn(move |index, pos| {
-                let result = has_changed_paths(&store, index, pos, &*matcher);
+                let result = has_changed_paths(&store, index, pos, &*matcher, cached_path.as_ref());
                 Ok(match_known_diff(result, true, include_unknown)?)
             })
         }
         RevsetFilterPredicate::Empty => box_pure_predicate_fn(move |index, pos| {
-            let result = has_changed_paths(&store, index, pos, &EverythingMatcher);
+            let result = has_changed_paths(&store, index, pos, &EverythingMatcher, None);
             Ok(match_known_diff(result, false, false)?)
         }),
         RevsetFilterPredicate::DiffLines { text, files, side } => {
@@ -1793,15 +1808,25 @@ fn has_changed_paths(
     index: &CompositeIndex,
     pos: GlobalCommitPosition,
     matcher: &dyn Matcher,
+    cached_path: Option<&(Arc<AnnotationPaths>, RepoPathBuf)>,
 ) -> BackendResult<bool> {
     let entry = index.commits().entry_by_pos(pos);
     let id = entry.commit_id();
-    if let Some(mut paths) = index.changed_paths().changed_paths(pos) {
+    let matched = if let Some(mut paths) = index.changed_paths().changed_paths(pos) {
+        Some(paths.any(|path| matcher.matches(path)))
+    } else if entry.num_parents() == 1
+        && let Some((cache, path)) = cached_path
+    {
+        cache.matches(store, &id, path)
+    } else {
+        None
+    };
+    if let Some(matched) = matched {
         // Older indexes may contain a comparison against projected parents.
         if !store.backend().missing_parent_ids(&id)?.is_empty() {
             return Err(BackendError::MissingParentHistory { commit_id: id });
         }
-        return Ok(paths.any(|path| matcher.matches(path)));
+        return Ok(matched);
     }
     let commit = store.get_commit(&id)?;
     has_diff_from_parent(store, index, &commit, matcher).block_on()
@@ -1980,8 +2005,9 @@ mod tests {
 
     #[test]
     fn compressed_sets_match_full_sets_and_membership_order() {
-        use crate::skeleton::tests::cached_index;
         use tempfile::TempDir;
+
+        use crate::skeleton::tests::cached_index;
         let parents = [
             vec![],
             vec![0],

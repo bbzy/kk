@@ -224,7 +224,18 @@ impl FileAnnotator {
         repo: &dyn Repo,
         domain: &Arc<ResolvedRevsetExpression>,
     ) -> Result<(), RevsetEvaluationError> {
-        process_commits(repo, &mut self.state, domain, &self.file_path).await
+        self.compute_with_predicate(repo, domain, RevsetFilterPredicate::FileOrUnknown)
+            .await
+    }
+
+    pub(crate) async fn compute_with_predicate(
+        &mut self,
+        repo: &dyn Repo,
+        domain: &Arc<ResolvedRevsetExpression>,
+        predicate: fn(FilesetExpression) -> RevsetFilterPredicate,
+    ) -> Result<(), RevsetEvaluationError> {
+        let predicate = predicate(FilesetExpression::file_path(self.file_path.clone()));
+        process_commits(repo, &mut self.state, domain, &self.file_path, predicate).await
     }
 
     /// Remaining commit ids to visit from.
@@ -425,9 +436,8 @@ async fn process_commits(
     state: &mut AnnotationState,
     domain: &Arc<ResolvedRevsetExpression>,
     file_name: &RepoPath,
+    predicate: RevsetFilterPredicate,
 ) -> Result<(), RevsetEvaluationError> {
-    let predicate =
-        RevsetFilterPredicate::FileOrUnknown(FilesetExpression::file_path(file_name.to_owned()));
     // TODO: If the domain isn't a contiguous range, changes masked out by it
     // might not be caught by the closest ancestor revision. For example,
     // domain=merges() would pick up almost nothing because merge revisions
