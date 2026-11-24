@@ -264,7 +264,9 @@ pub(super) async fn materialize_cached_lfs(
     }
 
     locked.finish(operation).await?;
-    if let Some(owner) = owner {
+    if let Some(owner) = owner
+        && owner.has_pending_changes()
+    {
         owner.commit().map_err(user_error)?;
     }
 

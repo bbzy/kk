@@ -161,6 +161,7 @@ fn test_lfs_missing_cache_sparse_and_read_only_commands() -> TestResult {
     work.run_jj(["status"]).success();
     assert_eq!(fs::read(work.root().join("file.bin"))?, encoded.as_bytes());
     let missing = work.run_jj(["lfs", "checkout", "file.bin"]).success();
+    work.run_jj(["lfs", "checkout", "file.bin"]).success();
     assert!(missing.stderr.raw().contains("object missing"), "{missing}");
     assert!(
         !work
