@@ -253,7 +253,24 @@ impl State {
         self.dirty_summaries.remove(&id);
         self.dirty_node_ids.remove(&id);
         // Imported objects are discovered once, stopping at cached subtrees.
-        let git = backend.git_repo();
+        let mut git = backend.git_repo();
+        if kind == gix::objs::Kind::Tree
+            && git
+                .config_snapshot()
+                .integer("core.deltaBaseCacheLimit")
+                .is_none()
+            && git
+                .config_snapshot()
+                .integer("gitoxide.core.deltaBaseCacheLimit")
+                .is_none()
+        {
+            // Keep decoded bases across neighboring files during this tree walk.
+            git.objects.set_pack_cache(|| {
+                Box::new(gix::odb::pack::cache::lru::MemoryCappedHashmap::new(
+                    1024 * 1024,
+                ))
+            });
+        }
         let mut pending = vec![(id, kind, false)];
         while let Some((current, kind, expanded)) = pending.pop() {
             if self.dirty_nodes.contains_key(&current) {
@@ -279,7 +296,8 @@ impl State {
                         .map_err(io::Error::other)?;
                     if !expanded {
                         pending.push((current, gix::objs::Kind::Tree, true));
-                        for entry in &tree.entries {
+                        // The stack pops the last entry first. Visit siblings in Git tree order.
+                        for entry in tree.entries.iter().rev() {
                             if !entry.mode.is_commit() {
                                 let kind = if entry.mode.is_tree() {
                                     gix::objs::Kind::Tree
