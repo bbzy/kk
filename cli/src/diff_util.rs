@@ -2043,6 +2043,7 @@ pub async fn show_diff_summary(
     mut tree_diff: BoxStream<'_, CopiesTreeDiffEntry>,
     path_converter: &RepoPathUiConverter,
 ) -> Result<(), DiffRenderError> {
+    let mut line = String::new();
     while let Some(CopiesTreeDiffEntry { path, values }) = tree_diff.next().await {
         let values = values?;
         let status = diff_status(&path, &values);
@@ -2051,7 +2052,12 @@ pub async fn show_diff_summary(
             Some(paths) => path_converter.format_copied_path(paths),
             None => path_converter.format_file_path(path.target()),
         };
-        writeln!(formatter.labeled(label), "{sigil} {ui_path}")?;
+        line.clear();
+        line.push(sigil);
+        line.push(' ');
+        line.push_str(&ui_path);
+        line.push('\n');
+        formatter.labeled(label).write_all(line.as_bytes())?;
     }
     Ok(())
 }
