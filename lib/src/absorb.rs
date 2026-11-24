@@ -355,11 +355,40 @@ pub async fn absorb_hunks(
         };
         // Merge hunks between source parent tree and selected tree
         let destination_label = rewriter.old_commit().conflict_label();
-        let commit_builder = rewriter.rebase().await?;
+        let old_commit = rewriter.old_commit();
+        let direct_rebase = if let ([old], [new]) =
+            (old_commit.parent_ids(), rewriter.new_parents())
+            && old != new
+            && old_commit
+                .missing_parent_ids()
+                .is_ok_and(|ids| ids.is_empty())
+        {
+            let store = old_commit.store();
+            let old_parent = store.get_commit_async(old).await?;
+            let new_parent = store.get_commit_async(new).await?;
+            // The full diff may encounter paths the normal merge never reads.
+            tree_builder
+                .try_retarget_across_rebase(
+                    &source.parent_tree,
+                    &old_commit.tree(),
+                    &old_parent.tree(),
+                    &new_parent.tree(),
+                )
+                .await
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        let commit_builder = if direct_rebase {
+            rewriter.reparent().await
+        } else {
+            rewriter.rebase().await?
+        };
         let destination_tree = commit_builder.tree();
-        let new_tree = if tree_builder
-            .try_retarget_file_edits(&source.parent_tree, &destination_tree)
-            .await?
+        let new_tree = if direct_rebase
+            || tree_builder
+                .try_retarget_file_edits(&source.parent_tree, &destination_tree)
+                .await?
         {
             tree_builder.write_tree().await?
         } else {

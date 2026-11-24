@@ -28,6 +28,7 @@ use crate::backend::MergedTreeValue;
 use crate::backend::MergedTreeValueExt as _;
 use crate::backend::TreeId;
 use crate::backend::TreeValue;
+use crate::matchers::EverythingMatcher;
 use crate::merge::Merge;
 use crate::merged_tree::MergedTree;
 use crate::repo_path::RepoPathBuf;
@@ -145,6 +146,54 @@ impl MergedTreeBuilder {
             }
         }
         self.base_tree = destination.clone();
+        Ok(true)
+    }
+
+    /// Apply file edits on the rewritten parent when they replace the entire
+    /// change of the destination commit and the rebase leaves those paths alone.
+    pub async fn try_retarget_across_rebase(
+        &mut self,
+        merge_base: &MergedTree,
+        destination: &MergedTree,
+        old_parent: &MergedTree,
+        new_parent: &MergedTree,
+    ) -> BackendResult<bool> {
+        if old_parent.tree_ids() == new_parent.tree_ids()
+            || !old_parent.tree_ids().is_resolved()
+            || !new_parent.tree_ids().is_resolved()
+            || !destination.tree_ids().is_resolved()
+            || !std::sync::Arc::ptr_eq(old_parent.store(), destination.store())
+            || !std::sync::Arc::ptr_eq(new_parent.store(), destination.store())
+        {
+            return Ok(false);
+        }
+
+        let mut changed_files = 0;
+        let mut diff = old_parent.diff_with_trees(destination, &EverythingMatcher);
+        while let Some(entry) = diff.next().await {
+            let values = entry.values?;
+            if values.before.is_tree() && values.after.is_tree() {
+                continue;
+            }
+            if !self.overrides.contains_key(&entry.path)
+                || !matches!(
+                    values.before.as_resolved(),
+                    Some(Some(TreeValue::File { .. }))
+                )
+                || new_parent.path_value(&entry.path).await? != values.before
+            {
+                return Ok(false);
+            }
+            changed_files += 1;
+        }
+        if changed_files != self.overrides.len()
+            || !self
+                .try_retarget_file_edits(merge_base, destination)
+                .await?
+        {
+            return Ok(false);
+        }
+        self.base_tree = new_parent.clone();
         Ok(true)
     }
 
