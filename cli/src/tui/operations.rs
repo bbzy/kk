@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::collections::VecDeque;
 
 use indexmap::IndexMap;
 
@@ -482,11 +483,26 @@ impl Abandon {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AbsorbDirection {
+    Ancestors,
+    Descendants,
+}
+
+#[derive(Clone, Debug)]
+struct AbsorbSelection {
+    revision: String,
+    range: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Absorb {
     pub source: String,
-    pub defaults: BTreeSet<String>,
+    defaults: BTreeSet<String>,
     pub targets: BTreeSet<String>,
+    direction: AbsorbDirection,
+    loading_defaults: bool,
+    selections: VecDeque<AbsorbSelection>,
 }
 
 impl Absorb {
@@ -495,46 +511,122 @@ impl Absorb {
             source,
             defaults: BTreeSet::new(),
             targets: BTreeSet::new(),
+            direction: AbsorbDirection::Ancestors,
+            loading_defaults: true,
+            selections: VecDeque::new(),
         }
     }
 
-    pub fn load_defaults(&mut self, output: &str) {
-        self.defaults = self.parse_targets(output);
-        self.targets.clone_from(&self.defaults);
+    pub fn default_query(&self) -> Request {
+        backend::query(
+            &format!(
+                "(mutable() & ::({source})) ~ ({source})",
+                source = self.source
+            ),
+            backend::CHANGE_IDS,
+        )
     }
 
-    pub fn parse_targets(&self, output: &str) -> BTreeSet<String> {
-        output
+    pub fn load_defaults(&mut self, output: &str) {
+        self.loading_defaults = false;
+        self.defaults = output
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && *line != self.source)
             .map(str::to_owned)
-            .collect()
+            .collect();
+        self.targets.clone_from(&self.defaults);
     }
 
-    pub fn toggle(&mut self, change: &str) {
-        if !change.is_empty() && change != self.source && !self.targets.remove(change) {
-            self.targets.insert(change.into());
+    pub fn queue_selection(&mut self, revision: String, range: bool) -> Option<Request> {
+        self.selections
+            .push_back(AbsorbSelection { revision, range });
+        if !self.loading_defaults && self.selections.len() == 1 {
+            self.selection_query()
+        } else {
+            None
         }
     }
 
-    pub fn query(&self, descendants: Option<&str>) -> Request {
-        let revset = if let Some(change) = descendants {
-            format!("mutable() & ({change}:: & ::{})", self.source)
-        } else {
-            format!("mutable() & ::{}", self.source)
+    pub fn selection_query(&self) -> Option<Request> {
+        let selection = self.selections.front()?;
+        let source = &self.source;
+        let cursor = &selection.revision;
+        let ancestors = format!("({cursor})::({source})");
+        let descendants = format!("({source})::({cursor})");
+        let mut candidates = format!("(mutable() & ({ancestors} | {descendants})) ~ ({source})");
+        if !selection.range {
+            candidates = format!("({candidates}) & ({cursor})");
+        }
+        let forward = serde_json::to_string(&format!("({source})::")).unwrap();
+        let template = format!(
+            r#"if(self.contained_in({forward}), "descendant ", "ancestor ") ++ {}"#,
+            backend::CHANGE_IDS,
+        );
+        Some(backend::query(&candidates, &template))
+    }
+
+    pub fn finish_selection(&mut self, output: Result<&str, &str>) -> Result<(), String> {
+        let selection = self
+            .selections
+            .pop_front()
+            .expect("pending absorb selection");
+        let mut entries = output?.lines().filter_map(|line| {
+            let (direction, target) = line.split_once(' ')?;
+            let direction = match direction {
+                "ancestor" => AbsorbDirection::Ancestors,
+                "descendant" => AbsorbDirection::Descendants,
+                _ => return None,
+            };
+            Some((direction, target))
+        });
+        let Some((direction, target)) = entries.next() else {
+            return Err("Choose a mutable ancestor or descendant of the absorb source".into());
         };
-        backend::query(&revset, backend::CHANGE_IDS)
+
+        if selection.range {
+            self.targets = std::iter::once(target)
+                .chain(entries.filter_map(|(entry, target)| (entry == direction).then_some(target)))
+                .map(str::to_owned)
+                .collect();
+        } else {
+            if self.direction != direction {
+                self.targets.clear();
+            }
+            if !self.targets.remove(target) {
+                self.targets.insert(target.to_owned());
+            }
+        }
+        self.direction = direction;
+        Ok(())
+    }
+
+    pub fn pending_selection(&self) -> bool {
+        self.loading_defaults || !self.selections.is_empty()
+    }
+
+    pub fn cancel_pending_selection(&mut self) {
+        self.loading_defaults = false;
+        self.selections.clear();
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self.direction {
+            AbsorbDirection::Ancestors => "absorb ↑",
+            AbsorbDirection::Descendants => "absorb ↓",
+        }
     }
 
     pub fn apply(&self) -> Option<Applied> {
-        let targets = if self.targets == self.defaults {
-            Vec::new()
-        } else if self.targets.is_empty() {
+        if self.pending_selection() || self.targets.is_empty() {
             return None;
-        } else {
-            self.targets.iter().cloned().collect()
-        };
+        }
+        let targets =
+            if self.direction == AbsorbDirection::Ancestors && self.targets == self.defaults {
+                Vec::new()
+            } else {
+                self.targets.iter().cloned().collect()
+            };
         Some(Applied {
             request: backend::absorb(&self.source, &targets, &[]),
             interactive: false,
@@ -781,13 +873,16 @@ mod tests {
             operation.apply().unwrap().request.arguments,
             ["--from", "source", "--color", "never"]
         );
-        operation.toggle("a");
+        operation.queue_selection("a".into(), false).unwrap();
+        operation.finish_selection(Ok("ancestor a\n")).unwrap();
         assert_eq!(
             operation.apply().unwrap().request.arguments,
             ["--from", "source", "--color", "never", "--into", "b"]
         );
-        operation.toggle("b");
-        operation.toggle("source");
+        operation.queue_selection("b".into(), false).unwrap();
+        operation.finish_selection(Ok("ancestor b\n")).unwrap();
+        operation.queue_selection("source".into(), false).unwrap();
+        assert!(operation.finish_selection(Ok("")).is_err());
         assert!(operation.apply().is_none());
     }
 

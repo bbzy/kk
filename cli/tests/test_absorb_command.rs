@@ -1135,3 +1135,258 @@ fn get_evolog(work_dir: &TestWorkDir, revision: &str) -> CommandOutput {
     let template = r#"format_commit_summary_with_refs(commit, "") ++ "\n""#;
     work_dir.run_jj(["evolog", "-r", revision, "-T", template])
 }
+
+#[test]
+fn test_forward_absorb_distributes_to_first_eligible_changes() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+
+    work_dir.write_file("file", "old X\nanchor\nold Y\nanchor 2\nold Z\n");
+    work_dir.run_jj(["new", "-m", "source"]).success();
+    work_dir.write_file("file", "new X\nanchor\nnew Y\nanchor 2\nnew Z\n");
+    work_dir.run_jj(["new", "-m", "first"]).success();
+    work_dir.write_file("file", "final X\nanchor\nnew Y\nanchor 2\nnew Z\n");
+    work_dir.run_jj(["new", "-m", "middle"]).success();
+    work_dir.write_file("independent", "middle change\n");
+    work_dir.run_jj(["new", "-m", "last"]).success();
+    work_dir.write_file("file", "final X\nanchor\nfinal Y\nanchor 2\nnew Z\n");
+    work_dir.run_jj(["util", "snapshot"]).success();
+    let original_middle_diff = work_dir
+        .run_jj(["diff", "-r", "@-", "--git"])
+        .success()
+        .stdout
+        .into_raw();
+
+    let output = work_dir
+        .run_jj(["absorb", "--from", "@---", "--into", "@--::@", "file"])
+        .success();
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("Absorbed changes into 2 revisions")
+    );
+    assert!(output.stderr.raw().contains("Rebased 1 descendant commits"));
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@---", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "old X\nanchor\nold Y\nanchor 2\nnew Z\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@--", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "final X\nanchor\nold Y\nanchor 2\nnew Z\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["diff", "-r", "@-", "--git"])
+            .success()
+            .stdout
+            .into_raw(),
+        original_middle_diff
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "final X\nanchor\nfinal Y\nanchor 2\nnew Z\n"
+    );
+    work_dir.run_jj(["undo"]).success();
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@---", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "new X\nanchor\nnew Y\nanchor 2\nnew Z\n"
+    );
+
+    work_dir
+        .run_jj(["absorb", "--from", "@---", "--into", "@"])
+        .success();
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@---", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "new X\nanchor\nold Y\nanchor 2\nnew Z\n"
+    );
+}
+
+#[test]
+fn test_forward_absorb_interactive_and_path_filter() -> TestResult {
+    let mut test_env = TestEnvironment::default();
+    let edit_script = test_env.set_up_fake_diff_editor();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+
+    work_dir.write_file("file", "anchor\n");
+    work_dir.write_file("excluded", "old\n");
+    work_dir.run_jj(["new", "-m", "source"]).success();
+    work_dir.write_file("file", "anchor\nfirst\nsecond\n");
+    work_dir.write_file("excluded", "new\n");
+    work_dir.run_jj(["new", "-m", "destination"]).success();
+    work_dir.write_file("file", "anchor\nFIRST\nSECOND\n");
+    work_dir.write_file("excluded", "final\n");
+
+    std::fs::write(edit_script, "write file\nanchor\nsecond\n")?;
+    work_dir
+        .run_jj(["absorb", "--from", "@-", "--into", "@", "-i", "file"])
+        .success();
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@-", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "anchor\nfirst\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@-", "excluded"])
+            .success()
+            .stdout
+            .into_raw(),
+        "new\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "anchor\nFIRST\nSECOND\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_forward_absorb_rejects_changed_side_branch() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+
+    work_dir.write_file("file", "before\n");
+    work_dir.run_jj(["new", "-m", "source"]).success();
+    work_dir.write_file("file", "source\n");
+    work_dir.run_jj(["new", "-m", "side"]).success();
+    work_dir.write_file("independent", "side branch\n");
+    work_dir
+        .run_jj(["new", "@-", "-m", "destination"])
+        .success();
+    work_dir.write_file("file", "destination\n");
+    work_dir.run_jj(["util", "snapshot"]).success();
+    let before = work_dir.current_operation_id();
+
+    let output = work_dir.run_jj(["absorb", "--from", "@-", "--into", "@"]);
+    assert!(!output.status.success(), "{output}");
+    assert!(
+        output
+            .stderr
+            .raw()
+            .contains("would change a side branch's diff")
+    );
+    assert_eq!(work_dir.current_operation_id(), before);
+}
+
+#[test]
+fn test_forward_absorb_restores_deleted_line_at_target() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+
+    work_dir.write_file("file", "before\nold\nafter\n");
+    work_dir.run_jj(["new"]).success();
+    work_dir.write_file("file", "before\nafter\n");
+    work_dir.run_jj(["new", "-m", "target"]).success();
+    work_dir.write_file("file", "before\nnew\nafter\n");
+    work_dir.run_jj(["new", "-m", "later"]).success();
+    work_dir.write_file("file", "before\nnew\nafter\nlater\n");
+
+    let result = work_dir
+        .run_jj(["absorb", "--from", "@--", "--into", "@-"])
+        .success();
+    assert!(
+        result
+            .stderr
+            .raw()
+            .contains("Absorbed changes into 1 revisions")
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@--", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "before\nold\nafter\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@-", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "before\nnew\nafter\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "before\nnew\nafter\nlater\n"
+    );
+}
+
+#[test]
+fn test_forward_absorb_keeps_ambiguous_repeated_lines() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+
+    work_dir.write_file("file", "old\nrepeat\nanchor\nbase\n");
+    work_dir.run_jj(["new", "-m", "source"]).success();
+    work_dir.write_file("file", "repeat\nrepeat\nanchor\nsource\n");
+    work_dir.run_jj(["new", "-m", "middle"]).success();
+    work_dir.write_file("file", "prefix\nrepeat\nrepeat\nanchor\nsource\n");
+    work_dir.run_jj(["new", "-m", "destination"]).success();
+    work_dir.write_file("file", "prefix\nrepeat\nanchor\nfinal\n");
+
+    work_dir
+        .run_jj(["absorb", "--from", "@--", "--into", "@"])
+        .success();
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@--", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "repeat\nrepeat\nanchor\nbase\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "-r", "@-", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "prefix\nrepeat\nrepeat\nanchor\nbase\n"
+    );
+    assert_eq!(
+        work_dir
+            .run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "prefix\nrepeat\nanchor\nfinal\n"
+    );
+}

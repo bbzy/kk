@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Algorithm to split changes in a single source commit into its most relevant
-//! ancestors, 'absorbing' them away.
+//! Split changes in a single source commit into related commits.
+
+mod forward;
 
 use std::cmp;
 use std::collections::HashMap;
@@ -21,6 +22,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bstr::BString;
+pub use forward::ForwardAbsorbPath;
+pub use forward::ForwardAbsorbPlan;
 use futures::StreamExt as _;
 use itertools::Itertools as _;
 use jj_core::backend::BackendError;
@@ -85,6 +88,9 @@ impl AbsorbSource {
 /// Error splitting an absorb source into modified ancestry trees.
 #[derive(Debug, Error)]
 pub enum AbsorbError {
+    /// The selected history or projected changes cannot be rewritten safely.
+    #[error("{0}")]
+    Invalid(String),
     /// Error while contacting the Backend.
     #[error(transparent)]
     Backend(#[from] BackendError),

@@ -488,3 +488,58 @@ fn multiline_merge_history_pages_on_a_small_terminal() {
     wait_for(&mut master, "\x1b[?1049l");
     assert!(child.0.wait().unwrap().success());
 }
+
+#[test]
+fn absorb_can_move_text_to_a_child_selected_in_the_terminal() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.write_file("file", "base\n");
+    work.run_jj(["new", "-m", "ABSORB_PARENT"]).success();
+    work.write_file("file", "parent\n");
+    work.run_jj(["new", "-m", "ABSORB_CHILD"]).success();
+    work.write_file("file", "child\n");
+    work.run_jj(["util", "snapshot"]).success();
+    env.add_config(
+        r#"
+        templates.show = 'if(description.first_line() == "ABSORB_PARENT", "PPPPPPPP", "CCCCCCCC")'
+        ui.diff-formatter = ":summary"
+    "#,
+    );
+    let config = env.env_root().join("tui");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "[askpass]\nenabled = false\n").unwrap();
+
+    let (mut child, mut master, _slave, _original) =
+        start_terminal_with(&env, work.root(), &config, 24, &["-r", "@ | @-"]);
+    wait_for(&mut master, "ABSORB_PARENT");
+    master.write_all(b"p").unwrap();
+    wait_for(&mut master, "CCCCCCCC");
+    master.write_all(b"j").unwrap();
+    wait_for(&mut master, "PPPPPPPP");
+    master.write_all(b"A").unwrap();
+    wait_for(&mut master, "absorb");
+    master.write_all(b"k ").unwrap();
+    wait_for(&mut master, "↓");
+    master.write_all(b"\r").unwrap();
+    // The terminal may move the cursor between words when drawing the toast.
+    wait_for(&mut master, "Absorbed");
+    master.write_all(b"q").unwrap();
+    wait_for(&mut master, "\x1b[?1049l");
+    assert!(child.0.wait().unwrap().success());
+
+    assert_eq!(
+        work.run_jj(["file", "show", "-r", "@-", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "base\n"
+    );
+    assert_eq!(
+        work.run_jj(["file", "show", "file"])
+            .success()
+            .stdout
+            .into_raw(),
+        "child\n"
+    );
+}

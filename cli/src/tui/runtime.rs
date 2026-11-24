@@ -366,7 +366,8 @@ impl Session {
         self.process_reserved_effect(app, screen, effect, None)
     }
 
-    fn invalidate_reads(&mut self) {
+    fn invalidate_reads(&mut self, app: &mut App) {
+        app.cancel_pending_absorb_targets();
         self.stale_reads.append(&mut self.read_jobs);
         self.history_cancel.cancel_current();
         self.history_control.take();
@@ -400,7 +401,7 @@ impl Session {
         if !self.interaction_locked {
             app.refresh_failed = false;
         }
-        self.invalidate_reads();
+        self.invalidate_reads(app);
         self.interaction_locked = true;
         app.write_busy = true;
     }
@@ -946,7 +947,7 @@ impl Session {
         let mutated = self.mutation == Some(completed.id);
         let previous_refresh = app.revisions.refresh_ticket();
         if mutated {
-            self.invalidate_reads();
+            self.invalidate_reads(app);
         }
         self.jobs.remove(&completed.id);
         self.read_jobs.remove(&completed.id);

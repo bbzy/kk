@@ -735,9 +735,9 @@ mod git {
     use super::user_error;
     use super::user_error_with_message;
 
-    const OBJECT_FORMAT_MISMATCH_HINT: &str = "jj cannot convert between object formats. To use \
+    const OBJECT_FORMAT_MISMATCH_HINT: &str = "kk cannot convert between object formats. To use \
                                                this remote, clone it into a new repository with \
-                                               `jj git clone`.";
+                                               `kk clone`.";
 
     impl From<GitImportError> for CommandError {
         fn from(err: GitImportError) -> Self {
@@ -931,6 +931,7 @@ impl From<ParseBulkEditMessageError> for CommandError {
 impl From<AbsorbError> for CommandError {
     fn from(err: AbsorbError) -> Self {
         match err {
+            AbsorbError::Invalid(message) => user_error(message),
             AbsorbError::Backend(err) => err.into(),
             AbsorbError::RevsetEvaluation(err) => err.into(),
         }

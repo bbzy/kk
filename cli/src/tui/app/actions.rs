@@ -584,9 +584,9 @@ impl App {
             "revisions.open_absorb" => {
                 if let Some(current) = self.current() {
                     let operation = operations::Absorb::new(current.change);
-                    let query = operation.query(None);
+                    let query = operation.default_query();
                     self.start_operation(Operation::Absorb(operation));
-                    self.read(Read::AbsorbDefaults(self.operation_generation), query);
+                    self.read(Read::AbsorbDefaults(self.operation_query_generation), query);
                 }
             }
             "revisions.open_abandon" => {
@@ -709,15 +709,14 @@ impl App {
                 }
             }
             "revisions.absorb.toggle_select" | "revisions.absorb.select_descendants" => {
-                if let Some(current) = self.current() {
-                    if let Some(Operation::Absorb(operation)) = &mut self.operation {
-                        if name.ends_with("select_descendants") {
-                            let query = operation.query(Some(&current.change));
-                            self.read(Read::AbsorbTargets(self.operation_generation), query);
-                        } else {
-                            operation.toggle(&current.change);
-                        }
-                    }
+                if let Some(current) = self.current()
+                    && let Some(Operation::Absorb(operation)) = &mut self.operation
+                    && let Some(query) = operation.queue_selection(
+                        current.change,
+                        name == "revisions.absorb.select_descendants",
+                    )
+                {
+                    self.read(Read::AbsorbTargets(self.operation_query_generation), query);
                 }
             }
             "revisions.diff_range.swap" => {
@@ -888,6 +887,18 @@ impl App {
             && self.current().is_none()
         {
             return;
+        }
+
+        if let Some(Operation::Absorb(operation)) = &self.operation {
+            if operation.pending_selection() {
+                self.flash.error("Still loading absorb targets");
+                return;
+            }
+            if operation.targets.is_empty() {
+                self.flash
+                    .error("Select an absorb target with Space or a range with s");
+                return;
+            }
         }
 
         let applied = match &self.operation {

@@ -875,6 +875,7 @@ impl App {
             *selection = self.selection_generation;
         }
         if let Read::Highlights(generation)
+        | Read::AbsorbDefaults(generation)
         | Read::AbsorbTargets(generation)
         | Read::AbandonTargets(generation) = &mut kind
         {
@@ -1057,6 +1058,15 @@ impl App {
         self.operation = None;
         self.dispatcher.reset();
         self.revisions.description_draft = None;
+    }
+
+    pub(super) fn cancel_pending_absorb_targets(&mut self) {
+        if let Some(Operation::Absorb(operation)) = &mut self.operation
+            && operation.pending_selection()
+        {
+            operation.cancel_pending_selection();
+            self.operation_query_generation = self.operation_query_generation.wrapping_add(1);
+        }
     }
 
     fn execute(&mut self, applied: Applied) {
@@ -1481,9 +1491,9 @@ impl App {
             Read::Description(generation, _)
             | Read::BookmarkSuggestions(generation)
             | Read::Evolution(generation)
-            | Read::Parents(generation)
-            | Read::AbsorbDefaults(generation) => *generation == self.operation_generation,
+            | Read::Parents(generation) => *generation == self.operation_generation,
             Read::Highlights(generation)
+            | Read::AbsorbDefaults(generation)
             | Read::AbsorbTargets(generation)
             | Read::AbandonTargets(generation) => *generation == self.operation_query_generation,
             _ => true,
@@ -1505,6 +1515,26 @@ impl App {
             }
             return;
         }
+        if matches!(kind, Read::AbsorbDefaults(_) | Read::AbsorbTargets(_)) {
+            if let Some(Operation::Absorb(operation)) = &mut self.operation {
+                let output = result.as_deref().map(String::from_utf8_lossy);
+                let outcome = if matches!(kind, Read::AbsorbDefaults(_)) {
+                    operation.load_defaults(output.as_deref().unwrap_or_default());
+                    result.map(|_| ())
+                } else {
+                    operation.finish_selection(output.as_deref().map_err(|error| error.as_str()))
+                };
+                let next_query = operation.selection_query();
+                if let Err(error) = outcome {
+                    self.flash.error(error);
+                }
+                if let Some(query) = next_query {
+                    self.read(Read::AbsorbTargets(self.operation_query_generation), query);
+                }
+            }
+            return;
+        }
+
         let bytes = match result {
             Ok(bytes) => bytes,
             Err(_) if matches!(kind, Read::Picker { .. }) => return,
@@ -1648,15 +1678,8 @@ impl App {
                     operation.parents = text.split_whitespace().map(str::to_owned).collect();
                 }
             }
-            Read::AbsorbDefaults(_) => {
-                if let Some(Operation::Absorb(operation)) = &mut self.operation {
-                    operation.load_defaults(&text);
-                }
-            }
-            Read::AbsorbTargets(_) => {
-                if let Some(Operation::Absorb(operation)) = &mut self.operation {
-                    operation.targets = operation.parse_targets(&text);
-                }
+            Read::AbsorbDefaults(_) | Read::AbsorbTargets(_) => {
+                unreachable!("absorb replies are handled above");
             }
             Read::AbandonTargets(_) => {
                 if let Some(Operation::Abandon(operation)) = &mut self.operation {

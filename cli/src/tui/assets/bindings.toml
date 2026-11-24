@@ -222,9 +222,9 @@ bindings = [
     { key = "s", action = "revisions.abandon.select_descendants", scope = "revisions.abandon", desc = "select descendants" },
 
     # revisions.absorb
-    { key = "space", action = "revisions.absorb.toggle_select", scope = "revisions.absorb", desc = "select" },
+    { key = "space", action = "revisions.absorb.toggle_select", scope = "revisions.absorb", desc = "select target" },
     { key = "enter", action = "revisions.absorb.apply", scope = "revisions.absorb", desc = "apply" },
-    { key = "s", action = "revisions.absorb.select_descendants", scope = "revisions.absorb", desc = "select descendants" },
+    { key = "s", action = "revisions.absorb.select_descendants", scope = "revisions.absorb", desc = "select range" },
     { key = "esc", action = "revisions.absorb.cancel", scope = "revisions.absorb", desc = "cancel" },
 
     # revisions.set_parents

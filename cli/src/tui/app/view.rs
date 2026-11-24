@@ -1001,7 +1001,13 @@ impl App {
                 }
 
                 scopes.first().map_or_else(String::new, |scope| {
-                    help::scope_name(scope.name).to_lowercase()
+                    if scope.name == "revisions.absorb"
+                        && let Some(Operation::Absorb(operation)) = &self.operation
+                    {
+                        operation.label().to_owned()
+                    } else {
+                        help::scope_name(scope.name).to_lowercase()
+                    }
                 })
             });
         let mode_width = (mode.width() + 2).max(10);

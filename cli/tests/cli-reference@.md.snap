@@ -314,7 +314,9 @@ Move changes from a revision into the stack of mutable revisions
 
 This command splits changes in the source revision and moves each change to the closest mutable ancestor where the corresponding lines were modified last. If the destination revision cannot be determined unambiguously, the change will be left in the source revision.
 
-With the `--interactive` option, only the selected changes will be considered for absorption. This allows picking specific hunks to absorb (which may then be distributed across multiple ancestors). The `--tool` option can be used to select a different diff editor.
+If `--into` explicitly selects only descendants, the command instead traces changed lines forward on a single linear path. A hunk can move to the first descendant that changes those lines if it is among the selected destinations. Ambiguous changes stay in the source revision.
+
+With the `--interactive` option, only the selected changes will be considered for absorption. This allows picking specific hunks to absorb (which may then be distributed across multiple revisions). The `--tool` option can be used to select a different diff editor.
 
 The source revision will be abandoned if all changes are absorbed into the destination revisions, and if the source revision has no description.
 
@@ -333,9 +335,7 @@ The modification made by `kk absorb` can be reviewed by `kk op show -p`.
   Default value: `@`
 * `-t`, `--into <REVSETS>` [alias: `to`] — Destination revisions to absorb into
 
-   Only ancestors of the source revision will be considered.
-
-  Default value: `mutable()`
+   Defaults to the mutable ancestors of the source. To move changes toward descendants, select only descendants on one linear path.
 * `-i`, `--interactive` — Interactively choose which parts to absorb
 * `--tool <NAME>` — Specify diff editor to be used (implies --interactive)
 
@@ -892,7 +892,9 @@ Create a new repo backed by a clone of a Git repo
    [logical operators]: https://docs.jj-vcs.dev/latest/revsets/#string-patterns
 * `--object-hash <OBJECT_HASH>` — Object hash algorithm for the local Git repository.
 
-   *Must* match the remote's hash algorithm, otherwise the operation will fail. Most existing repositories today still use the classic SHA-1 format, which is also the default if not configured otherwise by the [git.object-hash config].
+   If not given, the remote's hash algorithm is used. Git can't report the hash algorithm of an empty remote yet, so in that case the [git.object-hash config] is used, which defaults to SHA-1.
+
+   If given, it must match the remote's hash algorithm, or the clone fails.
 
    See also Git's [hash-function-transition] document for an in-depth explanation of the migration towards stronger hash functions.
 
@@ -3150,7 +3152,7 @@ Rename a Git remote
 
 Set the URL of a Git remote
 
-**Usage:** `kk remote set-url [OPTIONS] <REMOTE> [URL]`
+**Usage:** `kk remote set-url <REMOTE> <URL|--push <PUSH>|--fetch <FETCH>>`
 
 ###### **Arguments:**
 

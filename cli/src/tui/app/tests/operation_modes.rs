@@ -216,3 +216,189 @@ fn duplicate_without_descendant_selection_copies_only_the_source() {
                 && applied.request.arguments == ["-r", "one", "--onto", "two"])
     }));
 }
+
+fn absorb_read(app: &mut App) -> (Read, Request) {
+    app.drain_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Read {
+                kind: kind @ (Read::AbsorbDefaults(_) | Read::AbsorbTargets(_)),
+                request,
+                ..
+            } => Some((kind, request)),
+            Effect::Execute { .. } => panic!("unexpected write"),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn absorb_reply(app: &mut App, kind: Read, result: Result<&str, &str>) {
+    app.reply(Reply::Read {
+        kind,
+        workspace: app.revisions.workspace.clone(),
+        result: result
+            .map(|output| output.as_bytes().to_vec())
+            .map_err(str::to_owned),
+    });
+}
+
+#[test]
+fn absorb_selects_relative_to_the_source_and_displays_its_direction() {
+    let mut app = loaded();
+    app.select(1);
+    let source = app.current().unwrap().change;
+    key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    let (kind, _) = absorb_read(&mut app);
+    absorb_reply(&mut app, kind, Ok("ancestor-default\n"));
+    assert!(frame(&mut app, 48).contains("absorb ↑"));
+
+    app.select(0);
+    let child = app.current().unwrap().change;
+    assert_ne!(child, source);
+    press(&mut app, ' ');
+    let (kind, request) = absorb_read(&mut app);
+    assert!(
+        request.arguments[1]
+            .to_str()
+            .unwrap()
+            .ends_with(&format!("& ({child})"))
+    );
+    absorb_reply(&mut app, kind, Ok(&format!("descendant {child}\n")));
+    let screen = frame(&mut app, 48);
+    assert!(screen.contains("absorb ↓"));
+    assert!(screen.contains("select target"));
+
+    press(&mut app, 's');
+    let (kind, request) = absorb_read(&mut app);
+    assert!(
+        !request.arguments[1]
+            .to_str()
+            .unwrap()
+            .ends_with(&format!("& ({child})"))
+    );
+    absorb_reply(
+        &mut app,
+        kind,
+        Ok(&format!("descendant {child}\ndescendant middle\n")),
+    );
+    assert!(matches!(
+        &app.operation,
+        Some(Operation::Absorb(operation)) if operation.targets.len() == 2
+    ));
+
+    // Re-selecting an ancestor replaces the entire descendant selection.
+    press(&mut app, ' ');
+    let (kind, _) = absorb_read(&mut app);
+    absorb_reply(&mut app, kind, Ok("ancestor another\n"));
+    assert!(frame(&mut app, 48).contains("absorb ↑"));
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.drain_effects().into_iter().any(|effect| {
+        matches!(effect, Effect::Execute { applied, .. }
+            if applied.request.command == "absorb"
+                && applied.request.arguments == ["--from", &source, "--color", "never", "--into", "another"])
+    }));
+}
+
+#[test]
+fn absorb_queues_input_and_drops_replies_after_exit() {
+    let mut app = loaded();
+    key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    let (defaults, _) = absorb_read(&mut app);
+    press(&mut app, ' ');
+    press(&mut app, ' ');
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        !app.drain_effects()
+            .iter()
+            .any(|effect| matches!(effect, Effect::Execute { .. }))
+    );
+    assert_eq!(app.scopes()[0].name, "revisions.absorb");
+
+    absorb_reply(&mut app, defaults, Ok(""));
+    let (first, _) = absorb_read(&mut app);
+    absorb_reply(&mut app, first, Err("Cannot load targets"));
+    let (second, _) = absorb_read(&mut app);
+    absorb_reply(&mut app, second, Ok(""));
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        !app.drain_effects()
+            .iter()
+            .any(|effect| matches!(effect, Effect::Execute { .. }))
+    );
+    assert_eq!(app.scopes()[0].name, "revisions.absorb");
+
+    press(&mut app, ' ');
+    let (stale, _) = absorb_read(&mut app);
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    let (new_defaults, _) = absorb_read(&mut app);
+    absorb_reply(&mut app, stale, Ok("descendant stale\n"));
+    absorb_reply(&mut app, new_defaults, Ok("new-default\n"));
+    assert!(matches!(
+        &app.operation,
+        Some(Operation::Absorb(operation)) if operation.targets.contains("new-default")
+            && !operation.targets.contains("stale")
+    ));
+
+    press(&mut app, ' ');
+    let (invalidated, _) = absorb_read(&mut app);
+    app.cancel_pending_absorb_targets();
+    absorb_reply(&mut app, invalidated, Ok("descendant invalidated\n"));
+    assert!(matches!(
+        &app.operation,
+        Some(Operation::Absorb(operation)) if operation.targets.contains("new-default")
+            && !operation.pending_selection()
+    ));
+}
+
+#[test]
+fn absorb_write_failure_keeps_targets_available_for_retry() {
+    let mut app = loaded();
+    key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    let (defaults, _) = absorb_read(&mut app);
+    absorb_reply(&mut app, defaults, Ok(""));
+    press(&mut app, 's');
+    let (targets, _) = absorb_read(&mut app);
+    absorb_reply(
+        &mut app,
+        targets,
+        Ok("descendant first\ndescendant second\n"),
+    );
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+
+    let reply = app
+        .drain_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Execute {
+                applied,
+                abandon_checked,
+                workspace,
+                operation_generation,
+                selection_generation,
+            } => {
+                assert_eq!(
+                    applied.request.arguments[4..],
+                    ["--into", "first", "--into", "second"]
+                );
+                Some(Reply::Executed {
+                    applied,
+                    abandon_checked,
+                    workspace,
+                    operation_generation,
+                    selection_generation,
+                    result: Err(
+                        "Forward absorb destinations must lie on one linear path".to_owned()
+                    ),
+                })
+            }
+            _ => None,
+        })
+        .unwrap();
+    app.reply(reply);
+    assert!(matches!(
+        &app.operation,
+        Some(Operation::Absorb(operation)) if operation.targets.len() == 2
+            && operation.label() == "absorb ↓"
+    ));
+}
