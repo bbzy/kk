@@ -523,6 +523,72 @@ impl CompositeCommitIndex {
         heads
     }
 
+    /// Find heads of a wide projected merge in descending, deduplicated positions.
+    pub(super) fn wide_merge_heads(
+        &self,
+        candidates: Vec<GlobalCommitPosition>,
+    ) -> Vec<GlobalCommitPosition> {
+        debug_assert!(candidates.is_sorted_by(|a, b| a > b));
+        if candidates.len() < 2 {
+            return candidates;
+        }
+        let lowest = *candidates.last().unwrap();
+        let highest = candidates[0];
+        // Limit scratch space to 1 MiB, independent of total repository size.
+        let word_count = (highest.0 - lowest.0) as usize / 64 + 1;
+        if word_count > (1024 * 1024) / size_of::<u64>() {
+            return self.heads_pos(candidates);
+        }
+        let (min_generation, max_generation) = candidates
+            .iter()
+            .map(|&pos| self.entry_by_pos(pos).generation_number())
+            .minmax()
+            .into_option()
+            .unwrap();
+        if min_generation == max_generation {
+            return candidates;
+        }
+        let mut covered = vec![0u64; word_count];
+        let mut remaining = candidates.as_slice();
+        let mut heads = Vec::new();
+        for word in (0..word_count).rev() {
+            let mut selected = 0u64;
+            while let Some((&pos, rest)) = remaining.split_first() {
+                let offset = (pos.0 - lowest.0) as usize;
+                if offset / 64 != word {
+                    break;
+                }
+                selected |= 1u64 << (offset % 64);
+                remaining = rest;
+            }
+            // Children precede parents in this scan. A covered candidate has
+            // already been reached from a higher candidate and is not a head.
+            while selected | covered[word] != 0 {
+                let bit = 63 - (selected | covered[word]).leading_zeros();
+                let mask = 1u64 << bit;
+                let pos = GlobalCommitPosition(lowest.0 + (word as u32 * 64 + bit));
+                if selected & mask != 0 && covered[word] & mask == 0 {
+                    heads.push(pos);
+                }
+                if pos == lowest {
+                    return heads;
+                }
+                selected &= !mask;
+                covered[word] &= !mask;
+                let entry = self.entry_by_pos(pos);
+                if entry.generation_number() > min_generation {
+                    for parent in entry.parent_positions() {
+                        if parent >= lowest {
+                            let offset = (parent.0 - lowest.0) as usize;
+                            covered[offset / 64] |= 1u64 << (offset % 64);
+                        }
+                    }
+                }
+            }
+        }
+        heads
+    }
+
     /// Find the heads of a range of positions `roots..heads`, applying a filter
     /// to the commits in the range. The heads are sorted in descending order.
     /// The filter will also be called in descending index position order.

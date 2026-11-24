@@ -434,7 +434,7 @@ impl<'a> RevsetGraphWalk<'a> {
             // from it. For wide merges, find all heads in one ordered walk.
             targets.sort_unstable_by(|a, b| b.cmp(a));
             targets.dedup();
-            let heads = index.heads_pos(targets);
+            let heads = index.wide_merge_heads(targets);
             edges.retain(|edge| {
                 edge.is_missing() || heads.binary_search_by(|pos| edge.target.cmp(pos)).is_ok()
             });

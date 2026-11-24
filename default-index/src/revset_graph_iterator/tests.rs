@@ -347,3 +347,29 @@ fn wide_merge_keeps_order_edge_kinds_and_missing_ancestors() {
         ]
     );
 }
+
+#[test]
+fn wide_heads_match_heap_across_bitmap_words() {
+    use crate::skeleton::tests::index_for;
+
+    // Two independent histories, with a merge whose parents straddle word boundaries.
+    let mut parents = vec![vec![], vec![]];
+    parents.extend((2..140).map(|pos| vec![pos - 2]));
+    parents.push(vec![67, 130]);
+    let index = index_for(&parents);
+    let commits = index.as_composite().commits();
+    for positions in [
+        vec![140, 139, 131, 130, 129, 68, 67, 66, 65, 4, 3],
+        vec![138, 137, 132, 131, 130, 69, 68, 67, 66, 5],
+        vec![139, 138],
+        vec![1, 0],
+        vec![0],
+        vec![],
+    ] {
+        let targets: Vec<_> = positions.into_iter().map(GlobalCommitPosition).collect();
+        assert_eq!(
+            commits.wide_merge_heads(targets.clone()),
+            commits.heads_pos(targets)
+        );
+    }
+}
