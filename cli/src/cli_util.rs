@@ -2396,7 +2396,9 @@ impl WorkspaceOperationRunner {
             return Ok(SnapshotStats::default());
         };
 
-        self.user_repo = ReadonlyUserRepo::new(repo, self.env.new_id_prefix_context());
+        if !Arc::ptr_eq(self.user_repo.repo(), &repo) {
+            self.user_repo = ReadonlyUserRepo::new(repo, self.env.new_id_prefix_context());
+        }
         #[cfg(feature = "git")]
         let mut submodule_updates = Vec::new();
         #[cfg(feature = "git")]
