@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io::BufWriter;
 use std::io::Write as _;
 
 use clap_complete::ArgValueCandidates;
@@ -30,6 +31,7 @@ use crate::command_error::user_error_with_message;
 use crate::commit_templater::TreeEntry;
 use crate::complete;
 use crate::config::resolved_config_values;
+use crate::formatter::Formatter;
 use crate::templater::TemplateRenderer;
 use crate::ui::Ui;
 
@@ -182,14 +184,26 @@ pub(crate) async fn cmd_file_list(
     };
 
     ui.request_pager();
-    let mut formatter = ui.stdout_formatter();
-    let mut entries = tree.entries_matching(matcher.as_ref());
-    while let Some((path, value)) = entries.next().await {
-        let entry = TreeEntry {
-            path,
-            value: value?,
-        };
-        template.format(&entry, formatter.as_mut())?;
+    let render = async |formatter: &mut dyn Formatter| -> Result<(), CommandError> {
+        let mut entries = tree.entries_matching(matcher.as_ref());
+        while let Some((path, value)) = entries.next().await {
+            let entry = TreeEntry {
+                path,
+                value: value?,
+            };
+            template.format(&entry, formatter)?;
+        }
+        Ok(())
+    };
+    let stdout = ui.stdout();
+    if stdout.is_regular_file() {
+        let mut output = BufWriter::with_capacity(64 * 1024, stdout);
+        let result = render(ui.new_formatter(&mut output).as_mut()).await;
+        // Preserve preceding entries if reading a later tree fails.
+        output.flush()?;
+        result?;
+    } else {
+        render(ui.new_formatter(stdout).as_mut()).await?;
     }
     print_unmatched_explicit_paths(ui, &workspace_command, &fileset_expression, [&tree]).await?;
     Ok(())

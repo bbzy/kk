@@ -209,6 +209,22 @@ pub enum UiStdout<'a> {
     Null(io::Sink),
 }
 
+impl UiStdout<'_> {
+    /// Whether the command's own stdout is redirected to a regular file.
+    pub(crate) fn is_regular_file(&self) -> bool {
+        let Self::Terminal(stdout) = self else {
+            return false;
+        };
+        #[cfg(unix)]
+        let handle = std::os::fd::AsFd::as_fd(stdout).try_clone_to_owned();
+        #[cfg(windows)]
+        let handle = std::os::windows::io::AsHandle::as_handle(stdout).try_clone_to_owned();
+        handle
+            .and_then(|handle| std::fs::File::from(handle).metadata())
+            .is_ok_and(|metadata| metadata.is_file())
+    }
+}
+
 pub enum UiStderr<'a> {
     Terminal(StderrLock<'static>),
     Paged(&'a ChildStdin),
