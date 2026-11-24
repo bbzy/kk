@@ -277,8 +277,8 @@ impl StringPattern {
                 Box::new(move |haystack| haystack.eq_ignore_ascii_case(literal.as_bytes()))
             }
             Self::Substring(needle) => {
-                let needle = needle.clone();
-                Box::new(move |haystack| haystack.contains_str(&needle))
+                let finder = bstr::Finder::new(needle).into_owned();
+                Box::new(move |haystack| finder.find(haystack).is_some())
             }
             Self::SubstringI(needle) => {
                 let needle = needle.to_ascii_lowercase();
