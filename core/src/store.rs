@@ -52,7 +52,7 @@ use crate::tree_merge::TreeMergeCache;
 
 // There are more tree objects than commits, and trees are often shared across
 // commits.
-pub(crate) const COMMIT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(100).unwrap();
+const COMMIT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 const TREE_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(1000).unwrap();
 
 /// Wraps the low-level backend and makes it return more convenient types. Also

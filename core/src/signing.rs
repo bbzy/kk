@@ -17,13 +17,15 @@
 
 use std::fmt::Debug;
 use std::fmt::Display;
+use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
 use clru::CLruCache;
 use thiserror::Error;
 
 use crate::backend::CommitId;
-use crate::store::COMMIT_CACHE_CAPACITY;
+
+const VERIFICATION_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(100).unwrap();
 
 /// A status of the signature, part of the [Verification] type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +147,7 @@ impl Signer {
         Self {
             main_backend,
             backends: other_backends,
-            cache: Mutex::new(CLruCache::new(COMMIT_CACHE_CAPACITY)),
+            cache: Mutex::new(CLruCache::new(VERIFICATION_CACHE_CAPACITY)),
         }
     }
 
