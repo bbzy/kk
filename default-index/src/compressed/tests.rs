@@ -36,6 +36,10 @@ fn check(parents: &[Vec<u32>]) {
                 .collect::<Vec<_>>();
             assert_eq!(actual, expected, "{head:?} ~ {root:?}");
             assert_eq!(
+                common_ancestors_with_heap_limit::<1>(index, vec![head], vec![root]),
+                index.commits().common_ancestors_pos(vec![head], vec![root])
+            );
+            assert_eq!(
                 common_ancestors(index, vec![head], vec![root]),
                 index.commits().common_ancestors_pos(vec![head], vec![root])
             );
@@ -193,6 +197,12 @@ fn multiple_heads_ranges_and_common_ancestors_match_original() {
             assert_eq!(actual, expected);
             assert_eq!(
                 common_ancestors(index, wanted.clone(), unwanted.clone()),
+                index
+                    .commits()
+                    .common_ancestors_pos(wanted.clone(), unwanted.clone())
+            );
+            assert_eq!(
+                common_ancestors_with_heap_limit::<1>(index, wanted.clone(), unwanted.clone()),
                 index
                     .commits()
                     .common_ancestors_pos(wanted.clone(), unwanted.clone())
