@@ -97,77 +97,80 @@ pub(crate) async fn cmd_file_list(
         .await
         .map_err(|err| user_error_with_message("Failed to load EOL rules", err))?;
         ui.request_pager();
-        let mut formatter = ui.stdout_formatter();
-        for key in ["eol-conversion", "checkout-eol"] {
-            let name = ConfigNamePathBuf::from_iter(["working-copy", key]);
-            for value in resolved_config_values(workspace_command.settings().config(), &name)
-                .into_iter()
-                .filter(|value| !value.is_overridden)
-            {
-                let source = value.path.as_ref().map_or_else(
-                    || value.source.to_string(),
-                    |path| path.display().to_string(),
-                );
-                writeln!(
-                    formatter,
-                    "config {}={} source={source}",
-                    value.name,
-                    value.value.decorated("", "")
-                )?;
-            }
-        }
-        let mut batches = tree.entries_matching(matcher.as_ref()).ready_chunks(64);
-        while let Some(batch) = batches.next().await {
-            let mut paths = Vec::with_capacity(batch.len());
-            let mut entries = batch.into_iter().peekable();
-            while let Some((path, _)) = entries.next_if(|(_, value)| value.is_ok()) {
-                paths.push(path);
-            }
-            let mut inspected = std::pin::pin!(inspector.inspect_paths(&paths));
-            while let Some((path, result)) = inspected.next().await {
-                let inspection = result.map_err(|err| {
-                    user_error_with_message(
-                        format!(
-                            "Failed to inspect EOL for {}",
-                            workspace_command.format_file_path(path)
-                        ),
-                        err,
-                    )
-                })?;
-                writeln!(
-                    formatter,
-                    "recorded/{} working/{} snapshot/{} checkout/{}\t{}",
-                    inspection.recorded,
-                    inspection.working,
-                    inspection.snapshot,
-                    inspection.checkout,
-                    workspace_command.format_file_path(path)
-                )?;
-                if inspection.snapshot_sources == inspection.checkout_sources {
-                    if !inspection.snapshot_sources.is_empty() {
-                        writeln!(
-                            formatter,
-                            "  attributes: {}",
-                            inspection.snapshot_sources.join("; ")
-                        )?;
-                    }
-                } else {
+        write_list(ui, async |formatter| {
+            for key in ["eol-conversion", "checkout-eol"] {
+                let name = ConfigNamePathBuf::from_iter(["working-copy", key]);
+                for value in resolved_config_values(workspace_command.settings().config(), &name)
+                    .into_iter()
+                    .filter(|value| !value.is_overridden)
+                {
+                    let source = value.path.as_ref().map_or_else(
+                        || value.source.to_string(),
+                        |path| path.display().to_string(),
+                    );
                     writeln!(
                         formatter,
-                        "  snapshot attributes: {}",
-                        inspection.snapshot_sources.join("; ")
-                    )?;
-                    writeln!(
-                        formatter,
-                        "  checkout attributes: {}",
-                        inspection.checkout_sources.join("; ")
+                        "config {}={} source={source}",
+                        value.name,
+                        value.value.decorated("", "")
                     )?;
                 }
             }
-            if let Some((_, value)) = entries.next() {
-                value?;
+            let mut batches = tree.entries_matching(matcher.as_ref()).ready_chunks(64);
+            while let Some(batch) = batches.next().await {
+                let mut paths = Vec::with_capacity(batch.len());
+                let mut entries = batch.into_iter().peekable();
+                while let Some((path, _)) = entries.next_if(|(_, value)| value.is_ok()) {
+                    paths.push(path);
+                }
+                let mut inspected = std::pin::pin!(inspector.inspect_paths(&paths));
+                while let Some((path, result)) = inspected.next().await {
+                    let inspection = result.map_err(|err| {
+                        user_error_with_message(
+                            format!(
+                                "Failed to inspect EOL for {}",
+                                workspace_command.format_file_path(path)
+                            ),
+                            err,
+                        )
+                    })?;
+                    writeln!(
+                        formatter,
+                        "recorded/{} working/{} snapshot/{} checkout/{}\t{}",
+                        inspection.recorded,
+                        inspection.working,
+                        inspection.snapshot,
+                        inspection.checkout,
+                        workspace_command.format_file_path(path)
+                    )?;
+                    if inspection.snapshot_sources == inspection.checkout_sources {
+                        if !inspection.snapshot_sources.is_empty() {
+                            writeln!(
+                                formatter,
+                                "  attributes: {}",
+                                inspection.snapshot_sources.join("; ")
+                            )?;
+                        }
+                    } else {
+                        writeln!(
+                            formatter,
+                            "  snapshot attributes: {}",
+                            inspection.snapshot_sources.join("; ")
+                        )?;
+                        writeln!(
+                            formatter,
+                            "  checkout attributes: {}",
+                            inspection.checkout_sources.join("; ")
+                        )?;
+                    }
+                }
+                if let Some((_, value)) = entries.next() {
+                    value?;
+                }
             }
-        }
+            Ok(())
+        })
+        .await?;
         print_unmatched_explicit_paths(ui, &workspace_command, &fileset_expression, [&tree])
             .await?;
         return Ok(());
@@ -184,7 +187,7 @@ pub(crate) async fn cmd_file_list(
     };
 
     ui.request_pager();
-    let render = async |formatter: &mut dyn Formatter| -> Result<(), CommandError> {
+    write_list(ui, async |formatter| {
         let mut entries = tree.entries_matching(matcher.as_ref());
         while let Some((path, value)) = entries.next().await {
             let entry = TreeEntry {
@@ -194,7 +197,16 @@ pub(crate) async fn cmd_file_list(
             template.format(&entry, formatter)?;
         }
         Ok(())
-    };
+    })
+    .await?;
+    print_unmatched_explicit_paths(ui, &workspace_command, &fileset_expression, [&tree]).await?;
+    Ok(())
+}
+
+async fn write_list(
+    ui: &Ui,
+    render: impl AsyncFnOnce(&mut dyn Formatter) -> Result<(), CommandError>,
+) -> Result<(), CommandError> {
     let stdout = ui.stdout();
     if stdout.is_regular_file() {
         let mut output = BufWriter::with_capacity(64 * 1024, stdout);
@@ -205,6 +217,5 @@ pub(crate) async fn cmd_file_list(
     } else {
         render(ui.new_formatter(stdout).as_mut()).await?;
     }
-    print_unmatched_explicit_paths(ui, &workspace_command, &fileset_expression, [&tree]).await?;
     Ok(())
 }
