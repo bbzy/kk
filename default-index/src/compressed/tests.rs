@@ -5,6 +5,41 @@ use crate::composite::AsCompositeIndex as _;
 use crate::rev_walk::RevWalkBuilder;
 use crate::skeleton::tests::cached_index;
 
+#[test]
+fn repeated_sweeps_share_exact_parents_including_octopus_merges() {
+    let dir = TempDir::new().unwrap();
+    let rows = [vec![], vec![0], vec![0], vec![0], vec![3, 1, 2], vec![4]];
+    let cached = cached_index(dir.path(), &rows);
+    let index = cached.as_composite();
+    let cache = index.sweep_parents.as_ref().unwrap();
+    let query = || {
+        sweep_merge_bases(
+            index,
+            Pos(5),
+            BinaryHeap::from([Pos(5)]),
+            BinaryHeap::from([Pos(2)]),
+            vec![],
+        )
+    };
+    assert_eq!(query(), vec![Pos(2)]);
+    assert!(cache.table.get().is_none());
+    for _ in 0..16 {
+        assert_eq!(query(), vec![Pos(2)]);
+    }
+    let table = cache.table.get().unwrap().as_ref().unwrap();
+    for i in 0..index.commits().num_commits() {
+        let pos = Pos(i);
+        assert_eq!(
+            table.at(pos),
+            index
+                .commits()
+                .entry_by_pos(pos)
+                .parent_positions()
+                .as_slice()
+        );
+    }
+}
+
 fn check(parents: &[Vec<u32>]) {
     let dir = TempDir::new().unwrap();
     let cached = cached_index(dir.path(), parents);

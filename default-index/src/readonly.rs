@@ -496,6 +496,29 @@ impl ReadonlyCommitIndexSegment {
         self.field_lengths
     }
 
+    /// A snapshot-wide scan can encounter overflow rows outside the query's ancestry.
+    /// Check their ranges before allowing the compact parent table to read them.
+    pub(super) fn checked_local_parent_count(&self) -> Option<usize> {
+        let overflow_len = (self.change_overflow_base - self.parent_overflow_base) / 4;
+        let mut total = 0usize;
+        for i in 0..self.num_local_commits {
+            let row = self.graph_entry(LocalCommitPosition(i));
+            let first = row.parent1_pos_or_overflow_pos();
+            let second = row.parent2_pos_or_overflow_len();
+            let count = if let Some(start) = first.as_overflow() {
+                let count = second.as_overflow()? as usize;
+                if (start as usize).checked_add(count)? > overflow_len {
+                    return None;
+                }
+                count
+            } else {
+                1 + usize::from(second.as_inlined().is_some())
+            };
+            total = total.checked_add(count)?;
+        }
+        Some(total)
+    }
+
     fn graph_entry(&self, local_pos: LocalCommitPosition) -> CommitGraphEntry<'_> {
         let table = &self.data[..self.commit_lookup_base];
         let entry_size = CommitGraphEntry::size(self.field_lengths.commit_id);

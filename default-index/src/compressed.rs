@@ -7,6 +7,9 @@
 
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use super::bit_set::PositionsBitSet;
 use super::composite::CompositeIndex;
@@ -14,6 +17,54 @@ use super::entry::GlobalCommitPosition as Pos;
 use super::entry::SmallGlobalCommitPositionsVec;
 use super::rev_walk::RevWalk;
 use super::skeleton::SharedSkeleton;
+
+/// Shared only by clones of the same immutable index snapshot.
+#[derive(Debug, Default)]
+pub(super) struct SweepParentCache {
+    expanded: AtomicU64,
+    table: OnceLock<Option<CompactParents>>,
+}
+
+#[derive(Debug)]
+struct CompactParents {
+    offsets: Vec<u32>,
+    parents: Vec<Pos>,
+}
+
+impl CompactParents {
+    fn build(index: &CompositeIndex) -> Option<Self> {
+        // Bound both arrays together, including octopus merges. Count before allocating.
+        const MAX_POSITIONS: usize = 16 * 1024 * 1024 / size_of::<u32>();
+        let commits = index.commits();
+        let count = commits.num_commits();
+        let offsets_len = usize::try_from(count).ok()?.checked_add(1)?;
+        let max_edges = MAX_POSITIONS.checked_sub(offsets_len)?;
+        let mut edges = 0usize;
+        let segments = std::iter::once(index.readonly_commits()?)
+            .chain(commits.ancestor_files_without_local());
+        for segment in segments {
+            edges = edges.checked_add(segment.checked_local_parent_count()?)?;
+            if edges > max_edges {
+                return None;
+            }
+        }
+        let mut offsets = Vec::new();
+        let mut parents = Vec::new();
+        offsets.try_reserve_exact(offsets_len).ok()?;
+        parents.try_reserve_exact(edges).ok()?;
+        offsets.push(0);
+        for pos in 0..count {
+            parents.extend(commits.entry_by_pos(Pos(pos)).parent_positions());
+            offsets.push(parents.len() as u32);
+        }
+        Some(Self { offsets, parents })
+    }
+
+    fn at(&self, pos: Pos) -> &[Pos] {
+        let i = pos.0 as usize;
+        &self.parents[self.offsets[i] as usize..self.offsets[i + 1] as usize]
+    }
+}
 
 pub(super) fn reader(index: &CompositeIndex) -> Option<SharedSkeleton> {
     index.readonly_commits()?;
@@ -395,10 +446,22 @@ fn sweep_merge_bases(
         frontier.mark(pos, LEFT | RIGHT);
     }
     let mut bases = Vec::new();
-    for word in (0..frontier.occupied.len()).rev() {
+    let cache = index.sweep_parents.as_deref();
+    let compact = cache.and_then(|cache| {
+        // Building takes two passes over the index. Amortize them across queries.
+        if cache.expanded.load(Ordering::Relaxed) < 2 * u64::from(index.commits().num_commits()) {
+            return None;
+        }
+        cache
+            .table
+            .get_or_init(|| CompactParents::build(index))
+            .as_ref()
+    });
+    let mut expanded = 0u64;
+    'scan: for word in (0..frontier.occupied.len()).rev() {
         while frontier.occupied[word] != 0 {
             if frontier.live_left == 0 || frontier.live_right == 0 {
-                return bases;
+                break 'scan;
             }
             let bit = 63 - frontier.occupied[word].leading_zeros();
             frontier.occupied[word] &= !(1_u64 << bit);
@@ -413,10 +476,23 @@ fn sweep_merge_bases(
             } else {
                 mark
             };
-            for parent in index.commits().entry_by_pos(pos).parent_positions() {
-                frontier.mark(parent, inherited);
+            if let Some(table) = compact {
+                for &parent in table.at(pos) {
+                    frontier.mark(parent, inherited);
+                }
+            } else {
+                expanded += 1;
+                for parent in index.commits().entry_by_pos(pos).parent_positions() {
+                    frontier.mark(parent, inherited);
+                }
             }
         }
+    }
+    if let Some(cache) = cache
+        && expanded != 0
+        && cache.table.get().is_none()
+    {
+        cache.expanded.fetch_add(expanded, Ordering::Relaxed);
     }
     bases
 }

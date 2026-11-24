@@ -639,6 +639,7 @@ pub(super) struct CompositeIndex {
     commits: CompositeCommitIndexSegment,
     changed_paths: Arc<CompositeChangedPathIndex>,
     graph_cache: Option<GraphCacheSource>,
+    pub(super) sweep_parents: Option<Arc<super::compressed::SweepParentCache>>,
 }
 
 impl CompositeIndex {
@@ -650,6 +651,7 @@ impl CompositeIndex {
             commits: CompositeCommitIndexSegment::Readonly(commits),
             changed_paths,
             graph_cache: None,
+            sweep_parents: Some(Arc::default()),
         }
     }
 
@@ -661,6 +663,7 @@ impl CompositeIndex {
             commits: CompositeCommitIndexSegment::Mutable(commits),
             changed_paths,
             graph_cache: None,
+            sweep_parents: None,
         }
     }
 
