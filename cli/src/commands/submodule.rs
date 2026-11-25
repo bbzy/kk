@@ -58,7 +58,7 @@ use crate::progress::ProgressWriter;
 use crate::ui::Ui;
 
 mod managed_commands;
-pub(crate) use managed_commands::modules_in_commit;
+pub(crate) use managed_commands::discover_in_commit;
 pub(crate) use managed_commands::registry as managed_registry;
 mod managed_snapshot;
 #[cfg(feature = "watchman")]
@@ -1648,7 +1648,11 @@ async fn recorded_modules(
         .await?
         .read_to_end(&mut bytes)
         .await?;
-    Ok(Some(ModulesFile::parse(&bytes)?.modules()?))
+    if parent.command_helper().is_bundle_sync() {
+        Ok(Some(ModulesFile::discover(&bytes)))
+    } else {
+        Ok(Some(ModulesFile::parse(&bytes)?.modules()?))
+    }
 }
 
 pub(crate) fn prepare_checkout<'a>(
@@ -1965,7 +1969,13 @@ pub(crate) async fn prepare_submodule_observation(
         .collect::<BTreeMap<_, _>>();
     let mut present = Vec::new();
     let mut managed_ids = Vec::new();
-    for module in ModulesFile::load(parent.workspace_root())?.modules()? {
+    let syncing = parent.command_helper().is_bundle_sync();
+    let modules = if syncing {
+        ModulesFile::discover_in(parent.workspace_root())?
+    } else {
+        ModulesFile::load(parent.workspace_root())?.modules()?
+    };
+    for module in modules {
         let Some(state) = task
             .states
             .modules
@@ -2031,11 +2041,15 @@ pub(crate) async fn prepare_submodule_observation(
         }
         let url = match resolved_urls.entry(module.url.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(submodule::resolve_url(
+            Entry::Vacant(entry) => match submodule::resolve_url(
                 parent.workspace_root(),
                 parent.repo().as_ref(),
                 &module.url,
-            )?),
+            ) {
+                Ok(url) => entry.insert(url),
+                Err(_) if syncing => continue,
+                Err(err) => return Err(err.into()),
+            },
         };
         let disk = submodule::child_path(parent.workspace_root(), &module.path)?;
         if let Some(registry) = &task.managed {

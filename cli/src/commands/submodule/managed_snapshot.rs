@@ -42,6 +42,7 @@ use crate::command_error::user_error_with_message;
 use crate::ui::Ui;
 
 struct Observer<'a> {
+    syncing: bool,
     settings: &'a UserSettings,
     home: Option<PathBuf>,
     registry: &'a ManagedModules,
@@ -142,7 +143,9 @@ pub(super) async fn observe_all(
                 .ok_or_else(|| user_error("No owner working-copy revision"))?,
         )
         .await?;
+    let syncing = parent.command_helper().is_bundle_sync();
     let observer = Observer {
+        syncing,
         settings: parent.settings(),
         home: parent
             .command_helper()
@@ -169,6 +172,7 @@ pub(super) async fn observe_all(
         #[cfg(feature = "watchman")]
         settings_fingerprint: jj_lib::content_hash::blake2b_hash(&(
             env!("KK_VERSION").to_owned(),
+            syncing,
             parent
                 .settings()
                 .config()
@@ -406,7 +410,12 @@ impl Observer<'_> {
             #[cfg(feature = "watchman")]
             let mut snapshot_children = Vec::new();
             if !states.modules.is_empty() {
-                for declaration in ModulesFile::load(&disk)?.modules()? {
+                let modules = if self.syncing {
+                    ModulesFile::discover_in(&disk)?
+                } else {
+                    ModulesFile::load(&disk)?.modules()?
+                };
+                for declaration in modules {
                     let Some(state) = states
                         .modules
                         .get(declaration.path.as_internal_file_string())
@@ -419,7 +428,12 @@ impl Observer<'_> {
                     let Some(child_id) = placements.get(&declaration.path) else {
                         continue;
                     };
-                    let source = submodule::resolve_url_for_store(&disk, &store, &declaration.url)?;
+                    let source =
+                        match submodule::resolve_url_for_store(&disk, &store, &declaration.url) {
+                            Ok(source) => source,
+                            Err(_) if self.syncing => continue,
+                            Err(err) => return Err(err.into()),
+                        };
                     let Some(child) = self.registry.find(id, &declaration.name, &source)? else {
                         continue;
                     };

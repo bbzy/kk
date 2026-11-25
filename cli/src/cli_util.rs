@@ -635,6 +635,19 @@ impl CommandHelper {
         result.map_err(|err| user_error_with_message("Cannot finish repository request", err))
     }
 
+    pub(crate) fn is_bundle_sync(&self) -> bool {
+        self.matches().subcommand_name() == Some("sync-current")
+            || self
+                .matches()
+                .subcommand_matches("bundle")
+                .is_some_and(|args| {
+                    matches!(
+                        args.subcommand_name(),
+                        Some("sync-to" | "sync-from" | "sync-receive")
+                    )
+                })
+    }
+
     fn is_snapshot_import_command(&self) -> bool {
         self.data
             .matches

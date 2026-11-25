@@ -504,6 +504,84 @@ fn test_sync_current_uses_module_pin_from_either_cache(nested: bool) -> TestResu
 }
 
 #[test]
+fn test_sync_preserves_snapshots_with_unusable_declarations() -> TestResult {
+    let env = sync_environment();
+    let upstream = env.env_root().join("module.git");
+    let module = testutils::git::init_bare(&upstream);
+    testutils::git::add_commit(
+        &module,
+        "refs/heads/main",
+        "file",
+        b"cached child",
+        "initial",
+        &[],
+    );
+    testutils::git::set_symbolic_reference(&module, "HEAD", "refs/heads/main");
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source
+        .run_jj(["submodule", "add", upstream.to_str().unwrap(), "child"])
+        .success();
+    let declaration = String::from_utf8(source.read_file(".gitmodules").to_vec())?;
+    let mixed = format!("{declaration}{declaration}[submodule \"broken\"]\npath = ../outside\n");
+    source
+        .run_jj(["commit", "-m", "valid declaration"])
+        .success();
+    source.write_file(".gitmodules", &mixed);
+    let valid = revision(&source, "@-", "commit_id");
+    drop(module);
+    fs::remove_dir_all(&upstream)?;
+    let build = env.work_dir("build");
+    source
+        .run_jj(["sync-current", &sync_destination(&build)])
+        .success();
+    assert_eq!(build.read_file("child/file"), "cached child");
+
+    let legacy = env.work_dir("legacy");
+    fs::create_dir(legacy.root())?;
+    pollster::block_on(jj_lib::workspace::Workspace::init_internal_git(
+        &testutils::user_settings(),
+        legacy.root(),
+        jj_lib::ref_name::WorkspaceName::DEFAULT,
+        gix::hash::Kind::Sha1,
+    ))?;
+    legacy
+        .run_jj(["bundle", "sync-from", &sync_destination(&source)])
+        .success();
+    assert_eq!(legacy.read_file(".gitmodules"), mixed.as_bytes());
+    assert!(!legacy.root().join("child/file").exists());
+
+    let target = env.work_dir("target");
+    let dest = sync_destination(&target);
+    source
+        .run_jj(["bundle", "sync-to", &dest, "-r", "all()"])
+        .success();
+    assert_eq!(target.read_file(".gitmodules"), mixed.as_bytes());
+    // Malformed syntax in the selected tip must survive both checkout and forwarding.
+    let malformed = "[submodule \"unfinished\n";
+    source.write_file(".gitmodules", malformed);
+    target
+        .run_jj([
+            "bundle",
+            "sync-from",
+            &sync_destination(&source),
+            "-r",
+            "all()",
+        ])
+        .success();
+    assert_eq!(target.read_file(".gitmodules"), malformed.as_bytes());
+    let tip = revision(&source, "@", "commit_id");
+    assert_eq!(revision(&target, "@", "commit_id"), tip);
+    assert_eq!(revision(&target, &valid, "commit_id"), valid);
+    target
+        .run_jj(["sync-current", &sync_destination(&build)])
+        .success();
+    assert_eq!(build.read_file(".gitmodules"), malformed.as_bytes());
+    assert!(!build.root().join("child/file").exists());
+    Ok(())
+}
+
+#[test]
 fn test_bundle_sync_history_with_unavailable_module_pins() -> TestResult {
     use gix::object::tree::EntryKind;
     use testutils::git;
@@ -525,13 +603,18 @@ fn test_bundle_sync_history_with_unavailable_module_pins() -> TestResult {
     tree.upsert(
         ".gitmodules",
         EntryKind::Blob,
-        history.write_blob(declaration)?.detach(),
+        history.write_blob(declaration.repeat(2))?.detach(),
     )?;
     let missing_pin = history
         .write_blob(b"oid absent from module store")?
         .detach();
     tree.upsert("child", EntryKind::Commit, missing_pin)?;
     let missing = git::write_commit(&history, branch, tree.write()?.detach(), "missing pin", &[]);
+    tree.upsert(
+        ".gitmodules",
+        EntryKind::Blob,
+        history.write_blob(declaration)?.detach(),
+    )?;
     tree.upsert("child", EntryKind::Commit, pin)?;
     let available = git::write_commit(
         &history,
@@ -1773,6 +1856,15 @@ fn test_bundle_sync_from_lfs_repair_and_lost_acknowledgement() -> TestResult {
     target.run_jj(["bundle", "sync-from", &remote]).success();
     assert!(fs::read(env.env_root().join("sync-bundle"))?.is_empty());
     assert_eq!(target.read_file("data.bin"), encoded.as_bytes());
+    let fresh = env.work_dir("fresh");
+    source
+        .run_jj(["bundle", "sync-to", &sync_destination(&fresh)])
+        .success();
+    assert_eq!(
+        revision(&fresh, "@", "commit_id"),
+        revision(&source, "@", "commit_id")
+    );
+    assert_eq!(fresh.read_file("data.bin"), encoded.as_bytes());
     target.run_jj(["lfs", "checkout", "data.bin"]).success();
     assert_eq!(
         target.read_file("data.bin"),

@@ -168,21 +168,27 @@ impl Exports {
                 .await?
                 .read_to_end(&mut bytes)
                 .await?;
-            for declaration in ModulesFile::parse(&bytes)
-                .map_err(|err| invalid(err.to_string()))?
-                .modules()
-                .map_err(|err| invalid(err.to_string()))?
-            {
+            let declarations = if allow_missing {
+                ModulesFile::discover(&bytes)
+            } else {
+                ModulesFile::parse(&bytes)
+                    .and_then(|file| file.modules())
+                    .map_err(|err| invalid(err.to_string()))?
+            };
+            for declaration in declarations {
                 let value = work.tree.path_value(&declaration.path).await?;
                 let Some(TreeValue::GitSubmodule(pin)) = value.as_normal() else {
                     continue;
                 };
-                let source = crate::submodule::resolve_url_for_store(
+                let source = match crate::submodule::resolve_url_for_store(
                     &work.directory,
                     &work.store,
                     &declaration.url,
-                )
-                .map_err(|err| invalid(err.to_string()))?;
+                ) {
+                    Ok(source) => source,
+                    Err(_) if allow_missing => continue,
+                    Err(err) => return Err(invalid(err.to_string())),
+                };
                 let parent = work.parent.map_or(ROOT, |i| exports.entries[i].id);
                 let Some(module) = registry.find(parent, &declaration.name, &source)? else {
                     if allow_missing {
@@ -334,6 +340,7 @@ impl Exports {
                 &entry.store,
                 &entry.directory,
                 data.commits.iter().map(|commit| &commit.tree),
+                allow_missing,
             )
             .await?;
         }
@@ -531,7 +538,7 @@ async fn existing_stores(
     inventory: &[super::sync::ModuleInventory],
     workspace: &Path,
 ) -> Result<Vec<Option<(Identity, Arc<Store>, PathBuf)>>> {
-    let registry = registry(repo)?.ok_or_else(|| invalid("Module sync requires owner metadata"))?;
+    let registry = registry(repo)?;
     let mut stores: Vec<Option<(Identity, Arc<Store>, PathBuf)>> = Vec::new();
     for (index, binding) in inventory.iter().enumerate() {
         if binding.parent.is_some_and(|parent| parent >= index)
@@ -542,6 +549,10 @@ async fn existing_stores(
         }
 
         crate::submodule::validate_path(&binding.path).map_err(|err| invalid(err.to_string()))?;
+        let Some(registry) = &registry else {
+            stores.push(None);
+            continue;
+        };
         let (parent, store, directory) = match binding.parent {
             Some(parent) => match &stores[parent] {
                 Some((id, store, directory)) => (*id, store.clone(), directory.clone()),
@@ -582,7 +593,7 @@ pub(super) async fn missing(
     }
 
     let stores = existing_stores(repo, inventory, workspace).await?;
-    let registry = registry(repo)?.expect("validated owner registry");
+    let registry = registry(repo)?;
     let hash_len = repo.store().commit_id_length();
     let mut result: Vec<_> = inventory
         .iter()
@@ -623,11 +634,12 @@ pub(super) async fn missing(
                 return Err(invalid("Duplicate module sync object"));
             }
 
-            if !git
-                .as_ref()
-                .map(|git| super::snapshot::verified_object(git, oid))
-                .transpose()?
-                .unwrap_or(false)
+            if registry.is_some()
+                && !git
+                    .as_ref()
+                    .map(|git| super::snapshot::verified_object(git, oid))
+                    .transpose()?
+                    .unwrap_or(false)
             {
                 result[source].objects.push(object.clone());
             }
@@ -641,7 +653,7 @@ pub(super) async fn missing(
             }
 
             let mut present = false;
-            if let Some((module_id, store, _)) = target {
+            if let (Some(registry), Some((module_id, store, _))) = (&registry, target) {
                 let id = CommitId::from_bytes(oid.as_bytes());
                 if registry
                     .repository_scope(*module_id)
@@ -662,7 +674,7 @@ pub(super) async fn missing(
                 }
             }
 
-            if !present {
+            if registry.is_some() && !present {
                 result[source].commits.push(record.id.clone());
             }
         }
@@ -678,12 +690,13 @@ pub(super) async fn missing(
             }
 
             let pointer = object.pointer()?;
-            if cache
-                .as_ref()
-                .map(|cache| cache.open(&pointer))
-                .transpose()?
-                .flatten()
-                .is_none()
+            if registry.is_some()
+                && cache
+                    .as_ref()
+                    .map(|cache| cache.open(&pointer))
+                    .transpose()?
+                    .flatten()
+                    .is_none()
             {
                 result[source].lfs.push(object.oid.clone());
             }

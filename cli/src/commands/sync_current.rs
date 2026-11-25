@@ -4,7 +4,6 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use jj_lib::backend::TreeValue;
 use jj_lib::bundle::sync::SyncPlan;
 use jj_lib::commit::Commit;
 use jj_lib::git;
@@ -55,7 +54,6 @@ pub(crate) fn cmd_sync_current(
                 .get_wc_commit()
                 .await?
                 .ok_or_else(|| user_error("Source workspace has no current commit"))?;
-            validate_module_storage(&workspace, &commit).await?;
             let plan = SyncPlan::prepare_current(
                 workspace.repo().as_ref(),
                 &commit,
@@ -86,7 +84,6 @@ pub(super) async fn prepare_checkout(
     workspace: &WorkspaceCommandHelper,
     input: Commit,
 ) -> Result<CurrentCheckout, CommandError> {
-    validate_module_storage(workspace, &input).await?;
     let mut warnings = Vec::new();
     let modules = if workspace
         .workspace()
@@ -215,7 +212,15 @@ async fn collect_lfs(
     let root = workspace
         .workspace_root()
         .join(prefix.as_internal_file_string());
-    for entry in lfs::list_files(input.store(), &root, &input.tree()).await? {
+    let entries = match lfs::list_files(input.store(), &root, &input.tree()).await {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            warnings.push(format!("Skipped LFS checkout in {}: {err}", root.display()));
+            return Ok(());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    for entry in entries {
         let path = entry
             .path
             .components()
@@ -229,31 +234,5 @@ async fn collect_lfs(
             ));
         }
     }
-    Ok(())
-}
-
-async fn validate_module_storage(
-    workspace: &WorkspaceCommandHelper,
-    input: &Commit,
-) -> Result<(), CommandError> {
-    if workspace
-        .workspace()
-        .repo_loader()
-        .owner_metadata()
-        .is_some()
-    {
-        return Ok(());
-    }
-
-    for module in super::submodule::modules_in_commit(input).await? {
-        let value = input.tree().path_value(&module.path).await?;
-        if matches!(value.as_normal(), Some(TreeValue::GitSubmodule(_))) {
-            return Err(user_error(format!(
-                "sync-current requires owner-managed submodule storage in {}",
-                workspace.workspace_root().display(),
-            )));
-        }
-    }
-
     Ok(())
 }

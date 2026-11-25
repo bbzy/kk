@@ -177,18 +177,81 @@ impl ModulePaths {
 impl ModulesFile {
     /// Parses modules without following Git configuration includes.
     pub fn parse(bytes: &[u8]) -> Result<Self, SubmoduleError> {
-        let config = gix::config::File::from_bytes_no_includes(
-            bytes,
-            gix::config::file::Metadata::from(gix::config::Source::Api),
-            Default::default(),
-        )
-        .map_err(|err| SubmoduleError(format!("Invalid .gitmodules: {err}")))?;
+        let config = Self::parse_config(bytes)?;
         let file = Self {
             config,
             modules: OnceLock::new(),
         };
         file.validated_modules()?;
         Ok(file)
+    }
+
+    fn parse_config(bytes: &[u8]) -> Result<gix::config::File, SubmoduleError> {
+        gix::config::File::from_bytes_no_includes(
+            bytes,
+            gix::config::file::Metadata::from(gix::config::Source::Api),
+            Default::default(),
+        )
+        .map_err(|err| SubmoduleError(format!("Invalid .gitmodules: {err}")))
+    }
+
+    /// Discovers optional module contents without making declarations a prerequisite
+    /// for transferring or observing the containing snapshot.
+    pub fn discover(bytes: &[u8]) -> Vec<Submodule> {
+        let Ok(config) = Self::parse_config(bytes) else {
+            return Vec::new();
+        };
+        let mut distinct = HashSet::new();
+        let modules: Vec<_> = config
+            .sections_by_name("submodule")
+            .into_iter()
+            .flatten()
+            .filter_map(|section| Self::declaration(section).ok())
+            .filter(|m| {
+                !m.name.is_empty()
+                    && !m.url.is_empty()
+                    && distinct.insert((m.name.clone(), m.path.clone(), m.url.clone()))
+            })
+            .collect();
+        let mut names = HashSet::new();
+        let mut ambiguous_names = HashSet::new();
+        let mut paths = HashSet::<&crate::repo_path::RepoPath>::new();
+        let mut ambiguous_paths = HashSet::<&crate::repo_path::RepoPath>::new();
+        for module in &modules {
+            if !names.insert(module.name.as_str()) {
+                ambiguous_names.insert(module.name.as_str());
+            }
+            if !paths.insert(module.path.as_ref()) {
+                ambiguous_paths.insert(module.path.as_ref());
+            }
+        }
+        for module in &modules {
+            for ancestor in module.path.ancestors().skip(1) {
+                if paths.contains(ancestor) {
+                    ambiguous_paths.insert(ancestor);
+                    ambiguous_paths.insert(module.path.as_ref());
+                }
+            }
+        }
+        modules
+            .iter()
+            .filter(|m| {
+                !ambiguous_names.contains(m.name.as_str())
+                    && !ambiguous_paths.contains(m.path.as_ref())
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Reads optional working-copy declarations without following a symlink.
+    pub fn discover_in(root: &Path) -> Result<Vec<Submodule>, SubmoduleError> {
+        let path = root.join(".gitmodules");
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => Ok(Self::discover(&fs::read(path)?)),
+            Ok(_) => Ok(Vec::new()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Loads the working-copy file; an absent file represents no declarations.
@@ -217,6 +280,30 @@ impl ModulesFile {
         Ok(self.modules.get().expect("declarations initialized"))
     }
 
+    fn declaration(
+        section: gix::config::file::SectionRef<'_>,
+    ) -> Result<Submodule, SubmoduleError> {
+        let name = section
+            .header()
+            .subsection_name()
+            .ok_or_else(|| SubmoduleError("Submodule declaration has no name".into()))?
+            .to_str()
+            .map_err(|err| SubmoduleError(err.to_string()))?
+            .to_owned();
+        let value = |key: &str| -> Result<String, SubmoduleError> {
+            section
+                .value(key)
+                .ok_or_else(|| SubmoduleError(format!("Submodule {name:?} has no {key}")))?
+                .to_str()
+                .map(str::to_owned)
+                .map_err(|err| SubmoduleError(err.to_string()))
+        };
+        let path_string = value("path")?;
+        let path = validate_path(&path_string)?;
+        let url = value("url")?;
+        Ok(Submodule { name, path, url })
+    }
+
     fn parse_modules(&self) -> Result<Vec<Submodule>, SubmoduleError> {
         let mut modules: Vec<Submodule> = Vec::new();
         let mut names = HashSet::new();
@@ -227,24 +314,7 @@ impl ModulesFile {
             .into_iter()
             .flatten()
         {
-            let name = section
-                .header()
-                .subsection_name()
-                .ok_or_else(|| SubmoduleError("Submodule declaration has no name".into()))?
-                .to_str()
-                .map_err(|err| SubmoduleError(err.to_string()))?
-                .to_owned();
-            let value = |key: &str| -> Result<String, SubmoduleError> {
-                section
-                    .value(key)
-                    .ok_or_else(|| SubmoduleError(format!("Submodule {name:?} has no {key}")))?
-                    .to_str()
-                    .map(str::to_owned)
-                    .map_err(|err| SubmoduleError(err.to_string()))
-            };
-            let path_string = value("path")?;
-            let path = validate_path(&path_string)?;
-            let url = value("url")?;
+            let Submodule { name, path, url } = Self::declaration(section)?;
             if url.is_empty() || !names.insert(name.clone()) || !paths.insert(&path) {
                 return Err(SubmoduleError(format!(
                     "Duplicate, overlapping, or invalid submodule {name:?}"
@@ -1615,6 +1685,34 @@ mod tests {
         assert_eq!(file.modules().unwrap().len(), 1);
         file.remove("deps/b");
         assert!(file.modules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn discovery_retains_only_unambiguous_bindings_in_any_order() {
+        let sections = [
+            ("ok", "valid", "repo"),
+            ("ok", "valid", "repo"),
+            ("name", "a", "repo"),
+            ("name", "b", "repo"),
+            ("alias", "b", "other"),
+            ("root", "dep", "repo"),
+            ("nested", "dep/nested", "repo"),
+            ("unsafe", "../outside", "repo"),
+            ("empty", "ignored", ""),
+        ];
+        let mut sections = sections
+            .map(|(name, path, url)| format!("[submodule \"{name}\"]\npath={path}\nurl={url}\n"));
+        for _ in 0..2 {
+            let text = sections.concat();
+            assert!(ModulesFile::parse(text.as_bytes()).is_err());
+            let modules = ModulesFile::discover(text.as_bytes());
+            assert_eq!(
+                modules.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+                ["ok"]
+            );
+            sections.reverse();
+        }
+        assert!(ModulesFile::discover(b"[broken").is_empty());
     }
 
     #[test]

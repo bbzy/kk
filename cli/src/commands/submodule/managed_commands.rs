@@ -1449,8 +1449,12 @@ async fn prepare_nested_checkout(
     )];
     let mut targets = Vec::new();
     while let Some((id, directory, logical_directory, old, new)) = pending.pop() {
-        let declarations = modules_in_commit(&new)
-            .await?
+        let modules = if parent.command_helper().is_bundle_sync() {
+            discover_in_commit(&new, &logical_directory).await?
+        } else {
+            modules_in_commit(&new).await?
+        };
+        let declarations = modules
             .into_iter()
             .map(|module| (module.path.clone(), module))
             .collect::<std::collections::BTreeMap<_, _>>();
@@ -1860,8 +1864,12 @@ pub(super) async fn prepare_checkout(
     if checkout.states.modules.is_empty() {
         return Ok(checkout);
     }
-    let declarations = modules_in_commit(new)
-        .await?
+    let modules = if parent.command_helper().is_bundle_sync() {
+        discover_in_commit(new, parent.workspace_root()).await?
+    } else {
+        modules_in_commit(new).await?
+    };
+    let declarations = modules
         .into_iter()
         .map(|module| (module.name.clone(), module))
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -2171,7 +2179,12 @@ async fn load_impl(
             }
             Ok(())
         };
-    for module in super::select(parent, &[])? {
+    let modules = if selected_paths.is_some() {
+        jj_lib::submodule::ModulesFile::discover_in(parent.workspace_root())?
+    } else {
+        super::select(parent, &[])?
+    };
+    for module in modules {
         if !requested.is_empty() && !requested.iter().any(|path| path.starts_with(&module.path)) {
             continue;
         }
@@ -2477,7 +2490,12 @@ async fn load_impl(
                 .placements(id)?
                 .into_iter()
                 .collect::<std::collections::BTreeMap<_, _>>();
-            for nested in modules_in_commit(&commit).await? {
+            let modules = if selected_paths.is_some() {
+                discover_in_commit(&commit, &logical).await?
+            } else {
+                modules_in_commit(&commit).await?
+            };
+            for nested in modules {
                 let path = nested
                     .path
                     .components()
@@ -3179,6 +3197,31 @@ impl Listing<'_> {
 pub(crate) async fn modules_in_commit(
     commit: &jj_lib::commit::Commit,
 ) -> Result<Vec<jj_lib::submodule::Submodule>, CommandError> {
+    let bytes = module_declarations(commit).await?;
+    Ok(jj_lib::submodule::ModulesFile::parse(&bytes)?.modules()?)
+}
+
+/// Automatic checkout considers only unambiguous bindings to actual gitlinks.
+pub(crate) async fn discover_in_commit(
+    commit: &jj_lib::commit::Commit,
+    directory: &std::path::Path,
+) -> Result<Vec<jj_lib::submodule::Submodule>, CommandError> {
+    let bytes = module_declarations(commit).await?;
+    let mut modules = Vec::new();
+    for module in jj_lib::submodule::ModulesFile::discover(&bytes) {
+        if matches!(
+            commit.tree().path_value(&module.path).await?.as_normal(),
+            Some(jj_lib::backend::TreeValue::GitSubmodule(_))
+        ) && jj_lib::submodule::resolve_url_for_store(directory, commit.store(), &module.url)
+            .is_ok()
+        {
+            modules.push(module);
+        }
+    }
+    Ok(modules)
+}
+
+async fn module_declarations(commit: &jj_lib::commit::Commit) -> Result<Vec<u8>, CommandError> {
     use futures::AsyncReadExt as _;
     let path =
         jj_lib::repo_path::RepoPath::from_internal_string(".gitmodules").expect("valid path");
@@ -3193,5 +3236,5 @@ pub(crate) async fn modules_in_commit(
         .await?
         .read_to_end(&mut bytes)
         .await?;
-    Ok(jj_lib::submodule::ModulesFile::parse(&bytes)?.modules()?)
+    Ok(bytes)
 }

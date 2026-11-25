@@ -983,6 +983,45 @@ fn test_bundle_sync_repairs_only_missing_historical_lfs() -> TestResult {
 }
 
 #[test]
+fn test_sync_keeps_opaque_lfs_metadata_in_selected_trees() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let mut tx = source.repo.start_transaction();
+    let oid = "a".repeat(64);
+    let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 1\n");
+    let first = commit(
+        tx.repo_mut(),
+        &[&source.repo.store().root_commit().block_on()],
+        &[
+            (".gitattributes", "*.bin filter=lfs\n"),
+            ("one.bin", &pointer),
+            ("two.bin", &pointer.replace("size 1", "size 2")),
+            ("three.bin", &format!("{pointer}ext-0-test required\n")),
+        ],
+    );
+    let last = commit(tx.repo_mut(), &[&first], &[(".kklfs", "opaque content\n")]);
+    let repo = tx.commit("opaque LFS declarations").block_on()?;
+    let plan = bundle::sync::SyncPlan::prepare(
+        repo.as_ref(),
+        &[first.clone(), last.clone()],
+        source.env.root(),
+    )
+    .block_on()?;
+    assert!(plan.inventory().lfs.is_empty());
+    let missing = bundle::sync::missing(receiver.repo.as_ref(), &plan.inventory()).block_on()?;
+    let file = source.env.root().join("opaque.kkbundle");
+    plan.pack(repo.as_ref(), &missing, &file, options())?;
+    let (target, _) = apply_snapshot(&receiver, &receiver.repo, &file)?;
+    for input in [first, last] {
+        assert_eq!(
+            target.store().get_commit(input.id())?.tree_ids(),
+            input.tree_ids()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_snapshot_available_lfs_preserves_pointers_and_allows_later_repair() -> TestResult {
     let source = TestRepo::init_with_backend(TestRepoBackend::Git);
     let receiver = TestRepo::init_with_backend(TestRepoBackend::Git);

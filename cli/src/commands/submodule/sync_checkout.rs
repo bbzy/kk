@@ -125,9 +125,10 @@ pub(in crate::commands) async fn reconcile_managed(
     while let Some((parent, prefix, commit)) = pending.pop() {
         ensure!(seen.insert(parent), "duplicate desired module identity");
         let mut bindings = BTreeMap::new();
-        for declaration in super::modules_in_commit(&commit)
-            .await
-            .map_err(CommandError::into_anyhow)?
+        for declaration in
+            super::discover_in_commit(&commit, &workspace.workspace_root().join(&prefix))
+                .await
+                .map_err(CommandError::into_anyhow)?
         {
             let path = prefix.join(declaration.path.as_internal_file_string());
             if !selected.contains(&path) {
@@ -353,7 +354,7 @@ pub(in crate::commands) async fn available_paths(
     let mut pending = vec![(ROOT, PathBuf::new(), root.clone())];
     let mut paths = Vec::new();
     while let Some((parent, prefix, commit)) = pending.pop() {
-        for module in super::modules_in_commit(&commit)
+        for module in super::discover_in_commit(&commit, &workspace.workspace_root().join(&prefix))
             .await
             .map_err(CommandError::into_anyhow)?
         {

@@ -162,24 +162,25 @@ By default, `sync-to` snapshots the local working copy and selects only `@`.
 or ignored files excluded by the normal snapshot rules are not synchronized.
 
 The first transfer sends the selected commits and their complete trees, blobs,
-and referenced LFS contents. Commit IDs, change IDs, original parent IDs, and
-conflicts are preserved. Missing parents become shallow boundaries; the imported
-snapshots can be checked out and built without downloading ancestor history.
+and locally available LFS contents. Commit IDs, change IDs, original parent
+IDs, and conflicts are preserved. Missing parents become shallow boundaries.
+The imported snapshots can be checked out without downloading ancestor history.
 An already complete destination keeps its history.
 
-Each selected tree keeps its original submodule paths and pins. Sync offers
-the module commits available in the sender's local stores, including nested
-modules. A missing pin can remain unloaded on the receiver. Existing receiver
-caches remain usable, and repeating the sync after the sender obtains a pin
-transfers its objects even if the owning commit is already present.
+Each selected tree keeps its original files and gitlinks, even when
+`.gitmodules` cannot be parsed. Module objects are optional. Sync discovers
+unambiguous declarations, skips unusable bindings, and treats identical
+declarations as one. The same rules apply inside nested modules. The receiver
+can use its own caches or leave an unavailable pin unloaded. Repeating the sync
+after the sender obtains a pin transfers its objects even if the owning commit
+is already present. Unavailable LFS contents leave their pointers intact.
 
 The receiver compares commit, tree, and blob IDs and verifies required LFS cache
 contents. All missing objects travel in **one bundle**. Unchanged files are not
-resent, even when the selected commit is new. Only selected snapshots require
-LFS content; omitted ancestors and replay baselines do not. Missing selected LFS
-payloads are repaired even when their commits already exist. Payloads cached
-remotely need not exist in the sender's cache. With no missing objects, no bundle
-is sent. Different commit IDs with the same change ID remain distinct versions;
+resent, even when the selected commit is new. Only selected snapshots contribute
+LFS payloads. A later sync repairs missing payloads even when their commits
+already exist. Payloads cached remotely need not exist in the sender's cache.
+With no missing objects, no bundle is sent. Different commit IDs with the same change ID remain distinct versions;
 remote-only history is preserved.
 
 To deepen a destination, explicitly include the required ancestors:

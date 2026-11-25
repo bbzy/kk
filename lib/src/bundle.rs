@@ -413,16 +413,18 @@ async fn payload_pointers(
     workspace_root: &Path,
     manifest: &Manifest,
 ) -> Result<BTreeMap<String, PayloadSource>> {
-    payload_pointers_from_trees(store, workspace_root, manifest.trees()).await
+    payload_pointers_from_trees(store, workspace_root, manifest.trees(), false).await
 }
 
 async fn payload_pointers_from_trees<'a>(
     store: &Arc<Store>,
     workspace_root: &Path,
     snapshots: impl IntoIterator<Item = &'a TreeSnapshot>,
+    optional: bool,
 ) -> Result<BTreeMap<String, PayloadSource>> {
     let mut seen = BTreeSet::new();
     let mut pointers = BTreeMap::new();
+    let mut ambiguous_sizes = BTreeSet::new();
     // Inspect every resolved term, including conflict bases, with its own attributes.
     for snapshot in snapshots {
         for id in &snapshot.trees {
@@ -433,8 +435,16 @@ async fn payload_pointers_from_trees<'a>(
                 store.clone(),
                 TreeId::try_from_hex(id).expect("validated bundle ID"),
             );
-            for entry in lfs::list_files(store, workspace_root, &tree).await? {
+            let entries = match lfs::list_files(store, workspace_root, &tree).await {
+                Ok(entries) => entries,
+                Err(err) if optional && err.kind() == io::ErrorKind::InvalidData => continue,
+                Err(err) => return Err(err.into()),
+            };
+            for entry in entries {
                 if !entry.pointer.can_materialize() {
+                    if optional {
+                        continue;
+                    }
                     return Err(invalid("Bundle cannot carry LFS extension payloads"));
                 }
                 let key = entry.pointer.oid.to_string();
@@ -445,6 +455,10 @@ async fn payload_pointers_from_trees<'a>(
                         blobs: BTreeSet::new(),
                     });
                 if source.pointer.size != entry.pointer.size {
+                    if optional {
+                        ambiguous_sizes.insert(key);
+                        continue;
+                    }
                     return Err(invalid(format!("Inconsistent LFS size for {key}")));
                 }
                 let value = tree.path_value(&entry.path).await?;
@@ -454,6 +468,9 @@ async fn payload_pointers_from_trees<'a>(
                 source.blobs.insert(id.hex());
             }
         }
+    }
+    for key in ambiguous_sizes {
+        pointers.remove(&key);
     }
     Ok(pointers)
 }

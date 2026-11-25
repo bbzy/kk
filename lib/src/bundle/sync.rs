@@ -295,6 +295,7 @@ impl SyncPlan {
             repo.store(),
             workspace_root,
             manifest.commits.iter().map(|c| &c.tree),
+            true,
         )
         .await?;
         let modules = super::modules::Exports::prepare(

@@ -419,13 +419,15 @@ async fn prepare_selection(
     for id in ids.iter().rev() {
         commits.push(workspace.repo().store().get_commit_async(id).await?);
     }
-    let plan = SyncPlan::prepare(
+    let mut plan = SyncPlan::prepare(
         workspace.repo().as_ref(),
         &commits,
         workspace.workspace_root(),
     )
     .await
     .map_err(user_error)?;
+    plan.retain_available_lfs(workspace.repo().as_ref())
+        .map_err(user_error)?;
     Ok((plan, edit))
 }
 
