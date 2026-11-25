@@ -8,23 +8,6 @@ Build from this directory:
 cargo build -p jj-cli --bin kk
 ```
 
-Remote builds use `cor craft` from craft-on-remote. The local development
-checkout uses `.cor/config.toml` to build Linux x86_64 and macOS arm64 binaries
-and retrieve verified artifacts. The build reads the current workspace through
-`kk sync-current`. Run `cor craft --host bpg` from this directory.
-
-For this checkout, `.local/install` builds on bpg and installs to
-`~/.cargo/bin/kk` on this Mac, apg and bpg. It uses the same build configuration
-and checks the downloaded binaries and revision before signing and deploying.
-The submitting Mac and bpg require compatible versions of `cor` and KK with
-`sync-current`. Run the installer from any directory with
-`nu --no-config-file /Users/bbzy/Develop/kk/.local/install`.
-
-Run records and the latest installation receipt are kept in `.local/runs/` and
-`.local/installed.json`. Use `cor status JOB_ID` from the repository root to
-inspect a job. Each binary is installed atomically, and
-`.local/runs/<run-id>/status.json` records completed hosts.
-
 The executable is `kk`. Git data is stored internally in a bare repository at
 `.kk/repo/store/git`; colocation and external backing repositories are
 unsupported. An independent `.git` repository may coexist with `.kk`; use
