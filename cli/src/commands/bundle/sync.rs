@@ -829,7 +829,6 @@ async fn open_destination(
     command: &CommandHelper,
     path: &Path,
     hash: &str,
-    modules: bool,
 ) -> Result<WorkspaceCommandHelper, CommandError> {
     let kind = match hash {
         "sha1" => gix::hash::Kind::Sha1,
@@ -845,24 +844,15 @@ async fn open_destination(
         fs::create_dir_all(path)?;
         let root = dunce::canonicalize(path)?;
         let (settings, _) = command.settings_for_new_workspace(ui, &root)?;
-        if modules {
-            Workspace::init_owned_internal_git(
-                &settings,
-                &root,
-                jj_lib::ref_name::WorkspaceName::DEFAULT,
-                kind,
-                &jj_lib::default_backend_factories::default_backend_factories(),
-            )
-            .await?;
-        } else {
-            Workspace::init_internal_git(
-                &settings,
-                &root,
-                jj_lib::ref_name::WorkspaceName::DEFAULT,
-                kind,
-            )
-            .await?;
-        }
+        // A later sync can supply module pins even when the initial offer has none.
+        Workspace::init_owned_internal_git(
+            &settings,
+            &root,
+            jj_lib::ref_name::WorkspaceName::DEFAULT,
+            kind,
+            &jj_lib::default_backend_factories::default_backend_factories(),
+        )
+        .await?;
         writeln!(
             ui.status(),
             "Initialized kk workspace at {}.",
@@ -989,14 +979,7 @@ async fn receive_transfer(
             "Sync edit target is outside the offered history",
         ));
     }
-    let workspace = open_destination(
-        ui,
-        command,
-        path,
-        &inventory.object_format,
-        checkout.requires_child() || !inventory.modules.is_empty(),
-    )
-    .await?;
+    let workspace = open_destination(ui, command, path, &inventory.object_format).await?;
     let missing = bundle::sync::missing_in_workspace(workspace.repo().as_ref(), &inventory, path)
         .await
         .map_err(user_error)?;
@@ -1030,14 +1013,7 @@ async fn receive_transfer(
         staged.sync_all().await?;
     }
     // Reload after negotiation so concurrent receiver operations are not overwritten.
-    let mut workspace = open_destination(
-        ui,
-        command,
-        path,
-        &inventory.object_format,
-        checkout.requires_child() || !inventory.modules.is_empty(),
-    )
-    .await?;
+    let mut workspace = open_destination(ui, command, path, &inventory.object_format).await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
     if edit.is_some() {
         workspace.maybe_snapshot(ui).await?;
@@ -1053,14 +1029,7 @@ async fn receive_transfer(
         .await
         .map_err(user_error)?;
         drop(workspace);
-        workspace = open_destination(
-            ui,
-            command,
-            path,
-            &inventory.object_format,
-            checkout.requires_child() || !inventory.modules.is_empty(),
-        )
-        .await?;
+        workspace = open_destination(ui, command, path, &inventory.object_format).await?;
     }
     let remaining = bundle::sync::missing_in_workspace(workspace.repo().as_ref(), &inventory, path)
         .await

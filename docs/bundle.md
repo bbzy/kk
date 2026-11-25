@@ -167,6 +167,12 @@ conflicts are preserved. Missing parents become shallow boundaries; the imported
 snapshots can be checked out and built without downloading ancestor history.
 An already complete destination keeps its history.
 
+Each selected tree keeps its original submodule paths and pins. Sync offers
+the module commits available in the sender's local stores, including nested
+modules. A missing pin can remain unloaded on the receiver. Existing receiver
+caches remain usable, and repeating the sync after the sender obtains a pin
+transfers its objects even if the owning commit is already present.
+
 The receiver compares commit, tree, and blob IDs and verifies required LFS cache
 contents. All missing objects travel in **one bundle**. Unchanged files are not
 resent, even when the selected commit is new. Only selected snapshots require

@@ -504,6 +504,129 @@ fn test_sync_current_uses_module_pin_from_either_cache(nested: bool) -> TestResu
 }
 
 #[test]
+fn test_bundle_sync_history_with_unavailable_module_pins() -> TestResult {
+    use gix::object::tree::EntryKind;
+    use testutils::git;
+
+    let env = sync_environment();
+    let upstream = env.env_root().join("module.git");
+    let module = git::init_bare(&upstream);
+    let branch = "refs/heads/main";
+    let pin = git::add_commit(&module, branch, "file", b"cached pin", "module", &[]).commit_id;
+    git::set_symbolic_reference(&module, "HEAD", branch);
+
+    let history = git::init_bare(&env.env_root().join("owner.git"));
+    let declaration = format!(
+        "[submodule \"child\"]\npath = child\nurl = {}\n",
+        upstream.display()
+    );
+    let empty = gix::ObjectId::empty_tree(history.object_hash());
+    let mut tree = history.edit_tree(empty)?;
+    tree.upsert(
+        ".gitmodules",
+        EntryKind::Blob,
+        history.write_blob(declaration)?.detach(),
+    )?;
+    let missing_pin = history
+        .write_blob(b"oid absent from module store")?
+        .detach();
+    tree.upsert("child", EntryKind::Commit, missing_pin)?;
+    let missing = git::write_commit(&history, branch, tree.write()?.detach(), "missing pin", &[]);
+    tree.upsert("child", EntryKind::Commit, pin)?;
+    let available = git::write_commit(
+        &history,
+        branch,
+        tree.write()?.detach(),
+        "available pin",
+        &[missing],
+    );
+    git::write_commit(&history, branch, empty, "remove module", &[available]);
+    git::set_symbolic_reference(&history, "HEAD", branch);
+
+    env.run_jj_in(".", ["clone", "owner.git", "source"])
+        .success();
+    let source = env.work_dir("source");
+    let target = env.work_dir("target");
+    let destination = sync_destination(&target);
+    let current = revision(&source, "@", "commit_id");
+    source
+        .run_jj(["bundle", "sync-to", &destination, "-r", "all()"])
+        .success();
+    assert_eq!(revision(&target, "@", "commit_id"), current);
+    assert!(!target.root().join("child").exists());
+    for id in [missing, available] {
+        assert_eq!(
+            revision(&target, &id.to_string(), "commit_id"),
+            id.to_string()
+        );
+    }
+    target.run_jj(["new", &missing.to_string()]).success();
+    assert!(!target.root().join("child/file").exists());
+    let receiver_work = revision(&target, "@", "commit_id");
+
+    source.run_jj(["new", &available.to_string()]).success();
+    source.run_jj(["submodule", "load", "child"]).success();
+    source.run_jj(["submodule", "unload", "child"]).success();
+    drop(module);
+    fs::remove_dir_all(&upstream)?;
+    target
+        .run_jj([
+            "bundle",
+            "sync-from",
+            &sync_destination(&source),
+            "-r",
+            "all()",
+            "--no-edit",
+        ])
+        .success();
+    assert_eq!(revision(&target, "@", "commit_id"), receiver_work);
+    target.run_jj(["new", &available.to_string()]).success();
+    target.run_jj(["submodule", "load", "child"]).success();
+    assert_eq!(target.read_file("child/file"), "cached pin");
+
+    // The receiver can still use its own copy when the sender loses its store.
+    let path = source.root().join(".kk/repo");
+    let settings = testutils::user_settings();
+    let factories = jj_lib::default_backend_factories::default_backend_factories();
+    let loader = factories.load_repo(&settings, &path)?;
+    let registry = jj_lib::submodule::managed::ManagedModules::new(
+        path,
+        jj_lib::metadata::ROOT,
+        loader.owner_metadata().unwrap().clone(),
+    );
+    let child = registry
+        .find(jj_lib::metadata::ROOT, "child", upstream.to_str().unwrap())?
+        .unwrap();
+    let native = registry.git_store_path(child.id)?;
+    let saved = env.env_root().join("saved-store");
+    fs::rename(&native, &saved)?;
+    source
+        .run_jj(["bundle", "sync-to", &destination, "-r", "all()"])
+        .success();
+    assert_eq!(target.read_file("child/file"), "cached pin");
+
+    // A corrupt loose object at a requested pin must still surface a read error.
+    fs::rename(&saved, &native)?;
+    let hex = missing_pin.to_string();
+    let store = registry.load_store(child.id, &settings)?;
+    let git = jj_lib::git::get_git_backend(&store)?.git_repo_path();
+    let dir = git.join("objects").join(&hex[..2]);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(&hex[2..]), b"corrupt object")?;
+    let failed = source.run_jj([
+        "bundle",
+        "sync-to",
+        &destination,
+        "-r",
+        "all()",
+        "--no-edit",
+    ]);
+    assert!(!failed.status.success(), "{failed:?}");
+    assert!(failed.stderr.raw().contains(&hex), "{failed:?}");
+    Ok(())
+}
+
+#[test]
 fn test_sync_current_reports_blocked_checkout() -> TestResult {
     let env = sync_environment();
     env.run_jj_in(".", ["init", "source"]).success();
@@ -646,6 +769,15 @@ fn test_bundle_sync_exact_selection_deepen_and_v3_apply(owner: bool) -> TestResu
                 &jj_lib::default_backend_factories::default_backend_factories(),
             ))?;
         }
+    } else {
+        let root = env.env_root().join("target");
+        fs::create_dir_all(&root)?;
+        pollster::block_on(jj_lib::workspace::Workspace::init_internal_git(
+            &testutils::user_settings(),
+            &root,
+            jj_lib::ref_name::WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        ))?;
     }
     env.run_jj_in(".", ["init", "source"]).success();
     let source = env.work_dir("source");
