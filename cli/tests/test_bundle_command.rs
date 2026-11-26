@@ -1438,6 +1438,48 @@ fn test_bundle_sync_owner_module_offline(
 }
 
 #[test]
+fn test_bundle_sync_retries_after_initiator_disconnects() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file("file", "source work");
+    source.run_jj(["describe", "-m", "source"]).success();
+    let head = revision(&source, "@", "commit_id");
+
+    env.run_jj_in(".", ["init", "target"]).success();
+    let target = env.work_dir("target");
+    target.write_file("local", "target work");
+    target.run_jj(["status"]).success();
+    let operation = target.current_operation_id();
+
+    let push = sync_destination(&target);
+    let output = source.run_jj_with(|cmd| {
+        cmd.args(["bundle", "sync-to", &push])
+            .env("KK_TEST_SYNC_CLOSE_INPUT", "push")
+            .timeout(std::time::Duration::from_secs(10))
+    });
+    assert!(!output.status.success());
+    assert!(output.stderr.raw().contains("Truncated sync bundle"));
+    assert_eq!(target.current_operation_id(), operation);
+    target.run_jj(["status"]).success();
+
+    let pull = sync_destination(&source);
+    let output = target.run_jj_with(|cmd| {
+        cmd.args(["bundle", "sync-from", &pull])
+            .env("KK_TEST_SYNC_CLOSE_INPUT", "pull")
+            .timeout(std::time::Duration::from_secs(10))
+    });
+    assert!(!output.status.success());
+    assert_eq!(target.current_operation_id(), operation);
+    source.run_jj(["status"]).success();
+
+    target.run_jj(["bundle", "sync-from", &pull]).success();
+    assert_eq!(revision(&target, "@", "commit_id"), head);
+    source.run_jj(["bundle", "sync-to", &push]).success();
+    Ok(())
+}
+
+#[test]
 fn test_bundle_sync_rejects_old_protocol_before_initialization() -> TestResult {
     let env = sync_environment();
     let target = env.work_dir("uninitialized");

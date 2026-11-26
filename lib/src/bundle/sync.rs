@@ -5,7 +5,10 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::io;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -20,7 +23,7 @@ use super::payload_pointers_from_trees;
 use super::snapshot;
 use super::snapshot::Manifest;
 use super::snapshot::SnapshotCommit;
-use super::tree_objects;
+use super::tree_objects_cancellable;
 use super::write_bundle;
 use crate::backend::CommitId;
 use crate::commit::Commit;
@@ -31,6 +34,70 @@ use crate::lfs;
 use crate::object_id::ObjectId as _;
 use crate::repo::Repo;
 use crate::revset::RevsetExpression;
+
+/// A cooperative cancellation flag set when the SSH peer disconnects.
+#[derive(Clone, Copy, Default)]
+pub struct Cancellation<'a>(Option<&'a AtomicBool>);
+
+impl<'a> Cancellation<'a> {
+    /// Observes the flag for the lifetime of the synchronization.
+    pub fn new(flag: &'a AtomicBool) -> Self {
+        Self(Some(flag))
+    }
+
+    /// Stops at a point where the work can still be safely abandoned.
+    pub fn check(self) -> io::Result<()> {
+        if self.0.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "SSH synchronization cancelled because the peer disconnected",
+            ));
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn check_backend(self) -> crate::backend::BackendResult<()> {
+        self.check()
+            .map_err(|err| crate::backend::BackendError::Other(err.into()))
+    }
+
+    pub(super) fn flag_or(self, fallback: &'a AtomicBool) -> &'a AtomicBool {
+        self.0.unwrap_or(fallback)
+    }
+
+    pub(super) fn copy(
+        self,
+        mut input: impl io::Read,
+        output: &mut impl io::Write,
+    ) -> io::Result<u64> {
+        if self.0.is_some() {
+            io::copy(&mut self.reader(input), output)
+        } else {
+            io::copy(&mut input, output)
+        }
+    }
+
+    pub(super) fn reader(self, input: impl io::Read) -> impl io::Read {
+        CancellableReader {
+            input,
+            cancel: self,
+        }
+    }
+}
+
+struct CancellableReader<'a, R> {
+    input: R,
+    cancel: Cancellation<'a>,
+}
+
+impl<R: io::Read> io::Read for CancellableReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.cancel.check()?;
+        let len = buffer.len().min(64 * 1024);
+        self.input.read(&mut buffer[..len])
+    }
+}
 
 /// LFS content referenced by the selected snapshots, without ancestor baselines.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -177,6 +244,17 @@ pub async fn missing_in_workspace(
     inventory: &Inventory,
     workspace: &Path,
 ) -> Result<Missing> {
+    missing_in_workspace_cancellable(repo, inventory, workspace, Cancellation::default()).await
+}
+
+/// Determines missing data, stopping if the sync peer disconnects.
+pub async fn missing_in_workspace_cancellable(
+    repo: &dyn Repo,
+    inventory: &Inventory,
+    workspace: &Path,
+    cancel: Cancellation<'_>,
+) -> Result<Missing> {
+    cancel.check()?;
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
     let git = backend.git_repo();
     if inventory.object_format != git.object_hash().to_string() {
@@ -192,6 +270,7 @@ pub async fn missing_in_workspace(
     let mut result = Missing::default();
     let mut objects = BTreeSet::new();
     for hex in &inventory.objects {
+        cancel.check()?;
         let oid = parse_oid(hex, repo.store().commit_id_length())?;
         if !objects.insert(hex) {
             return Err(invalid("Duplicate sync object"));
@@ -203,6 +282,7 @@ pub async fn missing_in_workspace(
     let absent: BTreeSet<_> = result.objects.iter().collect();
     let mut seen = BTreeSet::new();
     for record in &inventory.commits {
+        cancel.check()?;
         let hex = &record.id;
         parse_oid(&record.metadata, 32)?;
         let oid = parse_oid(hex, repo.store().commit_id_length())?;
@@ -237,14 +317,18 @@ pub async fn missing_in_workspace(
     let cache = lfs::Cache::from_backend(backend)?;
     let mut seen = BTreeSet::new();
     for object in &inventory.lfs {
+        cancel.check()?;
         if !seen.insert(&object.oid) {
             return Err(invalid("Duplicate sync LFS object"));
         }
-        if cache.open(&object.pointer()?)?.is_none() {
+        if cache
+            .open_cancellable(&object.pointer()?, || cancel.check())?
+            .is_none()
+        {
             result.lfs.push(object.oid.clone());
         }
     }
-    result.modules = super::modules::missing(repo, &inventory.modules, workspace).await?;
+    result.modules = super::modules::missing(repo, &inventory.modules, workspace, cancel).await?;
     Ok(result)
 }
 
@@ -265,11 +349,23 @@ impl SyncPlan {
         commits: &[Commit],
         workspace_root: &Path,
     ) -> Result<Self> {
+        Self::prepare_cancellable(repo, commits, workspace_root, Cancellation::default()).await
+    }
+
+    /// Captures the source selection, stopping if the sync peer disconnects.
+    pub async fn prepare_cancellable(
+        repo: &dyn Repo,
+        commits: &[Commit],
+        workspace_root: &Path,
+        cancel: Cancellation<'_>,
+    ) -> Result<Self> {
+        cancel.check()?;
         let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
         let git = backend.git_repo();
         let mut records = Vec::new();
         let mut roots = Vec::new();
         for commit in commits {
+            cancel.check()?;
             // Read raw parents: the source backend hides them at shallow boundaries.
             let raw = read_bundle_commit(&git, commit.id())?;
             let object = git
@@ -305,8 +401,9 @@ impl SyncPlan {
             modules: Vec::new(),
         };
         manifest.validate(repo.store().commit_id_length())?;
-        let mut objects = tree_objects(&git, roots)?;
+        let mut objects = tree_objects_cancellable(&git, roots, cancel)?;
         for record in &manifest.commits {
+            cancel.check()?;
             objects.insert(parse_oid(&record.id, repo.store().commit_id_length())?);
         }
         let pointers = payload_pointers_from_trees(
@@ -314,6 +411,7 @@ impl SyncPlan {
             workspace_root,
             manifest.commits.iter().map(|c| &c.tree),
             true,
+            cancel,
         )
         .await?;
         let modules = super::modules::Exports::prepare(
@@ -324,13 +422,15 @@ impl SyncPlan {
                 .map(|record| record.tree.clone())
                 .collect::<Vec<_>>(),
             workspace_root,
+            cancel,
         )
         .await?;
-        let module_inventory = modules.inventory()?;
+        let module_inventory = modules.inventory(cancel)?;
         let commit_inventory = manifest
             .commits
             .iter()
             .map(|record| {
+                cancel.check()?;
                 Ok(ModuleCommit {
                     id: record.id.clone(),
                     metadata: super::modules::commit_fingerprint(record)?,
@@ -361,19 +461,32 @@ impl SyncPlan {
     /// Offers only locally available LFS contents, leaving other pointers intact.
     /// Corrupt or unreadable cache entries still fail synchronization.
     pub fn retain_available_lfs(&mut self, repo: &dyn Repo) -> Result<()> {
+        self.retain_available_lfs_cancellable(repo, Cancellation::default())
+    }
+
+    /// Filters unavailable payloads, stopping if the sync peer disconnects.
+    pub fn retain_available_lfs_cancellable(
+        &mut self,
+        repo: &dyn Repo,
+        cancel: Cancellation<'_>,
+    ) -> Result<()> {
         let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
         let cache = lfs::Cache::from_backend(backend)?;
         let mut unavailable = Vec::new();
         for (oid, source) in &self.pointers {
-            if cache.open(&source.pointer)?.is_none() {
+            cancel.check()?;
+            if cache
+                .open_cancellable(&source.pointer, || cancel.check())?
+                .is_none()
+            {
                 unavailable.push(oid.clone());
             }
         }
         for oid in unavailable {
             self.pointers.remove(&oid);
         }
-        self.modules.retain_available_lfs()?;
-        self.module_inventory = self.modules.inventory()?;
+        self.modules.retain_available_lfs(cancel)?;
+        self.module_inventory = self.modules.inventory(cancel)?;
         Ok(())
     }
 
@@ -403,6 +516,19 @@ impl SyncPlan {
         output: &Path,
         options: GitSubprocessOptions,
     ) -> Result<()> {
+        self.pack_cancellable(repo, missing, output, options, Cancellation::default())
+    }
+
+    /// Writes the negotiated pack, stopping if the sync peer disconnects.
+    pub fn pack_cancellable(
+        &self,
+        repo: &dyn Repo,
+        missing: &Missing,
+        output: &Path,
+        options: GitSubprocessOptions,
+        cancel: Cancellation<'_>,
+    ) -> Result<()> {
+        cancel.check()?;
         if output.try_exists()? {
             return Err(invalid("Sync bundle output already exists"));
         }
@@ -430,8 +556,12 @@ impl SyncPlan {
         let mut manifest = self.manifest.clone();
         let mut pointers = BTreeMap::new();
         for oid in lfs {
+            cancel.check()?;
             let source = &self.pointers[oid];
-            if cache.open(&source.pointer)?.is_none() {
+            if cache
+                .open_cancellable(&source.pointer, || cancel.check())?
+                .is_none()
+            {
                 return Err(invalid(format!(
                     "Missing LFS payload {oid}; fetch it before syncing"
                 )));
@@ -449,7 +579,7 @@ impl SyncPlan {
                 },
             );
         }
-        let modules = self.modules.pack_missing(&missing.modules)?;
+        let modules = self.modules.pack_missing(&missing.modules, cancel)?;
         manifest.modules = modules
             .as_ref()
             .map(|modules| modules.manifests.clone())
@@ -463,6 +593,50 @@ impl SyncPlan {
             options,
             snapshot::MAGIC,
             modules.as_ref(),
+            cancel,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    use super::Cancellation;
+
+    #[test]
+    fn disconnect_stops_copy_after_the_current_chunk() {
+        let disconnected = AtomicBool::new(false);
+        let cancel = Cancellation::new(&disconnected);
+        let input = io::Cursor::new(vec![42; 128 * 1024]);
+        let mut output = Vec::new();
+
+        struct DisconnectAfterWrite<'a> {
+            output: &'a mut Vec<u8>,
+            disconnected: &'a AtomicBool,
+        }
+
+        impl io::Write for DisconnectAfterWrite<'_> {
+            fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+                self.output.extend_from_slice(chunk);
+                self.disconnected.store(true, Ordering::Relaxed);
+                Ok(chunk.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut writer = DisconnectAfterWrite {
+            output: &mut output,
+            disconnected: &disconnected,
+        };
+        let error = cancel.copy(input, &mut writer).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(!output.is_empty());
+        assert!(output.len() <= 64 * 1024);
     }
 }

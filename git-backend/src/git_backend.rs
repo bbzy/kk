@@ -204,9 +204,19 @@ impl GitBackend {
         &self,
         retained: &std::collections::BTreeSet<CommitId>,
     ) -> BackendResult<()> {
+        self.validate_snapshots_cancellable(retained, || Ok(()))
+    }
+
+    /// Verifies retained snapshots with cancellation checks during object traversal.
+    pub fn validate_snapshots_cancellable(
+        &self,
+        retained: &std::collections::BTreeSet<CommitId>,
+        check: impl Fn() -> BackendResult<()>,
+    ) -> BackendResult<()> {
         let git = self.git_repo();
         let mut roots = Vec::new();
         for id in retained {
+            check()?;
             let commit = git
                 .find_commit(validate_git_object_id(&git, id)?)
                 .map_err(|err| to_read_object_err(err, id))?;
@@ -229,7 +239,7 @@ impl GitBackend {
                     .collect::<BackendResult<Vec<_>>>()?,
             );
         }
-        tree_objects(&git, roots).map_err(|err| BackendError::Other(err.into()))?;
+        tree_objects_with_progress(&git, roots, &mut |_| check())?;
         Ok(())
     }
 
@@ -506,7 +516,16 @@ impl GitBackend {
 
     /// Records validated bundle metadata without walking ancestors or importing refs.
     pub fn import_bundle_metadata(&self, commits: &[(CommitId, Commit)]) -> BackendResult<()> {
-        self.import_bundle_metadata_inner(commits, true)
+        self.import_bundle_metadata_cancellable(commits, || Ok(()))
+    }
+
+    /// Checks cancellation before and during metadata preparation and before retaining refs.
+    pub fn import_bundle_metadata_cancellable(
+        &self,
+        commits: &[(CommitId, Commit)],
+        check: impl Fn() -> BackendResult<()>,
+    ) -> BackendResult<()> {
+        self.import_bundle_metadata_inner(commits, true, check)
     }
 
     /// Stages owner metadata before a durable import checkpoint, without live refs.
@@ -516,7 +535,7 @@ impl GitBackend {
                 "Staged bundle metadata requires an owner".into(),
             ));
         }
-        self.import_bundle_metadata_inner(commits, false)
+        self.import_bundle_metadata_inner(commits, false, || Ok(()))
     }
 
     /// Retains journaled snapshots after installing their native shallow boundaries.
@@ -531,10 +550,12 @@ impl GitBackend {
         &self,
         commits: &[(CommitId, Commit)],
         retain: bool,
+        check: impl Fn() -> BackendResult<()>,
     ) -> BackendResult<()> {
         let git_repo = self.lock_git_repo();
         let mut mut_table = self.extra_metadata_mutation()?;
         for (id, commit) in commits {
+            check()?;
             if let Some(bytes) = mut_table.get(id.as_bytes())? {
                 let mut existing = read_bundle_commit(&git_repo, id)?;
                 deserialize_extras(&mut existing, &bytes);
@@ -557,6 +578,7 @@ impl GitBackend {
             }
             mut_table.insert(id.to_bytes(), proto.encode_to_vec())?;
         }
+        check()?;
         if retain {
             git_repo
                 .edit_references(commits.iter().map(|(id, _)| to_no_gc_ref_update(id)))

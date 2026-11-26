@@ -30,8 +30,10 @@ use super::initialize_pack_repository;
 use super::invalid;
 use super::parse_oid;
 use super::read_u64;
+use super::sync::Cancellation;
 use super::temporary_directory;
 use super::tree_objects;
+use super::tree_objects_cancellable;
 use crate::backend::ChangeId;
 use crate::backend::CommitId;
 use crate::default_index::DefaultIndexStore;
@@ -143,20 +145,30 @@ enum OwnerImportKind {
     SnapshotImport,
 }
 
-fn save_journal(repo: &ReadonlyRepo, repo_path: &Path, journal: Journal) -> Result<()> {
+fn save_journal(
+    repo: &ReadonlyRepo,
+    repo_path: &Path,
+    journal: Journal,
+    cancel: Cancellation<'_>,
+) -> Result<()> {
+    let bytes = serde_json::to_vec(&journal)?;
     if let Some(owner) = repo.loader().owner_metadata() {
+        let intent = serde_json::to_vec(&OwnerImport {
+            kind: OwnerImportKind::SnapshotImport,
+            version: 1,
+            journal,
+        })?;
         let _lock = owner.lock_filesystem().map_err(io::Error::other)?;
+        cancel.check()?;
         owner
-            .prepare_filesystem(&serde_json::to_vec(&OwnerImport {
-                kind: OwnerImportKind::SnapshotImport,
-                version: 1,
-                journal: journal.clone(),
-            })?)
+            .prepare_filesystem(&intent)
             .map_err(io::Error::other)?;
-        shallow::atomic_write(&repo_path.join(JOURNAL), &serde_json::to_vec(&journal)?)?;
+        shallow::atomic_write(&repo_path.join(JOURNAL), &bytes)?;
     } else {
-        shallow::atomic_write(&repo_path.join(JOURNAL), &serde_json::to_vec(&journal)?)?;
+        cancel.check()?;
+        shallow::atomic_write(&repo_path.join(JOURNAL), &bytes)?;
     }
+
     Ok(())
 }
 
@@ -242,27 +254,46 @@ pub async fn stage(
     _options: GitSubprocessOptions,
     expected: Option<(&super::sync::Inventory, &super::sync::Missing)>,
 ) -> Result<()> {
-    stage_impl(repo, input, _options, expected, None).await
+    stage_impl(repo, input, expected, None, Cancellation::default()).await
 }
 
 /// Stages root and module snapshots in the owner's shared metadata transaction.
 pub async fn stage_in_workspace(
     repo: &ReadonlyRepo,
     input: &Path,
-    options: GitSubprocessOptions,
+    _options: GitSubprocessOptions,
     expected: Option<(&super::sync::Inventory, &super::sync::Missing)>,
     workspace: &Path,
 ) -> Result<()> {
-    stage_impl(repo, input, options, expected, Some(workspace)).await
+    stage_impl(
+        repo,
+        input,
+        expected,
+        Some(workspace),
+        Cancellation::default(),
+    )
+    .await
+}
+
+/// Validates and stages a sync bundle until the durable publication checkpoint.
+pub async fn stage_in_workspace_cancellable(
+    repo: &ReadonlyRepo,
+    input: &Path,
+    expected: (&super::sync::Inventory, &super::sync::Missing),
+    workspace: &Path,
+    cancel: Cancellation<'_>,
+) -> Result<()> {
+    stage_impl(repo, input, Some(expected), Some(workspace), cancel).await
 }
 
 async fn stage_impl(
     repo: &ReadonlyRepo,
     input: &Path,
-    _options: GitSubprocessOptions,
     expected: Option<(&super::sync::Inventory, &super::sync::Missing)>,
     workspace: Option<&Path>,
+    cancel: Cancellation<'_>,
 ) -> Result<()> {
+    cancel.check()?;
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
     let repo_path = backend
         .git_repo_path()
@@ -286,7 +317,7 @@ async fn stage_impl(
     if length < 56 {
         return Err(invalid("Truncated snapshot bundle"));
     }
-    let hash = hash_bytes(&mut file, length - 32)?;
+    let hash = hash_bytes(&mut cancel.reader(&mut file), length - 32)?;
     let mut checksum = [0; 32];
     file.read_exact(&mut checksum)?;
     if hash.as_bytes() != checksum {
@@ -303,7 +334,7 @@ async fn stage_impl(
         return Err(invalid("Invalid snapshot manifest length"));
     }
     let mut bytes = vec![0; size as usize];
-    file.read_exact(&mut bytes)?;
+    io::Read::read_exact(&mut cancel.reader(&mut file), &mut bytes)?;
     let manifest: Manifest = serde_json::from_slice(&bytes)?;
     let git = backend.git_repo();
     let hash_len = repo.store().commit_id_length();
@@ -336,6 +367,7 @@ async fn stage_impl(
     }
     if let Some((inventory, _)) = expected {
         for (record, offered) in manifest.commits.iter().zip(&inventory.commits) {
+            cancel.check()?;
             if super::modules::commit_fingerprint(record)? != offered.metadata {
                 return Err(invalid("Snapshot metadata differs from the sync offer"));
             }
@@ -357,16 +389,18 @@ async fn stage_impl(
     }
     let temporary = temporary_directory()?;
     let pack_path = temporary.path().join("objects.pack");
-    copy_exact(&mut file, &mut File::create(&pack_path)?, pack_size)?;
-    super::modules::read_packs(&manifest.modules, &mut file, temporary.path())?;
+    copy_exact(&mut file, &mut File::create(&pack_path)?, pack_size, cancel)?;
+    super::modules::read_packs(&manifest.modules, &mut file, temporary.path(), cancel)?;
     for payload in manifest
         .payloads
         .iter()
         .chain(super::modules::payloads(&manifest.modules))
     {
         let path = temporary.path().join(&payload.oid);
-        copy_exact(&mut file, &mut File::create(&path)?, payload.size)?;
-        if hash_bytes(&mut File::open(path)?, payload.size)? != parse_oid(&payload.oid, 32)? {
+        copy_exact(&mut file, &mut File::create(&path)?, payload.size, cancel)?;
+        if hash_bytes(&mut cancel.reader(File::open(path)?), payload.size)?
+            != parse_oid(&payload.oid, 32)?
+        {
             return Err(invalid(format!(
                 "LFS payload checksum mismatch: {}",
                 payload.oid
@@ -376,7 +410,12 @@ async fn stage_impl(
 
     let staging = temporary.path().join("git");
     initialize_pack_repository(&staging, backend.git_repo().object_hash())?;
-    let pack_index = import_pack(&pack_path, &staging, backend.git_repo().object_hash())?;
+    let pack_index = import_pack(
+        &pack_path,
+        &staging,
+        backend.git_repo().object_hash(),
+        cancel,
+    )?;
     // Existing objects are read-only dependencies of the quarantined pack.
     fs::write(
         staging.join("objects/info/alternates"),
@@ -386,6 +425,7 @@ async fn stage_impl(
     let mut metadata = Vec::new();
     let mut roots = Vec::new();
     for record in &manifest.commits {
+        cancel.check()?;
         let id = CommitId::try_from_hex(&record.id).expect("validated snapshot ID");
         let mut commit = read_bundle_commit(&staged, &id)?;
         if commit.parents.iter().map(|id| id.hex()).collect_vec() != record.parents {
@@ -422,7 +462,7 @@ async fn stage_impl(
         );
         metadata.push((id, commit));
     }
-    let mut objects = tree_objects(&staged, roots)?;
+    let mut objects = tree_objects_cancellable(&staged, roots, cancel)?;
     objects.extend(
         ids.iter()
             .map(|id| parse_oid(&id.hex(), hash_len))
@@ -445,14 +485,17 @@ async fn stage_impl(
         git.object_hash(),
         &objects,
         expected.map(|(_, missing)| missing.objects.as_slice()),
+        cancel,
     )?;
     for id in &objects {
+        cancel.check()?;
         if !verified_object(&staged, *id)? {
             return Err(invalid(format!("Missing snapshot object {id}")));
         }
     }
     let mut pointers = Vec::new();
     for payload in &manifest.payloads {
+        cancel.check()?;
         let mut pointer = None;
         for id in &payload.pointers {
             let id = parse_oid(id, hash_len)?;
@@ -477,6 +520,7 @@ async fn stage_impl(
     let cache = lfs::Cache::from_backend(backend)?;
     if let Some((inventory, _)) = expected {
         for object in &inventory.lfs {
+            cancel.check()?;
             if let Some(payload) = manifest
                 .payloads
                 .iter()
@@ -487,7 +531,10 @@ async fn stage_impl(
                         "Snapshot LFS size differs from the negotiated offer",
                     ));
                 }
-            } else if cache.open(&object.pointer()?)?.is_none() {
+            } else if cache
+                .open_cancellable(&object.pointer()?, || cancel.check())?
+                .is_none()
+            {
                 return Err(invalid("Snapshot bundle omits a required LFS payload"));
             }
         }
@@ -496,14 +543,14 @@ async fn stage_impl(
     let module_projections = if !manifest.modules.is_empty() {
         let workspace = workspace.expect("validated workspace context");
         let existing = if let Some((inventory, _)) = expected {
-            super::modules::existing_paths(repo, &inventory.modules, workspace).await?
+            super::modules::existing_paths(repo, &inventory.modules, workspace, cancel).await?
         } else {
             let bindings = manifest
                 .modules
                 .iter()
                 .map(super::modules::Manifest::binding)
                 .collect::<Vec<_>>();
-            super::modules::existing_paths(repo, &bindings, workspace).await?
+            super::modules::existing_paths(repo, &bindings, workspace, cancel).await?
         };
         super::modules::install_with_existing(
             repo,
@@ -516,6 +563,7 @@ async fn stage_impl(
             expected.map(|(inventory, missing)| {
                 (inventory.modules.as_slice(), missing.modules.as_slice())
             }),
+            cancel,
         )?
     } else {
         Vec::new()
@@ -526,33 +574,45 @@ async fn stage_impl(
         &pack_path,
         backend.git_repo_path(),
         backend.git_repo().object_hash(),
+        cancel,
     )?;
     for pointer in &pointers {
-        if cache.open(pointer)?.is_none() {
+        cancel.check()?;
+        if cache
+            .open_cancellable(pointer, || cancel.check())?
+            .is_none()
+        {
             let path = cache.object_path(pointer);
             let parent = path
                 .parent()
                 .ok_or_else(|| invalid("Invalid LFS cache path"))?;
             fs::create_dir_all(parent)?;
             let mut cached = NamedTempFile::new_in(parent)?;
-            io::copy(
-                &mut File::open(temporary.path().join(pointer.oid.to_string()))?,
+            cancel.copy(
+                File::open(temporary.path().join(pointer.oid.to_string()))?,
                 &mut cached,
             )?;
             cached.as_file().sync_all()?;
             cached.persist(&path).map_err(|err| err.error)?;
         }
     }
-    backend.import_bundle_metadata(&metadata)?;
+    cancel.check()?;
+    backend.import_bundle_metadata_cancellable(&metadata, || cancel.check_backend())?;
     let mut state = if repo.loader().owner_metadata().is_some() {
         backend.history_state()?.clone()
     } else {
         ShallowState::load(repo_path)?
     };
-    let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
+    let mut retained: BTreeSet<_> =
+        shallow::collect_history_cancellable(repo, &BTreeSet::new(), || cancel.check_backend())
+            .await?
+            .into_keys()
+            .collect();
     retained.extend(ids.iter().cloned());
-    backend.validate_snapshots(&ids.iter().cloned().collect())?;
-    state.set_retained(&backend.git_repo(), &retained)?;
+    backend.validate_snapshots_cancellable(&ids.iter().cloned().collect(), || {
+        cancel.check_backend()
+    })?;
+    state.set_retained_cancellable(&backend.git_repo(), &retained, || cancel.check_backend())?;
     let boundaries = state
         .graph
         .as_ref()
@@ -578,6 +638,7 @@ async fn stage_impl(
             fetch_request: None,
             modules: module_projections,
         },
+        cancel,
     )?;
     Ok(())
 }
@@ -736,6 +797,7 @@ pub async fn stage_fetch(
             fetch_request: Some(request),
             modules: Vec::new(),
         },
+        Cancellation::default(),
     )?;
     Ok(())
 }
@@ -829,6 +891,7 @@ pub async fn stage_local_git(
             fetch_request: None,
             modules: Vec::new(),
         },
+        Cancellation::default(),
     )?;
     Ok(())
 }

@@ -221,6 +221,11 @@ Checkout follows publication. Blocked files, checkout errors, and lost SSH
 completion responses report failure even when commits have already been imported. Retrying renegotiates the missing identities. A zero-bundle
 retry can still switch the working copy. Use `kk lfs checkout` to restore
 pointers from synchronized LFS objects.
+Closing the initiating SSH connection stops commit preparation, packing, or
+validation on the remote endpoint. If the import has already written its
+recovery journal, it finishes publishing the commits before honoring the
+disconnect. A checkout that has already started finishes, and retrying sync
+can perform a checkout that was skipped.
 Other remote commands cannot run during the import's exclusive maintenance lock.
 
 Both directions use the hidden `bundle sync-receive` protocol endpoint. It

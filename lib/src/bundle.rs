@@ -21,6 +21,7 @@ use serde::Serialize;
 use tempfile::NamedTempFile;
 use tempfile::TempDir;
 
+use self::sync::Cancellation;
 use crate::backend;
 use crate::backend::ChangeId;
 use crate::backend::CommitId;
@@ -267,6 +268,7 @@ fn write_pack(
     backend: &crate::git_backend::GitBackend,
     objects: &BTreeSet<gix::ObjectId>,
     path: &Path,
+    cancel: Cancellation<'_>,
 ) -> Result<()> {
     use gix::error::ErrorExt as _;
     use gix_pack::data::output;
@@ -274,6 +276,7 @@ fn write_pack(
     let count = u32::try_from(objects.len()).map_err(|_| invalid("Too many pack objects"))?;
     let git = backend.git_repo();
     let entries = objects.iter().copied().map(|id| {
+        cancel.check().map_err(|err| err.raise_erased())?;
         let object = git.find_object(id).map_err(|err| err.raise_erased())?;
         let count = output::Count {
             id,
@@ -300,6 +303,7 @@ fn write_pack(
     ) {
         result.map_err(|err| invalid(format!("Pack objects: {err}")))?;
     }
+    cancel.check()?;
     file.sync_all()?;
     Ok(())
 }
@@ -318,14 +322,20 @@ fn initialize_pack_repository(path: &Path, hash: gix::hash::Kind) -> Result<()> 
     Ok(())
 }
 
-fn import_pack(path: &Path, repository: &Path, hash: gix::hash::Kind) -> Result<Option<PathBuf>> {
+fn import_pack(
+    path: &Path,
+    repository: &Path,
+    hash: gix::hash::Kind,
+    cancel: Cancellation<'_>,
+) -> Result<Option<PathBuf>> {
+    cancel.check()?;
     let directory = repository.join("objects/pack");
     fs::create_dir_all(&directory)?;
     let outcome = gix_pack::Bundle::write_to_directory(
         &mut io::BufReader::new(File::open(path)?),
         Some(&directory),
         &mut gix::progress::Discard,
-        &std::sync::atomic::AtomicBool::new(false),
+        cancel.flag_or(&std::sync::atomic::AtomicBool::new(false)),
         None::<gix::Repository>,
         hash,
         Default::default(),
@@ -334,6 +344,7 @@ fn import_pack(path: &Path, repository: &Path, hash: gix::hash::Kind) -> Result<
     if let Some(keep) = outcome.keep_path {
         fs::remove_file(keep)?;
     }
+    cancel.check()?;
     Ok(outcome.index_path)
 }
 
@@ -342,6 +353,7 @@ fn verify_pack_objects(
     hash: gix::hash::Kind,
     allowed: &BTreeSet<gix::ObjectId>,
     requested: Option<&[String]>,
+    cancel: Cancellation<'_>,
 ) -> Result<()> {
     let Some(index_path) = index_path else {
         if requested.is_some_and(|ids| !ids.is_empty()) {
@@ -358,12 +370,14 @@ fn verify_pack_objects(
             ));
         }
         for id in ids {
+            cancel.check()?;
             if index.lookup(parse_oid(id, hash.len_in_bytes())?).is_none() {
                 return Err(invalid("Pack omits a negotiated object"));
             }
         }
     }
     for position in 0..index.num_objects() {
+        cancel.check()?;
         if !allowed.contains(&index.oid_at_index(position).to_owned()) {
             return Err(invalid(
                 "Pack contains an object outside the selected snapshots",
@@ -399,8 +413,9 @@ fn copy_exact(
     reader: &mut impl io::Read,
     writer: &mut impl io::Write,
     size: u64,
+    cancel: Cancellation<'_>,
 ) -> io::Result<()> {
-    if io::copy(&mut reader.take(size), writer)? != size {
+    if cancel.copy(reader.take(size), writer)? != size {
         return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
     }
     Ok(())
@@ -445,12 +460,31 @@ pub(crate) fn tree_objects(
         .map_err(|err| invalid(err.to_string()))
 }
 
+fn tree_objects_cancellable(
+    git_repo: &gix::Repository,
+    roots: impl IntoIterator<Item = gix::ObjectId>,
+    cancel: Cancellation<'_>,
+) -> Result<BTreeSet<gix::ObjectId>> {
+    cancel.check()?;
+    jj_git_backend::git_backend::tree_objects_with_progress(git_repo, roots, &mut |_| {
+        cancel.check_backend()
+    })
+    .map_err(Into::into)
+}
+
 async fn payload_pointers(
     store: &Arc<Store>,
     workspace_root: &Path,
     manifest: &Manifest,
 ) -> Result<BTreeMap<String, PayloadSource>> {
-    payload_pointers_from_trees(store, workspace_root, manifest.trees(), false).await
+    payload_pointers_from_trees(
+        store,
+        workspace_root,
+        manifest.trees(),
+        false,
+        Cancellation::default(),
+    )
+    .await
 }
 
 async fn payload_pointers_from_trees<'a>(
@@ -458,6 +492,7 @@ async fn payload_pointers_from_trees<'a>(
     workspace_root: &Path,
     snapshots: impl IntoIterator<Item = &'a TreeSnapshot>,
     optional: bool,
+    cancel: Cancellation<'_>,
 ) -> Result<BTreeMap<String, PayloadSource>> {
     let mut seen = BTreeSet::new();
     let mut pointers = BTreeMap::new();
@@ -465,6 +500,7 @@ async fn payload_pointers_from_trees<'a>(
     // Inspect every resolved term, including conflict bases, with its own attributes.
     for snapshot in snapshots {
         for id in &snapshot.trees {
+            cancel.check()?;
             if !seen.insert(id) {
                 continue;
             }
@@ -472,12 +508,16 @@ async fn payload_pointers_from_trees<'a>(
                 store.clone(),
                 TreeId::try_from_hex(id).expect("validated bundle ID"),
             );
-            let entries = match lfs::list_files(store, workspace_root, &tree).await {
-                Ok(entries) => entries,
-                Err(err) if optional && err.kind() == io::ErrorKind::InvalidData => continue,
-                Err(err) => return Err(err.into()),
-            };
+            let entries =
+                match lfs::list_files_cancellable(store, workspace_root, &tree, || cancel.check())
+                    .await
+                {
+                    Ok(entries) => entries,
+                    Err(err) if optional && err.kind() == io::ErrorKind::InvalidData => continue,
+                    Err(err) => return Err(err.into()),
+                };
             for entry in entries {
+                cancel.check()?;
                 if !entry.pointer.can_materialize() {
                     if optional {
                         continue;
@@ -619,7 +659,15 @@ pub async fn pack(
         });
     }
     write_bundle(
-        backend, &manifest, objects, &pointers, output, options, MAGIC, None,
+        backend,
+        &manifest,
+        objects,
+        &pointers,
+        output,
+        options,
+        MAGIC,
+        None,
+        Cancellation::default(),
     )
 }
 
@@ -633,7 +681,9 @@ fn write_bundle(
     _options: GitSubprocessOptions,
     magic: &[u8; 8],
     modules: Option<&modules::Exports>,
+    cancel: Cancellation<'_>,
 ) -> Result<()> {
+    cancel.check()?;
     let cache = lfs::Cache::from_backend(backend)?;
     let manifest_bytes = serde_json::to_vec(manifest)?;
     if manifest_bytes.len() as u64 > MAX_MANIFEST_SIZE {
@@ -641,7 +691,7 @@ fn write_bundle(
     }
     let temporary = temporary_directory()?;
     let pack_path = temporary.path().join("objects.pack");
-    write_pack(backend, &objects, &pack_path)?;
+    write_pack(backend, &objects, &pack_path, cancel)?;
 
     let output_parent = output
         .parent()
@@ -654,20 +704,21 @@ fn write_bundle(
     writer.write_all(&manifest_bytes)?;
     let mut packed = File::open(&pack_path)?;
     writer.write_all(&packed.metadata()?.len().to_le_bytes())?;
-    io::copy(&mut packed, &mut writer)?;
+    cancel.copy(&mut packed, &mut writer)?;
     if let Some(modules) = modules {
-        modules.write_packs(&mut writer)?;
+        modules.write_packs(&mut writer, cancel)?;
     }
     for source in pointers.values() {
         let pointer = &source.pointer;
         let mut payload = cache
-            .open(pointer)?
+            .open_cancellable(pointer, || cancel.check())?
             .ok_or_else(|| invalid("LFS payload disappeared during packing"))?;
-        copy_exact(&mut payload, &mut writer, pointer.size)?;
+        copy_exact(&mut payload, &mut writer, pointer.size, cancel)?;
     }
     if let Some(modules) = modules {
-        modules.write_payloads(&mut writer)?;
+        modules.write_payloads(&mut writer, cancel)?;
     }
+    cancel.check()?;
     let hash = writer.finish()?;
     result.write_all(hash.as_bytes())?;
     result.as_file().sync_all()?;
@@ -679,10 +730,15 @@ fn install_payloads(
     backend: &crate::git_backend::GitBackend,
     pointers: &[lfs::Pointer],
     directory: &Path,
+    cancel: Cancellation<'_>,
 ) -> Result<()> {
     let cache = lfs::Cache::from_backend(backend)?;
     for pointer in pointers {
-        if cache.open(pointer)?.is_some() {
+        cancel.check()?;
+        if cache
+            .open_cancellable(pointer, || cancel.check())?
+            .is_some()
+        {
             continue;
         }
         let path = cache.object_path(pointer);
@@ -691,15 +747,15 @@ fn install_payloads(
             .ok_or_else(|| invalid("Invalid LFS cache path"))?;
         fs::create_dir_all(parent)?;
         let mut cached = NamedTempFile::new_in(parent)?;
-        io::copy(
-            &mut File::open(directory.join(pointer.oid.to_string()))?,
+        cancel.copy(
+            File::open(directory.join(pointer.oid.to_string()))?,
             &mut cached,
         )?;
         cached.as_file().sync_all()?;
         match cached.persist_noclobber(&path) {
             Ok(_) => {}
             Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
-                cache.open(pointer)?;
+                cache.open_cancellable(pointer, || cancel.check())?;
             }
             Err(err) => return Err(err.error.into()),
         }
@@ -864,15 +920,30 @@ async fn apply_inner(
     }
     let temporary = temporary_directory()?;
     let pack_path = temporary.path().join("objects.pack");
-    copy_exact(&mut file, &mut File::create(&pack_path)?, pack_size)?;
-    modules::read_packs(&manifest.modules, &mut file, temporary.path())?;
+    copy_exact(
+        &mut file,
+        &mut File::create(&pack_path)?,
+        pack_size,
+        Cancellation::default(),
+    )?;
+    modules::read_packs(
+        &manifest.modules,
+        &mut file,
+        temporary.path(),
+        Cancellation::default(),
+    )?;
     for payload in manifest
         .payloads
         .iter()
         .chain(modules::payloads(&manifest.modules))
     {
         let mut staged = File::create(temporary.path().join(&payload.oid))?;
-        copy_exact(&mut file, &mut staged, payload.size)?;
+        copy_exact(
+            &mut file,
+            &mut staged,
+            payload.size,
+            Cancellation::default(),
+        )?;
         let mut staged = File::open(temporary.path().join(&payload.oid))?;
         if hash_bytes(&mut staged, payload.size)? != parse_oid(&payload.oid, 32)? {
             return Err(invalid(format!(
@@ -883,7 +954,12 @@ async fn apply_inner(
     }
     let staging = temporary.path().join("git");
     initialize_pack_repository(&staging, backend.git_repo().object_hash())?;
-    let pack_index = import_pack(&pack_path, &staging, backend.git_repo().object_hash())?;
+    let pack_index = import_pack(
+        &pack_path,
+        &staging,
+        backend.git_repo().object_hash(),
+        Cancellation::default(),
+    )?;
     let staged_repo = gix::open(&staging).map_err(|err| invalid(err.to_string()))?;
     let mut commits = Vec::new();
     let mut roots = BTreeSet::new();
@@ -937,6 +1013,7 @@ async fn apply_inner(
         backend.git_repo().object_hash(),
         &allowed,
         None,
+        Cancellation::default(),
     )?;
     if version == 1 {
         let mut source_trees = BTreeMap::new();
@@ -1043,8 +1120,14 @@ async fn apply_inner(
         &pack_path,
         backend.git_repo_path(),
         backend.git_repo().object_hash(),
+        Cancellation::default(),
     )?;
-    install_payloads(backend, &pointers, temporary.path())?;
+    install_payloads(
+        backend,
+        &pointers,
+        temporary.path(),
+        Cancellation::default(),
+    )?;
     if let Some(workspace) = workspace {
         modules::install(
             repo,

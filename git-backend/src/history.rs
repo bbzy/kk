@@ -184,8 +184,19 @@ impl ShallowState {
         git: &gix::Repository,
         retained: &BTreeSet<CommitId>,
     ) -> BackendResult<()> {
+        self.set_retained_cancellable(git, retained, || Ok(()))
+    }
+
+    /// Derives missing edges with a cancellation check between snapshots.
+    pub fn set_retained_cancellable(
+        &mut self,
+        git: &gix::Repository,
+        retained: &BTreeSet<CommitId>,
+        check: impl Fn() -> BackendResult<()>,
+    ) -> BackendResult<()> {
         let mut missing = BTreeMap::new();
         for id in retained {
+            check()?;
             let raw = git
                 .find_commit(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
                 .map_err(|err| BackendError::Other(err.into()))?;

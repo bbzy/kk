@@ -22,6 +22,7 @@ use super::PayloadSource;
 use super::Result;
 use super::TreeSnapshot;
 use super::invalid;
+use super::sync::Cancellation;
 use crate::backend::BackendError;
 use crate::backend::CommitId;
 use crate::backend::TreeValue;
@@ -114,6 +115,7 @@ impl Exports {
         repo: &dyn Repo,
         snapshots: &[TreeSnapshot],
         workspace: &Path,
+        cancel: Cancellation<'_>,
     ) -> Result<Self> {
         let directory = super::temporary_directory()?;
         let mut exports = Self {
@@ -126,6 +128,7 @@ impl Exports {
         };
         let mut pending = VecDeque::new();
         for snapshot in snapshots {
+            cancel.check()?;
             for tree in &snapshot.trees {
                 pending.push_back(Work {
                     parent: None,
@@ -143,6 +146,7 @@ impl Exports {
         let mut identities = BTreeMap::new();
         let mut stores = BTreeMap::<Identity, Arc<Store>>::new();
         while let Some(work) = pending.pop_front() {
+            cancel.check()?;
             if !visited.insert((work.parent, work.tree.tree_ids().clone())) {
                 continue;
             }
@@ -159,6 +163,7 @@ impl Exports {
                 .await?;
             let declarations = ModulesFile::discover(&bytes);
             for declaration in declarations {
+                cancel.check()?;
                 let value = work.tree.path_value(&declaration.path).await?;
                 let Some(TreeValue::GitSubmodule(pin)) = value.as_normal() else {
                     continue;
@@ -288,6 +293,7 @@ impl Exports {
         // Placement contexts remain distinct, while each native source is packed once.
         let mut sources = BTreeMap::<Identity, usize>::new();
         for index in 0..exports.entries.len() {
+            cancel.check()?;
             let entry = &exports.entries[index];
             if let Some(source) = sources.get(&entry.id).copied() {
                 let commits = entry.commits.clone();
@@ -301,12 +307,14 @@ impl Exports {
             }
         }
         for (manifest, entry) in exports.manifests.iter_mut().zip(&mut exports.entries) {
+            cancel.check()?;
             let Some(data) = &mut manifest.data else {
                 continue;
             };
             data.commits = entry.commits.values().cloned().collect();
             let backend = get_git_backend(&entry.store).map_err(|err| invalid(err.to_string()))?;
-            entry.objects = super::tree_objects(&backend.git_repo(), entry.roots.clone())?;
+            entry.objects =
+                super::tree_objects_cancellable(&backend.git_repo(), entry.roots.clone(), cancel)?;
             entry.objects.extend(
                 entry
                     .commits
@@ -318,23 +326,28 @@ impl Exports {
                 &entry.directory,
                 data.commits.iter().map(|commit| &commit.tree),
                 true,
+                cancel,
             )
             .await?;
         }
         Ok(exports)
     }
 
-    fn pack_all(&mut self) -> Result<()> {
+    fn pack_all(&mut self, cancel: Cancellation<'_>) -> Result<()> {
         for (manifest, entry) in self.manifests.iter_mut().zip(&self.entries) {
             let Some(data) = &mut manifest.data else {
                 continue;
             };
             let backend = get_git_backend(&entry.store).map_err(|err| invalid(err.to_string()))?;
-            super::write_pack(backend, &entry.objects, &entry.pack)?;
+            super::write_pack(backend, &entry.objects, &entry.pack, cancel)?;
             manifest.pack_size = entry.pack.metadata()?.len();
             let cache = lfs::Cache::from_backend(backend)?;
             for (oid, source) in &entry.pointers {
-                if cache.open(&source.pointer)?.is_none() {
+                cancel.check()?;
+                if cache
+                    .open_cancellable(&source.pointer, || cancel.check())?
+                    .is_none()
+                {
                     return Err(invalid(format!(
                         "Missing module LFS payload {oid}; fetch it before packing"
                     )));
@@ -349,15 +362,17 @@ impl Exports {
         Ok(())
     }
 
-    pub fn inventory(&self) -> Result<Vec<super::sync::ModuleInventory>> {
+    pub fn inventory(&self, cancel: Cancellation<'_>) -> Result<Vec<super::sync::ModuleInventory>> {
         self.manifests
             .iter()
             .zip(&self.entries)
             .map(|(manifest, entry)| {
+                cancel.check()?;
                 let commits = if let Some(data) = &manifest.data {
                     data.commits
                         .iter()
                         .map(|record| {
+                            cancel.check()?;
                             Ok(super::sync::ModuleCommit {
                                 id: record.id.clone(),
                                 metadata: commit_fingerprint(record)?,
@@ -388,13 +403,18 @@ impl Exports {
             .collect()
     }
 
-    pub fn retain_available_lfs(&mut self) -> Result<()> {
+    pub fn retain_available_lfs(&mut self, cancel: Cancellation<'_>) -> Result<()> {
         for entry in &mut self.entries {
+            cancel.check()?;
             let backend = get_git_backend(&entry.store).map_err(|err| invalid(err.to_string()))?;
             let cache = lfs::Cache::from_backend(backend)?;
             let mut absent = Vec::new();
             for (oid, source) in &entry.pointers {
-                if cache.open(&source.pointer)?.is_none() {
+                cancel.check()?;
+                if cache
+                    .open_cancellable(&source.pointer, || cancel.check())?
+                    .is_none()
+                {
                     absent.push(oid.clone());
                 }
             }
@@ -407,7 +427,11 @@ impl Exports {
         Ok(())
     }
 
-    pub fn pack_missing(&self, missing: &[super::sync::ModuleMissing]) -> Result<Option<Self>> {
+    pub fn pack_missing(
+        &self,
+        missing: &[super::sync::ModuleMissing],
+        cancel: Cancellation<'_>,
+    ) -> Result<Option<Self>> {
         if missing.len() != self.entries.len() {
             return Err(invalid("Module requests do not match the sync offer"));
         }
@@ -419,6 +443,7 @@ impl Exports {
             _directory: directory,
         };
         for (index, (entry, missing)) in self.entries.iter().zip(missing).enumerate() {
+            cancel.check()?;
             let commits: BTreeSet<_> = missing.commits.iter().collect();
             let offered: BTreeSet<_> = entry.commits.keys().map(|id| id.hex()).collect();
             let objects = missing
@@ -470,23 +495,27 @@ impl Exports {
             return Ok(None);
         }
 
-        packed.pack_all()?;
+        packed.pack_all(cancel)?;
         Ok(Some(packed))
     }
 
-    pub fn write_packs(&self, output: &mut impl io::Write) -> Result<()> {
+    pub fn write_packs(&self, output: &mut impl io::Write, cancel: Cancellation<'_>) -> Result<()> {
         for (manifest, entry) in self.manifests.iter().zip(&self.entries) {
             if manifest.data.is_none() {
                 continue;
             }
             let mut pack = File::open(&entry.pack)?;
             let size = pack.metadata()?.len();
-            super::copy_exact(&mut pack, output, size)?;
+            super::copy_exact(&mut pack, output, size, cancel)?;
         }
         Ok(())
     }
 
-    pub fn write_payloads(&self, output: &mut impl io::Write) -> Result<()> {
+    pub fn write_payloads(
+        &self,
+        output: &mut impl io::Write,
+        cancel: Cancellation<'_>,
+    ) -> Result<()> {
         for entry in &self.entries {
             if entry.pointers.is_empty() {
                 continue;
@@ -495,9 +524,9 @@ impl Exports {
             let cache = lfs::Cache::from_backend(backend)?;
             for source in entry.pointers.values() {
                 let mut file = cache
-                    .open(&source.pointer)?
+                    .open_cancellable(&source.pointer, || cancel.check())?
                     .ok_or_else(|| invalid("Module LFS payload disappeared during packing"))?;
-                super::copy_exact(&mut file, output, source.pointer.size)?;
+                super::copy_exact(&mut file, output, source.pointer.size, cancel)?;
             }
         }
         Ok(())
@@ -514,10 +543,12 @@ async fn existing_stores(
     repo: &dyn Repo,
     inventory: &[super::sync::ModuleInventory],
     workspace: &Path,
+    cancel: Cancellation<'_>,
 ) -> Result<Vec<Option<(Identity, Arc<Store>, PathBuf)>>> {
     let registry = registry(repo)?;
     let mut stores: Vec<Option<(Identity, Arc<Store>, PathBuf)>> = Vec::new();
     for (index, binding) in inventory.iter().enumerate() {
+        cancel.check()?;
         if binding.parent.is_some_and(|parent| parent >= index)
             || binding.name.is_empty()
             || binding.url.is_empty()
@@ -564,12 +595,13 @@ pub(super) async fn missing(
     repo: &dyn Repo,
     inventory: &[super::sync::ModuleInventory],
     workspace: &Path,
+    cancel: Cancellation<'_>,
 ) -> Result<Vec<super::sync::ModuleMissing>> {
     if inventory.is_empty() {
         return Ok(Vec::new());
     }
 
-    let stores = existing_stores(repo, inventory, workspace).await?;
+    let stores = existing_stores(repo, inventory, workspace, cancel).await?;
     let registry = registry(repo)?;
     let hash_len = repo.store().commit_id_length();
     let mut result: Vec<_> = inventory
@@ -578,6 +610,7 @@ pub(super) async fn missing(
         .collect();
     let mut checked = BTreeSet::new();
     for (index, binding) in inventory.iter().enumerate() {
+        cancel.check()?;
         let source = binding.data_source.unwrap_or(index);
         if binding
             .data_source
@@ -610,6 +643,7 @@ pub(super) async fn missing(
             return Err(invalid("Module and owner object hash algorithms differ"));
         }
         for object in &offered.objects {
+            cancel.check()?;
             let oid = super::parse_oid(object, hash_len)?;
             if !objects.insert(object) {
                 return Err(invalid("Duplicate module sync object"));
@@ -627,6 +661,7 @@ pub(super) async fn missing(
         }
 
         for record in &offered.commits {
+            cancel.check()?;
             let oid = super::parse_oid(&record.id, hash_len)?;
             super::parse_oid(&record.metadata, 32)?;
             if oid.is_null() || !commits.insert(&record.id) || !objects.contains(&record.id) {
@@ -666,6 +701,7 @@ pub(super) async fn missing(
 
         let cache = backend.map(lfs::Cache::from_backend).transpose()?;
         for object in &offered.lfs {
+            cancel.check()?;
             if !payloads.insert(&object.oid) {
                 return Err(invalid("Duplicate module sync LFS object"));
             }
@@ -756,6 +792,7 @@ pub(super) fn read_packs(
     manifests: &[Manifest],
     input: &mut impl io::Read,
     directory: &Path,
+    cancel: Cancellation<'_>,
 ) -> Result<()> {
     for (index, manifest) in manifests.iter().enumerate() {
         if manifest.data.is_none() {
@@ -765,6 +802,7 @@ pub(super) fn read_packs(
             input,
             &mut File::create(directory.join(format!("module-{index}.pack")))?,
             manifest.pack_size,
+            cancel,
         )?;
     }
     Ok(())
@@ -788,6 +826,7 @@ pub(super) fn install<'a>(
         false,
         owner,
         trees,
+        Cancellation::default(),
     )
     .map(|_| ())
 }
@@ -805,9 +844,10 @@ pub(super) fn install_with_existing<'a>(
         &[super::sync::ModuleInventory],
         &[super::sync::ModuleMissing],
     )>,
+    cancel: Cancellation<'_>,
 ) -> Result<Vec<Projection>> {
     install_impl(
-        repo, manifests, directory, workspace, existing, expected, true, owner, trees,
+        repo, manifests, directory, workspace, existing, expected, true, owner, trees, cancel,
     )
 }
 
@@ -816,10 +856,12 @@ type BindingPins = BTreeMap<(String, String, String), BTreeSet<String>>;
 fn declared_pins<'a>(
     git: &gix::Repository,
     trees: impl Iterator<Item = &'a TreeSnapshot>,
+    cancel: Cancellation<'_>,
 ) -> Result<BindingPins> {
     let mut pins = BindingPins::new();
     let mut seen = BTreeSet::new();
     for id in trees.flat_map(|snapshot| &snapshot.trees) {
+        cancel.check()?;
         if !seen.insert(id) {
             continue;
         }
@@ -857,11 +899,13 @@ fn verify_bindings<'a>(
     directory: &Path,
     owner: &gix::Repository,
     trees: impl Iterator<Item = &'a TreeSnapshot>,
+    cancel: Cancellation<'_>,
 ) -> Result<()> {
-    let root = declared_pins(owner, trees)?;
+    let root = declared_pins(owner, trees, cancel)?;
     let mut children: Vec<BindingPins> = Vec::new();
     let mut referenced = vec![BTreeSet::new(); manifests.len()];
     for (index, binding) in manifests.iter().enumerate() {
+        cancel.check()?;
         let parent = binding.parent.map_or(&root, |parent| &children[parent]);
         let key = (
             binding.name.clone(),
@@ -890,6 +934,7 @@ fn verify_bindings<'a>(
         children.push(declared_pins(
             &git,
             selected.iter().map(|record| &record.tree),
+            cancel,
         )?);
     }
     for (binding, pins) in manifests.iter().zip(referenced) {
@@ -916,6 +961,7 @@ fn install_impl<'a>(
     defer: bool,
     owner: &gix::Repository,
     trees: impl Iterator<Item = &'a TreeSnapshot>,
+    cancel: Cancellation<'_>,
 ) -> Result<Vec<Projection>> {
     if manifests.is_empty() {
         return Ok(Vec::new());
@@ -925,6 +971,7 @@ fn install_impl<'a>(
     let mut validated = Vec::new();
     // Validate every module before staging any registry or commit metadata.
     for (index, manifest) in manifests.iter().enumerate() {
+        cancel.check()?;
         let Some(data) = &manifest.data else {
             validated.push(None);
             continue;
@@ -945,11 +992,13 @@ fn install_impl<'a>(
             &directory.join(format!("module-{index}.pack")),
             &staging,
             hash,
+            cancel,
         )?;
         let git = gix::open(&staging).map_err(|err| invalid(err.to_string()))?;
         let mut commits = Vec::new();
         let mut roots = BTreeSet::new();
         for record in &data.commits {
+            cancel.check()?;
             let id = CommitId::try_from_hex(&record.id).unwrap();
             let mut commit = read_bundle_commit(&git, &id)?;
             if commit.parents.iter().map(|id| id.hex()).collect::<Vec<_>>() != record.parents {
@@ -985,7 +1034,7 @@ fn install_impl<'a>(
             }
             commits.push((id, commit));
         }
-        let objects = super::tree_objects(&git, roots)?;
+        let objects = super::tree_objects_cancellable(&git, roots, cancel)?;
         let mut closure = objects.clone();
         closure.extend(
             data.commits
@@ -998,6 +1047,7 @@ fn install_impl<'a>(
             hash,
             &closure,
             expected.map(|(_, missing)| missing[index].objects.as_slice()),
+            cancel,
         )?;
         if let Some((expected, _)) = expected {
             let offered = expected[index]
@@ -1021,6 +1071,7 @@ fn install_impl<'a>(
         }
         let mut pointers = Vec::new();
         for payload in &data.payloads {
+            cancel.check()?;
             for id in &payload.pointers {
                 let id = super::parse_oid(id, repo.store().commit_id_length())?;
                 if !objects.contains(&id) {
@@ -1044,9 +1095,10 @@ fn install_impl<'a>(
         }
         validated.push(Some((commits, pointers)));
     }
-    verify_bindings(manifests, directory, owner, trees)?;
+    verify_bindings(manifests, directory, owner, trees, cancel)?;
     let mut installed: Vec<(Identity, Arc<Store>, PathBuf)> = Vec::new();
     for manifest in manifests {
+        cancel.check()?;
         let (parent, parent_store, parent_directory) = if let Some(parent) = manifest.parent {
             let (id, store, path) = &installed[parent];
             (*id, store.clone(), path.clone())
@@ -1088,18 +1140,20 @@ fn install_impl<'a>(
 
     let mut projections = Vec::new();
     for (index, ((id, store, _), records)) in installed.iter().zip(&validated).enumerate() {
+        cancel.check()?;
         let Some((commits, pointers)) = records else {
             continue;
         };
         let backend = get_git_backend(store).map_err(|err| invalid(err.to_string()))?;
-        let retained = retained_parents(&registry.repository_scope(*id), backend, commits)?;
+        let retained = retained_parents(&registry.repository_scope(*id), backend, commits, cancel)?;
         super::import_pack(
             &directory.join(format!("module-{index}.pack")),
             backend.git_repo_path(),
             backend.git_repo().object_hash(),
+            cancel,
         )?;
-        super::install_payloads(backend, pointers, directory)?;
-        install_history(backend, commits, &retained, defer)?;
+        super::install_payloads(backend, pointers, directory, cancel)?;
+        install_history(backend, commits, &retained, defer, cancel)?;
         if defer {
             backend.stage_bundle_metadata(commits)?;
             projections.push(Projection {
@@ -1157,10 +1211,12 @@ pub(super) async fn existing_paths(
     repo: &dyn Repo,
     inventory: &[super::sync::ModuleInventory],
     workspace: &Path,
+    cancel: Cancellation<'_>,
 ) -> Result<Vec<Option<PathBuf>>> {
-    let stores = existing_stores(repo, inventory, workspace).await?;
+    let stores = existing_stores(repo, inventory, workspace, cancel).await?;
     let mut paths = vec![None; inventory.len()];
     for (index, store) in stores.iter().enumerate() {
+        cancel.check()?;
         if let Some((_, store, _)) = store {
             let source = inventory[index].data_source.unwrap_or(index);
             paths[source] = Some(
@@ -1232,11 +1288,13 @@ fn retained_parents(
     scope: &crate::metadata::MetadataScope,
     backend: &crate::git_backend::GitBackend,
     commits: &[(CommitId, crate::backend::Commit)],
+    cancel: Cancellation<'_>,
 ) -> Result<BTreeSet<CommitId>> {
     let selected: BTreeSet<_> = commits.iter().map(|(id, _)| id).collect();
     let git = backend.git_repo();
     let mut retained = BTreeSet::new();
     for (_, commit) in commits {
+        cancel.check()?;
         for parent in &commit.parents {
             if selected.contains(parent)
                 || retained.contains(parent)
@@ -1255,7 +1313,10 @@ fn retained_parents(
                 // A retained snapshot needs both its commit and its complete tree.
                 // Check before importing this pack, so incidental objects cannot
                 // acquire restoration rights merely by appearing in its cache.
-                backend.validate_snapshots(&BTreeSet::from([parent.clone()]))?;
+                backend
+                    .validate_snapshots_cancellable(&BTreeSet::from([parent.clone()]), || {
+                        cancel.check_backend()
+                    })?;
                 retained.insert(parent.clone());
             }
         }
@@ -1268,6 +1329,7 @@ fn install_history(
     commits: &[(CommitId, crate::backend::Commit)],
     retained: &BTreeSet<CommitId>,
     defer: bool,
+    cancel: Cancellation<'_>,
 ) -> Result<()> {
     let mut state = backend.history_state()?.clone();
     if state.graph.is_none() {
@@ -1292,6 +1354,7 @@ fn install_history(
     let previous = graph.missing.clone();
     let selected: BTreeSet<_> = commits.iter().map(|(id, _)| id.hex()).collect();
     for (id, commit) in commits {
+        cancel.check()?;
         let mut missing = BTreeSet::new();
         for parent in &commit.parents {
             if parent.as_bytes().iter().all(|byte| *byte == 0) {

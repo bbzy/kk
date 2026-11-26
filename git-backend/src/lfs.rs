@@ -76,6 +76,15 @@ impl Cache {
 
     /// Opens and verifies a cached payload. Missing payloads remain pointers.
     pub fn open(&self, pointer: &Pointer) -> io::Result<Option<File>> {
+        self.open_cancellable(pointer, || Ok(()))
+    }
+
+    pub fn open_cancellable(
+        &self,
+        pointer: &Pointer,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<Option<File>> {
+        check()?;
         if !pointer.can_materialize() {
             return Ok(None);
         }
@@ -102,6 +111,7 @@ impl Cache {
         let mut buffer = [0; 65536];
         let mut size = 0;
         loop {
+            check()?;
             let count = file.read(&mut buffer)?;
             if count == 0 {
                 break;

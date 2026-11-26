@@ -351,7 +351,11 @@ impl SnapshotCancellation {
         self.wake.notify_one();
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn flag(&self) -> &std::sync::atomic::AtomicBool {
+        &self.flag
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.flag.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
@@ -518,6 +522,12 @@ impl CommandHelper {
             &self.data.store_factories,
         )
         .await?)
+    }
+
+    #[cfg(feature = "git")]
+    pub(crate) fn discard_clone_destination(&self, repository: &Path) {
+        self.data.store_factories.discard_owner_session(repository);
+        self.data.repository_locks.borrow_mut().remove(repository);
     }
 
     #[cfg(feature = "git")]
@@ -2169,13 +2179,13 @@ impl<'a> CliRunnerEventHandler<'a> {
                 if missing_name {
                     writeln!(
                         ui.hint_no_heading(),
-                        r#"  jj config set --user user.name "Some One""#
+                        r#"  kk config set --user user.name "Some One""#
                     )?;
                 }
                 if missing_email {
                     writeln!(
                         ui.hint_no_heading(),
-                        r#"  jj config set --user user.email "someone@example.com""#
+                        r#"  kk config set --user user.email "someone@example.com""#
                     )?;
                 }
             }

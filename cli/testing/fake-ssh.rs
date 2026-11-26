@@ -8,6 +8,33 @@ use std::io::Write as _;
 use std::process::Command;
 use std::process::Stdio;
 
+// Simulate the initiator closing the channel after a request or transfer header.
+fn disconnect(
+    source: &mut impl std::io::Read,
+    target: &mut impl std::io::Write,
+    capture: &mut impl std::io::Write,
+    push: bool,
+) -> std::io::Result<()> {
+    loop {
+        let mut header = [0; 8];
+        source.read_exact(&mut header)?;
+        let size = u64::from_le_bytes(header);
+        assert!(size < 64 * 1024 * 1024);
+        let mut body = vec![0; size as usize];
+        source.read_exact(&mut body)?;
+        capture.write_all(&header)?;
+        capture.write_all(&body)?;
+        target.write_all(&header)?;
+        target.write_all(&body)?;
+        target.flush()?;
+
+        let frame: serde_json::Value = serde_json::from_slice(&body)?;
+        if !push || frame.get("bytes").is_some() {
+            return Ok(());
+        }
+    }
+}
+
 fn main() -> std::io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert_eq!(args, ["-T", "--", "test-host", "kk bundle sync-receive"]);
@@ -30,6 +57,15 @@ fn main() -> std::io::Result<()> {
     let mut input = child.stdin.take().unwrap();
     let mut capture = std::fs::File::create(std::env::var_os("KK_TEST_SYNC_CAPTURE").unwrap())?;
     let writer = std::thread::spawn(move || -> std::io::Result<()> {
+        if let Some(mode) = std::env::var_os("KK_TEST_SYNC_CLOSE_INPUT") {
+            return disconnect(
+                &mut std::io::stdin(),
+                &mut input,
+                &mut capture,
+                mode == "push",
+            );
+        }
+
         let mut buffer = [0; 65536];
         loop {
             let count = std::io::stdin().read(&mut buffer)?;

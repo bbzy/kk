@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use jj_lib::backend::Backend as _;
 use jj_lib::backend::CommitId;
@@ -309,8 +311,32 @@ fn test_snapshot_recovery_after_boundary_update_and_publication() -> TestResult 
     let file = source.env.root().join("restore.kkbundle");
     plan.pack(source.repo.as_ref(), &need, &file, options())?;
     let operation = target.op_id().clone();
-    bundle::snapshot::stage(&target, &file, options(), Some((&inventory, &need))).block_on()?;
     let journal_path = receiver.repo_path().join(bundle::snapshot::JOURNAL);
+    let disconnected = AtomicBool::new(true);
+    let cancel = bundle::sync::Cancellation::new(&disconnected);
+    let stage = || {
+        bundle::snapshot::stage_in_workspace_cancellable(
+            &target,
+            &file,
+            (&inventory, &need),
+            receiver.env.root(),
+            cancel,
+        )
+        .block_on()
+    };
+    let error = stage().unwrap_err();
+    assert!(matches!(
+        error,
+        bundle::BundleError::Io(ref error)
+            if error.kind() == std::io::ErrorKind::ConnectionAborted
+    ));
+    assert!(!journal_path.exists());
+
+    disconnected.store(false, Ordering::Relaxed);
+    stage()?;
+    disconnected.store(true, Ordering::Relaxed);
+    // The journal is durable. Publication must finish regardless of the peer.
+    assert!(cancel.check().is_err());
     let journal = fs::read(&journal_path)?;
     bundle::snapshot::recover_boundaries(receiver.repo_path(), target.loader())?;
     // Retry with the old loader, as after dying between the boundary write and reindex.

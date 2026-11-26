@@ -80,6 +80,16 @@ pub async fn list_files(
     root: &Path,
     tree: &MergedTree,
 ) -> io::Result<Vec<ListEntry>> {
+    list_files_cancellable(store, root, tree, || Ok(())).await
+}
+
+pub(crate) async fn list_files_cancellable(
+    store: &Store,
+    root: &Path,
+    tree: &MergedTree,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<Vec<ListEntry>> {
+    check()?;
     get_git_backend(store).map_err(io::Error::other)?;
     let lfs = WorkingCopyConversion::new(store, root, tree, AttributeSource::Revision)
         .await?
@@ -87,6 +97,7 @@ pub async fn list_files(
     let mut entries = Vec::new();
     let mut tree_entries = tree.entries_matching(&EverythingMatcher);
     while let Some((path, value)) = tree_entries.next().await {
+        check()?;
         let value = value.map_err(io::Error::other)?;
         if !lfs.matches(&path)? {
             continue;

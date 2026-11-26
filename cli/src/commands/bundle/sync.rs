@@ -8,12 +8,14 @@ use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap_complete::ArgValueCompleter;
 use futures::TryStreamExt as _;
 use jj_lib::backend::CommitId;
 use jj_lib::bundle;
+use jj_lib::bundle::sync::Cancellation;
 use jj_lib::bundle::sync::Inventory;
 use jj_lib::bundle::sync::LfsObject;
 use jj_lib::bundle::sync::Missing;
@@ -36,6 +38,7 @@ use tokio::io::AsyncWriteExt as _;
 
 use crate::cli_util::CommandHelper;
 use crate::cli_util::RevisionArg;
+use crate::cli_util::SnapshotCancellation;
 use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
@@ -383,8 +386,14 @@ pub(super) async fn send(
     }
     parse_destination(&args.destination)?;
     let workspace = command.workspace_helper(ui).await?;
-    let (plan, edit) =
-        prepare_selection(ui, &workspace, args.revisions.as_ref(), args.no_edit).await?;
+    let (plan, edit) = prepare_selection(
+        ui,
+        &workspace,
+        args.revisions.as_ref(),
+        args.no_edit,
+        Cancellation::default(),
+    )
+    .await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
     send_plan(
         ui,
@@ -402,7 +411,13 @@ async fn prepare_selection(
     workspace: &WorkspaceCommandHelper,
     revisions: Option<&RevisionArg>,
     no_edit: bool,
+    cancel: Cancellation<'_>,
 ) -> Result<(SyncPlan, Option<String>), CommandError> {
+    cancel.check()?;
+    let check = |id| async move {
+        cancel.check()?;
+        Ok::<_, CommandError>(id)
+    };
     let selection = workspace
         .parse_revset(ui, revisions.unwrap_or(&RevisionArg::AT))?
         .resolve().await?;
@@ -410,6 +425,8 @@ async fn prepare_selection(
         .clone()
         .evaluate(workspace.repo().as_ref())?
         .stream()
+        .map_err(CommandError::from)
+        .and_then(check)
         .try_collect()
         .await?;
     if selected.is_empty()
@@ -423,6 +440,8 @@ async fn prepare_selection(
         .heads()
         .evaluate(workspace.repo().as_ref())?
         .stream()
+        .map_err(CommandError::from)
+        .and_then(check)
         .try_collect()
         .await?;
     let edit = if no_edit {
@@ -443,20 +462,24 @@ async fn prepare_selection(
         .minus(&RevsetExpression::root())
         .evaluate(workspace.repo().as_ref())?
         .stream()
+        .map_err(CommandError::from)
+        .and_then(check)
         .try_collect()
         .await?;
     let mut commits = Vec::new();
     for id in ids.iter().rev() {
+        cancel.check()?;
         commits.push(workspace.repo().store().get_commit_async(id).await?);
     }
-    let mut plan = SyncPlan::prepare(
+    let mut plan = SyncPlan::prepare_cancellable(
         workspace.repo().as_ref(),
         &commits,
         workspace.workspace_root(),
+        cancel,
     )
     .await
     .map_err(user_error)?;
-    plan.retain_available_lfs(workspace.repo().as_ref())
+    plan.retain_available_lfs_cancellable(workspace.repo().as_ref(), cancel)
         .map_err(user_error)?;
     Ok((plan, edit))
 }
@@ -535,8 +558,17 @@ async fn send_with_checkout(
         let mut output = child.stdout.take().expect("piped SSH stdout");
         expect_hello(&mut output).await?;
         write_frame(&mut input, &request).await?;
-        let (commits, lfs, edited) =
-            send_transfer(ui, repo, plan, options, checkout, &mut output, &mut input).await?;
+        let (commits, lfs, edited) = send_transfer(
+            ui,
+            repo,
+            plan,
+            options,
+            checkout,
+            &mut output,
+            &mut input,
+            Cancellation::default(),
+        )
+        .await?;
         input.shutdown().await?;
         Ok((commits, lfs, edited))
     }
@@ -646,6 +678,7 @@ pub(super) async fn pull(
             inventory,
             &mut input,
             &mut output,
+            None,
         )
         .await?;
         if !matches!(read_reply(&mut input).await?, Reply::Finished) {
@@ -731,11 +764,14 @@ async fn serve_pull(
     request: PullRequest,
     input: &mut (impl AsyncRead + Unpin),
     output: &mut (impl AsyncWrite + Unpin),
+    peer: &Arc<SnapshotCancellation>,
 ) -> Result<(), CommandError> {
     if request.version != PROTOCOL_VERSION {
         return Err(user_error("Incompatible kk sync protocol"));
     }
 
+    let cancel = Cancellation::new(peer.flag());
+    cancel.check()?;
     let path = destination_path(command, &request.path)?;
     let root = dunce::canonicalize(path)?;
     if !root.join(".kk").is_dir() {
@@ -745,10 +781,10 @@ async fn serve_pull(
     }
 
     let mut workspace = open_sync_workspace(ui, command, &root, None).await?;
-    workspace.maybe_snapshot(ui).await?;
+    snapshot_for_sync(ui, command, &mut workspace, Some(peer)).await?;
     let revisions = request.revisions.map(RevisionArg::from);
     let (plan, edit) =
-        prepare_selection(ui, &workspace, revisions.as_ref(), request.no_edit).await?;
+        prepare_selection(ui, &workspace, revisions.as_ref(), request.no_edit, cancel).await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
     let inventory = plan.inventory();
     let offer = if inventory.modules.is_empty() {
@@ -771,11 +807,13 @@ async fn serve_pull(
         Checkout::Edit(edit.as_deref()),
         input,
         output,
+        cancel,
     )
     .await?;
     write_frame(output, &Reply::Finished).await
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn send_transfer(
     ui: &Ui,
     repo: &dyn jj_lib::repo::Repo,
@@ -784,7 +822,9 @@ async fn send_transfer(
     checkout: Checkout<'_>,
     input: &mut (impl AsyncRead + Unpin),
     output: &mut (impl AsyncWrite + Unpin),
+    cancel: Cancellation<'_>,
 ) -> Result<(usize, usize, Option<String>), CommandError> {
+    cancel.check()?;
     let inventory = plan.inventory();
     write_list(output, &inventory.commits).await?;
     write_list(output, &inventory.objects).await?;
@@ -815,13 +855,14 @@ async fn send_transfer(
     let bytes = if missing.is_empty() {
         0
     } else {
-        plan.pack(repo, &missing, &file, options)
+        plan.pack_cancellable(repo, &missing, &file, options, cancel)
             .map_err(user_error)?;
         fs::metadata(&file)?.len()
     };
     if bytes > MAX_TRANSFER_SIZE {
         return Err(user_error("Sync bundle exceeds the transfer budget"));
     }
+    cancel.check()?;
     write_frame(output, &Transfer { bytes }).await?;
     if bytes != 0 {
         writeln!(ui.status(), "Sending one bundle ({bytes} bytes).")?;
@@ -959,8 +1000,54 @@ async fn open_sync_workspace(
     command.for_workable_repo(ui, workspace, repo)
 }
 
+fn monitor_input(
+    mut source: impl io::Read + Send + 'static,
+    peer: Arc<SnapshotCancellation>,
+) -> io::Result<tokio::io::DuplexStream> {
+    let (input, mut writer) = tokio::io::duplex(128 * 1024);
+    let runtime = tokio::runtime::Handle::current();
+    // Keep reading while the executor is in synchronous Git or repository code.
+    // This thread belongs to the endpoint process and can outlive the final reply.
+    std::thread::Builder::new()
+        .name("kk-sync-input".to_owned())
+        .spawn(move || {
+            let mut buffer = [0; 64 * 1024];
+            loop {
+                match source.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if runtime
+                            .block_on(writer.write_all(&buffer[..count]))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            peer.cancel();
+        })?;
+    Ok(input)
+}
+
+async fn snapshot_for_sync(
+    ui: &Ui,
+    command: &CommandHelper,
+    workspace: &mut WorkspaceCommandHelper,
+    peer: Option<&Arc<SnapshotCancellation>>,
+) -> Result<(), CommandError> {
+    command.set_snapshot_cancel(peer.cloned());
+    let result = workspace.maybe_snapshot(ui).await;
+    command.set_snapshot_cancel(None);
+    result?;
+    command.publish_repository_metadata()
+}
+
 pub(super) async fn receive(ui: &Ui, command: &CommandHelper) -> Result<(), CommandError> {
-    let mut input = tokio::io::stdin();
+    let peer = Arc::new(SnapshotCancellation::default());
+    let mut input = monitor_input(io::stdin(), peer.clone())?;
     let mut output = tokio::io::stdout();
     write_frame(
         &mut output,
@@ -969,8 +1056,10 @@ pub(super) async fn receive(ui: &Ui, command: &CommandHelper) -> Result<(), Comm
         },
     )
     .await?;
-    let result = receive_inner(ui, command, &mut input, &mut output).await;
-    if let Err(err) = &result {
+    let result = receive_inner(ui, command, &mut input, &mut output, &peer).await;
+    if let Err(err) = &result
+        && !peer.is_cancelled()
+    {
         drop(
             write_frame(
                 &mut output,
@@ -989,6 +1078,7 @@ async fn receive_inner(
     command: &CommandHelper,
     input: &mut (impl AsyncRead + Unpin),
     output: &mut (impl AsyncWrite + Unpin),
+    peer: &Arc<SnapshotCancellation>,
 ) -> Result<(), CommandError> {
     if command.global_args().no_integrate_operation
         || command.global_args().ignore_working_copy
@@ -1001,7 +1091,7 @@ async fn receive_inner(
     let request: Request = match read_frame(input).await? {
         EndpointRequest::Push(request) => request,
         EndpointRequest::Pull(request) => {
-            return serve_pull(ui, command, request, input, output).await;
+            return serve_pull(ui, command, request, input, output, peer).await;
         }
     };
     if request.version != PROTOCOL_VERSION && request.version != MODULE_PROTOCOL_VERSION {
@@ -1025,11 +1115,21 @@ async fn receive_inner(
         (Some(_), Some(_)) => return Err(user_error("Multiple sync checkout modes requested")),
     };
     let path = destination_path(command, &request.path)?;
-    receive_transfer(ui, command, &path, checkout, inventory, input, output)
-        .await
-        .map(|_| ())
+    receive_transfer(
+        ui,
+        command,
+        &path,
+        checkout,
+        inventory,
+        input,
+        output,
+        Some(peer),
+    )
+    .await
+    .map(|_| ())
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn receive_transfer(
     ui: &Ui,
     command: &CommandHelper,
@@ -1038,7 +1138,10 @@ async fn receive_transfer(
     inventory: Inventory,
     input: &mut (impl AsyncRead + Unpin),
     output: &mut (impl AsyncWrite + Unpin),
+    peer: Option<&Arc<SnapshotCancellation>>,
 ) -> Result<Reply, CommandError> {
+    let cancel = peer.map_or_else(Cancellation::default, |peer| Cancellation::new(peer.flag()));
+    cancel.check()?;
     if inventory.commits.is_empty() {
         return Err(user_error("Sync requires at least one selected commit"));
     }
@@ -1054,9 +1157,14 @@ async fn receive_transfer(
         ));
     }
     let workspace = open_destination(ui, command, path, &inventory.object_format).await?;
-    let missing = bundle::sync::missing_in_workspace(workspace.repo().as_ref(), &inventory, path)
-        .await
-        .map_err(user_error)?;
+    let missing = bundle::sync::missing_in_workspace_cancellable(
+        workspace.repo().as_ref(),
+        &inventory,
+        path,
+        cancel,
+    )
+    .await
+    .map_err(user_error)?;
     let (expected_commits, expected_objects, expected_lfs) = missing.counts();
     let expected_bundle = !missing.is_empty();
     let destination_identity = DestinationIdentity::read(workspace.workspace())?;
@@ -1098,28 +1206,35 @@ async fn receive_transfer(
         staged.flush().await?;
         staged.sync_all().await?;
     }
+    cancel.check()?;
     // Reload after negotiation so concurrent receiver operations are not overwritten.
     let mut workspace = open_sync_workspace(ui, command, path, Some(&destination_identity)).await?;
-    let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
     if edit.is_some() {
-        workspace.maybe_snapshot(ui).await?;
+        snapshot_for_sync(ui, command, &mut workspace, peer).await?;
     }
     if transfer.bytes != 0 {
-        bundle::snapshot::stage_in_workspace(
+        bundle::snapshot::stage_in_workspace_cancellable(
             workspace.repo(),
             &file,
-            options,
-            Some((&inventory, &missing)),
+            (&inventory, &missing),
             path,
+            cancel,
         )
         .await
         .map_err(user_error)?;
+        // The durable import must finish before honoring a disconnect.
         drop(workspace);
         workspace = open_sync_workspace(ui, command, path, Some(&destination_identity)).await?;
+        command.publish_repository_metadata()?;
     }
-    let remaining = bundle::sync::missing_in_workspace(workspace.repo().as_ref(), &inventory, path)
-        .await
-        .map_err(user_error)?;
+    let remaining = bundle::sync::missing_in_workspace_cancellable(
+        workspace.repo().as_ref(),
+        &inventory,
+        path,
+        cancel,
+    )
+    .await
+    .map_err(user_error)?;
     if remaining.modules.iter().any(|module| !module.is_empty())
         || !remaining.lfs.is_empty()
         || !remaining.objects.is_empty()
@@ -1147,10 +1262,12 @@ async fn receive_transfer(
     // negotiation time. Retain both that exact version and the saved receiver work.
     let mut retained = Vec::new();
     for hex in &remaining.commits {
+        cancel.check()?;
         let id = CommitId::try_from_hex(hex).expect("validated inventory ID");
         retained.push(tx.repo().store().get_commit_async(&id).await?);
     }
     tx.repo_mut().add_heads(&retained).await?;
+    cancel.check()?;
     let edited = if let Some(current) = current {
         let child = current.checkout_child(ui, tx, name).await?;
         current.materialize(ui, &mut workspace, &child).await?;
@@ -1168,6 +1285,7 @@ async fn receive_transfer(
         {
             return Err(user_error("Sync target is immutable; use --no-edit"));
         }
+        cancel.check()?;
         // Retain the old workspace commit, including empty receiver-only work.
         tx.repo_mut().set_wc_commit(name, id)?;
         tx.request_submodule_checkout();
@@ -1204,7 +1322,38 @@ async fn receive_transfer(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use tokio::io::AsyncReadExt as _;
+
+    use super::monitor_input;
     use super::parse_destination;
+    use crate::cli_util::SnapshotCancellation;
+
+    #[tokio::test]
+    async fn disconnect_is_observed_while_endpoint_is_busy() -> std::io::Result<()> {
+        let (reader, mut sender) = std::io::pipe()?;
+        let peer = Arc::new(SnapshotCancellation::default());
+        let mut input = monitor_input(reader, peer.clone())?;
+        let mut buffer = [0; 7];
+        sender.write_all(b"request")?;
+        input.read_exact(&mut buffer).await?;
+        assert_eq!(&buffer, b"request");
+        drop(sender);
+
+        // Synchronous repository code can keep the executor from polling futures.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !peer.is_cancelled() {
+            assert!(Instant::now() < deadline, "did not observe peer EOF");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        assert_eq!(input.read(&mut buffer).await?, 0);
+        Ok(())
+    }
 
     #[test]
     fn ssh_destination_syntax() {

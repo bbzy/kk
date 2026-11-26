@@ -117,6 +117,15 @@ pub async fn collect_history_with_pins(
     repo: &ReadonlyRepo,
     pins: &BTreeSet<CommitId>,
 ) -> BackendResult<BTreeMap<CommitId, HistoryEntry>> {
+    collect_history_cancellable(repo, pins, || Ok(())).await
+}
+
+pub(crate) async fn collect_history_cancellable(
+    repo: &ReadonlyRepo,
+    pins: &BTreeSet<CommitId>,
+    check: impl Fn() -> BackendResult<()>,
+) -> BackendResult<BTreeMap<CommitId, HistoryEntry>> {
+    check()?;
     let mut pending: Vec<_> = repo
         .index()
         .all_heads_for_gc()
@@ -129,6 +138,7 @@ pub async fn collect_history_with_pins(
     }
     let mut history = BTreeMap::new();
     while let Some(id) = pending.pop() {
+        check()?;
         if id == *repo.store().root_commit_id() || history.contains_key(&id) {
             continue;
         }
