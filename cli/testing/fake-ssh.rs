@@ -55,6 +55,20 @@ fn main() -> std::io::Result<()> {
         let mut body = vec![0; size as usize];
         output.read_exact(&mut body)?;
         let frame: serde_json::Value = serde_json::from_slice(&body)?;
+        if frame["type"] == "need"
+            && let Some(path) = std::env::var_os("KK_TEST_SYNC_READ_RECEIVER")
+        {
+            let reader = Command::new(std::env::var_os("KK_TEST_SYNC_BINARY").unwrap())
+                .current_dir(path)
+                .args(["--ignore-working-copy", "log", "--no-graph", "-r", "@"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .status()?;
+            assert!(
+                reader.success(),
+                "receiver must release its lock during transfer"
+            );
+        }
         if (frame["type"] == "done" || frame["type"] == "finished")
             && std::env::var_os("KK_TEST_SYNC_DROP_ACK").is_some()
         {

@@ -113,8 +113,8 @@ impl ModuleMissing {
 pub struct Inventory {
     /// Git object hash algorithm.
     pub object_format: String,
-    /// Exact selected commits, including already visible ones.
-    pub commits: Vec<String>,
+    /// Selected commits and immutable metadata, including already visible commits.
+    pub commits: Vec<ModuleCommit>,
     /// Commit/tree/blob closure, without following commit parents or gitlinks.
     pub objects: Vec<String>,
     /// Unique LFS payloads required by the selected snapshots.
@@ -190,8 +190,21 @@ pub async fn missing_in_workspace(
         .map_err(|err| invalid(err.to_string()))?;
     let contains = visible.containing_fn();
     let mut result = Missing::default();
+    let mut objects = BTreeSet::new();
+    for hex in &inventory.objects {
+        let oid = parse_oid(hex, repo.store().commit_id_length())?;
+        if !objects.insert(hex) {
+            return Err(invalid("Duplicate sync object"));
+        }
+        if !snapshot::verified_object(&git, oid)? {
+            result.objects.push(hex.clone());
+        }
+    }
+    let absent: BTreeSet<_> = result.objects.iter().collect();
     let mut seen = BTreeSet::new();
-    for hex in &inventory.commits {
+    for record in &inventory.commits {
+        let hex = &record.id;
+        parse_oid(&record.metadata, 32)?;
         let oid = parse_oid(hex, repo.store().commit_id_length())?;
         if oid.is_null() || !seen.insert(hex) {
             return Err(invalid("Invalid or duplicate sync commit"));
@@ -202,16 +215,20 @@ pub async fn missing_in_workspace(
             .map_err(|err| invalid(err.to_string()))?
         {
             result.commits.push(hex.clone());
-        }
-    }
-    let mut objects = BTreeSet::new();
-    for hex in &inventory.objects {
-        let oid = parse_oid(hex, repo.store().commit_id_length())?;
-        if !objects.insert(hex) {
-            return Err(invalid("Duplicate sync object"));
-        }
-        if !snapshot::verified_object(&git, oid)? {
-            result.objects.push(hex.clone());
+        } else if !absent.contains(hex) {
+            let commit = repo.store().get_commit_async(&id).await?;
+            let raw = read_bundle_commit(&git, &id)?;
+            let snapshot = SnapshotCommit {
+                id: hex.clone(),
+                parents: raw.parents.iter().map(|id| id.hex()).collect(),
+                change_id: commit.change_id().hex(),
+                tree: TreeSnapshot::from_tree(&commit.tree()),
+            };
+            if super::modules::commit_fingerprint(&snapshot)? != record.metadata {
+                return Err(invalid(
+                    "Existing commit metadata differs from the sync offer",
+                ));
+            }
         }
     }
     if !seen.is_subset(&objects) {
@@ -238,6 +255,7 @@ pub struct SyncPlan {
     pointers: BTreeMap<String, PayloadSource>,
     modules: super::modules::Exports,
     module_inventory: Vec<ModuleInventory>,
+    commit_inventory: Vec<ModuleCommit>,
 }
 
 impl SyncPlan {
@@ -306,16 +324,26 @@ impl SyncPlan {
                 .map(|record| record.tree.clone())
                 .collect::<Vec<_>>(),
             workspace_root,
-            true,
         )
         .await?;
         let module_inventory = modules.inventory()?;
+        let commit_inventory = manifest
+            .commits
+            .iter()
+            .map(|record| {
+                Ok(ModuleCommit {
+                    id: record.id.clone(),
+                    metadata: super::modules::commit_fingerprint(record)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             manifest,
             objects,
             pointers,
             modules,
             module_inventory,
+            commit_inventory,
         })
     }
 
@@ -353,7 +381,7 @@ impl SyncPlan {
     pub fn inventory(&self) -> Inventory {
         Inventory {
             object_format: self.manifest.object_format.clone(),
-            commits: self.manifest.commits.iter().map(|c| c.id.clone()).collect(),
+            commits: self.commit_inventory.clone(),
             objects: self.objects.iter().map(ToString::to_string).collect(),
             lfs: self
                 .pointers

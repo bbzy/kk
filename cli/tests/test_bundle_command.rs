@@ -171,6 +171,7 @@ fn test_bundle_cli_sha256_and_hash_mismatch() -> TestResult {
     env.run_jj_in(".", ["init", "target"]).success();
     let target = env.work_dir("target");
     let failed = target.run_jj(["bundle", "apply", "../sha256.kkbundle"]);
+    assert!(!failed.status.success());
     assert!(failed.stderr.raw().contains("hash algorithms differ"));
     env.run_jj_in(
         ".",
@@ -264,7 +265,7 @@ fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
     let request_size = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
     let request: serde_json::Value = serde_json::from_slice(&bytes[8..8 + request_size]).unwrap();
     let mut position = 8 + request_size;
-    // Protocol V2 streams commits, objects, and LFS in bounded lists.
+    // The sync protocol streams commits, objects, and LFS in bounded lists.
     for _ in 0..3 {
         loop {
             let size =
@@ -277,7 +278,7 @@ fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
             }
         }
     }
-    if request["version"] == 3 {
+    if request["version"] == 5 {
         let mut modules = 0;
         loop {
             let size =
@@ -1124,6 +1125,17 @@ fn test_bundle_sync_owner_module_offline(
     let payload = "retained module LFS contents\n".repeat(1024);
     source.write_file("child/asset.bin", &payload);
     source.run_jj(["status"]).success();
+    // Offline exports share the owner's gitlinks even with populated private module caches.
+    source
+        .run_jj(["bundle", "pack", "@", "../pins-only.kkbundle"])
+        .success();
+    let offline = fs::read(env.env_root().join("pins-only.kkbundle"))?;
+    let size = u64::from_le_bytes(offline[8..16].try_into()?) as usize;
+    let manifest: serde_json::Value = serde_json::from_slice(&offline[16..16 + size])?;
+    assert!(manifest.get("modules").is_none());
+    let pack_end =
+        24 + size + u64::from_le_bytes(offline[16 + size..24 + size].try_into()?) as usize;
+    assert_eq!(offline.len(), pack_end + 32);
     let selection = if aliases {
         pollster::block_on(async {
             use jj_lib::object_id::ObjectId as _;
@@ -1642,12 +1654,16 @@ fn test_bundle_sync_destination_and_checkout_failures() -> TestResult {
     );
     target.remove_file("keep");
     source
-        .run_jj(["bundle", "sync-to", &destination, "--no-edit"])
+        .run_jj_with(|cmd| {
+            cmd.args(["bundle", "sync-to", &destination, "--no-edit"])
+                .env("KK_TEST_SYNC_READ_RECEIVER", target.root())
+        })
         .success();
     // An ignored local file must not be overwritten or reported as fully synced.
     target.write_file(".gitignore", "file\n");
     target.write_file("file", "keep ignored contents");
     let failed = source.run_jj(["bundle", "sync-to", &destination]);
+    assert!(!failed.status.success());
     assert!(failed.stderr.raw().contains("blocked by existing files"));
     assert_eq!(target.read_file("file"), "keep ignored contents");
     target
@@ -1978,6 +1994,7 @@ fn test_bundle_sync_from_truncated_transfer_and_checkout_failures() -> TestResul
     target.write_file(".gitignore", "file\n");
     target.write_file("file", "keep ignored contents");
     let failed = target.run_jj(["bundle", "sync-from", &remote]);
+    assert!(!failed.status.success());
     assert!(!failed.status.success());
     assert!(failed.stderr.raw().contains("blocked by existing files"));
     assert_eq!(target.read_file("file"), "keep ignored contents");

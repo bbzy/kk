@@ -111,7 +111,7 @@ pub(in crate::commands) async fn inputs(workspace: &WorkspaceCommandHelper) -> R
 
 /// Retires obsolete workspace bindings before ordinary checkout can encounter
 /// them. Native objects, permanent identities and cached user files survive.
-pub(in crate::commands) async fn reconcile_managed(
+pub(crate) async fn reconcile_managed(
     workspace: &WorkspaceCommandHelper,
     target: &Commit,
     selected: &[PathBuf],

@@ -1,6 +1,7 @@
 // Copyright 2026 The kk Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 
@@ -94,9 +95,6 @@ pub(super) async fn prepare_checkout(
         let paths = sync_checkout::available_paths(workspace, &input, &mut warnings)
             .await
             .map_err(user_error)?;
-        sync_checkout::reconcile_managed(workspace, &input, &paths)
-            .await
-            .map_err(user_error)?;
         Some(paths)
     } else {
         None
@@ -123,6 +121,9 @@ impl CurrentCheckout {
             .await?;
         tx.repo_mut().set_wc_commit(name, child.id().clone())?;
         tx.request_submodule_checkout();
+        if let Some(paths) = &self.modules {
+            tx.set_sync_module_paths(paths.clone());
+        }
         let stats = tx
             .finish_with_checkout_stats(ui, "synchronize current workspace and create child change")
             .await
@@ -173,10 +174,12 @@ impl CurrentCheckout {
         };
 
         let mut cached = Vec::new();
+        let mut verified = BTreeMap::new();
         collect_lfs(
             workspace,
             &RepoPathBuf::root(),
             &self.input,
+            &mut verified,
             &mut cached,
             &mut self.warnings,
         )
@@ -187,6 +190,7 @@ impl CurrentCheckout {
                 workspace,
                 &prefix,
                 &module.commit,
+                &mut verified,
                 &mut cached,
                 &mut self.warnings,
             )
@@ -205,6 +209,7 @@ async fn collect_lfs(
     workspace: &WorkspaceCommandHelper,
     prefix: &RepoPathBuf,
     input: &Commit,
+    verified: &mut BTreeMap<(PathBuf, u64, bool), bool>,
     cached: &mut Vec<RepoPathBuf>,
     warnings: &mut Vec<String>,
 ) -> Result<(), CommandError> {
@@ -225,7 +230,18 @@ async fn collect_lfs(
             .path
             .components()
             .fold(prefix.clone(), |path, part| path.join(part));
-        if cache.open(&entry.pointer)?.is_some() {
+        let key = (
+            cache.object_path(&entry.pointer),
+            entry.pointer.size,
+            entry.pointer.can_materialize(),
+        );
+        let available = match verified.entry(key) {
+            std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                *slot.insert(cache.open(&entry.pointer)?.is_some())
+            }
+        };
+        if available {
             cached.push(path);
         } else {
             warnings.push(format!(

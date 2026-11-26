@@ -109,22 +109,11 @@ fn registry(repo: &dyn Repo) -> Result<Option<ManagedModules>> {
 }
 
 impl Exports {
-    pub async fn collect(
-        repo: &dyn Repo,
-        snapshots: &[TreeSnapshot],
-        workspace: &Path,
-    ) -> Result<Self> {
-        let mut exports = Self::prepare(repo, snapshots, workspace, false).await?;
-        exports.pack_all()?;
-        Ok(exports)
-    }
-
     /// Captures selected snapshots without creating packs or requiring LFS bytes.
     pub async fn prepare(
         repo: &dyn Repo,
         snapshots: &[TreeSnapshot],
         workspace: &Path,
-        allow_missing: bool,
     ) -> Result<Self> {
         let directory = super::temporary_directory()?;
         let mut exports = Self {
@@ -168,13 +157,7 @@ impl Exports {
                 .await?
                 .read_to_end(&mut bytes)
                 .await?;
-            let declarations = if allow_missing {
-                ModulesFile::discover(&bytes)
-            } else {
-                ModulesFile::parse(&bytes)
-                    .and_then(|file| file.modules())
-                    .map_err(|err| invalid(err.to_string()))?
-            };
+            let declarations = ModulesFile::discover(&bytes);
             for declaration in declarations {
                 let value = work.tree.path_value(&declaration.path).await?;
                 let Some(TreeValue::GitSubmodule(pin)) = value.as_normal() else {
@@ -186,22 +169,16 @@ impl Exports {
                     &declaration.url,
                 ) {
                     Ok(source) => source,
-                    Err(_) if allow_missing => continue,
-                    Err(err) => return Err(invalid(err.to_string())),
+                    Err(_) => continue,
                 };
                 let parent = work.parent.map_or(ROOT, |i| exports.entries[i].id);
                 let Some(module) = registry.find(parent, &declaration.name, &source)? else {
-                    if allow_missing {
-                        continue;
-                    }
-                    return Err(invalid(
-                        "Load referenced modules before packing their objects",
-                    ));
+                    continue;
                 };
                 let store = if let Some(store) = stores.get(&module.id) {
                     store.clone()
                 } else {
-                    if allow_missing && !registry.git_store_path(module.id)?.try_exists()? {
+                    if !registry.git_store_path(module.id)?.try_exists()? {
                         continue;
                     }
                     let store = registry
@@ -212,7 +189,7 @@ impl Exports {
                 };
                 let commit = match store.get_commit_async(pin).await {
                     Ok(commit) => commit,
-                    Err(BackendError::ObjectNotFound { .. }) if allow_missing => continue,
+                    Err(BackendError::ObjectNotFound { .. }) => continue,
                     Err(err) => return Err(err.into()),
                 };
                 let key = (
@@ -340,7 +317,7 @@ impl Exports {
                 &entry.store,
                 &entry.directory,
                 data.commits.iter().map(|commit| &commit.tree),
-                allow_missing,
+                true,
             )
             .await?;
         }
@@ -527,7 +504,7 @@ impl Exports {
     }
 }
 
-fn commit_fingerprint(record: &super::snapshot::SnapshotCommit) -> Result<String> {
+pub(super) fn commit_fingerprint(record: &super::snapshot::SnapshotCommit) -> Result<String> {
     let bytes = serde_json::to_vec(record)?;
     Ok(super::hash_bytes(&mut io::Cursor::new(&bytes), bytes.len() as u64)?.to_string())
 }
@@ -599,6 +576,7 @@ pub(super) async fn missing(
         .iter()
         .map(|_| super::sync::ModuleMissing::default())
         .collect();
+    let mut checked = BTreeSet::new();
     for (index, binding) in inventory.iter().enumerate() {
         let source = binding.data_source.unwrap_or(index);
         if binding
@@ -617,6 +595,9 @@ pub(super) async fn missing(
         let mut objects = BTreeSet::new();
         let mut payloads = BTreeSet::new();
         let target = stores[index].as_ref();
+        if !checked.insert((source, target.map(|(id, _, _)| *id))) {
+            continue;
+        }
         let backend = target
             .map(|(_, store, _)| get_git_backend(store))
             .transpose()
@@ -789,36 +770,152 @@ pub(super) fn read_packs(
     Ok(())
 }
 
-pub(super) fn install(
+pub(super) fn install<'a>(
     repo: &dyn Repo,
     manifests: &[Manifest],
     directory: &Path,
     workspace: &Path,
+    owner: &gix::Repository,
+    trees: impl Iterator<Item = &'a TreeSnapshot>,
 ) -> Result<()> {
-    install_impl(repo, manifests, directory, workspace, &[], None, false).map(|_| ())
+    install_impl(
+        repo,
+        manifests,
+        directory,
+        workspace,
+        &[],
+        None,
+        false,
+        owner,
+        trees,
+    )
+    .map(|_| ())
 }
 
-pub(super) fn install_with_existing(
+#[expect(clippy::too_many_arguments)]
+pub(super) fn install_with_existing<'a>(
     repo: &dyn Repo,
     manifests: &[Manifest],
     directory: &Path,
     workspace: &Path,
     existing: &[Option<PathBuf>],
-    expected: Option<&[super::sync::ModuleInventory]>,
+    owner: &gix::Repository,
+    trees: impl Iterator<Item = &'a TreeSnapshot>,
+    expected: Option<(
+        &[super::sync::ModuleInventory],
+        &[super::sync::ModuleMissing],
+    )>,
 ) -> Result<Vec<Projection>> {
     install_impl(
-        repo, manifests, directory, workspace, existing, expected, true,
+        repo, manifests, directory, workspace, existing, expected, true, owner, trees,
     )
 }
 
-fn install_impl(
+type BindingPins = BTreeMap<(String, String, String), BTreeSet<String>>;
+
+fn declared_pins<'a>(
+    git: &gix::Repository,
+    trees: impl Iterator<Item = &'a TreeSnapshot>,
+) -> Result<BindingPins> {
+    let mut pins = BindingPins::new();
+    let mut seen = BTreeSet::new();
+    for id in trees.flat_map(|snapshot| &snapshot.trees) {
+        if !seen.insert(id) {
+            continue;
+        }
+        let tree = git
+            .find_tree(super::parse_oid(id, git.object_hash().len_in_bytes())?)
+            .map_err(|err| invalid(err.to_string()))?;
+        let Some(config) = tree
+            .lookup_entry_by_path(".gitmodules")
+            .map_err(|err| invalid(err.to_string()))?
+        else {
+            continue;
+        };
+        if !config.mode().is_blob() {
+            continue;
+        }
+        let blob = config.object().map_err(|err| invalid(err.to_string()))?;
+        for module in ModulesFile::discover(&blob.data) {
+            let path = module.path.as_internal_file_string();
+            if let Some(entry) = tree
+                .lookup_entry_by_path(path)
+                .map_err(|err| invalid(err.to_string()))?
+                && entry.mode().is_commit()
+            {
+                pins.entry((module.name, path.to_owned(), module.url))
+                    .or_default()
+                    .insert(entry.object_id().to_string());
+            }
+        }
+    }
+    Ok(pins)
+}
+
+fn verify_bindings<'a>(
+    manifests: &[Manifest],
+    directory: &Path,
+    owner: &gix::Repository,
+    trees: impl Iterator<Item = &'a TreeSnapshot>,
+) -> Result<()> {
+    let root = declared_pins(owner, trees)?;
+    let mut children: Vec<BindingPins> = Vec::new();
+    let mut referenced = vec![BTreeSet::new(); manifests.len()];
+    for (index, binding) in manifests.iter().enumerate() {
+        let parent = binding.parent.map_or(&root, |parent| &children[parent]);
+        let key = (
+            binding.name.clone(),
+            binding.path.clone(),
+            binding.url.clone(),
+        );
+        let pins = parent.get(&key).ok_or_else(|| {
+            invalid("Module binding is not declared by the selected parent snapshots")
+        })?;
+        let source = binding.data_source.unwrap_or(index);
+        let data = manifests[source]
+            .data
+            .as_ref()
+            .expect("validated module source");
+        let selected: Vec<_> = data
+            .commits
+            .iter()
+            .filter(|record| pins.contains(&record.id))
+            .collect();
+        if selected.is_empty() {
+            return Err(invalid("Module snapshots do not match a declared pin"));
+        }
+        referenced[source].extend(selected.iter().map(|record| &record.id));
+        let git = gix::open(directory.join(format!("module-{source}.git")))
+            .map_err(|err| invalid(err.to_string()))?;
+        children.push(declared_pins(
+            &git,
+            selected.iter().map(|record| &record.tree),
+        )?);
+    }
+    for (binding, pins) in manifests.iter().zip(referenced) {
+        if let Some(data) = &binding.data
+            && data.commits.len() != pins.len()
+        {
+            return Err(invalid("Module bundle includes an unreferenced snapshot"));
+        }
+    }
+    Ok(())
+}
+
+#[expect(clippy::too_many_arguments)]
+fn install_impl<'a>(
     repo: &dyn Repo,
     manifests: &[Manifest],
     directory: &Path,
     workspace: &Path,
     existing: &[Option<PathBuf>],
-    expected: Option<&[super::sync::ModuleInventory]>,
+    expected: Option<(
+        &[super::sync::ModuleInventory],
+        &[super::sync::ModuleMissing],
+    )>,
     defer: bool,
+    owner: &gix::Repository,
+    trees: impl Iterator<Item = &'a TreeSnapshot>,
 ) -> Result<Vec<Projection>> {
     if manifests.is_empty() {
         return Ok(Vec::new());
@@ -844,7 +941,7 @@ fn install_impl(
                 format!("{}\n", path.join("objects").display()),
             )?;
         }
-        super::import_pack(
+        let pack_index = super::import_pack(
             &directory.join(format!("module-{index}.pack")),
             &staging,
             hash,
@@ -889,14 +986,20 @@ fn install_impl(
             commits.push((id, commit));
         }
         let objects = super::tree_objects(&git, roots)?;
-        if let Some(expected) = expected {
-            let mut closure = objects.clone();
-            closure.extend(
-                data.commits
-                    .iter()
-                    .map(|record| super::parse_oid(&record.id, repo.store().commit_id_length()))
-                    .collect::<Result<Vec<_>>>()?,
-            );
+        let mut closure = objects.clone();
+        closure.extend(
+            data.commits
+                .iter()
+                .map(|record| super::parse_oid(&record.id, repo.store().commit_id_length()))
+                .collect::<Result<Vec<_>>>()?,
+        );
+        super::verify_pack_objects(
+            pack_index.as_deref(),
+            hash,
+            &closure,
+            expected.map(|(_, missing)| missing[index].objects.as_slice()),
+        )?;
+        if let Some((expected, _)) = expected {
             let offered = expected[index]
                 .objects
                 .iter()
@@ -941,12 +1044,9 @@ fn install_impl(
         }
         validated.push(Some((commits, pointers)));
     }
+    verify_bindings(manifests, directory, owner, trees)?;
     let mut installed: Vec<(Identity, Arc<Store>, PathBuf)> = Vec::new();
-    let mut imported = BTreeMap::<(Identity, usize), Arc<Store>>::new();
-    let mut projections = Vec::new();
-    for (index, manifest) in manifests.iter().enumerate() {
-        let source = manifest.data_source.unwrap_or(index);
-        let (commits, pointers) = validated[source].as_ref().unwrap();
+    for manifest in manifests {
         let (parent, parent_store, parent_directory) = if let Some(parent) = manifest.parent {
             let (id, store, path) = &installed[parent];
             (*id, store.clone(), path.clone())
@@ -959,15 +1059,20 @@ fn install_impl(
             &manifest.url,
         )
         .map_err(|err| invalid(err.to_string()))?;
-        let module = registry.register(parent, &manifest.name, &url)?;
-        if let Some(store) = imported.get(&(module.id, source)) {
-            installed.push((
-                module.id,
-                store.clone(),
-                parent_directory.join(&manifest.path),
-            ));
+        if let Some(source) = manifest.data_source {
+            let (id, store, _) = &installed[source];
+            if registry
+                .find(parent, &manifest.name, &url)?
+                .is_none_or(|binding| binding.id != *id)
+            {
+                return Err(invalid(
+                    "Shared module data resolves to different receiving repositories",
+                ));
+            }
+            installed.push((*id, store.clone(), parent_directory.join(&manifest.path)));
             continue;
         }
+        let module = registry.register(parent, &manifest.name, &url)?;
         let store = registry
             .initialize_store(
                 module.id,
@@ -978,10 +1083,18 @@ fn install_impl(
                     .object_hash(),
             )
             .map_err(|err| invalid(err.to_string()))?;
-        let backend = get_git_backend(&store).map_err(|err| invalid(err.to_string()))?;
-        let retained = retained_parents(&registry.repository_scope(module.id), backend, commits)?;
+        installed.push((module.id, store, parent_directory.join(&manifest.path)));
+    }
+
+    let mut projections = Vec::new();
+    for (index, ((id, store, _), records)) in installed.iter().zip(&validated).enumerate() {
+        let Some((commits, pointers)) = records else {
+            continue;
+        };
+        let backend = get_git_backend(store).map_err(|err| invalid(err.to_string()))?;
+        let retained = retained_parents(&registry.repository_scope(*id), backend, commits)?;
         super::import_pack(
-            &directory.join(format!("module-{source}.pack")),
+            &directory.join(format!("module-{index}.pack")),
             backend.git_repo_path(),
             backend.git_repo().object_hash(),
         )?;
@@ -990,14 +1103,12 @@ fn install_impl(
         if defer {
             backend.stage_bundle_metadata(commits)?;
             projections.push(Projection {
-                module: module.id,
+                module: *id,
                 commits: commits.iter().map(|(id, _)| id.hex()).collect(),
             });
         } else {
             backend.import_bundle_metadata(commits)?;
         }
-        imported.insert((module.id, source), store.clone());
-        installed.push((module.id, store, parent_directory.join(&manifest.path)));
     }
     Ok(projections)
 }

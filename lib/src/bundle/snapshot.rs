@@ -322,7 +322,7 @@ async fn stage_impl(
     }
     if let Some((inventory, missing)) = expected
         && (manifest.commits.iter().map(|c| &c.id).collect_vec()
-            != inventory.commits.iter().collect_vec()
+            != inventory.commits.iter().map(|c| &c.id).collect_vec()
             || manifest
                 .payloads
                 .iter()
@@ -333,6 +333,13 @@ async fn stage_impl(
         return Err(invalid(
             "Snapshot bundle does not match the negotiated selection",
         ));
+    }
+    if let Some((inventory, _)) = expected {
+        for (record, offered) in manifest.commits.iter().zip(&inventory.commits) {
+            if super::modules::commit_fingerprint(record)? != offered.metadata {
+                return Err(invalid("Snapshot metadata differs from the sync offer"));
+            }
+        }
     }
     let pack_size = read_u64(&mut file)?;
     let payload_size = manifest
@@ -369,7 +376,7 @@ async fn stage_impl(
 
     let staging = temporary.path().join("git");
     initialize_pack_repository(&staging, backend.git_repo().object_hash())?;
-    import_pack(&pack_path, &staging, backend.git_repo().object_hash())?;
+    let pack_index = import_pack(&pack_path, &staging, backend.git_repo().object_hash())?;
     // Existing objects are read-only dependencies of the quarantined pack.
     fs::write(
         staging.join("objects/info/alternates"),
@@ -433,6 +440,12 @@ async fn stage_impl(
             ));
         }
     }
+    super::verify_pack_objects(
+        pack_index.as_deref(),
+        git.object_hash(),
+        &objects,
+        expected.map(|(_, missing)| missing.objects.as_slice()),
+    )?;
     for id in &objects {
         if !verified_object(&staged, *id)? {
             return Err(invalid(format!("Missing snapshot object {id}")));
@@ -498,7 +511,11 @@ async fn stage_impl(
             temporary.path(),
             workspace,
             &existing,
-            expected.map(|(inventory, _)| inventory.modules.as_slice()),
+            &staged,
+            manifest.commits.iter().map(|record| &record.tree),
+            expected.map(|(inventory, missing)| {
+                (inventory.modules.as_slice(), missing.modules.as_slice())
+            }),
         )?
     } else {
         Vec::new()
@@ -952,6 +969,7 @@ pub async fn publish(repo_path: &Path, repo: &Arc<ReadonlyRepo>) -> Result<Apply
             .map_err(|err| invalid(err.to_string()))?;
     }
     fs::remove_file(repo_path.join(JOURNAL))?;
+    #[cfg(unix)]
     File::open(repo_path)?.sync_all()?;
     Ok(ApplyResult {
         conflicts: commits

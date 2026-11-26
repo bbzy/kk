@@ -207,8 +207,8 @@ the command requires `--no-edit`. Before switching, normal snapshotting saves
 remote working-copy changes. An immutable target is rejected. `--no-edit`
 imports only the graph and LFS cache, without snapshotting or changing the remote
 working-copy revision or files. It also allows importing immutable revisions.
-Submodule repositories are not transferred; normal checkout may align already
-loaded children to the imported pins using objects available on the receiver.
+SSH synchronization includes available pinned submodule snapshots and their LFS
+contents. Normal checkout may align already loaded children to the imported pins.
 Saving remote edits follows normal kk snapshot rules, including moving existing
 bookmarks that refer to rewritten commits; source bookmarks are never copied.
 
@@ -225,9 +225,18 @@ Other remote commands cannot run during the import's exclusive maintenance lock.
 
 Both directions use the hidden `bundle sync-receive` protocol endpoint. It
 transfers commit objects and LFS contents, not the `.kk` directory, configuration, bookmarks,
-tags, or operation/evolution history. Protocol V2 streams object inventories in
-bounded frames and requires compatible versions at both ends. Sync produces V3
+tags, or operation/evolution history. SSH peers stream inventories in bounded frames and require compatible
+protocol versions. Sync produces V3
 snapshot bundles, whose object dependencies may already exist at the receiver.
 `bundle apply` reads V1, V2, and V3; V2 and V3 restore exact commits and reject
 `--onto`. V3 requires the current operation and supports interrupted-import
 recovery. `bundle pack` continues to produce replayable V1 bundles.
+
+SSH peers must support metadata fingerprints in the commit inventory (protocol 4,
+or 5 with submodule bindings). Both sides check existing commit metadata before
+accepting a zero-transfer result. Incoming inventories have a cumulative 256 MiB
+wire-size limit. One snapshot transfer may carry up to 64 GiB and must fit in
+half of the free space on the receiver’s temporary volume for staging and
+validation. The receiver releases the repository lock during the transfer
+and reopens the repository before import. A stalled I/O operation times out
+after 15 minutes.

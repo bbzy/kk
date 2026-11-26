@@ -3,10 +3,12 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Duration;
 
 use clap_complete::ArgValueCompleter;
 use futures::TryStreamExt as _;
@@ -41,9 +43,11 @@ use crate::command_error::user_error_with_message;
 use crate::complete;
 use crate::ui::Ui;
 
-const PROTOCOL_VERSION: u32 = 2;
-const MODULE_PROTOCOL_VERSION: u32 = 3;
+const PROTOCOL_VERSION: u32 = 4;
+const MODULE_PROTOCOL_VERSION: u32 = 5;
 const MAX_FRAME_SIZE: u64 = 64 * 1024 * 1024;
+const MAX_INVENTORY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_TRANSFER_SIZE: u64 = 64 * 1024 * 1024 * 1024;
 const IDENTITIES_PER_FRAME: usize = 4096;
 
 /// Synchronize commits and LFS contents to a kk workspace over SSH
@@ -164,6 +168,28 @@ enum Reply {
     },
 }
 
+async fn bounded_io<T>(operation: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    tokio::time::timeout(Duration::from_secs(15 * 60), operation)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SSH synchronization timed out"))?
+}
+
+async fn copy_transfer(
+    reader: &mut (impl AsyncRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+) -> io::Result<u64> {
+    let mut total = 0;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let size = bounded_io(reader.read(&mut buffer)).await?;
+        if size == 0 {
+            return Ok(total);
+        }
+        bounded_io(writer.write_all(&buffer[..size])).await?;
+        total += size as u64;
+    }
+}
+
 async fn write_frame(
     writer: &mut (impl AsyncWrite + Unpin),
     value: &impl Serialize,
@@ -172,16 +198,16 @@ async fn write_frame(
     if bytes.len() as u64 > MAX_FRAME_SIZE {
         return Err(user_error("Sync metadata exceeds the supported size"));
     }
-    writer.write_u64_le(bytes.len() as u64).await?;
-    writer.write_all(&bytes).await?;
-    writer.flush().await?;
+    bounded_io(writer.write_u64_le(bytes.len() as u64)).await?;
+    bounded_io(writer.write_all(&bytes)).await?;
+    bounded_io(writer.flush()).await?;
     Ok(())
 }
 
 async fn read_frame<T: DeserializeOwned>(
     reader: &mut (impl AsyncRead + Unpin),
 ) -> Result<T, CommandError> {
-    let size = reader.read_u64_le().await.map_err(|err| {
+    let size = bounded_io(reader.read_u64_le()).await.map_err(|err| {
         user_error_with_message(
             "SSH sync ended without a complete response; the remote may already have applied the \
              bundle",
@@ -194,7 +220,7 @@ async fn read_frame<T: DeserializeOwned>(
         ));
     }
     let mut bytes = vec![0; size as usize];
-    reader.read_exact(&mut bytes).await?;
+    bounded_io(reader.read_exact(&mut bytes)).await?;
     serde_json::from_slice(&bytes)
         .map_err(|err| user_error_with_message("Invalid sync protocol response", err))
 }
@@ -305,7 +331,11 @@ fn temporary_directory() -> Result<TempDir, CommandError> {
 pub(in crate::commands) fn parse_destination(
     destination: &str,
 ) -> Result<(String, &str), CommandError> {
-    let separator = if let Some(start) = destination.find('[') {
+    let separator = if let Some(start) = destination
+        .split(':')
+        .next()
+        .and_then(|host| host.find('['))
+    {
         if start != 0 && !destination[..start].ends_with('@') {
             return Err(user_error("Invalid bracketed SSH host"));
         }
@@ -514,7 +544,7 @@ async fn send_with_checkout(
     if result.is_err() {
         drop(child.kill().await);
     }
-    let status = child.wait().await?;
+    let status = finish_ssh(&mut child).await?;
     let (commits, lfs, edited) = result?;
     if !status.success() {
         return Err(user_error(format!(
@@ -596,13 +626,14 @@ pub(super) async fn pull(
             ));
         }
 
+        let mut lists = (&mut input).take(MAX_INVENTORY_BYTES);
         let inventory = Inventory {
             object_format,
-            commits: read_list(&mut input).await?,
-            objects: read_list(&mut input).await?,
-            lfs: read_list(&mut input).await?,
+            commits: read_list(&mut lists).await?,
+            objects: read_list(&mut lists).await?,
+            lfs: read_list(&mut lists).await?,
             modules: if modules {
-                read_modules(&mut input).await?
+                read_modules(&mut lists).await?
             } else {
                 Vec::new()
             },
@@ -629,7 +660,7 @@ pub(super) async fn pull(
         drop(child.kill().await);
     }
 
-    let status = child.wait().await?;
+    let status = finish_ssh(&mut child).await?;
     let done = result.map_err(|err: CommandError| {
         err.hinted(
             "Local commits may already be published; retry sync-from to finish synchronization.",
@@ -659,6 +690,16 @@ pub(super) async fn pull(
     }
 
     Ok(())
+}
+
+async fn finish_ssh(child: &mut tokio::process::Child) -> io::Result<std::process::ExitStatus> {
+    match bounded_io(child.wait()).await {
+        Ok(status) => Ok(status),
+        Err(err) => {
+            drop(child.kill().await);
+            Err(err)
+        }
+    }
 }
 
 fn start_ssh(host: &str) -> Result<tokio::process::Child, CommandError> {
@@ -703,7 +744,7 @@ async fn serve_pull(
         ));
     }
 
-    let mut workspace = open_sync_workspace(ui, command, &root).await?;
+    let mut workspace = open_sync_workspace(ui, command, &root, None).await?;
     workspace.maybe_snapshot(ui).await?;
     let revisions = request.revisions.map(RevisionArg::from);
     let (plan, edit) =
@@ -754,11 +795,12 @@ async fn send_transfer(
     let Reply::Need = read_reply(input).await? else {
         return Err(user_error("Expected remote sync inventory"));
     };
+    let mut lists = (&mut *input).take(MAX_INVENTORY_BYTES);
     let missing = Missing {
-        commits: read_list(input).await?,
-        objects: read_list(input).await?,
-        lfs: read_list(input).await?,
-        modules: read_module_missing(input, inventory.modules.len()).await?,
+        commits: read_list(&mut lists).await?,
+        objects: read_list(&mut lists).await?,
+        lfs: read_list(&mut lists).await?,
+        modules: read_module_missing(&mut lists, inventory.modules.len()).await?,
     };
     let (expected_commits, expected_objects, expected_lfs) = missing.counts();
     writeln!(
@@ -777,11 +819,14 @@ async fn send_transfer(
             .map_err(user_error)?;
         fs::metadata(&file)?.len()
     };
+    if bytes > MAX_TRANSFER_SIZE {
+        return Err(user_error("Sync bundle exceeds the transfer budget"));
+    }
     write_frame(output, &Transfer { bytes }).await?;
     if bytes != 0 {
         writeln!(ui.status(), "Sending one bundle ({bytes} bytes).")?;
-        tokio::io::copy(&mut tokio::fs::File::open(&file).await?, output).await?;
-        output.flush().await?;
+        copy_transfer(&mut tokio::fs::File::open(&file).await?, output).await?;
+        bounded_io(output.flush()).await?;
     }
     let Reply::Done {
         commits,
@@ -861,17 +906,43 @@ async fn open_destination(
             root.display()
         )?;
     }
-    open_sync_workspace(ui, command, path).await
+    open_sync_workspace(ui, command, path, None).await
+}
+
+#[derive(PartialEq)]
+struct DestinationIdentity {
+    workspace: jj_lib::file_util::FileIdentity,
+    repository: jj_lib::file_util::FileIdentity,
+    name: jj_lib::ref_name::WorkspaceNameBuf,
+}
+
+impl DestinationIdentity {
+    fn read(workspace: &Workspace) -> io::Result<Self> {
+        use jj_lib::file_util::FileIdentity;
+        Ok(Self {
+            workspace: FileIdentity::from_symlink_path(
+                workspace.workspace_root().join(".kk/working_copy"),
+            )?,
+            repository: FileIdentity::from_symlink_path(workspace.repo_path())?,
+            name: workspace.workspace_name().to_owned(),
+        })
+    }
 }
 
 async fn open_sync_workspace(
     ui: &Ui,
     command: &CommandHelper,
     path: &Path,
+    expected: Option<&DestinationIdentity>,
 ) -> Result<WorkspaceCommandHelper, CommandError> {
     let root = dunce::canonicalize(path)?;
     let (settings, _) = command.settings_for_new_workspace(ui, &root)?;
     let mut workspace = command.load_workspace_at(&root, &settings)?;
+    if let Some(expected) = expected
+        && *expected != DestinationIdentity::read(&workspace)?
+    {
+        return Err(user_error("Sync destination changed during transfer"));
+    }
     if bundle::snapshot::recover_boundaries(workspace.repo_path(), workspace.repo_loader())
         .map_err(user_error)?
     {
@@ -936,13 +1007,14 @@ async fn receive_inner(
     if request.version != PROTOCOL_VERSION && request.version != MODULE_PROTOCOL_VERSION {
         return Err(user_error("Incompatible kk sync protocol"));
     }
+    let mut lists = (&mut *input).take(MAX_INVENTORY_BYTES);
     let inventory = Inventory {
         object_format: request.object_format,
-        commits: read_list(input).await?,
-        objects: read_list(input).await?,
-        lfs: read_list::<LfsObject>(input).await?,
+        commits: read_list(&mut lists).await?,
+        objects: read_list(&mut lists).await?,
+        lfs: read_list::<LfsObject>(&mut lists).await?,
         modules: if request.version == MODULE_PROTOCOL_VERSION {
-            read_modules(input).await?
+            read_modules(&mut lists).await?
         } else {
             Vec::new()
         },
@@ -976,7 +1048,7 @@ async fn receive_transfer(
             "sync-current requires exactly one source commit",
         ));
     }
-    if edit.is_some_and(|id| !inventory.commits.iter().any(|commit| commit == id)) {
+    if edit.is_some_and(|id| !inventory.commits.iter().any(|commit| commit.id == id)) {
         return Err(user_error(
             "Sync edit target is outside the offered history",
         ));
@@ -987,7 +1059,10 @@ async fn receive_transfer(
         .map_err(user_error)?;
     let (expected_commits, expected_objects, expected_lfs) = missing.counts();
     let expected_bundle = !missing.is_empty();
+    let destination_identity = DestinationIdentity::read(workspace.workspace())?;
     let requested_commits: BTreeSet<_> = missing.commits.iter().cloned().collect();
+    drop(workspace);
+    command.finish_repository_phase()?;
     write_frame(output, &Reply::Need).await?;
     write_list(output, &missing.commits).await?;
     write_list(output, &missing.objects).await?;
@@ -997,7 +1072,6 @@ async fn receive_transfer(
         write_list(output, &module.objects).await?;
         write_list(output, &module.lfs).await?;
     }
-    drop(workspace);
     let transfer: Transfer = read_frame(input).await?;
     if (transfer.bytes != 0) != expected_bundle {
         return Err(user_error(
@@ -1007,15 +1081,25 @@ async fn receive_transfer(
     let temporary = temporary_directory()?;
     let file = temporary.path().join("sync.kkbundle");
     if transfer.bytes != 0 {
+        if transfer.bytes > MAX_TRANSFER_SIZE {
+            return Err(user_error("Sync bundle exceeds the transfer budget"));
+        }
+        // Leave room for quarantine on the same temporary volume.
+        #[cfg(any(unix, windows))]
+        if transfer.bytes > jj_lib::file_util::available_space(temporary.path())? / 2 {
+            return Err(user_error(
+                "Insufficient temporary space to receive and validate the sync bundle",
+            ));
+        }
         let mut staged = tokio::fs::File::create(&file).await?;
-        if tokio::io::copy(&mut input.take(transfer.bytes), &mut staged).await? != transfer.bytes {
+        if copy_transfer(&mut input.take(transfer.bytes), &mut staged).await? != transfer.bytes {
             return Err(user_error("Truncated sync bundle; no commits were applied"));
         }
         staged.flush().await?;
         staged.sync_all().await?;
     }
     // Reload after negotiation so concurrent receiver operations are not overwritten.
-    let mut workspace = open_destination(ui, command, path, &inventory.object_format).await?;
+    let mut workspace = open_sync_workspace(ui, command, path, Some(&destination_identity)).await?;
     let options = GitSettings::from_settings(workspace.settings())?.to_subprocess_options();
     if edit.is_some() {
         workspace.maybe_snapshot(ui).await?;
@@ -1031,7 +1115,7 @@ async fn receive_transfer(
         .await
         .map_err(user_error)?;
         drop(workspace);
-        workspace = open_destination(ui, command, path, &inventory.object_format).await?;
+        workspace = open_sync_workspace(ui, command, path, Some(&destination_identity)).await?;
     }
     let remaining = bundle::sync::missing_in_workspace(workspace.repo().as_ref(), &inventory, path)
         .await
@@ -1112,6 +1196,8 @@ async fn receive_transfer(
         objects: expected_objects,
         edited,
     };
+    drop(workspace);
+    command.finish_repository_phase()?;
     write_frame(output, &done).await?;
     Ok(done)
 }
@@ -1129,6 +1215,10 @@ mod tests {
         assert_eq!(
             parse_destination("u@[::1]:/repo").unwrap(),
             ("u@::1".to_owned(), "/repo")
+        );
+        assert_eq!(
+            parse_destination("host:build[1]").unwrap(),
+            ("host".to_owned(), "build[1]")
         );
         for target in [
             "repo",

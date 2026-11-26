@@ -500,6 +500,15 @@ fn test_bundle_replay_without_original_parent_matches_rebase() -> TestResult {
         .unwrap();
     assert!(error.to_string().contains("Original parent"));
     assert!(!target_tx.repo().has_changes());
+    let inconsistent = source.env.root().join("inconsistent-baseline.kkbundle");
+    fs::copy(&file, &inconsistent)?;
+    rewrite_manifest(&inconsistent, |manifest| {
+        manifest["commits"][3]["parent_tree"] = manifest["commits"][0]["tree"].clone();
+    })?;
+    let rejected =
+        bundle::apply(target_tx.repo_mut(), &inconsistent, Some(&x), options()).block_on();
+    assert!(rejected.err().unwrap().to_string().contains("baseline"));
+    assert!(!target_tx.repo().has_changes());
     let result = bundle::apply(target_tx.repo_mut(), &file, Some(&x), options()).block_on()?;
     assert_eq!(result.commits, 4);
     assert!(!result.conflicts.is_empty());
@@ -1120,5 +1129,31 @@ fn test_bundle_sync_rejects_requests_outside_offer() -> TestResult {
         assert!(plan.pack(tx.repo(), &missing, &file, options()).is_err());
         assert!(!file.exists());
     }
+    Ok(())
+}
+
+#[test]
+fn test_visible_snapshot_requires_matching_kk_metadata() -> TestResult {
+    let source = TestRepo::init_with_backend(TestRepoBackend::Git);
+    let mut tx = source.repo.start_transaction();
+    let commit = commit(
+        tx.repo_mut(),
+        &[&source.repo.store().root_commit().block_on()],
+        &[("file", "data")],
+    );
+    let repo = tx.commit("source").block_on()?;
+    let plan =
+        bundle::sync::SyncPlan::prepare(repo.as_ref(), &[commit], source.env.root()).block_on()?;
+    let mut inventory = plan.inventory();
+    assert!(
+        bundle::sync::missing(repo.as_ref(), &inventory)
+            .block_on()?
+            .is_empty()
+    );
+    inventory.commits[0].metadata = "00".repeat(32);
+    let error = bundle::sync::missing(repo.as_ref(), &inventory)
+        .block_on()
+        .unwrap_err();
+    assert!(error.to_string().contains("metadata differs"));
     Ok(())
 }

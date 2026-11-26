@@ -12,6 +12,7 @@ use std::io::Read as _;
 use std::io::Seek as _;
 use std::io::Write as _;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use itertools::Itertools as _;
@@ -70,7 +71,7 @@ fn invalid(message: impl Into<String>) -> BundleError {
     BundleError::Invalid(message.into())
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TreeSnapshot {
     trees: Vec<String>,
@@ -317,7 +318,7 @@ fn initialize_pack_repository(path: &Path, hash: gix::hash::Kind) -> Result<()> 
     Ok(())
 }
 
-fn import_pack(path: &Path, repository: &Path, hash: gix::hash::Kind) -> Result<()> {
+fn import_pack(path: &Path, repository: &Path, hash: gix::hash::Kind) -> Result<Option<PathBuf>> {
     let directory = repository.join("objects/pack");
     fs::create_dir_all(&directory)?;
     let outcome = gix_pack::Bundle::write_to_directory(
@@ -332,6 +333,42 @@ fn import_pack(path: &Path, repository: &Path, hash: gix::hash::Kind) -> Result<
     .map_err(|err| invalid(format!("Import pack: {err:?}")))?;
     if let Some(keep) = outcome.keep_path {
         fs::remove_file(keep)?;
+    }
+    Ok(outcome.index_path)
+}
+
+fn verify_pack_objects(
+    index_path: Option<&Path>,
+    hash: gix::hash::Kind,
+    allowed: &BTreeSet<gix::ObjectId>,
+    requested: Option<&[String]>,
+) -> Result<()> {
+    let Some(index_path) = index_path else {
+        if requested.is_some_and(|ids| !ids.is_empty()) {
+            return Err(invalid("Missing requested pack objects"));
+        }
+        return Ok(());
+    };
+    let index =
+        gix_pack::index::File::at(index_path, hash).map_err(|err| invalid(err.to_string()))?;
+    if let Some(ids) = requested {
+        if ids.len() != index.num_objects() as usize {
+            return Err(invalid(
+                "Pack object count differs from the negotiated request",
+            ));
+        }
+        for id in ids {
+            if index.lookup(parse_oid(id, hash.len_in_bytes())?).is_none() {
+                return Err(invalid("Pack omits a negotiated object"));
+            }
+        }
+    }
+    for position in 0..index.num_objects() {
+        if !allowed.contains(&index.oid_at_index(position).to_owned()) {
+            return Err(invalid(
+                "Pack contains an object outside the selected snapshots",
+            ));
+        }
     }
     Ok(())
 }
@@ -581,19 +618,8 @@ pub async fn pack(
             pointers: source.blobs.iter().cloned().collect(),
         });
     }
-    let snapshots = manifest.trees().cloned().collect_vec();
-    let modules = modules::Exports::collect(repo, &snapshots, workspace_root).await?;
-    manifest.modules = modules.manifests.clone();
-    modules::validate(&manifest.modules, repo.store().commit_id_length())?;
     write_bundle(
-        backend,
-        &manifest,
-        objects,
-        &pointers,
-        output,
-        options,
-        MAGIC,
-        Some(&modules),
+        backend, &manifest, objects, &pointers, output, options, MAGIC, None,
     )
 }
 
@@ -857,7 +883,7 @@ async fn apply_inner(
     }
     let staging = temporary.path().join("git");
     initialize_pack_repository(&staging, backend.git_repo().object_hash())?;
-    import_pack(&pack_path, &staging, backend.git_repo().object_hash())?;
+    let pack_index = import_pack(&pack_path, &staging, backend.git_repo().object_hash())?;
     let staged_repo = gix::open(&staging).map_err(|err| invalid(err.to_string()))?;
     let mut commits = Vec::new();
     let mut roots = BTreeSet::new();
@@ -900,6 +926,71 @@ async fn apply_inner(
         }
     }
     let mut objects = tree_objects(&staged_repo, roots)?;
+    let mut allowed = objects.clone();
+    allowed.extend(
+        commits
+            .iter()
+            .map(|(id, _)| gix::ObjectId::from_bytes_or_panic(id.as_bytes())),
+    );
+    verify_pack_objects(
+        pack_index.as_deref(),
+        backend.git_repo().object_hash(),
+        &allowed,
+        None,
+    )?;
+    if version == 1 {
+        let mut source_trees = BTreeMap::new();
+        if let Some(id) = &parent_id
+            && repo
+                .index()
+                .has_id(id)
+                .await
+                .map_err(|err| invalid(err.to_string()))?
+        {
+            let parent = store.get_commit_async(id).await?;
+            source_trees.insert(id.hex(), TreeSnapshot::from_tree(&parent.tree()));
+        }
+        for record in &manifest.commits {
+            if let [parent] = record.parents.as_slice() {
+                // When the external parent is absent, every use must still agree
+                // on the one external baseline recorded for this bundle.
+                let base = source_trees
+                    .entry(parent.clone())
+                    .or_insert_with(|| record.parent_tree.clone());
+                if *base != record.parent_tree {
+                    return Err(invalid(
+                        "Bundle replay baseline differs from its source parent",
+                    ));
+                }
+            } else {
+                let mut parents = Vec::new();
+                for hex in &record.parents {
+                    let id = CommitId::try_from_hex(hex).expect("validated parent");
+                    if !repo
+                        .index()
+                        .has_id(&id)
+                        .await
+                        .map_err(|err| invalid(err.to_string()))?
+                    {
+                        break;
+                    }
+                    parents.push(store.get_commit_async(&id).await?);
+                }
+                if parents.len() == record.parents.len() {
+                    match merge_commit_trees(repo, &parents).await {
+                        Ok(tree) if TreeSnapshot::from_tree(&tree) != record.parent_tree => {
+                            return Err(invalid(
+                                "Bundle replay baseline differs from its source parents",
+                            ));
+                        }
+                        Ok(_) | Err(backend::BackendError::MissingParentHistory { .. }) => {}
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+            }
+            source_trees.insert(record.id.clone(), record.tree.clone());
+        }
+    }
     let git_repo = backend.git_repo();
     let mut known_roots = Vec::new();
     for id in &manifest.lfs_sources {
@@ -955,7 +1046,14 @@ async fn apply_inner(
     )?;
     install_payloads(backend, &pointers, temporary.path())?;
     if let Some(workspace) = workspace {
-        modules::install(repo, &manifest.modules, temporary.path(), workspace)?;
+        modules::install(
+            repo,
+            &manifest.modules,
+            temporary.path(),
+            workspace,
+            &staged_repo,
+            manifest.trees(),
+        )?;
     }
     let mut mapped = BTreeMap::new();
     let mut conflicts = Vec::new();

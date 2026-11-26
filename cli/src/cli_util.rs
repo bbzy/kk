@@ -2731,7 +2731,7 @@ impl WorkspaceCommandHelper {
         description: impl Into<String>,
         options: FinishWorkspaceTransactionOptions,
     ) -> Result<CheckoutStats, CommandError> {
-        let FinishWorkspaceTransactionOptions { checkout_requested, restore_cached_modules, gitlinks_only, owner_moves, owner_targets, require_current, workspace_removal_expected } = options;
+        let FinishWorkspaceTransactionOptions { checkout_requested, restore_cached_modules, gitlinks_only, owner_moves, owner_targets, sync_module_paths, require_current, workspace_removal_expected } = options;
         if !tx.repo().has_changes() {
             CliRunnerEventHandler::new(ui, &self.env, &self.commit_summary_template_text)
                 .event(RunnerEvent::NothingChanged)
@@ -2798,6 +2798,7 @@ impl WorkspaceCommandHelper {
 
         #[cfg(feature = "git")]
         let mut submodule_checkout = if self.runner.may_update_working_copy
+            && sync_module_paths.is_none()
             && !(gitlinks_only && self.workspace().repo_loader().owner_metadata().is_some())
             && let Some(new) = &maybe_new_wc_commit
         {
@@ -2849,6 +2850,26 @@ impl WorkspaceCommandHelper {
         let mut checkout_stats = CheckoutStats::default();
         if self.runner.may_update_working_copy {
             if let Some(new_commit) = &maybe_new_wc_commit {
+                #[cfg(feature = "git")]
+                if let Some(paths) = &sync_module_paths {
+                    // Retire old placements only after the new workspace revision is published.
+                    crate::commands::submodule::sync_checkout::reconcile_managed(
+                        self, new_commit, paths,
+                    )
+                    .await
+                    .map_err(user_error)?;
+                    submodule_checkout = Some(
+                        crate::commands::submodule::prepare_checkout(
+                            ui,
+                            self,
+                            maybe_old_wc_commit.as_ref(),
+                            new_commit,
+                            true,
+                            restore_cached_modules,
+                        )
+                        .await?,
+                    );
+                }
                 #[cfg(feature = "git")]
                 if let Some(checkout) = &mut submodule_checkout {
                     crate::commands::submodule::unload_before_checkout(self, checkout).await?;
@@ -3678,6 +3699,7 @@ to the current parents may contain changes from multiple commits.
             checkout_requested: false,
             restore_cached_modules: false,
             gitlinks_only: false,
+            sync_module_paths: None,
             owner_moves: Vec::new(),
             owner_targets: Vec::new(),
             workspace_removal_expected: false,
@@ -4010,6 +4032,7 @@ pub struct WorkspaceCommandTransaction<'a> {
     checkout_requested: bool,
     restore_cached_modules: bool,
     gitlinks_only: bool,
+    sync_module_paths: Option<Vec<PathBuf>>,
     owner_moves: Vec<(PathBuf, PathBuf)>,
     owner_targets: Vec<(jj_lib::metadata::Identity, CommitId)>,
     workspace_removal_expected: bool,
@@ -4019,6 +4042,7 @@ struct FinishWorkspaceTransactionOptions {
     checkout_requested: bool,
     restore_cached_modules: bool,
     gitlinks_only: bool,
+    sync_module_paths: Option<Vec<PathBuf>>,
     owner_moves: Vec<(PathBuf, PathBuf)>,
     owner_targets: Vec<(jj_lib::metadata::Identity, CommitId)>,
     require_current: bool,
@@ -4031,6 +4055,11 @@ impl WorkspaceCommandTransaction<'_> {
     #[cfg(feature = "git")]
     pub(crate) fn mark_gitlink_only_update(&mut self) {
         self.gitlinks_only = true;
+    }
+
+    #[cfg(feature = "git")]
+    pub(crate) fn set_sync_module_paths(&mut self, paths: Vec<PathBuf>) {
+        self.sync_module_paths = Some(paths);
     }
 
     /// Includes a module directory move in the parent checkout's durable plan.
@@ -4174,9 +4203,9 @@ impl WorkspaceCommandTransaction<'_> {
         description: impl Into<String>,
         require_current: bool,
     ) -> Result<CheckoutStats, CommandError> {
-        let Self { helper, tx, checkout_requested, restore_cached_modules, gitlinks_only, owner_moves, owner_targets, workspace_removal_expected, .. } = self;
+        let Self { helper, tx, checkout_requested, restore_cached_modules, gitlinks_only, owner_moves, owner_targets, sync_module_paths, workspace_removal_expected, .. } = self;
         helper.finish_transaction(ui, tx, description, FinishWorkspaceTransactionOptions {
-            checkout_requested, restore_cached_modules, gitlinks_only, owner_moves, owner_targets, require_current, workspace_removal_expected,
+            checkout_requested, restore_cached_modules, gitlinks_only, owner_moves, owner_targets, sync_module_paths, require_current, workspace_removal_expected,
         }).await
     }
 
