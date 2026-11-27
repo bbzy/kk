@@ -39,6 +39,11 @@ fn lines(text: &[u8]) -> Vec<&[u8]> {
     text.split_inclusive(|&byte| byte == b'\n').collect()
 }
 
+fn line_count(text: &[u8]) -> usize {
+    memchr::memchr_iter(b'\n', text).count()
+        + usize::from(text.last().is_some_and(|&byte| byte != b'\n'))
+}
+
 fn edits(before: &[u8], after: &[u8]) -> Vec<Edit> {
     if before == after {
         return Vec::new();
@@ -48,8 +53,8 @@ fn edits(before: &[u8], after: &[u8]) -> Vec<Edit> {
     let mut new = 0;
     let mut result = Vec::new();
     for hunk in ContentDiff::by_line([before, after]).hunks() {
-        let old_count = lines(hunk.contents[0]).len();
-        let new_count = lines(hunk.contents[1]).len();
+        let old_count = line_count(hunk.contents[0]);
+        let new_count = line_count(hunk.contents[1]);
         if hunk.kind == DiffHunkKind::Different {
             result.push(Edit {
                 old: old..old + old_count,
@@ -197,11 +202,10 @@ pub(super) fn project(
     let base = text(base_index);
     let head = text(head_index);
     for (index, selection) in selection.unwrap_or_default().iter().enumerate() {
-        let length = lines(match selection.side {
+        let length = line_count(match selection.side {
             SelectionSide::Original => base,
             SelectionSide::Modified => head,
-        })
-        .len();
+        });
         if selection.lines.is_empty() || selection.lines.end > length {
             return Err(SquashRangeError::Invalid(format!(
                 "Range {}: The line selection is outside the selected side of the range",
@@ -212,7 +216,7 @@ pub(super) fn project(
 
     // Carry identities through each edit so repeated rewrites of one line move
     // together, while unrelated intermediate edits keep their own history.
-    let mut next_id = lines(text(0)).len();
+    let mut next_id = line_count(text(0));
     let mut identities: Vec<Vec<usize>> = vec![(0..next_id).collect()];
     for i in 1..runs.len() {
         let before = &identities[i - 1];
@@ -342,6 +346,14 @@ mod tests {
             .iter()
             .map(|text| Some(text.as_bytes().to_vec()))
             .collect()
+    }
+
+    #[test]
+    fn line_count_matches_split_with_or_without_trailing_newline() {
+        for text in ["", "\n", "\n\n", "a", "a\n", "a\n\nb", "a\r\n\r\n"] {
+            let bytes = text.as_bytes();
+            assert_eq!(line_count(bytes), lines(bytes).len(), "{text:?}");
+        }
     }
 
     #[test]
