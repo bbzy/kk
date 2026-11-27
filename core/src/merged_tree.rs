@@ -136,7 +136,7 @@ impl MergedTree {
     }
 
     /// Reads the merge of tree objects represented by this `MergedTree`.
-    async fn trees(&self) -> BackendResult<Merge<Tree>> {
+    pub async fn trees(&self) -> BackendResult<Merge<Tree>> {
         self.tree_ids
             .try_map_async(|id| self.store.get_tree(RepoPathBuf::root(), id))
             .await

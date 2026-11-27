@@ -276,7 +276,7 @@ where
 }
 
 /// Extension methods for `Merge<Tree>`.
-pub(crate) trait TreeMergeExt: Sized {
+pub trait TreeMergeExt: Sized {
     /// The directory that is shared by all trees in the merge.
     fn dir(&self) -> &RepoPath;
 
