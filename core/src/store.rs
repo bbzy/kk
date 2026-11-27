@@ -213,7 +213,31 @@ impl Store {
 
     /// Reads a commit, using the cache if possible.
     pub async fn get_commit_async(self: &Arc<Self>, id: &CommitId) -> BackendResult<Commit> {
-        let data = self.get_backend_commit(id).await?;
+        self.get_commit_with_preloaded(id, None).await
+    }
+
+    /// Loads a commit through the normal cache, optionally reusing data already
+    /// read from the same backend with the same history projection and metadata.
+    pub async fn get_commit_with_preloaded(
+        self: &Arc<Self>,
+        id: &CommitId,
+        preloaded: Option<&Arc<backend::Commit>>,
+    ) -> BackendResult<Commit> {
+        let data = self
+            .commit_cache
+            .get_or_load(id, || {
+                let store = self.clone();
+                let id = id.clone();
+                let preloaded = preloaded.cloned();
+                async move {
+                    if let Some(commit) = preloaded {
+                        Ok(commit)
+                    } else {
+                        store.backend.read_commit(&id).await.map(Arc::new)
+                    }
+                }
+            })
+            .await?;
         Ok(Commit::new(self.clone(), id.clone(), data))
     }
 
@@ -224,22 +248,6 @@ impl Store {
         if !ids.is_empty() {
             self.backend.prefetch_commit_metadata(&ids);
         }
-    }
-
-    async fn get_backend_commit(
-        self: &Arc<Self>,
-        id: &CommitId,
-    ) -> BackendResult<Arc<backend::Commit>> {
-        self.commit_cache
-            .get_or_load(id, || {
-                let store = self.clone();
-                let id = id.clone();
-                async move {
-                    let commit = store.backend.read_commit(&id).await?;
-                    Ok(Arc::new(commit))
-                }
-            })
-            .await
     }
 
     /// Writes a commit to the backend, optionally signing it. The commit must

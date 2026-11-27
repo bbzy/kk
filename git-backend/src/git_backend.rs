@@ -14,6 +14,7 @@
 
 #![expect(missing_docs)]
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt::Debug;
@@ -989,10 +990,29 @@ impl GitBackend {
     ///
     /// The `head_ids` may contain commits that have already been imported, but
     /// the caller should filter them out to eliminate redundant I/O processing.
-    #[tracing::instrument(skip(self, head_ids))]
     pub fn import_head_commits<'a>(
         &self,
         head_ids: impl IntoIterator<Item = &'a CommitId>,
+    ) -> BackendResult<()> {
+        self.import_head_commits_inner(head_ids, None)
+    }
+
+    /// Imports Git metadata and retains a bounded set of freshly imported commits
+    /// for immediate indexing. Shallow and projected histories use normal reads.
+    pub fn import_head_commits_for_index<'a>(
+        &self,
+        head_ids: impl IntoIterator<Item = &'a CommitId>,
+    ) -> BackendResult<HashMap<CommitId, Arc<Commit>>> {
+        let mut commits = HashMap::new();
+        self.import_head_commits_inner(head_ids, Some(&mut commits))?;
+        Ok(commits)
+    }
+
+    #[tracing::instrument(name = "import_head_commits", skip_all)]
+    fn import_head_commits_inner<'a>(
+        &self,
+        head_ids: impl IntoIterator<Item = &'a CommitId>,
+        imported: Option<&mut HashMap<CommitId, Arc<Commit>>>,
     ) -> BackendResult<()> {
         let head_ids: HashSet<&CommitId> = head_ids
             .into_iter()
@@ -1016,12 +1036,17 @@ impl GitBackend {
             "import extra metadata entries"
         );
         let mut mut_table = self.extra_metadata_mutation()?;
+        let shallow_roots = self.shallow_root_ids(&locked_repo)?;
+        let graph = self.history_graph()?;
+        let imported = imported.filter(|_| shallow_roots.is_empty() && graph.is_none());
         import_extra_metadata_entries_from_heads(
             &locked_repo,
             &mut mut_table,
             &head_ids,
-            self.shallow_root_ids(&locked_repo)?,
-            self.history_graph()?,
+            shallow_roots,
+            graph,
+            &self.root_commit_id,
+            imported,
         )?;
         mut_table.finish(self)
     }
@@ -1798,7 +1823,13 @@ fn import_extra_metadata_entries_from_heads(
     head_ids: &HashSet<&CommitId>,
     shallow_roots: &[CommitId],
     graph: Option<&crate::history::HistoryGraph>,
+    root_commit_id: &CommitId,
+    mut imported: Option<&mut HashMap<CommitId, Arc<Commit>>>,
 ) -> BackendResult<()> {
+    // Charge a conservative expansion of the decoded bytes, plus the commit,
+    // Arc and map entry. Commits outside the one-shot budget use normal reads.
+    const RETAINED_COMMIT_BUDGET: usize = 16 * 1024 * 1024;
+    let mut remaining = RETAINED_COMMIT_BUDGET;
     let mut work_ids = Vec::new();
     for &id in head_ids {
         if mut_table.get(id.as_bytes())?.is_none() {
@@ -1821,11 +1852,37 @@ fn import_extra_metadata_entries_from_heads(
                 .retain(|parent| !missing.contains(&parent.hex()));
         }
         mut_table.insert(id.to_bytes(), serialize_extras(&commit))?;
-        for id in commit.parents {
+        let parents = if let Some(imported) = imported.as_deref_mut() {
+            let cost =
+                git_object.data.len().saturating_mul(4).saturating_add(
+                    size_of::<Commit>() + size_of::<(CommitId, Arc<Commit>)>() + 64,
+                );
+            if cost <= remaining {
+                remaining -= cost;
+                let parents = commit.parents.clone();
+                if commit.parents.is_empty() {
+                    commit.parents.push(root_commit_id.clone());
+                }
+                imported.insert(id, Arc::new(commit));
+                parents
+            } else {
+                commit.parents
+            }
+        } else {
+            commit.parents
+        };
+        for id in parents {
             if mut_table.get(id.as_bytes())?.is_none() {
                 work_ids.push(id);
             }
         }
+    }
+    if let Some(imported) = imported {
+        tracing::debug!(
+            retained_commits = imported.len(),
+            estimated_bytes = RETAINED_COMMIT_BUDGET - remaining,
+            "retained imported Git commits"
+        );
     }
     Ok(())
 }
@@ -4098,7 +4155,17 @@ mod tests {
         let commit_id = CommitId::from_bytes(git_commit_id.as_bytes());
 
         // Ref creation shouldn't fail because of duplicated head ids.
-        backend.import_head_commits([&commit_id, &commit_id])?;
+        let imported = backend.import_head_commits_for_index([&commit_id, &commit_id])?;
+        assert_eq!(imported.len(), 1);
+        assert_eq!(
+            imported[&commit_id].as_ref(),
+            &backend.read_commit(&commit_id).block_on()?
+        );
+        assert!(
+            backend
+                .import_head_commits_for_index([&commit_id])?
+                .is_empty()
+        );
         assert!(
             git_repo
                 .references()?

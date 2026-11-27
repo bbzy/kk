@@ -1577,6 +1577,16 @@ impl MutableRepo {
     /// Adds the given `heads` and ancestor commits to the index without making
     /// them visible. Returns newly-indexed commits.
     pub async fn index_commits(&mut self, heads: &[Commit]) -> BackendResult<Vec<Commit>> {
+        let store = self.store().clone();
+        self.index_commits_with(heads, async |id| store.get_commit_async(id).await)
+            .await
+    }
+
+    pub(crate) async fn index_commits_with(
+        &mut self,
+        heads: &[Commit],
+        load_commit: impl AsyncFn(&CommitId) -> BackendResult<Commit>,
+    ) -> BackendResult<Vec<Commit>> {
         let index = self.index();
         let missing_heads: Vec<_> = stream::iter(heads)
             .map(async move |commit| (commit, index.has_id(commit.id()).await))
@@ -1594,12 +1604,7 @@ impl MutableRepo {
             async |CommitByCommitterTimestamp(commit)| {
                 stream::iter(commit.parent_ids())
                     .filter_map(async |id| match index.has_id(id).await {
-                        Ok(false) => Some(
-                            self.store()
-                                .get_commit_async(id)
-                                .await
-                                .map(CommitByCommitterTimestamp),
-                        ),
+                        Ok(false) => Some(load_commit(id).await.map(CommitByCommitterTimestamp)),
                         Ok(true) => None,
                         // TODO: indexing error shouldn't be a "BackendError"
                         Err(err) => Some(Err(BackendError::Other(err.into()))),

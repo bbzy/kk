@@ -395,7 +395,7 @@ async fn fetch_new_remote(
             &mut GitSubprocessUi::new(ui),
             depth.map(git::GitFetchDepth::Depth),
         )?;
-        let import_stats = git_fetch.import_refs().await?;
+        let import_stats = git_fetch.import_refs_for_clone().await?;
 
         let default_branch = git_fetch.get_default_branch(remote_name)?;
         (default_branch, import_stats)

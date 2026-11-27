@@ -568,16 +568,17 @@ pub async fn import_some_refs(
 
     // Exclude real remote tags, which should never be updated by Git.
     let refs_to_import = diff_refs_to_import(mut_repo.view(), &git_repo, git_ref_filter)?;
-    import_refs_inner(mut_repo, refs_to_import, options).await
+    import_refs_inner(mut_repo, refs_to_import, options, false).await
 }
 
 async fn import_refs_inner(
     mut_repo: &mut MutableRepo,
     refs_to_import: RefsToImport,
     options: &GitImportOptions,
+    preload_commits: bool,
 ) -> Result<GitImportStats, GitImportError> {
-    let store = mut_repo.store();
-    let git_backend = get_git_backend(store).expect("backend type should have been tested");
+    let store = mut_repo.store().clone();
+    let git_backend = get_git_backend(&store).expect("backend type should have been tested");
 
     let RefsToImport {
         changed_git_refs,
@@ -615,7 +616,22 @@ async fn import_refs_inner(
         })
         .try_collect()
         .await?;
-    let heads_imported = git_backend.import_head_commits(missing_head_ids).is_ok();
+    let (heads_imported, imported_for_index) = if preload_commits {
+        match git_backend.import_head_commits_for_index(missing_head_ids) {
+            Ok(commits) => (true, commits),
+            Err(_) => (false, HashMap::new()),
+        }
+    } else {
+        (
+            git_backend.import_head_commits(missing_head_ids).is_ok(),
+            HashMap::new(),
+        )
+    };
+    let load_commit = async |id: &CommitId| {
+        store
+            .get_commit_with_preloaded(id, imported_for_index.get(id))
+            .await
+    };
 
     // Import new remote heads
     let mut head_commits = Vec::new();
@@ -630,7 +646,7 @@ async fn import_refs_inner(
                 .import_head_commits([id])
                 .map_err(missing_ref_err)?;
         }
-        store.get_commit_async(id).await.map_err(missing_ref_err)
+        load_commit(id).await.map_err(missing_ref_err)
     };
     // Uses iter_changed_refs() instead of new_referenced_heads to report error
     // with ref name.
@@ -642,7 +658,10 @@ async fn import_refs_inner(
     }
     // It's unlikely the imported commits were missing, but I/O-related error
     // can still occur.
-    let imported_commits = mut_repo.index_commits(&head_commits).await?;
+    let imported_commits = mut_repo
+        .index_commits_with(&head_commits, load_commit)
+        .await?;
+    drop(imported_for_index);
     mut_repo.add_heads(&head_commits).await?;
 
     // Apply the change that happened in git since last time we imported refs.
@@ -1728,6 +1747,16 @@ impl GitFetchImport {
         mut_repo: &mut MutableRepo,
         options: &GitImportOptions,
     ) -> Result<GitImportStats, GitImportError> {
+        self.import_refs_with_options(mut_repo, options, false)
+            .await
+    }
+
+    async fn import_refs_with_options(
+        &mut self,
+        mut_repo: &mut MutableRepo,
+        options: &GitImportOptions,
+        preload_commits: bool,
+    ) -> Result<GitImportStats, GitImportError> {
         let git_repo = get_git_repo(mut_repo.store())?;
         let refs_to_import = diff_refs_to_import(mut_repo.view(), &git_repo, |kind, symbol| {
             self.refs
@@ -1738,7 +1767,7 @@ impl GitFetchImport {
                     GitRefKind::Tag => fetched.tag_matcher.is_match(symbol.name.as_str()),
                 })
         })?;
-        let stats = import_refs_inner(mut_repo, refs_to_import, options).await?;
+        let stats = import_refs_inner(mut_repo, refs_to_import, options, preload_commits).await?;
         self.refs.clear();
         Ok(stats)
     }
@@ -2199,6 +2228,14 @@ impl<'a> GitFetch<'a> {
     pub async fn import_refs(&mut self) -> Result<GitImportStats, GitImportError> {
         self.fetched
             .import_refs(self.mut_repo, self.import_options)
+            .await
+    }
+
+    /// Imports fetched refs into a new clone, reusing fresh commit data for indexing.
+    #[tracing::instrument(name = "import_refs", skip(self))]
+    pub async fn import_refs_for_clone(&mut self) -> Result<GitImportStats, GitImportError> {
+        self.fetched
+            .import_refs_with_options(self.mut_repo, self.import_options, true)
             .await
     }
 
