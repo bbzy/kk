@@ -25,6 +25,7 @@ use std::ops::Range;
 use std::slice;
 
 use bstr::BStr;
+use bstr::ByteSlice as _;
 use hashbrown::HashTable;
 use itertools::Itertools as _;
 use smallvec::SmallVec;
@@ -32,7 +33,7 @@ use smallvec::smallvec;
 
 /// Splits `text` into lines, including the trailing newline of each line.
 pub fn find_line_ranges(text: &[u8]) -> Vec<Range<usize>> {
-    text.split_inclusive(|b| *b == b'\n')
+    text.lines_with_terminator()
         .scan(0, |total, line| {
             let start = *total;
             *total += line.len();
@@ -1073,6 +1074,34 @@ mod tests {
     #[test]
     fn test_find_line_ranges_multiple_lines() {
         assert_eq!(find_line_ranges(b"a\nbb\nccc\n"), vec![0..2, 2..5, 5..9]);
+    }
+
+    #[test]
+    fn test_find_line_ranges_preserves_crlf_blank_lines_and_arbitrary_bytes() {
+        let text = b"\0\xff\r\n\n\r\x80";
+        assert_eq!(find_line_ranges(text), vec![0..4, 4..5, 5..7]);
+
+        let text: Vec<_> = (0..=u8::MAX).collect();
+        for end in 0..=text.len() {
+            let prefix = &text[..end];
+            let ranges = find_line_ranges(prefix);
+            assert!(
+                ranges
+                    .into_iter()
+                    .map(|range| &prefix[range])
+                    .eq(prefix.split_inclusive(|&byte| byte == b'\n'))
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_line_ranges_long_lines() {
+        let mut text = vec![0xff; 128 * 1024];
+        text[64 * 1024] = b'\n';
+        assert_eq!(
+            find_line_ranges(&text),
+            vec![0..64 * 1024 + 1, 64 * 1024 + 1..text.len()]
+        );
     }
 
     #[test]
