@@ -36,6 +36,9 @@ pub struct HistoryGraph {
     pub generation: u64,
     /// Original parent IDs omitted from each child's locally traversable graph.
     pub missing: BTreeMap<String, BTreeSet<String>>,
+    /// Boundaries introduced by native Git rather than a KK history operation.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub native: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +70,9 @@ impl HistoryGraph {
     pub fn validate(&self) -> io::Result<()> {
         if self.version != 2 {
             return Err(io::Error::other("Unsupported partial history version"));
+        }
+        if self.native.iter().any(|id| !self.missing.contains_key(id)) {
+            return Err(io::Error::other("Invalid native shallow boundary"));
         }
         for (child, parents) in &self.missing {
             let child_id = CommitId::try_from_hex(child)
@@ -210,6 +216,18 @@ impl ShallowState {
                 missing.insert(id.hex(), parents);
             }
         }
+        let native = git
+            .shallow_commits()
+            .map_err(|err| BackendError::Other(err.into()))?
+            .into_iter()
+            .flat_map(|ids| ids.iter().map(ToString::to_string).collect::<Vec<_>>())
+            .filter(|id| {
+                missing.contains_key(id)
+                    && self.graph.as_ref().is_none_or(|graph| {
+                        graph.native.contains(id) || !graph.missing.contains_key(id)
+                    })
+            })
+            .collect();
         let generation = self
             .graph
             .as_ref()
@@ -218,6 +236,7 @@ impl ShallowState {
             version: 2,
             generation,
             missing,
+            native,
         });
         Ok(())
     }
@@ -327,6 +346,7 @@ mod tests {
             let mut state = ShallowState {
                 graph: Some(HistoryGraph {
                     version: 2,
+                    native: Default::default(),
                     generation: 1,
                     missing: BTreeMap::new(),
                 }),

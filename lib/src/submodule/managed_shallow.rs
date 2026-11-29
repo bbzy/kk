@@ -34,6 +34,8 @@ struct Entry {
     retained: Vec<String>,
     #[serde(alias = "discarded")]
     to_prune: Vec<String>,
+    #[serde(default)]
+    patch_commits: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -83,7 +85,7 @@ pub(crate) fn resume(owner: &MetadataSession) -> io::Result<()> {
 /// Plans all registered modules before projecting boundaries or deleting objects.
 /// Callers hold the owner's exclusive maintenance lock; publication remains with
 /// the root command. Preview reads raw Git history without importing KK extras.
-pub fn collect(
+pub async fn collect(
     repo: &ReadonlyRepo,
     repository: &Path,
     settings: &UserSettings,
@@ -179,6 +181,9 @@ pub fn collect(
                 {
                     let mut reference = reference.map_err(io::Error::other)?;
                     let name = reference.name().as_bstr().to_vec();
+                    if name.starts_with(GitBackend::PATCH_REF_NAMESPACE.as_bytes()) {
+                        continue;
+                    }
                     let commit = match reference.peel_to_commit() {
                         Ok(commit) => CommitId::from_bytes(commit.id.as_bytes()),
                         Err(_) if name.starts_with(b"refs/tags/") => continue,
@@ -202,10 +207,17 @@ pub fn collect(
                     state
                         .set_retained(&git, &plan.retained)
                         .map_err(io::Error::other)?;
+                    let patch_commits = plan.patch_candidates(&history);
+                    if !dry_run {
+                        crate::shallow::preserve_patches(&store, None, backend, &patch_commits)
+                            .await
+                            .map_err(io::Error::other)?;
+                    }
                     let entry = Entry {
                         module: id,
                         retained: plan.retained.iter().map(|id| id.hex()).collect(),
                         to_prune: plan.to_prune.iter().map(|id| id.hex()).collect(),
+                        patch_commits: patch_commits.iter().map(|id| id.hex()).collect(),
                     };
                     plans.push((store.clone(), state, plan.to_prune, entry));
                 }
@@ -258,6 +270,8 @@ pub fn collect(
                     })
                     .collect::<io::Result<BTreeSet<_>>>()
             };
+            crate::patch::verify_saved(backend, &parse(&entry.patch_commits)?)
+                .map_err(io::Error::other)?;
             let retained = parse(&entry.retained)?;
             let to_prune = parse(&entry.to_prune)?;
             backend

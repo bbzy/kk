@@ -258,7 +258,8 @@ pub(crate) async fn shallow_submodules(
             command.settings(),
             cutoff,
             args.dry_run,
-        )?;
+        )
+        .await?;
         writeln!(
             ui.status(),
             "{} {commits} commits in {modules} managed submodules.",

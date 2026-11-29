@@ -246,6 +246,14 @@ pub(crate) async fn diff_trees(
             .try_collect()
             .await?;
 
+        if let ([root], [head]) = (roots.as_slice(), heads.as_slice())
+            && root.id() == head.id()
+        {
+            let (base, copies) =
+                crate::diff_util::commit_patch_inputs(repo.as_ref(), head, matcher).await?;
+            return Ok((base, head.tree(), copies));
+        }
+
         // Collect parents outside of revset to preserve parent order
         let parents = try_join_all(roots.iter().map(|c| c.complete_parents()))
             .await?

@@ -24,6 +24,7 @@ use jj_lib::shallow::ShallowWorkspace;
 use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
 use crate::command_error::user_error;
+use crate::command_error::user_error_with_message;
 use crate::revset_util::RevsetExpressionEvaluator;
 use crate::time_util::parse_date_argument;
 use crate::ui::Ui;
@@ -238,7 +239,7 @@ async fn shallow_at_impl(
             writeln!(ui.status(), "No history can be removed.")?;
             return Ok(());
         }
-        let mut boundaries = plan.boundaries;
+        let mut boundaries = plan.boundaries.clone();
         for id in backend
             .git_repo()
             .shallow_commits()
@@ -265,6 +266,10 @@ async fn shallow_at_impl(
             )?;
             return Ok(());
         }
+        let patch_commits = plan.patch_candidates(&history);
+        shallow::preserve_patches(repo.store(), Some(repo.index()), backend, &patch_commits)
+            .await
+            .map_err(|err| user_error_with_message("Cannot preserve original patches", err))?;
         let op = op_store::Operation {
             view_id: repo.operation().view_id().clone(),
             parents: vec![loader.op_store().root_operation_id().clone()],
@@ -289,6 +294,7 @@ async fn shallow_at_impl(
             boundaries,
             retained: plan.retained,
             to_prune: plan.to_prune,
+            patch_commits,
             workspaces: records,
             bytes_before: shallow::storage_bytes(&git_path.join("objects"))?,
         };
@@ -352,6 +358,7 @@ async fn shallow_at_impl(
         }
         locked_workspaces.push(locked);
     }
+    jj_lib::patch::verify_saved(backend, &journal.patch_commits)?;
     let mut state = backend.history_state()?.clone();
 
     state.set_retained(&backend.git_repo(), &journal.retained)?;

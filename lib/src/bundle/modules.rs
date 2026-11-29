@@ -33,6 +33,7 @@ use crate::merged_tree::MergedTree;
 use crate::metadata::Identity;
 use crate::metadata::ROOT;
 use crate::object_id::ObjectId as _;
+use crate::patch;
 use crate::repo::Repo;
 use crate::repo_path::RepoPath;
 use crate::store::Store;
@@ -279,6 +280,12 @@ impl Exports {
                         ),
                     });
                 }
+                let baseline = patch::capture_from_store(&commit).await?;
+                for tree in baseline.roots() {
+                    entry
+                        .roots
+                        .insert(super::parse_oid(tree, entry.store.commit_id_length())?);
+                }
                 entry.commits.insert(
                     id.clone(),
                     super::snapshot::SnapshotCommit {
@@ -286,6 +293,7 @@ impl Exports {
                         parents: raw.parents.iter().map(|id| id.hex()).collect(),
                         change_id: commit.change_id().hex(),
                         tree: snapshot,
+                        patch: Some(baseline),
                     },
                 );
             }
@@ -324,7 +332,9 @@ impl Exports {
             entry.pointers = super::payload_pointers_from_trees(
                 &entry.store,
                 &entry.directory,
-                data.commits.iter().map(|commit| &commit.tree),
+                data.commits
+                    .iter()
+                    .flat_map(|c| [&c.tree, &c.patch.as_ref().unwrap().tree]),
                 true,
                 cancel,
             )
@@ -376,6 +386,7 @@ impl Exports {
                             Ok(super::sync::ModuleCommit {
                                 id: record.id.clone(),
                                 metadata: commit_fingerprint(record)?,
+                                patch: patch_fingerprint(record.baseline()?)?,
                             })
                         })
                         .collect::<Result<Vec<_>>>()?
@@ -534,8 +545,36 @@ impl Exports {
 }
 
 pub(super) fn commit_fingerprint(record: &super::snapshot::SnapshotCommit) -> Result<String> {
-    let bytes = serde_json::to_vec(record)?;
+    let mut record = record.clone();
+    record.patch = None;
+    let bytes = serde_json::to_vec(&record)?;
     Ok(super::hash_bytes(&mut io::Cursor::new(&bytes), bytes.len() as u64)?.to_string())
+}
+
+pub(super) fn patch_fingerprint(baseline: &patch::PatchBaseline) -> Result<String> {
+    let bytes = serde_json::to_vec(baseline)?;
+    Ok(super::hash_bytes(&mut io::Cursor::new(&bytes), bytes.len() as u64)?.to_string())
+}
+
+pub(super) async fn has_offered_patch(
+    backend: &crate::git_backend::GitBackend,
+    commit: &crate::commit::Commit,
+    offered: &str,
+) -> Result<bool> {
+    let id = commit.id();
+    let baseline = if let Some(saved) = patch::saved(backend, id)? {
+        saved
+    } else {
+        let parents = backend.raw_parent_ids(id)?;
+        if !parents.is_empty() && (parents.len() > 1 || parents != commit.parent_ids()) {
+            return Ok(false);
+        }
+        patch::capture_from_store(commit).await?
+    };
+    if patch_fingerprint(&baseline)? != offered {
+        return Err(invalid(format!("Original patch baseline differs for {id}")));
+    }
+    Ok(true)
 }
 
 /// Resolves existing receiver bindings without registering modules or creating stores.
@@ -664,6 +703,7 @@ pub(super) async fn missing(
             cancel.check()?;
             let oid = super::parse_oid(&record.id, hash_len)?;
             super::parse_oid(&record.metadata, 32)?;
+            super::parse_oid(&record.patch, 32)?;
             if oid.is_null() || !commits.insert(&record.id) || !objects.contains(&record.id) {
                 return Err(invalid("Invalid module sync commit"));
             }
@@ -685,8 +725,15 @@ pub(super) async fn missing(
                         parents: raw.parents.iter().map(|id| id.hex()).collect(),
                         change_id: commit.change_id().hex(),
                         tree: TreeSnapshot::from_tree(&commit.tree()),
+                        patch: None,
                     };
-                    present = commit_fingerprint(&metadata)? == record.metadata;
+                    if commit_fingerprint(&metadata)? != record.metadata {
+                        return Err(invalid(
+                            "Existing module commit metadata differs from the sync offer",
+                        ));
+                    }
+                    let backend = get_git_backend(store).map_err(|err| invalid(err.to_string()))?;
+                    present = has_offered_patch(backend, &commit, &record.patch).await?;
                 }
             }
 
@@ -1014,6 +1061,7 @@ fn install_impl<'a>(
                 .try_to_commit_ref()
                 .map_err(|err| invalid(err.to_string()))?;
             roots.insert(raw.tree());
+            roots.extend(record.patch_roots(repo.store().commit_id_length())?);
             let tree = record.tree.load(repo.store())?;
             if commit.root_tree != *tree.tree_ids()
                 && (!commit.root_tree.is_resolved() || tree.tree_ids().is_resolved())
@@ -1153,12 +1201,22 @@ fn install_impl<'a>(
             cancel,
         )?;
         super::install_payloads(backend, pointers, directory, cancel)?;
+        let data = manifests[index]
+            .data
+            .as_ref()
+            .expect("validated module manifest");
+        for (record, (id, _)) in data.commits.iter().zip(commits) {
+            cancel.check()?;
+            record.baseline()?.save(backend, id)?;
+        }
+
         install_history(backend, commits, &retained, defer, cancel)?;
         if defer {
             backend.stage_bundle_metadata(commits)?;
             projections.push(Projection {
                 module: *id,
                 commits: commits.iter().map(|(id, _)| id.hex()).collect(),
+                patches: true,
             });
         } else {
             backend.import_bundle_metadata(commits)?;
@@ -1172,6 +1230,8 @@ fn install_impl<'a>(
 pub(super) struct Projection {
     module: Identity,
     commits: Vec<String>,
+    #[serde(default)]
+    patches: bool,
 }
 
 pub(super) fn project(
@@ -1199,6 +1259,9 @@ pub(super) fn project(
                     .map(|oid| CommitId::from_bytes(oid.as_bytes()))
             })
             .collect::<Result<Vec<_>>>()?;
+        if projection.patches {
+            patch::verify_saved(backend, &ids.iter().cloned().collect())?;
+        }
         backend
             .history_state()?
             .write_git_boundaries(backend.git_repo_path())?;
@@ -1274,7 +1337,10 @@ pub(super) fn verify_offer(
             }
 
             for (record, identity) in data.commits.iter().zip(&offered.commits) {
-                if record.id != identity.id || commit_fingerprint(record)? != identity.metadata {
+                if record.id != identity.id
+                    || commit_fingerprint(record)? != identity.metadata
+                    || patch_fingerprint(record.baseline()?)? != identity.patch
+                {
                     return Err(invalid("Module metadata differs from the sync offer"));
                 }
             }
@@ -1346,6 +1412,7 @@ fn install_history(
         }
         state.graph = Some(crate::shallow::HistoryGraph {
             version: 2,
+            native: missing.keys().cloned().collect(),
             generation: 0,
             missing,
         });
@@ -1381,6 +1448,7 @@ fn install_history(
         parents.retain(|parent| !selected.contains(parent));
     }
     graph.missing.retain(|_, parents| !parents.is_empty());
+    graph.native.retain(|id| graph.missing.contains_key(id));
     if graph.missing != previous {
         graph.generation = graph
             .generation

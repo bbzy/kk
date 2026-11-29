@@ -660,14 +660,8 @@ impl<'a> DiffRenderer<'a> {
         matcher: &dyn Matcher,
         width: usize,
     ) -> Result<(), DiffRenderError> {
-        let from_tree = commit.parent_tree(self.repo.index()).await?;
+        let (from_tree, copy_records) = commit_patch_inputs(self.repo, commit, matcher).await?;
         let to_tree = commit.tree();
-        let mut copy_records = CopyRecords::default();
-        for parent_id in commit.parent_ids() {
-            let records =
-                get_copy_records(self.repo.store(), parent_id, commit.id(), matcher).await?;
-            copy_records.add_records(records);
-        }
         self.show_diff(
             ui,
             formatter,
@@ -705,6 +699,45 @@ pub async fn check_diff_revset_has_no_gaps(
         );
     }
     Ok(())
+}
+
+pub async fn commit_patch_inputs(
+    repo: &dyn Repo,
+    commit: &Commit,
+    matcher: &dyn Matcher,
+) -> BackendResult<(MergedTree, CopyRecords)> {
+    let mut records = CopyRecords::default();
+    if let Ok(backend) = jj_lib::git::get_git_backend(repo.store()) {
+        if let Some(baseline) = jj_lib::patch::saved(backend, commit.id())? {
+            let parents = backend.raw_parent_ids(commit.id())?;
+            let trees = baseline.copy_trees(repo.store().commit_id_length())?;
+            for (parent, tree) in parents.iter().zip(&trees) {
+                let copies = backend.patch_copy_records(
+                    None,
+                    parent,
+                    commit.id(),
+                    tree,
+                    commit.tree_ids().first(),
+                )?;
+                records.add_records(
+                    copies
+                        .try_filter(|record| future::ready(matcher.matches(&record.target)))
+                        .try_collect::<Vec<_>>()
+                        .await?,
+                );
+            }
+            return Ok((baseline.tree(repo.store())?, records));
+        }
+        if backend.is_native_shallow_root(commit.id())? {
+            return Ok((repo.store().empty_merged_tree(), records));
+        }
+    }
+
+    let tree = commit.parent_tree(repo.index()).await?;
+    for parent in commit.parent_ids() {
+        records.add_records(get_copy_records(repo.store(), parent, commit.id(), matcher).await?);
+    }
+    Ok((tree, records))
 }
 
 pub async fn get_copy_records(

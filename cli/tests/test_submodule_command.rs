@@ -90,6 +90,7 @@ fn test_owner_migration_preserves_partial_history() -> testutils::TestResult {
     let state = jj_lib::shallow::ShallowState {
         graph: Some(jj_lib::shallow::HistoryGraph {
             version: 2,
+            native: Default::default(),
             generation: 17,
             ..Default::default()
         }),
@@ -4390,7 +4391,7 @@ fn test_submodule_shallow_preserves_pins_and_work(cached: bool, interrupted: boo
         .success();
     let child = env.work_dir("parent/child");
     let git_path = child.git_dir();
-    parent.run_jj(["workspace", "add", "../second"]).success();
+    parent.run_jj(["workspace", "add", "-r", "@-", "../second"]).success();
     let second = env.work_dir("second");
     second.run_jj(["submodule", "load"]).success();
     let second_before = current(&env, "second/child");

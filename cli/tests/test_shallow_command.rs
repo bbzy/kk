@@ -1688,6 +1688,94 @@ fn test_shallow_default_keeps_only_the_immutable_head_and_allows_new() {
 }
 
 #[test]
+fn test_shallow_preserves_conflict_patch_after_cutting_an_older_merge_base() {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    let left = git::add_commit(
+        &fixture.remote,
+        "refs/heads/left",
+        "file",
+        b"left\n",
+        "left",
+        &[fixture.boundary],
+    );
+    let right = git::add_commit(
+        &fixture.remote,
+        "refs/heads/right",
+        "file",
+        b"right\n",
+        "right",
+        &[fixture.boundary],
+    );
+    let merge = git::add_commit(
+        &fixture.remote,
+        "refs/heads/merged",
+        "file",
+        b"resolution\n",
+        "merge",
+        &[left.commit_id, right.commit_id],
+    )
+    .commit_id
+    .to_string();
+    work.run_jj(["fetch"]).success();
+    let commands = [
+        vec!["show", "-T", "", "--git", &merge],
+        vec!["diff", "--git", "-r", &merge],
+        vec!["log", "-T", "", "--no-graph", "-p", "--git", "-r", &merge],
+    ];
+    let before = commands
+        .iter()
+        .map(|args| work.run_jj(args).success())
+        .collect::<Vec<_>>();
+    assert!(before[0].stdout.raw().contains("+resolution"));
+    work.run_jj(["shallow"]).success();
+    assert!(
+        git::open(work.git_dir())
+            .find_commit(fixture.boundary)
+            .is_err()
+    );
+    assert_eq!(
+        target(&work, &format!("{merge}- & left@origin")),
+        left.commit_id.to_string()
+    );
+    assert_eq!(
+        target(&work, &format!("{merge}- & right@origin")),
+        right.commit_id.to_string()
+    );
+    work.run_jj(["util", "gc"]).success();
+    for (args, expected) in commands.iter().zip(before) {
+        assert_eq!(
+            work.run_jj(args).success().stdout.raw(),
+            expected.stdout.raw()
+        );
+    }
+}
+
+#[test]
+fn test_native_shallow_root_patch_matches_git() {
+    let env = TestEnvironment::default();
+    let (_, commits) = setup_dated(&env, "sha1", Some("1"));
+    let work = env.work_dir("repo");
+    let id = commits[3].to_string();
+    let git = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(work.git_dir())
+        .args(["show", "--format=", "--name-status", &id])
+        .output()
+        .unwrap();
+    assert!(git.status.success());
+    let kk = work.run_jj(["show", "-T", "", "--summary", &id]).success();
+    assert_eq!(
+        kk.stdout.raw().split_whitespace().collect::<Vec<_>>(),
+        std::str::from_utf8(&git.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+    );
+}
+
+#[test]
 fn test_shallow_preserves_an_old_tag_without_keeping_its_parent() {
     let env = TestEnvironment::default();
     let (remote, commits) = setup_dated(&env, "sha1", None);
@@ -2038,9 +2126,8 @@ fn test_shallow_exact_diffs_use_available_merge_bases() {
     for filter in [changed, added, removed, lines, "empty()"] {
         assert_eq!(target(&work, &format!("{boundary} & {filter}")), "");
     }
-    let exact = work.run_jj(["diff", "-r", &boundary, "--name-only"]);
-    assert!(!exact.status.success());
-    assert!(exact.stderr.raw().contains("missing parent history"));
+    work.run_jj(["diff", "-r", &boundary, "--name-only"])
+        .success();
     work.run_jj([
         "diff",
         "--from",
@@ -2217,10 +2304,31 @@ fn test_partial_fetch_reconnects_merge_parents_independently() {
             .find_commit(fixture.discarded)
             .is_err()
     );
+    let operation = work.current_operation_id();
+    let failed = work.run_jj(["shallow"]);
+    assert!(!failed.status.success());
+    assert!(
+        failed
+            .stderr
+            .raw()
+            .contains("Deepen the source history first")
+    );
+    assert_eq!(operation, work.current_operation_id());
+    assert!(git::open(work.git_dir()).find_commit(p.commit_id).is_ok());
+    assert!(git::open(work.git_dir()).find_commit(q.commit_id).is_ok());
+
+    work.run_jj(["fetch", "--commit", &fixture.discarded.to_string()])
+        .success();
+    let args = ["show", "-T", "", "--git", &m.commit_id.to_string()];
+    let expected = work.run_jj(args).success();
     work.run_jj(["shallow"]).success();
     assert!(git::open(work.git_dir()).find_commit(p.commit_id).is_err());
     assert!(git::open(work.git_dir()).find_commit(q.commit_id).is_err());
     assert_eq!(target(&work, "m@origin"), m.commit_id.to_string());
+    assert_eq!(
+        work.run_jj(args).success().stdout.raw(),
+        expected.stdout.raw()
+    );
 }
 
 #[test]

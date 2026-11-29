@@ -200,6 +200,140 @@ pub struct GitBackend {
 }
 
 impl GitBackend {
+    /// Namespace for tree-only patch data, separate from commit references.
+    pub const PATCH_REF_NAMESPACE: &str = "refs/jj/patch/";
+
+    /// Reads the metadata of a saved patch baseline.
+    pub fn read_patch_baseline(&self, id: &CommitId) -> BackendResult<Option<Vec<u8>>> {
+        let git = self.lock_git_repo();
+        let name = format!("{}{id}", Self::PATCH_REF_NAMESPACE);
+        let Some(reference) = git.try_find_reference(name.as_str()).map_err(patch_error)? else {
+            return Ok(None);
+        };
+        let target = reference
+            .try_id()
+            .ok_or_else(|| patch_error("Symbolic patch reference"))?;
+        let tree = git.find_tree(target).map_err(patch_error)?;
+        let entry = tree
+            .lookup_entry([b"metadata".as_slice()])
+            .map_err(patch_error)?
+            .ok_or_else(|| patch_error("Missing patch baseline metadata"))?;
+        let blob = git.find_blob(entry.id()).map_err(patch_error)?;
+        Ok(Some(blob.data.clone()))
+    }
+
+    /// Keeps deduplicated patch tree objects alive without keeping any parent commits.
+    pub fn save_patch_baseline(
+        &self,
+        id: &CommitId,
+        metadata: &[u8],
+        roots: impl IntoIterator<Item = TreeId>,
+    ) -> BackendResult<()> {
+        if let Some(previous) = self.read_patch_baseline(id)? {
+            if previous != metadata {
+                return Err(patch_error(format!("Patch baseline differs for {id}")));
+            }
+            return Ok(());
+        }
+
+        let git = self.lock_git_repo();
+        let roots = roots
+            .into_iter()
+            .map(|id| validate_git_object_id(&git, &id))
+            .collect::<BackendResult<std::collections::BTreeSet<_>>>()?;
+        for root in &roots {
+            git.find_tree(*root).map_err(patch_error)?;
+        }
+        let metadata = git.write_blob(metadata).map_err(patch_error)?.detach();
+        let mut entries = roots
+            .into_iter()
+            .filter(|id| *id != gix::ObjectId::empty_tree(git.object_hash()))
+            .map(|oid| gix::objs::tree::Entry {
+                mode: gix::object::tree::EntryKind::Tree.into(),
+                filename: oid.to_string().into(),
+                oid,
+            })
+            .collect_vec();
+        entries.push(gix::objs::tree::Entry {
+            mode: gix::object::tree::EntryKind::Blob.into(),
+            filename: "metadata".into(),
+            oid: metadata,
+        });
+        entries.sort_unstable();
+        let target = git
+            .write_object(gix::objs::Tree { entries })
+            .map_err(patch_error)?;
+        let new = gix::refs::Target::Object(target.detach());
+        let name = format!("{}{id}", Self::PATCH_REF_NAMESPACE);
+        git.edit_references([gix::refs::transaction::RefEdit {
+            change: gix::refs::transaction::Change::Update {
+                log: gix::refs::transaction::LogChange::default(),
+                expected: gix::refs::transaction::PreviousValue::ExistingMustMatch(new.clone()),
+                new,
+            },
+            name: name.try_into().map_err(patch_error)?,
+            deref: false,
+        }])
+        .map_err(patch_error)?;
+        Ok(())
+    }
+
+    /// Detects copy records using the original trees even if a parent was pruned.
+    pub fn patch_copy_records(
+        &self,
+        paths: Option<&[RepoPathBuf]>,
+        root_id: &CommitId,
+        head_id: &CommitId,
+        root_tree_id: &TreeId,
+        head_tree_id: &TreeId,
+    ) -> BackendResult<BoxStream<'_, BackendResult<CopyRecord>>> {
+        // Validate input roots even on a hit. Never wait for a computation while
+        // holding the repository lock: its owner may need the same repository.
+        let object_hash = {
+            let repo = self.lock_git_repo();
+            Self::read_tree_object(&repo, root_tree_id)?;
+            Self::read_tree_object(&repo, head_tree_id)?;
+            repo.object_hash()
+        };
+        let cache =
+            crate::copy_records::CopyRecordCache::new(self.repo_path().to_owned(), object_hash);
+        let records = cache.get_or_compute(root_tree_id, head_tree_id, || {
+            let repo = self.lock_git_repo();
+            let root_tree = Self::read_tree_object(&repo, root_tree_id)?;
+            let head_tree = Self::read_tree_object(&repo, head_tree_id)?;
+            self.detect_copy_records(&root_tree, &head_tree)
+        })?;
+        let records = records
+            .into_iter()
+            .filter_map(|record| record.bind(paths, root_id, head_id).transpose())
+            .collect_vec();
+        Ok(futures::stream::iter(records).boxed())
+    }
+
+    fn remove_patch_baselines(
+        &self,
+        remove: impl Fn(&gix::Repository, &CommitId) -> BackendResult<bool>,
+    ) -> BackendResult<()> {
+        let git = self.lock_git_repo();
+        let refs = git.references().map_err(patch_error)?;
+        let mut edits = Vec::new();
+        for reference in refs
+            .prefixed(Self::PATCH_REF_NAMESPACE)
+            .map_err(patch_error)?
+        {
+            let reference = reference.map_err(patch_error)?.detach();
+            let name = &reference.name.as_bstr()[Self::PATCH_REF_NAMESPACE.len()..];
+            let id = CommitId::try_from_hex(std::str::from_utf8(name).map_err(patch_error)?)
+                .filter(|id| id.as_bytes().len() == git.object_hash().len_in_bytes())
+                .ok_or_else(|| patch_error("Invalid patch reference name"))?;
+            if remove(&git, &id)? {
+                edits.push(to_ref_deletion(reference));
+            }
+        }
+        git.edit_references(edits).map_err(patch_error)?;
+        Ok(())
+    }
+
     /// Verifies every retained snapshot before destructive shallow collection.
     pub fn validate_snapshots(
         &self,
@@ -265,6 +399,7 @@ impl GitBackend {
         retained: &[CommitId],
         discarded: &std::collections::BTreeSet<CommitId>,
     ) -> BackendResult<()> {
+        self.remove_patch_baselines(|_, id| Ok(discarded.contains(id)))?;
         self.gc(retained, SystemTime::now()).await?;
         let repo =
             gix::open(self.git_repo_path()).map_err(|err| BackendError::Other(err.into()))?;
@@ -591,6 +726,17 @@ impl GitBackend {
     pub fn shallow_boundary_ids(&self) -> BackendResult<Vec<CommitId>> {
         let repo = self.lock_git_repo();
         Ok(self.shallow_root_ids(&repo)?.to_vec())
+    }
+
+    /// True only for full cuts introduced by native Git.
+    pub fn is_native_shallow_root(&self, id: &CommitId) -> BackendResult<bool> {
+        if let Some(graph) = self.history_graph()?
+            && graph.missing.contains_key(&id.hex())
+        {
+            return Ok(graph.native.contains(&id.hex()));
+        }
+        let git = self.lock_git_repo();
+        Ok(self.shallow_root_ids(&git)?.binary_search(id).is_ok())
     }
 
     /// Returns this store's consistent view of independently missing edges.
@@ -1629,6 +1775,10 @@ fn to_no_gc_ref_update(id: &CommitId) -> gix::refs::transaction::RefEdit {
     }
 }
 
+fn patch_error(err: impl std::fmt::Display) -> BackendError {
+    BackendError::Other(err.to_string().into())
+}
+
 fn to_ref_deletion(git_ref: gix::refs::Reference) -> gix::refs::transaction::RefEdit {
     let expected = gix::refs::transaction::PreviousValue::ExistingMustMatch(git_ref.target);
     gix::refs::transaction::RefEdit {
@@ -2333,27 +2483,7 @@ impl Backend for GitBackend {
             .root_tree
             .first()
             .clone();
-        // Validate input roots even on a hit. Never wait for a computation while
-        // holding the repository lock: its owner may need the same repository.
-        let object_hash = {
-            let repo = self.lock_git_repo();
-            Self::read_tree_object(&repo, &root_tree_id)?;
-            Self::read_tree_object(&repo, &head_tree_id)?;
-            repo.object_hash()
-        };
-        let cache =
-            crate::copy_records::CopyRecordCache::new(self.repo_path().to_owned(), object_hash);
-        let records = cache.get_or_compute(&root_tree_id, &head_tree_id, || {
-            let repo = self.lock_git_repo();
-            let root_tree = Self::read_tree_object(&repo, &root_tree_id)?;
-            let head_tree = Self::read_tree_object(&repo, &head_tree_id)?;
-            self.detect_copy_records(&root_tree, &head_tree)
-        })?;
-        let records = records
-            .into_iter()
-            .filter_map(|record| record.bind(paths, root_id, head_id).transpose())
-            .collect_vec();
-        Ok(futures::stream::iter(records).boxed())
+        self.patch_copy_records(paths, root_id, head_id, &root_tree_id, &head_tree_id)
     }
 
     /// Perform garbage collection.
@@ -2410,6 +2540,11 @@ impl Backend for GitBackend {
         // Since "git gc" will move loose refs into packed refs, in-memory
         // packed-refs cache should be invalidated without relying on mtime.
         git_repo.refs.force_refresh_packed_buffer().ok();
+        drop(git_repo);
+        self.remove_patch_baselines(|git, id| {
+            let oid = validate_git_object_id(git, id)?;
+            Ok(git.try_find_object(oid).map_err(patch_error)?.is_none())
+        })?;
         Ok(())
     }
 }
@@ -2682,6 +2817,7 @@ mod tests {
         let state = crate::history::ShallowState {
             graph: Some(crate::history::HistoryGraph {
                 version: 2,
+                native: Default::default(),
                 generation: 7,
                 missing: Default::default(),
             }),
@@ -3059,6 +3195,7 @@ mod tests {
         let state = crate::history::ShallowState {
             graph: Some(crate::history::HistoryGraph {
                 version: 2,
+                native: Default::default(),
                 generation: 1,
                 missing: Default::default(),
             }),

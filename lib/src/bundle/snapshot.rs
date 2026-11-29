@@ -3,6 +3,7 @@
 
 //! Exact snapshot imports with recoverable shallow-boundary and index updates.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::fs::File;
@@ -42,6 +43,8 @@ use crate::git::get_git_backend;
 use crate::git_backend::read_bundle_commit;
 use crate::lfs;
 use crate::object_id::ObjectId as _;
+use crate::patch;
+use crate::patch::PatchBaseline;
 use crate::repo::ReadonlyRepo;
 use crate::repo::Repo as _;
 use crate::repo::RepoLoader;
@@ -51,7 +54,7 @@ use crate::settings::UserSettings;
 use crate::shallow;
 use crate::shallow::ShallowState;
 
-pub(super) const MAGIC: &[u8; 8] = b"KKBNDL\0\x03";
+pub(super) const MAGIC: &[u8; 8] = b"KKBNDL\0\x04";
 /// Pending imports block ordinary commands until a bundle receiver resumes them.
 pub const JOURNAL: &str = "bundle-import-journal";
 
@@ -62,6 +65,23 @@ pub(super) struct SnapshotCommit {
     pub parents: Vec<String>,
     pub change_id: String,
     pub tree: TreeSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<PatchBaseline>,
+}
+
+impl SnapshotCommit {
+    pub(super) fn baseline(&self) -> Result<&PatchBaseline> {
+        self.patch
+            .as_ref()
+            .ok_or_else(|| invalid("Snapshot is missing its original patch baseline"))
+    }
+
+    pub(super) fn patch_roots(&self, hash_len: usize) -> Result<Vec<gix::ObjectId>> {
+        self.baseline()?
+            .roots()
+            .map(|id| parse_oid(id, hash_len))
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -98,6 +118,8 @@ impl Manifest {
                 return Err(invalid("Invalid snapshot change ID"));
             }
             commit.tree.validate(hash_len)?;
+            let parent_count = parents.iter().filter(|parent| !parent.is_null()).count();
+            commit.baseline()?.validate(hash_len, parent_count)?;
             result.push(CommitId::from_bytes(id.as_bytes()));
         }
         let mut payloads = BTreeSet::new();
@@ -129,6 +151,10 @@ struct Journal {
     fetch_request: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     modules: Vec<super::modules::Projection>,
+    #[serde(default)]
+    patches: BTreeMap<String, PatchBaseline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patch_view_before: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -222,7 +248,7 @@ pub(crate) async fn recover_owner_import(
     Ok(())
 }
 
-/// Identifies V3 without importing, snapshotting, or changing repository state.
+/// Identifies V4 without importing, snapshotting, or changing repository state.
 pub fn is_snapshot(input: &Path) -> io::Result<bool> {
     let mut magic = [0; 8];
     let mut file = File::open(input)?;
@@ -243,6 +269,19 @@ pub(super) fn verified_object(repo: &gix::Repository, id: gix::ObjectId) -> Resu
         return Err(invalid(format!("Corrupt repository object {id}")));
     }
     Ok(true)
+}
+
+pub(super) fn check_patch_for_import(
+    backend: &crate::git_backend::GitBackend,
+    record: &SnapshotCommit,
+    id: &CommitId,
+) -> Result<()> {
+    if let Some(saved) = patch::saved(backend, id)?
+        && &saved != record.baseline()?
+    {
+        return Err(invalid(format!("Original patch baseline differs for {id}")));
+    }
+    Ok(())
 }
 
 /// Validates and installs immutable objects, then durably records graph publication.
@@ -368,7 +407,9 @@ async fn stage_impl(
     if let Some((inventory, _)) = expected {
         for (record, offered) in manifest.commits.iter().zip(&inventory.commits) {
             cancel.check()?;
-            if super::modules::commit_fingerprint(record)? != offered.metadata {
+            if super::modules::commit_fingerprint(record)? != offered.metadata
+                || super::modules::patch_fingerprint(record.baseline()?)? != offered.patch
+            {
                 return Err(invalid("Snapshot metadata differs from the sync offer"));
             }
         }
@@ -438,6 +479,8 @@ async fn stage_impl(
             .try_to_commit_ref()
             .map_err(|err| invalid(err.to_string()))?;
         roots.push(raw.tree());
+        roots.extend(record.patch_roots(hash_len)?);
+        check_patch_for_import(backend, record, &id)?;
         let tree = record.tree.load(repo.store())?;
         if commit.root_tree != *tree.tree_ids()
             && (!commit.root_tree.is_resolved() || tree.tree_ids().is_resolved())
@@ -596,6 +639,14 @@ async fn stage_impl(
             cached.persist(&path).map_err(|err| err.error)?;
         }
     }
+    let mut patch_view_before = None;
+    for id in &ids {
+        cancel.check()?;
+        if backend.is_native_shallow_root(id)? && patch::saved(backend, id)?.is_none() {
+            patch_view_before = Some(repo.op_id().hex());
+            break;
+        }
+    }
     cancel.check()?;
     backend.import_bundle_metadata_cancellable(&metadata, || cancel.check_backend())?;
     let mut state = if repo.loader().owner_metadata().is_some() {
@@ -637,6 +688,12 @@ async fn stage_impl(
             remote_ref: None,
             fetch_request: None,
             modules: module_projections,
+            patches: manifest
+                .commits
+                .iter()
+                .map(|record| Ok((record.id.clone(), record.baseline()?.clone())))
+                .collect::<Result<_>>()?,
+            patch_view_before,
         },
         cancel,
     )?;
@@ -796,6 +853,8 @@ pub async fn stage_fetch(
             remote_ref,
             fetch_request: Some(request),
             modules: Vec::new(),
+            patches: BTreeMap::new(),
+            patch_view_before: None,
         },
         Cancellation::default(),
     )?;
@@ -890,6 +949,8 @@ pub async fn stage_local_git(
             remote_ref: None,
             fetch_request: None,
             modules: Vec::new(),
+            patches: BTreeMap::new(),
+            patch_view_before: None,
         },
         Cancellation::default(),
     )?;
@@ -942,6 +1003,14 @@ pub fn recover_boundaries(repo_path: &Path, loader: &RepoLoader) -> Result<bool>
     };
     let journal: Journal = serde_json::from_slice(&bytes)?;
     let backend = get_git_backend(loader.store()).map_err(|err| invalid(err.to_string()))?;
+    let mut patches = BTreeSet::new();
+    for (hex, baseline) in &journal.patches {
+        let oid = parse_oid(hex, loader.store().commit_id_length())?;
+        let id = CommitId::from_bytes(oid.as_bytes());
+        baseline.save(backend, &id)?;
+        patches.insert(id);
+    }
+    patch::verify_saved(backend, &patches)?;
     super::modules::project(repo_path, loader, &journal.modules)?;
     let index = loader
         .index_store()
@@ -1026,7 +1095,9 @@ pub async fn publish(repo_path: &Path, repo: &Arc<ReadonlyRepo>) -> Result<Apply
         .iter()
         .map(|id| repo.store().get_commit(id))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    if tx.repo().has_changes() {
+    if tx.repo().has_changes()
+        || journal.patch_view_before.as_deref() == Some(repo.op_id().hex().as_str())
+    {
         tx.commit("import snapshot bundle")
             .await
             .map_err(|err| invalid(err.to_string()))?;

@@ -161,10 +161,12 @@ By default, `sync-to` snapshots the local working copy and selects only `@`.
 `-r REVSET` selects exactly those revisions, without adding ancestors. Untracked
 or ignored files excluded by the normal snapshot rules are not synchronized.
 
-The first transfer sends the selected commits and their complete trees, blobs,
-and locally available LFS contents. Commit IDs, change IDs, original parent
-IDs, and conflicts are preserved. Missing parents become shallow boundaries.
-The imported snapshots can be checked out without downloading ancestor history.
+The first transfer sends the selected commits, the complete trees and blobs for
+their snapshots and original patch baselines, and locally available LFS contents.
+Commit IDs, change IDs, original parent IDs, and conflicts are preserved. Missing parents become shallow boundaries.
+The imported snapshots can be checked out and their original patches can be
+displayed without downloading ancestor history. If a native shallow source lacks
+the baseline for a selected commit, deepen the source before retrying.
 An already complete destination keeps its history.
 
 Each selected tree keeps its original files and gitlinks, even when
@@ -177,8 +179,8 @@ is already present. Unavailable LFS contents leave their pointers intact.
 
 The receiver compares commit, tree, and blob IDs and verifies required LFS cache
 contents. All missing objects travel in **one bundle**. Unchanged files are not
-resent, even when the selected commit is new. Only selected snapshots contribute
-LFS payloads. A later sync repairs missing payloads even when their commits
+resent, even when the selected commit is new. Selected snapshots and their patch
+baselines contribute LFS payloads. A later sync repairs missing payloads even when their commits
 already exist. Payloads cached remotely need not exist in the sender's cache.
 With no missing objects, no bundle is sent. Different commit IDs with the same change ID remain distinct versions;
 remote-only history is preserved.
@@ -231,15 +233,14 @@ Other remote commands cannot run during the import's exclusive maintenance lock.
 Both directions use the hidden `bundle sync-receive` protocol endpoint. It
 transfers commit objects and LFS contents, not the `.kk` directory, configuration, bookmarks,
 tags, or operation/evolution history. SSH peers stream inventories in bounded frames and require compatible
-protocol versions. Sync produces V3
-snapshot bundles, whose object dependencies may already exist at the receiver.
-`bundle apply` reads V1, V2, and V3; V2 and V3 restore exact commits and reject
-`--onto`. V3 requires the current operation and supports interrupted-import
-recovery. `bundle pack` continues to produce replayable V1 bundles.
+protocol versions. Sync produces V4 snapshot bundles, whose object dependencies
+may already exist at the receiver. `bundle apply` restores V4 snapshots at the
+current operation and supports interrupted-import recovery. `bundle pack`
+continues to produce replayable V1 bundles.
 
-SSH peers must support metadata fingerprints in the commit inventory (protocol 4,
-or 5 with submodule bindings). Both sides check existing commit metadata before
-accepting a zero-transfer result. Incoming inventories have a cumulative 256 MiB
+SSH peers must support commit and patch fingerprints in the commit inventory
+(protocol 6, or 7 with submodule bindings). Both sides check these fingerprints
+before accepting a zero-transfer result. Incoming inventories have a cumulative 256 MiB
 wire-size limit. One snapshot transfer may carry up to 64 GiB and must fit in
 half of the free space on the receiver’s temporary volume for staging and
 validation. The receiver releases the repository lock during the transfer

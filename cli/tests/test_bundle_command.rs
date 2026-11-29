@@ -278,7 +278,7 @@ fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
             }
         }
     }
-    if request["version"] == 5 {
+    if request["version"] == 7 {
         let mut modules = 0;
         loop {
             let size =
@@ -312,7 +312,7 @@ fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
     let bundle = &bytes[start + transfer_size..];
     assert_eq!(bundle.len() as u64, transfer["bytes"].as_u64().unwrap());
     if !bundle.is_empty() {
-        assert_eq!(&bundle[..8], b"KKBNDL\0\x03");
+        assert_eq!(&bundle[..8], b"KKBNDL\0\x04");
     }
     bundle.to_vec()
 }
@@ -820,9 +820,199 @@ fn test_bundle_sync_default_init_single_package_and_repeat() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn test_bundle_sync_single_node_preserves_original_patch_on_relay() -> TestResult {
+    let env = sync_environment();
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.write_file("before", "same content\n");
+    source.write_file("deleted", "old content\n");
+    source.run_jj(["commit", "-m", "base"]).success();
+    let parent = revision(&source, "@-", "commit_id");
+    fs::rename(source.root().join("before"), source.root().join("after"))?;
+    source.remove_file("deleted");
+    source.write_file("added", "new content\n");
+    source.run_jj(["describe", "-m", "tip"]).success();
+    let id = revision(&source, "@", "commit_id");
+    let args = ["show", "-T", "", "--git", &id];
+    let expected = source.run_jj(args).success();
+    assert!(expected.stdout.raw().contains("rename from before"));
+
+    let first = env.work_dir("first");
+    let destination = sync_destination(&first);
+    source.run_jj(["bundle", "sync-to", &destination]).success();
+    assert_eq!(
+        first.run_jj(args).success().stdout.raw(),
+        expected.stdout.raw()
+    );
+    assert_eq!(revision(&first, "@-", "commit_id"), "0".repeat(40));
+    let git = testutils::git::open(first.git_dir());
+    assert!(
+        git.find_commit(gix::ObjectId::from_hex(parent.as_bytes())?)
+            .is_err()
+    );
+
+    let second = env.work_dir("second");
+    fs::create_dir(second.root())?;
+    second
+        .run_jj(["bundle", "sync-from", &destination])
+        .success();
+    second.run_jj(["util", "gc"]).success();
+    assert_eq!(
+        second.run_jj(args).success().stdout.raw(),
+        expected.stdout.raw()
+    );
+    second
+        .run_jj(["bundle", "sync-from", &destination])
+        .success();
+    assert!(fs::read(env.env_root().join("sync-bundle"))?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_bundle_sync_existing_native_shallow_node_gets_original_patch() -> TestResult {
+    let env = sync_environment();
+    let upstream = testutils::git::init_bare(env.env_root().join("upstream"));
+    let base = testutils::git::add_commit(
+        &upstream,
+        "refs/heads/master",
+        "file",
+        b"base\n",
+        "base",
+        &[],
+    );
+    let tip = testutils::git::add_commit(
+        &upstream,
+        "refs/heads/master",
+        "file",
+        b"tip\n",
+        "tip",
+        &[base.commit_id],
+    )
+    .commit_id
+    .to_string();
+    env.run_jj_in(".", ["clone", "--branch", "master", "upstream", "source"])
+        .success();
+    env.run_jj_in(
+        ".",
+        [
+            "clone", "--depth", "1", "--branch", "master", "upstream", "target",
+        ],
+    )
+    .success();
+    let source = env.work_dir("source");
+    let target = env.work_dir("target");
+    let absent = env.work_dir("absent");
+    let failed = target.run_jj([
+        "bundle",
+        "sync-to",
+        &sync_destination(&absent),
+        "-r",
+        &tip,
+        "--no-edit",
+    ]);
+    assert!(!failed.status.success());
+    assert!(
+        failed
+            .stderr
+            .raw()
+            .contains("Deepen the source history first")
+    );
+    assert!(!absent.root().exists());
+
+    let expected = source.run_jj(["show", "-T", "", "--git", &tip]).success();
+    let prior = target.run_jj(["show", "-T", "", "--git", &tip]).success();
+    assert_ne!(prior.stdout.raw(), expected.stdout.raw());
+    let operation = target.current_operation_id();
+    source
+        .run_jj([
+            "bundle",
+            "sync-to",
+            &sync_destination(&target),
+            "-r",
+            &tip,
+            "--no-edit",
+        ])
+        .success();
+    assert_ne!(target.current_operation_id(), operation);
+    assert_eq!(
+        target
+            .run_jj(["show", "-T", "", "--git", &tip])
+            .success()
+            .stdout
+            .raw(),
+        expected.stdout.raw(),
+    );
+    assert_eq!(
+        revision(&target, &format!("{tip}-"), "commit_id"),
+        "0".repeat(40)
+    );
+    Ok(())
+}
+
+#[test]
+fn test_bundle_sync_rejects_merge_with_an_unknown_native_base() {
+    let env = sync_environment();
+    let upstream = testutils::git::init_bare(env.env_root().join("upstream"));
+    let base =
+        testutils::git::add_commit(&upstream, "refs/heads/base", "file", b"base\n", "base", &[]);
+    let left = testutils::git::add_commit(
+        &upstream,
+        "refs/heads/left",
+        "file",
+        b"left\n",
+        "left",
+        &[base.commit_id],
+    );
+    let right = testutils::git::add_commit(
+        &upstream,
+        "refs/heads/right",
+        "file",
+        b"right\n",
+        "right",
+        &[base.commit_id],
+    );
+    let merge = testutils::git::add_commit(
+        &upstream,
+        "refs/heads/master",
+        "file",
+        b"resolved\n",
+        "merge",
+        &[left.commit_id, right.commit_id],
+    )
+    .commit_id
+    .to_string();
+    env.run_jj_in(
+        ".",
+        [
+            "clone", "--depth", "2", "--branch", "master", "upstream", "source",
+        ],
+    )
+    .success();
+    let source = env.work_dir("source");
+    let target = env.work_dir("target");
+    let failed = source.run_jj([
+        "bundle",
+        "sync-to",
+        &sync_destination(&target),
+        "-r",
+        &merge,
+        "--no-edit",
+    ]);
+    assert!(!failed.status.success(), "{failed}");
+    assert!(
+        failed
+            .stderr
+            .raw()
+            .contains("Deepen the source history first"),
+        "{failed}"
+    );
+    assert!(!target.root().exists());
+}
+
 #[test_case::test_case(false; "legacy")]
 #[test_case::test_case(true; "owner")]
-fn test_bundle_sync_exact_selection_deepen_and_v3_apply(owner: bool) -> TestResult {
+fn test_bundle_sync_exact_selection_deepen_and_v4_apply(owner: bool) -> TestResult {
     let env = sync_environment();
     let operation_id = |work: &TestWorkDir| {
         work.run_jj([
@@ -1204,10 +1394,24 @@ fn test_bundle_sync_owner_module_offline(
         .success();
     let bundle_path = env.env_root().join("module-snapshot.kkbundle");
     let first_bundle = captured_sync_bundle(&env);
+    let length = u64::from_le_bytes(first_bundle[8..16].try_into().unwrap()) as usize;
+    let manifest: serde_json::Value = serde_json::from_slice(&first_bundle[16..16 + length])?;
+    let modules = manifest["modules"].as_array().unwrap();
+    let commits: Vec<_> = modules
+        .iter()
+        .filter_map(|module| module["data"]["commits"].as_array())
+        .flatten()
+        .collect();
+    assert!(!commits.is_empty());
+    for commit in commits {
+        assert!(
+            !commit["patch"]["tree"]["trees"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
     if aliases {
-        let length = u64::from_le_bytes(first_bundle[8..16].try_into().unwrap()) as usize;
-        let manifest: serde_json::Value = serde_json::from_slice(&first_bundle[16..16 + length])?;
-        let modules = manifest["modules"].as_array().unwrap();
         assert_eq!(modules.len(), 2);
         assert_eq!(
             modules
@@ -1760,7 +1964,7 @@ fn test_bundle_sync_from_init_snapshot_repeat_and_deepen() -> TestResult {
     assert_eq!(revision(&target, "@-", "commit_id"), base);
     assert_eq!(revision(&target, "@", "commit_id"), head);
     let bytes = fs::read(env.env_root().join("sync-bundle"))?;
-    assert_eq!(&bytes[..8], b"KKBNDL\0\x03");
+    assert_eq!(&bytes[..8], b"KKBNDL\0\x04");
     let size = u64::from_le_bytes(bytes[8..16].try_into()?) as usize;
     let manifest: serde_json::Value = serde_json::from_slice(&bytes[16..16 + size])?;
     // The manifest describes the entire selection; only missing objects are packed.

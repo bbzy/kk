@@ -481,6 +481,14 @@ impl CommitIndexSegment for MutableCommitIndexSegment {
 pub struct DefaultMutableIndex(CompositeIndex);
 
 impl DefaultMutableIndex {
+    /// Creates a transient graph index for a store without an operation log.
+    pub fn for_store(store: &jj_core::store::Store) -> Self {
+        Self::full(FieldLengths {
+            commit_id: store.commit_id_length(),
+            change_id: store.change_id_length(),
+        })
+    }
+
     pub(super) fn full(lengths: FieldLengths) -> Self {
         let commits = Arc::new(MutableCommitIndexSegment::full(lengths));
         // Changed-path index isn't enabled by default.

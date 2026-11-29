@@ -46,8 +46,8 @@ use crate::command_error::user_error_with_message;
 use crate::complete;
 use crate::ui::Ui;
 
-const PROTOCOL_VERSION: u32 = 4;
-const MODULE_PROTOCOL_VERSION: u32 = 5;
+const PROTOCOL_VERSION: u32 = 6;
+const MODULE_PROTOCOL_VERSION: u32 = 7;
 const MAX_FRAME_SIZE: u64 = 64 * 1024 * 1024;
 const MAX_INVENTORY_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_TRANSFER_SIZE: u64 = 64 * 1024 * 1024 * 1024;

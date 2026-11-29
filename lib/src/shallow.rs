@@ -10,6 +10,7 @@ use std::io;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -20,8 +21,10 @@ use crate::backend::CommitId;
 use crate::git_backend::GitBackend;
 use crate::object_id::ObjectId as _;
 use crate::op_store::OperationId;
+use crate::patch;
 use crate::repo::ReadonlyRepo;
 use crate::repo::Repo as _;
+use crate::store::Store;
 
 /// A commit's inputs to the retention calculation.
 #[derive(Clone, Debug)]
@@ -44,6 +47,34 @@ pub struct ShallowPlan {
 }
 
 impl ShallowPlan {
+    /// Finds patch inputs that can be affected by the planned edge cuts.
+    pub fn patch_candidates(
+        &self,
+        history: &BTreeMap<CommitId, HistoryEntry>,
+    ) -> BTreeSet<CommitId> {
+        let mut children = BTreeMap::<_, Vec<_>>::new();
+        for id in &self.retained {
+            for parent in &history[id].parents {
+                if self.retained.contains(parent) {
+                    children.entry(parent).or_default().push(id);
+                }
+            }
+        }
+        let mut candidates = self.boundaries.clone();
+        let mut pending: Vec<_> = self.boundaries.iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if history[id].parents.len() > 1 {
+                candidates.insert(id.clone());
+            }
+            pending.extend(children.get(id).into_iter().flatten().copied());
+        }
+        candidates
+    }
+
     /// Computes retention without assuming timestamps are topologically ordered.
     pub fn calculate(
         history: &BTreeMap<CommitId, HistoryEntry>,
@@ -103,6 +134,31 @@ impl ShallowPlan {
             boundaries,
         }
     }
+}
+
+/// Saves patch inputs before a maintenance journal publishes shallow edges.
+pub async fn preserve_patches(
+    store: &Arc<Store>,
+    index: Option<&dyn crate::index::Index>,
+    backend: &GitBackend,
+    candidates: &BTreeSet<CommitId>,
+) -> BackendResult<()> {
+    let mut patches = Vec::new();
+    let mut roots = Vec::new();
+    for id in candidates {
+        let commit = store.get_commit_async(id).await?;
+        let baseline = match index {
+            Some(index) => patch::capture(&commit, index).await?,
+            None => patch::capture_from_store(&commit).await?,
+        };
+        roots.extend(baseline.object_ids(store.commit_id_length())?);
+        patches.push((id, baseline));
+    }
+    crate::git_backend::tree_objects(&backend.git_repo(), roots)?;
+    for (id, baseline) in patches {
+        baseline.save(backend, id)?;
+    }
+    Ok(())
 }
 
 /// Reads all indexed history, including hidden commits protected by old operations.
@@ -335,6 +391,9 @@ pub struct ShallowJournal {
     #[serde(with = "commit_ids")]
     #[serde(alias = "discarded")]
     pub to_prune: BTreeSet<CommitId>,
+    /// Saved original patch baselines required to publish or resume this cut.
+    #[serde(default, with = "commit_ids")]
+    pub patch_commits: BTreeSet<CommitId>,
     /// All registered workspaces.
     pub workspaces: Vec<ShallowWorkspace>,
     /// Object storage bytes before collection.
@@ -833,6 +892,7 @@ mod operation_id {
 
     use crate::object_id::ObjectId as _;
     use crate::op_store::OperationId;
+
     pub fn serialize<S: serde::Serializer>(
         id: &OperationId,
         serializer: S,

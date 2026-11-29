@@ -96,6 +96,7 @@ pub use jj_core::operation;
 pub mod protos;
 pub use jj_core::ref_name;
 pub use jj_core::refs;
+pub mod patch;
 pub mod repo;
 pub use jj_core::repo_path;
 pub mod revset;

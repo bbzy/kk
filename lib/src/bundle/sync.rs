@@ -32,6 +32,7 @@ use crate::git::get_git_backend;
 use crate::git_backend::read_bundle_commit;
 use crate::lfs;
 use crate::object_id::ObjectId as _;
+use crate::patch;
 use crate::repo::Repo;
 use crate::revset::RevsetExpression;
 
@@ -131,6 +132,8 @@ pub struct ModuleCommit {
     pub id: String,
     /// SHA-256 of the canonical snapshot metadata.
     pub metadata: String,
+    /// SHA-256 of the original patch baseline.
+    pub patch: String,
 }
 
 /// A logical placement and its canonical native snapshot inventory.
@@ -195,7 +198,7 @@ pub struct Inventory {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Missing {
-    /// Selected commit IDs not visible in the receiving repository.
+    /// Selected commits missing locally or lacking a verifiable original patch.
     pub commits: Vec<String>,
     /// Object IDs not already available at the receiver.
     pub objects: Vec<String>,
@@ -285,6 +288,7 @@ pub async fn missing_in_workspace_cancellable(
         cancel.check()?;
         let hex = &record.id;
         parse_oid(&record.metadata, 32)?;
+        parse_oid(&record.patch, 32)?;
         let oid = parse_oid(hex, repo.store().commit_id_length())?;
         if oid.is_null() || !seen.insert(hex) {
             return Err(invalid("Invalid or duplicate sync commit"));
@@ -303,11 +307,15 @@ pub async fn missing_in_workspace_cancellable(
                 parents: raw.parents.iter().map(|id| id.hex()).collect(),
                 change_id: commit.change_id().hex(),
                 tree: TreeSnapshot::from_tree(&commit.tree()),
+                patch: None,
             };
             if super::modules::commit_fingerprint(&snapshot)? != record.metadata {
                 return Err(invalid(
                     "Existing commit metadata differs from the sync offer",
                 ));
+            }
+            if !super::modules::has_offered_patch(backend, &commit, &record.patch).await? {
+                result.commits.push(hex.clone());
             }
         }
     }
@@ -387,11 +395,29 @@ impl SyncPlan {
                     .map(|id| parse_oid(id, repo.store().commit_id_length()))
                     .collect::<Result<Vec<_>>>()?,
             );
+            let baseline = if commit.parent_ids().len() > 1
+                && !repo
+                    .index()
+                    .has_id(commit.id())
+                    .await
+                    .map_err(|err| invalid(err.to_string()))?
+            {
+                patch::capture_from_store(commit).await?
+            } else {
+                patch::capture(commit, repo.index()).await?
+            };
+            roots.extend(
+                baseline
+                    .roots()
+                    .map(|id| parse_oid(id, repo.store().commit_id_length()))
+                    .collect::<Result<Vec<_>>>()?,
+            );
             records.push(SnapshotCommit {
                 id: commit.id().hex(),
                 parents: raw.parents.iter().map(|id| id.hex()).collect(),
                 change_id: commit.change_id().hex(),
                 tree,
+                patch: Some(baseline),
             });
         }
         let manifest = Manifest {
@@ -409,7 +435,10 @@ impl SyncPlan {
         let pointers = payload_pointers_from_trees(
             repo.store(),
             workspace_root,
-            manifest.commits.iter().map(|c| &c.tree),
+            manifest
+                .commits
+                .iter()
+                .flat_map(|c| [&c.tree, &c.patch.as_ref().unwrap().tree]),
             true,
             cancel,
         )
@@ -434,6 +463,7 @@ impl SyncPlan {
                 Ok(ModuleCommit {
                     id: record.id.clone(),
                     metadata: super::modules::commit_fingerprint(record)?,
+                    patch: super::modules::patch_fingerprint(record.baseline()?)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -508,7 +538,7 @@ impl SyncPlan {
         }
     }
 
-    /// Creates one V3 pack containing only the negotiated missing objects and LFS.
+    /// Creates one V4 pack containing only the negotiated missing objects and LFS.
     pub fn pack(
         &self,
         repo: &dyn Repo,

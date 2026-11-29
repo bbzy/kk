@@ -28,7 +28,6 @@ use crate::backend::CommitId;
 use crate::backend::TreeId;
 use crate::backend::TreeValue;
 use crate::commit::Commit;
-use crate::conflict_labels::ConflictLabels;
 use crate::git::GitSubprocessOptions;
 use crate::git::get_git_backend;
 use crate::git_backend::read_bundle_commit;
@@ -36,6 +35,8 @@ use crate::lfs;
 use crate::merge::Merge;
 use crate::merged_tree::MergedTree;
 use crate::object_id::ObjectId as _;
+use crate::patch;
+use crate::patch::TreeSnapshot;
 use crate::repo::MutableRepo;
 use crate::repo::Repo;
 use crate::rewrite::merge_commit_trees;
@@ -70,51 +71,6 @@ type Result<T> = std::result::Result<T, BundleError>;
 
 fn invalid(message: impl Into<String>) -> BundleError {
     BundleError::Invalid(message.into())
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct TreeSnapshot {
-    trees: Vec<String>,
-    labels: Vec<String>,
-}
-
-impl TreeSnapshot {
-    fn from_tree(tree: &MergedTree) -> Self {
-        Self {
-            trees: tree.tree_ids().iter().map(|id| id.hex()).collect(),
-            labels: tree.labels().as_slice().to_vec(),
-        }
-    }
-
-    fn load(&self, store: &Arc<Store>) -> Result<MergedTree> {
-        self.validate(store.commit_id_length())?;
-        Ok(MergedTree::new(
-            store.clone(),
-            Merge::from_vec(
-                self.trees
-                    .iter()
-                    .map(|id| TreeId::try_from_hex(id).expect("validated bundle ID"))
-                    .collect_vec(),
-            ),
-            ConflictLabels::from_vec(self.labels.clone()),
-        ))
-    }
-
-    fn validate(&self, hash_len: usize) -> Result<()> {
-        if self.trees.is_empty() || self.trees.len().is_multiple_of(2) {
-            return Err(invalid("Invalid bundle tree merge"));
-        }
-        if !self.labels.is_empty()
-            && (self.trees.len() == 1 || self.labels.len() != self.trees.len())
-        {
-            return Err(invalid("Invalid bundle conflict labels"));
-        }
-        for id in &self.trees {
-            parse_oid(id, hash_len)?;
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -596,17 +552,16 @@ pub async fn pack(
         let raw = read_bundle_commit(&git_repo, commit.id())?;
         if raw.parents != commit.parent_ids() {
             return Err(invalid(
-                "Cannot pack commits whose parents cross a shallow boundary",
+                "Cannot pack commits whose parents cross a shallow boundary. Deepen the source history first.",
             ));
         }
-        let parents = commit.parents().await?;
-        let parent_tree = merge_commit_trees(repo, &parents).await?;
+        let baseline = patch::capture(commit, repo.index()).await?;
         let record = BundleCommit {
             id: commit.id().hex(),
             parents: commit.parent_ids().iter().map(|id| id.hex()).collect(),
             change_id: commit.change_id().hex(),
             tree: TreeSnapshot::from_tree(&commit.tree()),
-            parent_tree: TreeSnapshot::from_tree(&parent_tree),
+            parent_tree: baseline.tree,
         };
         // Include the raw Git wrapper tree as well as legacy side-table conflict trees.
         roots.extend(
@@ -1144,8 +1099,17 @@ async fn apply_inner(
         if !commits.is_empty() {
             backend.import_bundle_metadata(&commits)?;
         }
-        for (id, _) in &commits {
+        for ((id, _), record) in commits.iter().zip(&manifest.commits) {
             let commit = store.get_commit_async(id).await?;
+            if version == 1 && commit.parent_ids().len() > 1 {
+                let mut copy_trees = Vec::new();
+                for parent in commit.parent_ids() {
+                    let parent = store.get_commit_async(parent).await?;
+                    copy_trees.push(parent.tree_ids().first().hex());
+                }
+                patch::PatchBaseline::new(record.parent_tree.clone(), copy_trees)
+                    .save(backend, id)?;
+            }
             if commit.has_conflict() {
                 conflicts.push(id.clone());
             }

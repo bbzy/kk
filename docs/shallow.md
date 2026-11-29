@@ -27,6 +27,14 @@ hide another parent whose complete snapshot is retained. Commit dates need not b
 not change. Old commits pinned by references can prevent some space from being
 reclaimed.
 
+Before pruning, kk saves the original comparison trees needed to display retained
+commits' patches, including merge patches whose bases cross a cut. The saved
+trees keep old-side file contents available to `show`, `log -p`, the TUI, and
+single-commit `diff -r`. They do not add ancestors to the revision graph. Operations
+that require original ancestry still need the parent history. Git-native
+shallow roots continue to display as roots. When a planned cut needs an
+original patch that can't be recovered locally, deepen the source first.
+
 Successful maintenance resets the previous operation history, rebuilds the
 commit index, updates every active workspace's operation baseline, and collects
 loose and packed Git objects. Old `undo` and operation-restore positions are lost.

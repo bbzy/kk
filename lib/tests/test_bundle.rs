@@ -919,7 +919,23 @@ fn test_bundle_sync_multiple_boundaries_and_repeat() -> TestResult {
     assert!(missing.lfs.is_empty());
     let file = source.env.root().join("sync.kkbundle");
     plan.pack(source_repo.as_ref(), &missing, &file, options())?;
-    assert_eq!(&fs::read(&file)?[..8], b"KKBNDL\0\x03");
+    assert_eq!(&fs::read(&file)?[..8], b"KKBNDL\0\x04");
+    let invalid = source.env.root().join("invalid-patch.kkbundle");
+    fs::copy(&file, &invalid)?;
+    rewrite_manifest(&invalid, |manifest| {
+        manifest["commits"][0]["patch"]["version"] = 99.into();
+    })?;
+    let error = bundle::snapshot::stage(&receiver_repo, &invalid, options(), None)
+        .block_on()
+        .unwrap_err();
+    assert!(format!("{error:?}").contains("Invalid patch baseline"));
+    assert!(
+        !receiver
+            .repo_path()
+            .join(bundle::snapshot::JOURNAL)
+            .exists()
+    );
+
     let (receiver_repo, result) = apply_snapshot(&receiver, &receiver_repo, &file)?;
     assert_eq!(result.commits, 4);
     assert_eq!(result.heads.len(), 2);
