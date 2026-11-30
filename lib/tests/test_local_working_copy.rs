@@ -4336,6 +4336,82 @@ fn test_fsmonitor() -> TestResult {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[test_case("Foo.txt", "foo.txt", None; "full")]
+#[test_case("Foo.txt", "foo.txt", Some(&["Foo.txt"]); "old_name_event")]
+#[test_case("Foo.txt", "foo.txt", Some(&["foo.txt"]); "new_name_event")]
+#[test_case("Foo.txt", "foo.txt", Some(&["Foo.txt", "foo.txt"]); "both_events")]
+#[test_case("Å.txt", "å.txt", None; "unicode_full")]
+#[test_case("Å.txt", "å.txt", Some(&["å.txt"]); "unicode_new_name_event")]
+fn test_snapshot_macos_alias_of_tracked_file(
+    old_name: &str,
+    new_name: &str,
+    changed: Option<&[&str]>,
+) -> TestResult {
+    let test_repo = TestRepo::init();
+    let repo = &test_repo.repo;
+    let root = test_repo.env.root().join("workspace");
+    let state = test_repo.env.root().join("state");
+    std::fs::create_dir(&root)?;
+    std::fs::create_dir(&state)?;
+    let full_scan = TreeStateSettings {
+        fsmonitor_settings: FsmonitorSettings::None,
+        ..TreeStateSettings::try_from_user_settings(repo.settings())?
+    };
+    TreeState::init(repo.store().clone(), root.clone(), state.clone(), &full_scan)?;
+    let load = |settings| TreeState::load(repo.store().clone(), root.clone(), state.clone(), settings);
+    let old = repo_path(old_name);
+    let new = repo_path(new_name);
+    testutils::write_working_copy_file(&root, old, "original\n");
+    let mut original = load(&full_scan)?;
+    original.snapshot(&empty_snapshot_options()).block_on()?;
+    original.save()?;
+
+    if !root.join(new_name).exists() {
+        // A case-sensitive volume keeps both spellings when both exist.
+        testutils::write_working_copy_file(&root, new, "second file\n");
+        let mut snapshot = load(&full_scan)?;
+        snapshot.snapshot(&empty_snapshot_options()).block_on()?;
+        assert_tree_eq!(
+            *snapshot.current_tree(),
+            create_tree(repo, &[(old, "original\n"), (new, "second file\n")]),
+        );
+        return Ok(());
+    }
+
+    std::fs::rename(root.join(old_name), root.join("intermediate.txt"))?;
+    std::fs::rename(root.join("intermediate.txt"), root.join(new_name))?;
+    let scan = TreeStateSettings {
+        fsmonitor_settings: changed.map_or(FsmonitorSettings::None, |paths| {
+            FsmonitorSettings::Test {
+                changed_files: paths.iter().map(PathBuf::from).collect(),
+            }
+        }),
+        ..full_scan.clone()
+    };
+    let mut snapshot = load(&scan)?;
+    snapshot.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_tree_eq!(*snapshot.current_tree(), *original.current_tree());
+    assert!(snapshot.file_states().contains_path(old));
+    assert!(!snapshot.file_states().contains_path(new));
+    snapshot.save()?;
+
+    testutils::write_working_copy_file(&root, new, "different contents\n");
+    let mut snapshot = load(&scan)?;
+    snapshot.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_tree_eq!(
+        *snapshot.current_tree(),
+        create_tree(repo, &[(old, "different contents\n")]),
+    );
+    assert!(!snapshot.file_states().contains_path(new));
+    assert_eq!(std::fs::read_dir(&root)?.count(), 1);
+    assert_eq!(
+        std::fs::read_dir(&root)?.next().unwrap()?.file_name(),
+        new_name
+    );
+    Ok(())
+}
+
 #[test]
 fn track_ignored_with_flag_and_fsmonitor() -> TestResult {
     let test_repo = TestRepo::init();

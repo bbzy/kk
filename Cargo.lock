@@ -3297,6 +3297,7 @@ dependencies = [
  "jj-local-util",
  "jj-simple-stores",
  "jj-working-copy",
+ "libc",
  "maplit",
  "once_cell",
  "pollster",

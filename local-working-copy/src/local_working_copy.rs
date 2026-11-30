@@ -145,6 +145,8 @@ use crate::repo_attributes::RepositoryAttributes;
 use crate::repo_attributes::VerifiedWorktreeAttributes;
 use jj_config::settings::HumanByteSize;
 
+#[cfg(target_os = "macos")]
+mod case_aliases;
 mod clean;
 mod file_state_cache;
 #[cfg(feature = "git")]
@@ -3019,6 +3021,12 @@ impl TreeState {
                     .into_iter()
                     .filter(|path| !submodules.matches(path) || submodule_roots.contains(path))
                     .collect_vec();
+                #[cfg(target_os = "macos")]
+                let repo_paths = case_aliases::add_monitor_aliases(
+                    repo_paths,
+                    &self.working_copy_path,
+                    self.file_states.all(),
+                );
                 let mut rule_prefixes = Vec::new();
                 let mut verified_files = BTreeMap::new();
                 let mut unverified_prefixes = Vec::new();
@@ -3306,6 +3314,8 @@ impl FileSnapshotter<'_> {
                 message: format!("Failed to read project attributes in {dir:?}"),
                 err: err.into(),
             })?;
+        #[cfg(target_os = "macos")]
+        let aliases = case_aliases::DirectoryAliases::default();
         let (dirs, files) = dir_entries
             .par_iter_mut()
             // Don't split into too many small jobs. For a small directory,
@@ -3319,6 +3329,8 @@ impl FileSnapshotter<'_> {
                         &git_ignore,
                         file_states,
                         (entry, std::mem::take(name)),
+                        #[cfg(target_os = "macos")]
+                        &aliases,
                         scope,
                         attributes.as_deref().map(|rules| (rules, outcome)),
                     )
@@ -3382,6 +3394,7 @@ impl FileSnapshotter<'_> {
         git_ignore: &Arc<GitIgnoreFile>,
         file_states: FileStates<'scope>,
         entry: (&DirEntry, OsString),
+        #[cfg(target_os = "macos")] aliases: &case_aliases::DirectoryAliases<'scope>,
         scope: &rayon::Scope<'scope>,
         attributes: Option<(&DirectoryRules, &mut gix_attributes::search::Outcome)>,
     ) -> Result<Option<(PresentDirEntryKind, String)>, SnapshotError> {
@@ -3413,6 +3426,27 @@ impl FileSnapshotter<'_> {
         let name = RepoPathComponent::new(&name_string).unwrap();
         let path = dir.join(name);
         let maybe_current_file_state = file_states.get_at(dir, name);
+        #[cfg(target_os = "macos")]
+        let (name_string, path, maybe_current_file_state) = {
+            let alias = if file_type.is_file() && maybe_current_file_state.is_none() {
+                aliases.resolve(
+                    dir,
+                    &self.tree_state.working_copy_path,
+                    file_states,
+                    &name_string,
+                )
+            } else {
+                None
+            };
+            if let Some(canonical) = alias {
+                let name = RepoPathComponent::new(canonical).unwrap();
+                (canonical.to_owned(), dir.join(name), file_states.get_at(dir, name))
+            } else {
+                (name_string, path, maybe_current_file_state)
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let name = RepoPathComponent::new(&name_string).unwrap();
         if name.as_internal_str() == ".gitattributes" && maybe_current_file_state.is_none() {
             self.tracked_attributes
                 .store(false, AtomicOrdering::Relaxed);
