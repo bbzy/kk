@@ -586,6 +586,26 @@ impl FileStatesMap {
             return;
         }
         let cached = self.cached.take();
+        if let Some(cached) = &cached
+            && changed_file_states.is_empty()
+        {
+            let last_deleted = deleted_files
+                .iter()
+                .map(|path| path.as_internal_file_string())
+                .max()
+                .unwrap();
+            self.data = FileStates::from_cached(cached)
+                .data
+                .iter()
+                .filter(|entry| {
+                    let path = RepoPath::from_internal_string(entry.path).unwrap();
+                    // Exact matches cannot have spelling beyond the largest key.
+                    entry.path > last_deleted || !deleted_files.contains(path)
+                })
+                .map(FileStateEntryRef::to_proto)
+                .collect();
+            return;
+        }
         let previous = if let Some(cached) = &cached {
             Either::Left(
                 FileStates::from_cached(cached)

@@ -923,6 +923,99 @@ mod tests {
     }
 
     #[test]
+    fn cached_file_states_merge_deletions_in_repository_order() {
+        let entries = ["z/file", "a.c", "a/b", "a/b/child", "a/b#", "a"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| proto::FileStateEntry {
+                path: path.to_owned(),
+                state: (index != 1).then_some(proto::FileState {
+                    size: index as u64,
+                    conversion_policy: index as u32,
+                    ..Default::default()
+                }),
+            })
+            .collect();
+        let original = FileStatesMap::from_proto(entries, false);
+        let signature = Signature([0; 56]);
+        let mut metadata = proto::TreeState::default();
+        let (_, cached) = decode(
+            encode(&mut metadata, original.all().data, signature, true),
+            signature,
+        )
+        .unwrap();
+        let changed = vec![(
+            RepoPathBuf::from_internal_string("a/b/child").unwrap(),
+            super::super::FileState::placeholder(),
+        )];
+
+        for deleted in [
+            &["0"][..],
+            &["a/b", "a/b/absent"],
+            &["z/file"],
+            &["a", "a/b", "a/b/child", "a/b#", "a.c", "z/file"],
+        ] {
+            let mut reference = original.clone();
+            let mut files = FileStatesMap::new();
+            files.cached = Some(cached.clone());
+            files.snapshot_validated = true;
+            reference.merge_in(changed.clone(), &HashSet::new());
+            files.merge_in(changed.clone(), &HashSet::new());
+            assert!(files.cached.is_some());
+            let deleted = deleted
+                .iter()
+                .map(|path| RepoPathBuf::from_internal_string(*path).unwrap())
+                .collect();
+            reference.merge_in(Vec::new(), &deleted);
+            files.merge_in(Vec::new(), &deleted);
+
+            assert!(files.cached.is_none());
+            assert!(!files.snapshot_validated);
+            assert_eq!(
+                files.all().entries_to_proto(),
+                reference.all().entries_to_proto()
+            );
+            assert_eq!(files.dirty_rows, reference.dirty_rows);
+        }
+    }
+
+    #[test]
+    fn cached_file_states_merge_deletions_in_decode_order() {
+        let mut reference = FileStatesMap::new();
+        reference.data = ["z", "y", "a", "b", "a"]
+            .into_iter()
+            .map(|path| proto::FileStateEntry {
+                path: path.to_owned(),
+                state: None,
+            })
+            .collect();
+        let signature = Signature([0; 56]);
+        let mut metadata = proto::TreeState::default();
+        let (_, cached) = decode(
+            encode(&mut metadata, reference.all().data, signature, false),
+            signature,
+        )
+        .unwrap();
+        let mut files = FileStatesMap::new();
+        files.cached = Some(cached);
+        let deleted = HashSet::from([RepoPathBuf::from_internal_string("a").unwrap()]);
+        reference.merge_in(Vec::new(), &deleted);
+        files.merge_in(Vec::new(), &deleted);
+        assert_eq!(
+            files.all().entries_to_proto(),
+            reference.all().entries_to_proto()
+        );
+        assert_eq!(
+            files
+                .all()
+                .paths()
+                .map(RepoPath::as_internal_file_string)
+                .collect::<Vec<_>>(),
+            ["z", "y", "b"]
+        );
+    }
+
+    #[test]
     fn cached_views_preserve_lookup_prefix_and_mutation() {
         let mut original = fixtures(32);
         let signature = Signature([0; 56]);
