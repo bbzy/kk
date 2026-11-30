@@ -158,22 +158,49 @@ impl DirectoryIndex {
         if self.fresh.contains(&id) {
             return Ok(None);
         }
-        self.cache.with_connection(|connection| query_row(connection,
-            "SELECT child,has_lfs,bytes,has_candidates,checksum FROM directory_entries WHERE parent=?1 AND name=?2", params![&id[..],name],
-            |row| {
-                let child: Option<Vec<u8>> = row.get(0)?;
-                if let Some(child) = child {
-                    let id: [u8;16] = child.try_into().map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    Ok(Entry::Directory(id,row.get(1)?,row.get(3)?))
-                } else {
-                    let bytes:Option<Vec<u8>>=row.get(2)?;
-                    if let Some(bytes)=&bytes {
-                        let checksum:Option<Vec<u8>>=row.get(4)?;
-                        if checksum.as_deref()!=Some(crate::lfs_cache::Record::new(bytes.clone()).checksum.as_slice()) {return Err(rusqlite::Error::InvalidQuery);}
-                    }
-                    Ok(Entry::File(row.get(1)?,bytes))
+        self.cache.with_connection(|connection| {
+            query_row(
+                connection,
+                "SELECT child,has_lfs,bytes,has_candidates,checksum FROM directory_entries WHERE parent=?1 AND name=?2",
+                params![&id[..], name],
+                decode_entry,
+            )
+            .optional()
+        })
+    }
+
+    fn committed_entries(
+        &self,
+        id: DirectoryId,
+        names: &[String],
+    ) -> io::Result<Option<BTreeMap<String, Entry>>> {
+        let Some(expected) = &self.expected else {
+            return Ok(None);
+        };
+        let keys = vec!["?"; names.len()].join(",");
+        let sql = format!(
+            "SELECT e.child,e.has_lfs,e.bytes,e.has_candidates,e.checksum,e.name
+             FROM directory_roots r LEFT JOIN directory_entries e
+             ON e.parent=?4 AND e.name IN ({keys})
+             WHERE r.scope=?1 AND r.node=?2 AND r.git_oid=?3"
+        );
+        self.cache.with_connection(|connection| {
+            let scope: [&dyn rusqlite::ToSql; 4] = [&self.scope, &self.root, expected, &id];
+            let parameters = scope
+                .into_iter()
+                .chain(names.iter().map(|name| name as &dyn rusqlite::ToSql));
+            let mut statement = connection.prepare_cached(&sql)?;
+            let mut rows = statement.query(rusqlite::params_from_iter(parameters))?;
+            let mut committed = None;
+            while let Some(row) = rows.next()? {
+                // The LEFT JOIN distinguishes a matching root with no entries from a stale root.
+                let entries = committed.get_or_insert_with(BTreeMap::new);
+                if let Some(name) = row.get::<_, Option<String>>(5)? {
+                    entries.insert(name, decode_entry(row)?);
                 }
-            }).optional())
+            }
+            Ok(committed)
+        })
     }
 
     /// Returns only indexed entries, for the full-rebuild fallback.
@@ -210,6 +237,49 @@ impl DirectoryIndex {
     /// Applies one name's final contribution; equal entries cause no candidate CRUD.
     pub fn set(&mut self, id: DirectoryId, name: &str, value: Option<Entry>) -> io::Result<()> {
         let old = self.entry(id, name)?;
+        self.set_with_old(id, name, value, old)
+    }
+
+    /// Updates changed names in order, reusing one bounded read of persisted entries.
+    ///
+    /// The callback computes each value without publishing changes to this scope.
+    pub fn update_entries(
+        &mut self,
+        id: DirectoryId,
+        names: &[String],
+        mut new_entry: impl FnMut(&str) -> io::Result<Option<Entry>>,
+    ) -> io::Result<()> {
+        for names in names.chunks(64) {
+            let committed = if names.len() >= 16 && !self.fresh.contains(&id) {
+                // Point reads report a failed read or decode at the original name.
+                self.committed_entries(id, names).ok().flatten()
+            } else {
+                None
+            };
+            for name in names {
+                let value = new_entry(name)?;
+                if let Some(committed) = &committed {
+                    let old = self
+                        .entries
+                        .get(&(id, name.clone()))
+                        .cloned()
+                        .unwrap_or_else(|| committed.get(name).cloned());
+                    self.set_with_old(id, name, value, old)?;
+                } else {
+                    self.set(id, name, value)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn set_with_old(
+        &mut self,
+        id: DirectoryId,
+        name: &str,
+        value: Option<Entry>,
+        old: Option<Entry>,
+    ) -> io::Result<()> {
         let value = value.filter(|value| !matches!(value, Entry::File(false, None)));
         if old == value {
             return Ok(());
@@ -502,6 +572,30 @@ fn query_row<T>(
     connection
         .prepare_cached(sql)?
         .query_row(parameters, decode)
+}
+
+fn decode_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+    if let Some(child) = row.get::<_, Option<Vec<u8>>>(0)? {
+        let id = child
+            .try_into()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        Ok(Entry::Directory(id, row.get(1)?, row.get(3)?))
+    } else {
+        let bytes: Option<Vec<u8>> = row.get(2)?;
+        if let Some(bytes) = &bytes {
+            let checksum: Option<Vec<u8>> = row.get(4)?;
+            if checksum.as_deref()
+                != Some(
+                    crate::lfs_cache::Record::new(bytes.clone())
+                        .checksum
+                        .as_slice(),
+                )
+            {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
+        Ok(Entry::File(row.get(1)?, bytes))
+    }
 }
 
 fn execute_cached(
@@ -882,6 +976,78 @@ mod tests {
         assert!(index.candidates().is_err());
         index.set_oid(root, b"changed")?;
         assert!(index.candidates().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn prefetch_uses_staged_entries_and_preserves_point_read_errors() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = Arc::new(LfsCache::new(temp.path().to_owned()));
+        let (mut index, _) = DirectoryIndex::load(cache.clone(), b"workspace".to_vec(), b"old")?;
+        let root = index.root;
+        let payload = b"pointer";
+        let names: Vec<_> = (0..70).map(|number| format!("file-{number:02}")).collect();
+        for name in &names {
+            index.set(root, name, Some(Entry::File(true, Some(payload.to_vec()))))?;
+        }
+        commit(&mut index, &cache)?;
+        index.set(root, &names[0], None)?;
+
+        let replace_bytes = |bytes: &[u8]| {
+            cache.with_connection(|connection| {
+                connection.execute(
+                    "UPDATE directory_entries SET bytes=?1 WHERE parent=?2 AND name=?3",
+                    params![bytes, root, names[63]],
+                )
+            })
+        };
+        replace_bytes(b"wrong")?;
+        let mut visited = 0;
+        assert!(
+            index
+                .update_entries(root, &names, |name| {
+                    assert_eq!(name, names[visited]);
+                    visited += 1;
+                    Ok(None)
+                })
+                .is_err()
+        );
+        assert_eq!(visited, 64);
+        assert_eq!(index.directory(root)?.pointers, 7);
+
+        replace_bytes(payload)?;
+        index.update_entries(root, &names, |_| Ok(None))?;
+        assert_eq!(index.directory(root)?.pointers, 0);
+        index.set_oid(root, b"new")?;
+        commit(&mut index, &cache)?;
+        assert!(candidates(&cache, b"new")?.unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn prefetch_does_not_use_rows_after_other_connection_rebinds_root() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = Arc::new(LfsCache::new(temp.path().to_owned()));
+        let other = Arc::new(LfsCache::new(temp.path().to_owned()));
+        let scope = b"workspace".to_vec();
+        let (mut first, _) = DirectoryIndex::load(cache.clone(), scope.clone(), b"old")?;
+        commit(&mut first, &cache)?;
+        let (mut winner, valid) = DirectoryIndex::load(other.clone(), scope.clone(), b"old")?;
+        assert!(valid);
+        let names = vec!["unused".to_owned()];
+        assert!(
+            first
+                .committed_entries(first.root, &names)?
+                .unwrap()
+                .is_empty()
+        );
+
+        winner.set_oid(winner.root, b"winner")?;
+        commit(&mut winner, &other)?;
+        assert!(first.committed_entries(first.root, &names)?.is_none());
+        first.set_oid(first.root, b"stale")?;
+        assert!(commit(&mut first, &cache).is_err());
+        assert!(DirectoryIndex::load(other, scope, b"winner")?.1);
         Ok(())
     }
 

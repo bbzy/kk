@@ -1045,6 +1045,23 @@ impl State {
             names.dedup();
             names
         });
+        if complete
+            && let Some(changes) = changes
+            && changes.len() >= 16
+            && changes.iter().all(|change| {
+                !matches!(change.before, Some(TreeValue::Tree(_)))
+                    && !matches!(change.after, Some(TreeValue::Tree(_)))
+            })
+        {
+            let mut changes = changes.iter();
+            index.update_entries(id, &names, |_| {
+                self.leaf_entry(backend, changes.next().unwrap().after.as_ref())
+            })?;
+            index.set_oid(id, oid.as_bytes())?;
+            self.directory_flags
+                .insert(oid, index.directory(id)?.has_lfs());
+            return Ok(());
+        }
         // A same-directory move whose old name disappears can retain its node.
         let mut moved = HashMap::new();
         if let Some(changes) = changes {
@@ -1091,26 +1108,7 @@ impl State {
                         value.has_candidates(),
                     ))
                 }
-                Some(TreeValue::File { id: blob, .. }) => {
-                    let value = self.node(
-                        backend,
-                        gix::ObjectId::from_bytes_or_panic(blob.as_bytes()),
-                        gix::objs::Kind::Blob,
-                    )?;
-                    Some(Entry::File(
-                        value.has_lfs,
-                        value.candidates.get("").cloned(),
-                    ))
-                }
-                Some(TreeValue::Symlink(blob)) => {
-                    let value = self.node(
-                        backend,
-                        gix::ObjectId::from_bytes_or_panic(blob.as_bytes()),
-                        gix::objs::Kind::Blob,
-                    )?;
-                    Some(Entry::File(value.has_lfs, None))
-                }
-                _ => None,
+                leaf => self.leaf_entry(backend, leaf)?,
             };
             index.set(id, &name, value)?;
         }
@@ -1118,6 +1116,30 @@ impl State {
         self.directory_flags
             .insert(oid, index.directory(id)?.has_lfs());
         Ok(())
+    }
+
+    fn leaf_entry(
+        &mut self,
+        backend: &GitBackend,
+        value: Option<&TreeValue>,
+    ) -> io::Result<Option<jj_core::lfs_directory::Entry>> {
+        use jj_core::lfs_directory::Entry;
+        let (blob, regular) = match value {
+            Some(TreeValue::File { id, .. }) => (id.as_bytes(), true),
+            Some(TreeValue::Symlink(id)) => (id.as_bytes(), false),
+            _ => return Ok(None),
+        };
+        let value = self.node(
+            backend,
+            gix::ObjectId::from_bytes_or_panic(blob),
+            gix::objs::Kind::Blob,
+        )?;
+        let bytes = if regular {
+            value.candidates.get("").cloned()
+        } else {
+            None
+        };
+        Ok(Some(Entry::File(value.has_lfs, bytes)))
     }
 }
 
