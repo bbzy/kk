@@ -741,7 +741,7 @@ fn encode_body(
     };
     let pending = metadata.pending_lfs_checkout.as_deref();
     let pending_len = pending.map(|bytes| bytes.len() as u64);
-    let body = rkyv::to_bytes::<ArchiveError>(&CacheBody {
+    let body = archive_body(&CacheBody {
         rows: &rows,
         paths: &paths,
         pending: pending.unwrap_or_default(),
@@ -758,6 +758,31 @@ fn encode_body(
         metadata: encode_metadata(metadata),
     };
     Ok((header, body))
+}
+
+fn archive_body(body: &CacheBody<'_>) -> Result<AlignedVec, ArchiveError> {
+    // The payloads are byte-aligned. The archived root may need padding.
+    let root_align = std::mem::align_of::<ArchivedCacheBody<'_>>();
+    let root_size = std::mem::size_of::<ArchivedCacheBody<'_>>();
+    let capacity = body
+        .rows
+        .len()
+        .checked_add(body.paths.len())
+        .and_then(|size| size.checked_add(body.pending.len()))
+        .and_then(|size| size.checked_next_multiple_of(root_align))
+        .and_then(|size| size.checked_add(root_size));
+    // The serializer writes rows first and AlignedVec rounds that write up to
+    // a power of two. Keep the original allocation when the entire body fits.
+    if !body.rows.is_empty()
+        && let Some(first_capacity) = body.rows.len().checked_next_power_of_two()
+        && let Some(capacity) = capacity
+        && capacity > first_capacity
+        && capacity <= AlignedVec::<16>::MAX_CAPACITY
+    {
+        rkyv::api::high::to_bytes_in(body, AlignedVec::with_capacity(capacity))
+    } else {
+        rkyv::to_bytes(body)
+    }
 }
 
 fn encode_header(header: &CacheHeader) -> io::Result<([u8; PREFIX_LEN], AlignedVec)> {
@@ -872,6 +897,32 @@ mod tests {
     use super::*;
     use jj_core::repo_path::RepoPath;
     use jj_core::repo_path::RepoPathBuf;
+
+    #[test]
+    fn reserving_archive_body_capacity_preserves_bytes() -> Result<(), Box<dyn std::error::Error>> {
+        let rows = [0; ROW * 4];
+        let pending = [7; 17];
+        for rows in [&rows[..0], &rows[..ROW], &rows[..ROW * 2], &rows[..]] {
+            for paths in ["", "path", "one/filetwo/file"] {
+                for count in 0..=pending.len() {
+                    let body = CacheBody {
+                        rows,
+                        paths,
+                        pending: &pending[..count],
+                    };
+                    let parent = rkyv::to_bytes::<ArchiveError>(&body)?;
+                    let candidate = archive_body(&body)?;
+                    assert_eq!(candidate.as_slice(), parent.as_slice());
+                    if rows.is_empty() || parent.len() <= rows.len().next_power_of_two() {
+                        assert_eq!(candidate.capacity(), parent.capacity());
+                    } else {
+                        assert_eq!(candidate.capacity(), parent.len());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn snapshot_timestamp_requires_matching_intact_source() -> Result<(), Box<dyn std::error::Error>> {
