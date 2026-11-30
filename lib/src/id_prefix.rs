@@ -302,14 +302,20 @@ impl IdPrefixIndex<'_> {
         repo: &dyn Repo,
         commit_id: &CommitId,
     ) -> IndexResult<usize> {
-        let len = self
-            .shortest_commit_prefix_len_exact(repo, commit_id)
-            .await?;
-        Ok(disambiguate_prefix_with_refs(
-            repo.view(),
-            &commit_id.to_string(),
-            len,
-        ))
+        self.format_commit_id_with_prefix_len(repo, commit_id).await
+            .map(|(_, len)| len)
+    }
+
+    /// Formats the commit ID and returns the length of its shortest resolvable prefix.
+    pub async fn format_commit_id_with_prefix_len(
+        &self,
+        repo: &dyn Repo,
+        commit_id: &CommitId,
+    ) -> IndexResult<(String, usize)> {
+        let len = self.shortest_commit_prefix_len_exact(repo, commit_id).await?;
+        let encoded = commit_id.hex();
+        let len = disambiguate_prefix_with_refs(repo.view(), &encoded, len);
+        Ok((encoded, len))
     }
 
     /// Returns the shortest length of a prefix of `commit_id` that can still be
@@ -369,14 +375,23 @@ impl IdPrefixIndex<'_> {
         repo: &dyn Repo,
         change_id: &ChangeId,
     ) -> IndexResult<usize> {
+        self.format_change_id_with_prefix_len(repo, change_id)
+            .await
+            .map(|(_, len)| len)
+    }
+
+    /// Formats the change ID and returns the length of its shortest resolvable prefix.
+    pub async fn format_change_id_with_prefix_len(
+        &self,
+        repo: &dyn Repo,
+        change_id: &ChangeId,
+    ) -> IndexResult<(String, usize)> {
         let len = self
             .shortest_change_prefix_len_exact(repo, change_id)
             .await?;
-        Ok(disambiguate_prefix_with_refs(
-            repo.view(),
-            &change_id.to_string(),
-            len,
-        ))
+        let encoded = change_id.reverse_hex();
+        let len = disambiguate_prefix_with_refs(repo.view(), &encoded, len);
+        Ok((encoded, len))
     }
 
     async fn shortest_change_prefix_len_exact(

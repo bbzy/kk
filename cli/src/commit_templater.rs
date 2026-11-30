@@ -1698,13 +1698,23 @@ fn register_repo_path_methods(table: &mut CommitTemplateSymbolTable<'_>) {
     );
 }
 
-trait ShortestIdPrefixLen {
-    fn shortest_prefix_len(&self, repo: &dyn Repo, index: &IdPrefixIndex) -> IndexResult<usize>;
+trait FormatIdWithShortestPrefix {
+    fn format_with_shortest_prefix(
+        &self,
+        repo: &dyn Repo,
+        index: &IdPrefixIndex,
+    ) -> IndexResult<(String, usize)>;
 }
 
-impl ShortestIdPrefixLen for ChangeId {
-    fn shortest_prefix_len(&self, repo: &dyn Repo, index: &IdPrefixIndex) -> IndexResult<usize> {
-        index.shortest_change_prefix_len(repo, self).block_on()
+impl FormatIdWithShortestPrefix for ChangeId {
+    fn format_with_shortest_prefix(
+        &self,
+        repo: &dyn Repo,
+        index: &IdPrefixIndex,
+    ) -> IndexResult<(String, usize)> {
+        index
+            .format_change_id_with_prefix_len(repo, self)
+            .block_on()
     }
 }
 
@@ -1730,9 +1740,13 @@ fn register_change_id_methods(table: &mut CommitTemplateSymbolTable<'_>) {
     );
 }
 
-impl ShortestIdPrefixLen for CommitId {
-    fn shortest_prefix_len(&self, repo: &dyn Repo, index: &IdPrefixIndex) -> IndexResult<usize> {
-        index.shortest_commit_prefix_len(repo, self).block_on()
+impl FormatIdWithShortestPrefix for CommitId {
+    fn format_with_shortest_prefix(
+        &self,
+        repo: &dyn Repo,
+        index: &IdPrefixIndex,
+    ) -> IndexResult<(String, usize)> {
+        index.format_commit_id_with_prefix_len(repo, self).block_on()
     }
 }
 
@@ -1748,7 +1762,7 @@ fn register_commit_id_methods(table: &mut CommitTemplateSymbolTable<'_>) {
 
 fn register_commit_or_change_id_methods<'repo, O>(table: &mut CommitTemplateSymbolTable<'repo>)
 where
-    O: Display + ShortestIdPrefixLen + TemplateValue + 'repo,
+    O: Display + FormatIdWithShortestPrefix + TemplateValue + 'repo,
 {
     let mut methods = table.register_methods::<O>();
     methods.insert(
@@ -1819,8 +1833,7 @@ where
             // The length of the id printed will be the maximum of the minimum
             // `len` and the length of the shortest unique prefix.
             let out_property = (self_property, len_property).and_then(move |(id, len)| {
-                let prefix_len = id.shortest_prefix_len(repo, &index)?;
-                let mut hex = id.to_string();
+                let (mut hex, prefix_len) = id.format_with_shortest_prefix(repo, &index)?;
                 hex.truncate(max(prefix_len, len.unwrap_or(0)));
                 let rest = hex.split_off(prefix_len);
                 Ok(ShortestIdPrefix { prefix: hex, rest })

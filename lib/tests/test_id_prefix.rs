@@ -724,6 +724,19 @@ fn test_id_prefix_shadowed_by_ref() {
         .set_local_bookmark_target(change_id_sym[..1].as_ref(), dummy_target.clone());
     assert_eq!(shortest_commit_prefix_len(tx.repo(), commit.id()), 3);
     assert_eq!(shortest_change_prefix_len(tx.repo(), commit.change_id()), 3);
+    assert_eq!(
+        index
+            .format_commit_id_with_prefix_len(tx.repo(), commit.id()).block_on()
+            .unwrap(),
+        (commit_id_sym.clone(), 3)
+    );
+    assert_eq!(
+        index
+            .format_change_id_with_prefix_len(tx.repo(), commit.change_id())
+            .block_on()
+            .unwrap(),
+        (change_id_sym.clone(), 3)
+    );
 
     // Many-char conflicts
     for n in 3..commit_id_sym.len() {
