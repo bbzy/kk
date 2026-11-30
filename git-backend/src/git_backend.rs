@@ -14,6 +14,7 @@
 
 #![expect(missing_docs)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -197,6 +198,15 @@ pub struct GitBackend {
     pub(crate) lfs_state: once_cell::sync::OnceCell<Mutex<crate::lfs_state::State>>,
     git_executable: PathBuf,
     write_change_id_header: bool,
+}
+
+struct WorkerBlobReader {
+    backend: usize,
+    repo: gix::Repository,
+}
+
+thread_local! {
+    static WORKER_BLOB_READER: RefCell<Option<WorkerBlobReader>> = const { RefCell::new(None) };
 }
 
 impl GitBackend {
@@ -625,6 +635,30 @@ impl GitBackend {
     ///
     pub fn git_repo(&self) -> gix::Repository {
         self.base_repo.to_thread_local()
+    }
+
+    /// Reuses one blob reader for the duration of an existing checkout worker.
+    /// Other backends and operations continue to use their ordinary handles.
+    pub fn with_checkout_blob_reader<T>(&self, checkout: impl FnOnce() -> T) -> T {
+        struct RestoreReader(Option<WorkerBlobReader>);
+
+        impl Drop for RestoreReader {
+            fn drop(&mut self) {
+                WORKER_BLOB_READER.replace(self.0.take());
+            }
+        }
+
+        let mut repo = self.git_repo();
+        // The main handle's object cache only stores trees. These readers only
+        // read blobs, so don't inherit a general-purpose cache from Git config.
+        repo.objects.unset_object_cache();
+        crate::pack_cache::configure(&mut repo);
+        let previous = WORKER_BLOB_READER.replace(Some(WorkerBlobReader {
+            backend: std::ptr::from_ref(self).addr(),
+            repo,
+        }));
+        let _restore = RestoreReader(previous);
+        checkout()
     }
 
     /// Path to the `.git` directory or the repository itself if it's bare.
@@ -1198,19 +1232,31 @@ impl GitBackend {
     }
 
     fn read_file_sync(&self, id: &FileId) -> BackendResult<Vec<u8>> {
-        let bytes = {
+        let worker_result = WORKER_BLOB_READER.with_borrow(|reader| {
+            reader
+                .as_ref()
+                .filter(|reader| reader.backend == std::ptr::from_ref(self).addr())
+                .map(|reader| Self::read_blob(&reader.repo, id))
+        });
+        let bytes = if let Some(result) = worker_result {
+            result?
+        } else {
             let locked_repo = self.lock_git_repo();
-            let git_blob_id = validate_git_object_id(&locked_repo, id)?;
-            let mut blob = locked_repo
-                .try_find_object(git_blob_id)
-                .map_err(|err| to_read_object_err(err, id))?
-                .ok_or_else(|| not_found_err(id))?
-                .try_into_blob()
-                .map_err(|err| to_read_object_err(err, id))?;
-            blob.take_data()
+            Self::read_blob(&locked_repo, id)?
         };
         crate::lfs_state::record_read_blob(self, id.as_bytes(), &bytes);
         Ok(bytes)
+    }
+
+    fn read_blob(repo: &gix::Repository, id: &FileId) -> BackendResult<Vec<u8>> {
+        let git_blob_id = validate_git_object_id(repo, id)?;
+        let mut blob = repo
+            .try_find_object(git_blob_id)
+            .map_err(|err| to_read_object_err(err, id))?
+            .ok_or_else(|| not_found_err(id))?
+            .try_into_blob()
+            .map_err(|err| to_read_object_err(err, id))?;
+        Ok(blob.take_data())
     }
 
     fn repo_path(&self) -> &Path {
@@ -2735,6 +2781,64 @@ mod tests {
 
     const GIT_USER: &str = "Someone";
     const GIT_EMAIL: &str = "someone@example.com";
+
+    #[test]
+    fn checkout_blob_reader_sees_pack_published_after_a_miss() -> TestResult {
+        let directory = new_temp_dir();
+        let backend = GitBackend::init_internal(
+            &backend_settings(),
+            directory.path(),
+            gix::hash::Kind::Sha1,
+        )?;
+        let batch = backend.snapshot_blob_batch();
+        let contents = b"published while a checkout reader is active";
+        let packed = batch.stage(contents.as_slice()).block_on()?;
+        for index in 1..crate::snapshot_pack::MIN_BLOBS {
+            batch.stage(index.to_le_bytes().as_slice()).block_on()?;
+        }
+        let loose = backend.write_blob(b"loose", "file")?;
+        let repo = backend.git_repo();
+        let tree = repo.write_object(gix::objs::Tree {
+            entries: vec![gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: "file".into(),
+                oid: loose,
+            }],
+        })?;
+        let invalid = FileId::from_bytes(&[0]);
+
+        backend.with_checkout_blob_reader(|| {
+            assert_matches!(
+                backend.read_file_sync(&packed),
+                Err(BackendError::ObjectNotFound { .. })
+            );
+            batch.finish()?;
+            assert!(
+                backend
+                    .git_repo_path()
+                    .join("objects/pack")
+                    .read_dir()?
+                    .any(|entry| {
+                        entry
+                            .is_ok_and(|entry| entry.path().extension() == Some(OsStr::new("pack")))
+                    })
+            );
+            assert_eq!(backend.read_file_sync(&packed)?, contents);
+            assert_eq!(
+                backend.read_file_sync(&FileId::from_bytes(loose.as_bytes()))?,
+                b"loose"
+            );
+            assert_matches!(
+                backend.read_file_sync(&invalid),
+                Err(BackendError::InvalidHashLength { .. })
+            );
+            assert_matches!(
+                backend.read_file_sync(&FileId::from_bytes(tree.as_bytes())),
+                Err(BackendError::ReadObject { .. })
+            );
+            Ok(())
+        })
+    }
 
     #[test_case(gix::hash::Kind::Sha1; "sha1")]
     #[test_case(gix::hash::Kind::Sha256; "sha256")]
