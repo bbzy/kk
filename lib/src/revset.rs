@@ -4591,7 +4591,7 @@ mod tests {
         assert!(parse("mine(foo)").is_err());
         insta::assert_debug_snapshot!(
             parse_with_workspace("empty()", WorkspaceName::DEFAULT)?,
-            @"NotIn(Filter(File(All)))");
+            @"Filter(Empty)");
         assert!(parse_with_workspace("empty(foo)", WorkspaceName::DEFAULT).is_err());
         assert!(parse_with_workspace("file()", WorkspaceName::DEFAULT).is_err());
         insta::assert_debug_snapshot!(
@@ -5628,8 +5628,7 @@ mod tests {
         let settings = insta_settings();
         let _guard = settings.bind_to_scope();
 
-        // '~empty()' -> '~~file(*)' -> 'file(*)'
-        insta::assert_debug_snapshot!(optimize(parse("~empty()")?), @"Filter(File(All))");
+        insta::assert_debug_snapshot!(optimize(parse("~empty()")?), @"AsFilter(NotIn(Filter(Empty)))");
 
         // '& baz' can be moved into the filter node, and form a difference node.
         insta::assert_debug_snapshot!(
