@@ -423,21 +423,21 @@ impl LfsCache {
         if database.records.is_empty() && database.blocks.is_empty() && batch.graph.is_empty() {
             return Ok(());
         }
-        let mut records: Vec<_> = database
-            .records
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        let mut blocks: Vec<_> = database
-            .blocks
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
+        self.connect(&mut database)?;
+        let Database {
+            connection,
+            records,
+            blocks,
+            ..
+        } = &mut *database;
+        let mut sorted_records: Vec<_> = records.iter().collect();
+        let mut sorted_blocks: Vec<_> = blocks.iter().collect();
         // Match SQLite's primary-key order to avoid random B-tree page churn.
-        records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        blocks.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let connection = self.connect(&mut database)?;
+        sorted_records.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        sorted_blocks.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let transaction = connection
+            .as_mut()
+            .unwrap()
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(error)?;
         crate::lfs_directory::publish(&transaction, &batch.graph).map_err(error)?;
@@ -446,7 +446,7 @@ impl LfsCache {
                 "INSERT INTO metadata(namespace,context,key,value,checksum) VALUES(?1,?2,?3,?4,?5)
                  ON CONFLICT(namespace,context,key) DO UPDATE SET value=excluded.value,checksum=excluded.checksum"
             ).map_err(error)?;
-            for ((namespace, context, key), record) in &records {
+            for ((namespace, context, key), record) in sorted_records {
                 statement
                     .execute(params![
                         namespace,
@@ -463,15 +463,15 @@ impl LfsCache {
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value,checksum=excluded.checksum",
                 )
                 .map_err(error)?;
-            for (key, record) in &blocks {
+            for (key, record) in sorted_blocks {
                 statement
                     .execute(params![key, record.bytes, record.checksum])
                     .map_err(error)?;
             }
         }
         transaction.commit().map_err(error)?;
-        database.records.clear();
-        database.blocks.clear();
+        records.clear();
+        blocks.clear();
         Ok(())
     }
 
@@ -793,6 +793,41 @@ mod tests {
         cache.publish(Batch::default())?;
         let fresh = LfsCache::new(temp.path().to_owned());
         assert_eq!(fresh.get("objects", "v1", b"key"), Some(b"value".to_vec()));
+        Ok(())
+    }
+
+    #[test]
+    fn block_failure_rolls_back_records_and_retains_both_for_retry() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = LfsCache::new(temp.path().to_owned());
+        cache.with_connection(|connection| {
+            connection.execute_batch(
+                "CREATE TEMP TRIGGER reject_block BEFORE INSERT ON blocks
+                 BEGIN SELECT RAISE(ABORT, 'reject block'); END;",
+            )
+        })?;
+        let mut batch = Batch::default();
+        batch.put("objects", "v1", b"record", b"value".to_vec());
+        batch.block(b"block", b"contents".to_vec());
+        assert!(cache.publish(batch).is_err());
+        assert_eq!(
+            cache.get("objects", "v1", b"record"),
+            Some(b"value".to_vec())
+        );
+        assert_eq!(cache.read_block(b"block"), Some(b"contents".to_vec()));
+        let fresh = LfsCache::new(temp.path().to_owned());
+        assert!(fresh.get("objects", "v1", b"record").is_none());
+        assert!(fresh.read_block(b"block").is_none());
+
+        cache
+            .with_connection(|connection| connection.execute_batch("DROP TRIGGER reject_block"))?;
+        cache.publish(Batch::default())?;
+        let fresh = LfsCache::new(temp.path().to_owned());
+        assert_eq!(
+            fresh.get("objects", "v1", b"record"),
+            Some(b"value".to_vec())
+        );
+        assert_eq!(fresh.read_block(b"block"), Some(b"contents".to_vec()));
         Ok(())
     }
 
