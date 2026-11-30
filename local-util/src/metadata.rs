@@ -1900,10 +1900,11 @@ impl MetadataBatch {
         }
         let mut touched = BTreeSet::new();
         let mut queries = BTreeMap::new();
+        let mut tombstone_queries = BTreeMap::new();
         let mut rows = Vec::with_capacity(RECORD_BATCH);
+        let mut keys = Vec::with_capacity(RECORD_BATCH);
         let mut records = self.records.into_iter().peekable();
         while let Some((identity, value)) = records.next() {
-            let deleted = value.is_none();
             let affected = match value {
                 Some(value) => {
                     rows.clear();
@@ -1941,35 +1942,31 @@ impl MetadataBatch {
                         query,
                     )?
                 }
-                None => transaction
-                    .prepare_cached(
-                        "DELETE FROM metadata_records
-                     WHERE module=?1 AND workspace=?2 AND kind=?3 AND key=?4",
+                None => {
+                    keys.clear();
+                    keys.push(identity.key.clone());
+                    while keys.len() < RECORD_BATCH
+                        && records.peek().is_some_and(|(next, value)| {
+                            value.is_none()
+                                && next.module == identity.module
+                                && next.workspace == identity.workspace
+                                && next.kind == identity.kind
+                        })
+                    {
+                        let (next, _) = records.next().unwrap();
+                        keys.push(next.key);
+                    }
+                    delete_records(
+                        &transaction,
+                        &identity,
+                        &keys,
+                        provisional_generation,
+                        &mut tombstone_queries,
                     )?
-                    .execute(params![
-                        identity.module.as_slice(),
-                        identity.workspace.as_slice(),
-                        identity.kind,
-                        identity.key,
-                    ])?,
+                }
             };
             changed |= affected != 0;
             if affected != 0 {
-                if deleted {
-                    transaction
-                        .prepare_cached(
-                            "INSERT INTO metadata_record_deletions VALUES(?1,?2,?3,?4,?5)
-                             ON CONFLICT(module,workspace,kind,key) DO UPDATE SET \
-                             generation=excluded.generation",
-                        )?
-                        .execute(params![
-                            identity.module.as_slice(),
-                            identity.workspace.as_slice(),
-                            identity.kind,
-                            identity.key,
-                            provisional_generation
-                        ])?;
-                }
                 touched.insert((identity.module, identity.workspace, identity.kind));
             }
         }
@@ -2000,6 +1997,58 @@ impl MetadataBatch {
         transaction.commit()?;
         Ok(next)
     }
+}
+
+fn delete_records(
+    connection: &Connection,
+    identity: &RecordKey,
+    keys: &[Vec<u8>],
+    generation: i64,
+    tombstone_queries: &mut BTreeMap<usize, String>,
+) -> Result<usize, MetadataError> {
+    let module = identity.module.as_slice();
+    let workspace = identity.workspace.as_slice();
+    let kind = identity.kind.as_str();
+    let common: [&dyn rusqlite::ToSql; 3] = [&module, &workspace, &kind];
+    let mut deleted = Vec::with_capacity(keys.len());
+    {
+        let mut statement = connection.prepare_cached(
+            "DELETE FROM metadata_records
+             WHERE module=?1 AND workspace=?2 AND kind=?3 AND key=?4",
+        )?;
+        // raw_execute resets the statement and keeps the shared bindings.
+        statement.raw_bind_parameter(1, module)?;
+        statement.raw_bind_parameter(2, workspace)?;
+        statement.raw_bind_parameter(3, kind)?;
+        for key in keys {
+            statement.raw_bind_parameter(4, key)?;
+            if statement.raw_execute()? != 0 {
+                deleted.push(key);
+            }
+        }
+    }
+    if deleted.is_empty() {
+        return Ok(0);
+    }
+
+    let query = tombstone_queries.entry(deleted.len()).or_insert_with(|| {
+        let values = (0..deleted.len())
+            .map(|row| format!("(?1,?2,?3,?{},?4)", row + 5))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "INSERT INTO metadata_record_deletions VALUES{values}
+             ON CONFLICT(module,workspace,kind,key) DO UPDATE SET generation=excluded.generation"
+        )
+    });
+    let parameters = common
+        .into_iter()
+        .chain(std::iter::once(&generation as &dyn rusqlite::ToSql))
+        .chain(deleted.iter().map(|&key| key as &dyn rusqlite::ToSql));
+    connection
+        .prepare_cached(query)?
+        .execute(rusqlite::params_from_iter(parameters))?;
+    Ok(deleted.len())
 }
 
 fn upsert_records(
@@ -2283,6 +2332,86 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn record_deletion_batches_only_tombstone_present_keys() -> TestResult {
+        let (_directory, store) = scoped_database();
+        let workspace = [2; 16];
+        let count = (RECORD_BATCH * 2 + 7) as u32;
+        let mut initial = store.batch()?;
+        for index in 0..count {
+            let key = index.to_be_bytes();
+            if index % 3 != 0 {
+                initial.set_record(ROOT, ROOT, "rows", &key, Some(vec![1]));
+            }
+            initial.set_record(ROOT, workspace, "rows", &key, Some(vec![2]));
+        }
+        let generation = initial.commit()?;
+
+        for expected in [generation + 1, generation + 1] {
+            let mut deletion = store.batch()?;
+            for index in 0..count {
+                deletion.set_record(ROOT, ROOT, "rows", &index.to_be_bytes(), None);
+            }
+            assert_eq!(deletion.commit()?, expected);
+        }
+
+        let snapshot = store.snapshot()?;
+        assert!(snapshot.records(ROOT, ROOT, "rows", b"")?.is_empty());
+        assert_eq!(
+            snapshot.records(ROOT, workspace, "rows", b"")?.len(),
+            count as usize
+        );
+        let connection = store.connection.lock().unwrap();
+        let mut query = connection
+            .prepare("SELECT key, generation FROM metadata_record_deletions ORDER BY key")?;
+        let tombstones = query
+            .query_map([], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected: Vec<_> = (0..count)
+            .filter(|index| index % 3 != 0)
+            .map(|index| (index.to_be_bytes().to_vec(), generation + 1))
+            .collect();
+        assert_eq!(tombstones, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn tombstone_batch_failure_rolls_back_record_deletions() -> TestResult {
+        let (_directory, store) = scoped_database();
+        let count = (RECORD_BATCH + 7) as u32;
+        let mut initial = store.batch()?;
+        for index in 0..count {
+            initial.set_record(ROOT, ROOT, "rows", &index.to_be_bytes(), Some(vec![1]));
+        }
+        let generation = initial.commit()?;
+        store.connection.lock().unwrap().execute_batch(&format!(
+            "CREATE TRIGGER reject_tombstone BEFORE INSERT ON metadata_record_deletions
+             WHEN NEW.key=x'{RECORD_BATCH:08x}'
+             BEGIN SELECT RAISE(ABORT,'rejected test tombstone'); END;"
+        ))?;
+
+        let mut deletion = store.batch()?;
+        for index in 0..count {
+            deletion.set_record(ROOT, ROOT, "rows", &index.to_be_bytes(), None);
+        }
+        assert!(deletion.commit().is_err());
+        let snapshot = store.snapshot()?;
+        assert_eq!(snapshot.generation(), generation);
+        assert_eq!(
+            snapshot.records(ROOT, ROOT, "rows", b"")?.len(),
+            count as usize
+        );
+        let tombstones: i64 = store.connection.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM metadata_record_deletions",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(tombstones, 0);
         Ok(())
     }
 
