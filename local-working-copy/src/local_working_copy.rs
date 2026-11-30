@@ -585,11 +585,19 @@ impl FileStatesMap {
         {
             return;
         }
-        if let Some(cached) = self.cached.take() {
-            self.data = FileStates::from_cached(&cached).entries_to_proto();
-        }
+        let cached = self.cached.take();
+        let previous = if let Some(cached) = &cached {
+            Either::Left(
+                FileStates::from_cached(cached)
+                    .data
+                    .iter()
+                    .map(FileStateEntryRef::to_proto),
+            )
+        } else {
+            Either::Right(mem::take(&mut self.data).into_iter())
+        };
         self.data = itertools::merge_join_by(
-            mem::take(&mut self.data),
+            previous,
             changed_file_states,
             |old_entry, (changed_path, _)| {
                 RepoPath::from_internal_string(&old_entry.path)
@@ -851,6 +859,7 @@ impl<'a> FileStates<'a> {
         }
     }
 
+    #[cfg(test)]
     fn entries_to_proto(&self) -> Vec<crate::protos::local_working_copy::FileStateEntry> {
         self.data.iter().map(|entry| entry.to_proto()).collect()
     }
