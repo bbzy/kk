@@ -1901,6 +1901,7 @@ impl MetadataBatch {
         let mut touched = BTreeSet::new();
         let mut queries = BTreeMap::new();
         let mut tombstone_queries = BTreeMap::new();
+        let mut range_delete_allowed = None;
         let mut rows = Vec::with_capacity(RECORD_BATCH);
         let mut keys = Vec::with_capacity(RECORD_BATCH);
         let mut records = self.records.into_iter().peekable();
@@ -1962,6 +1963,7 @@ impl MetadataBatch {
                         &keys,
                         provisional_generation,
                         &mut tombstone_queries,
+                        &mut range_delete_allowed,
                     )?
                 }
             };
@@ -2005,13 +2007,18 @@ fn delete_records(
     keys: &[Vec<u8>],
     generation: i64,
     tombstone_queries: &mut BTreeMap<usize, String>,
+    range_delete_allowed: &mut Option<bool>,
 ) -> Result<usize, MetadataError> {
     let module = identity.module.as_slice();
     let workspace = identity.workspace.as_slice();
     let kind = identity.kind.as_str();
     let common: [&dyn rusqlite::ToSql; 3] = [&module, &workspace, &kind];
     let mut deleted = Vec::with_capacity(keys.len());
+    if keys.len() == RECORD_BATCH
+        && try_delete_record_range(connection, identity, keys, range_delete_allowed)?
     {
+        deleted.extend(keys);
+    } else {
         let mut statement = connection.prepare_cached(
             "DELETE FROM metadata_records
              WHERE module=?1 AND workspace=?2 AND kind=?3 AND key=?4",
@@ -2049,6 +2056,75 @@ fn delete_records(
         .prepare_cached(query)?
         .execute(rusqlite::params_from_iter(parameters))?;
     Ok(deleted.len())
+}
+
+fn try_delete_record_range(
+    connection: &Connection,
+    identity: &RecordKey,
+    keys: &[Vec<u8>],
+    range_delete_allowed: &mut Option<bool>,
+) -> Result<bool, MetadataError> {
+    // A row trigger can change which keys survive or depend on statement order.
+    let allowed = match *range_delete_allowed {
+        Some(allowed) => allowed,
+        None => {
+            let allowed = connection.query_row(
+                "SELECT NOT EXISTS (
+                     SELECT 1 FROM main.sqlite_schema
+                     WHERE type='trigger' AND tbl_name='metadata_records' COLLATE NOCASE
+                     UNION ALL
+                     SELECT 1 FROM temp.sqlite_schema
+                     WHERE type='trigger' AND tbl_name='metadata_records' COLLATE NOCASE
+                 )",
+                [],
+                |row| row.get(0),
+            )?;
+            *range_delete_allowed = Some(allowed);
+            allowed
+        }
+    };
+    if !allowed {
+        return Ok(false);
+    }
+
+    let bounds = params![
+        identity.module.as_slice(),
+        identity.workspace.as_slice(),
+        identity.kind.as_str(),
+        &keys[0],
+        keys.last().unwrap(),
+    ];
+    {
+        // The enclosing immediate transaction prevents another writer changing
+        // the verified range before the DELETE.
+        let mut statement = connection.prepare_cached(
+            "SELECT key FROM metadata_records
+             WHERE module=?1 AND workspace=?2 AND kind=?3 AND key BETWEEN ?4 AND ?5
+             ORDER BY key",
+        )?;
+        let mut rows = statement.query(bounds)?;
+        for key in keys {
+            let Some(row) = rows.next()? else {
+                return Ok(false);
+            };
+            if row.get_ref(0)? != rusqlite::types::ValueRef::Blob(key) {
+                return Ok(false);
+            }
+        }
+        if rows.next()?.is_some() {
+            return Ok(false);
+        }
+    }
+    let affected = connection
+        .prepare_cached(
+            "DELETE FROM metadata_records
+             WHERE module=?1 AND workspace=?2 AND kind=?3 AND key BETWEEN ?4 AND ?5",
+        )?
+        .execute(bounds)?;
+    if affected != keys.len() {
+        return Err(rusqlite::Error::StatementChangedRows(affected).into());
+    }
+    Ok(true)
 }
 
 fn upsert_records(
@@ -2381,9 +2457,104 @@ mod tests {
     }
 
     #[test]
+    fn record_delete_range_matches_all_binary_keys_before_deleting() -> TestResult {
+        let mut keys: Vec<_> = (0..RECORD_BATCH)
+            .map(|index| vec![0, index as u8])
+            .collect();
+        keys[0] = vec![0];
+        let neighbor = vec![0, 29, 0];
+        let missing = 32;
+        let workspace = [2; 16];
+        for include_neighbor in [false, true] {
+            let (_directory, store) = scoped_database();
+            let mut initial = store.batch()?;
+            for (index, key) in keys.iter().enumerate() {
+                if !include_neighbor || index != missing {
+                    initial.set_record(ROOT, ROOT, "rows", key, Some(vec![1]));
+                }
+                initial.set_record(ROOT, workspace, "rows", key, Some(vec![2]));
+            }
+            if include_neighbor {
+                initial.set_record(ROOT, ROOT, "rows", &neighbor, Some(vec![3]));
+            }
+            initial.set_record(ROOT, ROOT, "rows", b"outside", Some(vec![4]));
+            let generation = initial.commit()?;
+
+            let mut deletion = store.batch()?;
+            for key in &keys {
+                deletion.set_record(ROOT, ROOT, "rows", key, None);
+            }
+            assert_eq!(deletion.commit()?, generation + 1);
+            let snapshot = store.snapshot()?;
+            let mut retained = Vec::new();
+            if include_neighbor {
+                retained.push((neighbor.clone(), vec![3]));
+            }
+            retained.push((b"outside".to_vec(), vec![4]));
+            assert_eq!(snapshot.records(ROOT, ROOT, "rows", b"")?, retained);
+            assert_eq!(
+                snapshot.records(ROOT, workspace, "rows", b"")?,
+                keys.iter()
+                    .map(|key| (key.clone(), vec![2]))
+                    .collect::<Vec<_>>()
+            );
+            let connection = store.connection.lock().unwrap();
+            let mut query = connection
+                .prepare("SELECT key, generation FROM metadata_record_deletions ORDER BY key")?;
+            let tombstones = query
+                .query_map([], |row| {
+                    Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let expected = keys
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !include_neighbor || *index != missing)
+                .map(|(_, key)| (key.clone(), generation + 1))
+                .collect::<Vec<_>>();
+            assert_eq!(tombstones, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn record_delete_range_preserves_main_and_temp_delete_triggers() -> TestResult {
+        for schema in ["", "TEMP "] {
+            let (_directory, store) = scoped_database();
+            let mut initial = store.batch()?;
+            for index in 0..RECORD_BATCH as u32 {
+                initial.set_record(ROOT, ROOT, "rows", &index.to_be_bytes(), Some(vec![1]));
+            }
+            let generation = initial.commit()?;
+            store.connection.lock().unwrap().execute_batch(&format!(
+                "CREATE {schema}TRIGGER keep_first BEFORE DELETE ON main.metadata_records
+                 WHEN OLD.key=x'00000000'
+                 BEGIN SELECT RAISE(IGNORE); END;"
+            ))?;
+
+            let mut deletion = store.batch()?;
+            for index in 0..RECORD_BATCH as u32 {
+                deletion.set_record(ROOT, ROOT, "rows", &index.to_be_bytes(), None);
+            }
+            assert_eq!(deletion.commit()?, generation + 1);
+            assert_eq!(
+                store.snapshot()?.records(ROOT, ROOT, "rows", b"")?,
+                vec![(0_u32.to_be_bytes().to_vec(), vec![1])]
+            );
+            let retained_tombstone: i64 = store.connection.lock().unwrap().query_row(
+                "SELECT COUNT(*) FROM metadata_record_deletions WHERE key=x'00000000'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(retained_tombstone, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn tombstone_batch_failure_rolls_back_record_deletions() -> TestResult {
         let (_directory, store) = scoped_database();
-        let count = (RECORD_BATCH + 7) as u32;
+        let count = (RECORD_BATCH * 2) as u32;
         let mut initial = store.batch()?;
         for index in 0..count {
             initial.set_record(ROOT, ROOT, "rows", &index.to_be_bytes(), Some(vec![1]));
