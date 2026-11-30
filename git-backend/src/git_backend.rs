@@ -76,6 +76,7 @@ use jj_core::object_id::ObjectId;
 use jj_core::repo_path::RepoPath;
 use jj_core::repo_path::RepoPathBuf;
 use jj_core::repo_path::RepoPathComponent;
+use jj_core::repo_path::RepoPathComponentBuf;
 use jj_local_util::file_util;
 use jj_local_util::file_util::BadPathEncoding;
 use jj_local_util::file_util::IoResultExt as _;
@@ -2112,18 +2113,23 @@ fn tree_entry_value(kind: gix::object::tree::EntryKind, bytes: &[u8]) -> TreeVal
 }
 
 fn parse_git_tree(git_tree: &gix::Tree<'_>, id: &TreeId) -> BackendResult<Tree> {
-    let mut entries: Vec<_> = git_tree
-        .iter()
-        .map(|entry| -> BackendResult<_> {
-            let entry = entry.map_err(|err| to_read_object_err(err, id))?;
-            let name = tree_entry_name(entry.filename(), id)?.to_owned();
-            let value = tree_entry_value(entry.mode().kind(), entry.oid().as_bytes());
-            Ok((name, value))
-        })
-        .try_collect()?;
+    let mut entries: Vec<(RepoPathComponentBuf, TreeValue)> = Vec::new();
+    let mut sorted = true;
+    for entry in git_tree.iter() {
+        let entry = entry.map_err(|err| to_read_object_err(err, id))?;
+        let name = tree_entry_name(entry.filename(), id)?;
+        if sorted
+            && let Some((previous, _)) = entries.last()
+            && previous.as_ref() > name
+        {
+            sorted = false;
+        }
+        let value = tree_entry_value(entry.mode().kind(), entry.oid().as_bytes());
+        entries.push((name.to_owned(), value));
+    }
     // While Git tree entries are sorted, the rule is slightly different.
     // Directory names are sorted as if they had trailing "/".
-    if !entries.is_sorted_by_key(|(name, _)| name) {
+    if !sorted {
         entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     }
     Ok(Tree::from_sorted_entries(entries))
