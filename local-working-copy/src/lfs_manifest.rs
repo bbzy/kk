@@ -182,8 +182,21 @@ impl Manifest {
             RepositoryAttributes::load(root, tree, AttributeSource::Revision, &EverythingMatcher)
                 .await?;
         let mut retained = BTreeSet::new();
+        let mut directory_context = None;
         for file in &self.files {
-            if attributes.at_path(file)?.lfs.is_some() {
+            let directory = file.parent().unwrap_or(RepoPath::root());
+            if directory_context
+                .as_ref()
+                .is_none_or(|(loaded, _, _)| *loaded != directory)
+            {
+                directory_context = Some((
+                    directory,
+                    attributes.directory_rules(directory)?,
+                    gix_attributes::search::Outcome::default(),
+                ));
+            }
+            let (_, rules, outcome) = directory_context.as_mut().unwrap();
+            if rules.at_path(file, outcome).lfs.is_some() {
                 continue;
             }
             let values = tree.path_value(file).await.map_err(io::Error::other)?;

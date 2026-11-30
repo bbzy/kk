@@ -851,6 +851,45 @@ fn test_lfs_generated_manifest_attribute_handoff() -> TestResult {
 }
 
 #[test]
+fn test_lfs_generated_manifest_reconciles_mixed_directory_rules() -> TestResult {
+    let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let root = workspace.workspace.workspace_root().to_owned();
+    let payload = b"ordinary contents".repeat(100);
+    for directory in ["left", "right"] {
+        fs::create_dir(root.join(directory))?;
+        for name in ["a.bin", "b.bin", "c.bin"] {
+            fs::write(root.join(directory).join(name), &payload)?;
+        }
+    }
+    workspace.snapshot_with_options(&automatic_options())?;
+
+    fs::write(
+        root.join("left/.gitattributes"),
+        "a.bin filter=lfs\nb.bin -filter\n",
+    )?;
+    fs::write(
+        root.join("right/.gitattributes"),
+        "a.bin -filter\nb.bin filter=lfs\n",
+    )?;
+    let (tree, _) = workspace.snapshot_with_options(&automatic_options())?;
+    for path in ["left/a.bin", "left/c.bin", "right/b.bin", "right/c.bin"] {
+        assert!(Pointer::parse(&read_blob(&tree, path)).is_some(), "{path}");
+    }
+    for path in ["left/b.bin", "right/a.bin"] {
+        assert_eq!(read_blob(&tree, path), payload, "{path}");
+    }
+    let manifest = String::from_utf8(read_blob(&tree, ".kklfs"))?;
+    for path in ["left/c.bin", "right/c.bin"] {
+        assert!(manifest.contains(path), "{manifest}");
+    }
+    for path in ["left/a.bin", "left/b.bin", "right/a.bin", "right/b.bin"] {
+        assert!(!manifest.contains(path), "{manifest}");
+    }
+    assert_tree_eq!(tree, workspace.snapshot_with_options(&automatic_options())?.0);
+    Ok(())
+}
+
+#[test]
 fn test_lfs_empty_file_with_untracked_rule_updates_manifest() -> TestResult {
     let mut workspace = TestWorkspace::init_with_backend(TestRepoBackend::Git);
     let root = workspace.workspace.workspace_root().to_owned();
