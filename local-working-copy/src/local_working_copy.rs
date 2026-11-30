@@ -4085,13 +4085,25 @@ impl FileSnapshotter<'_> {
             })?;
         }
 
-        let mut contents = self
-            .clean_file(path, AllowStdIo::new(file), conversion)
+        #[cfg(feature = "git")]
+        let contents = if conversion.was_recorded_lfs {
+            // The preceding pointer probe leaves the reader rewound. Buffer the
+            // body without reusing the bytes read by the probe.
+            self.clean_file(
+                path,
+                AllowStdIo::new(std::io::BufReader::new(file)),
+                conversion,
+            )
             .await
-            .map_err(|err| SnapshotError::Other {
-                message: "Failed to convert the EOL".to_string(),
-                err: err.into(),
-            })?;
+        } else {
+            self.clean_file(path, AllowStdIo::new(file), conversion).await
+        };
+        #[cfg(not(feature = "git"))]
+        let contents = self.clean_file(path, AllowStdIo::new(file), conversion).await;
+        let mut contents = contents.map_err(|err| SnapshotError::Other {
+            message: "Failed to convert the EOL".to_string(),
+            err: err.into(),
+        })?;
         #[cfg(feature = "git")]
         if !conversion.is_lfs
             && let Some(batch) = self.blob_batch
