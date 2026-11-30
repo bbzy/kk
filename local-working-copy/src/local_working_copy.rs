@@ -4607,6 +4607,16 @@ impl TreeState {
             return Ok(None);
         }
 
+        let directory_count = directories.len();
+        // Equal file counts let adjacent directories share a worker without
+        // changing how many files each worker is assigned.
+        let use_contiguous_groups = root_files.is_empty()
+            && directory_count >= workers
+            && directories.values().all_equal();
+        let mut contiguous_workers = (0..workers).flat_map(|index| {
+            let quota = directory_count / workers + usize::from(index < directory_count % workers);
+            iter::repeat_n(index, quota)
+        });
         let mut created = CheckoutDirectories::default();
         let mut identities = HashSet::new();
         let mut groups = vec![(0, Vec::new()); workers];
@@ -4630,7 +4640,11 @@ impl TreeState {
             {
                 return Ok(None);
             }
-            let group = groups.iter_mut().min_by_key(|(weight, _)| *weight).unwrap();
+            let group = if use_contiguous_groups {
+                &mut groups[contiguous_workers.next().expect("one worker per directory")]
+            } else {
+                groups.iter_mut().min_by_key(|(weight, _)| *weight).unwrap()
+            };
             group.0 += files;
             group.1.push(path);
         }
