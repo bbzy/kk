@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read as _, Write as _};
+use std::io::{self, BufReader, BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -165,7 +165,7 @@ fn publish(
     fs::create_dir_all(&directory)?;
     let temp = TempDir::new_in(&directory)?;
     let pack = temp.path().join("input");
-    let mut file = File::create(&pack)?;
+    let mut file = BufWriter::new(File::create(&pack)?);
     let entries = blobs.iter().map(|(id, data)| {
         let count = output::Count {
             id: *id,
@@ -191,6 +191,7 @@ fn publish(
     ) {
         entry.map_err(io::Error::other)?;
     }
+    file.flush()?;
     drop(file);
 
     let outcome = gix_pack::Bundle::write_to_directory(
