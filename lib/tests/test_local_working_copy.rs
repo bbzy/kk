@@ -4333,6 +4333,34 @@ fn test_fsmonitor() -> TestResult {
         file "path/to/nested" (6209060941cd770c8d46): "nested\n"
     "#);
     tree_state.save()?;
+
+    let neighbor_path = repo_path("path/to/neighbor");
+    testutils::write_working_copy_file(&workspace_root, neighbor_path, "recorded neighbor\n");
+    let (_, mut tree_state) = snapshot(&[neighbor_path]);
+    tree_state.save()?;
+
+    std::fs::remove_file(nested_path.to_fs_path_unchecked(&workspace_root))?;
+    std::fs::remove_file(neighbor_path.to_fs_path_unchecked(&workspace_root))?;
+    let (_, mut tree_state) = snapshot(&[nested_path]);
+    assert_tree_eq!(
+        *tree_state.current_tree(),
+        create_tree(
+            repo,
+            &[(bar_path, "bar\n"), (neighbor_path, "recorded neighbor\n")]
+        ),
+    );
+    tree_state.save()?;
+
+    let child_path = repo_path("path/to/neighbor/child");
+    testutils::write_working_copy_file(&workspace_root, child_path, "replacement child\n");
+    let (_, tree_state) = snapshot(&[neighbor_path, child_path]);
+    assert_tree_eq!(
+        *tree_state.current_tree(),
+        create_tree(
+            repo,
+            &[(bar_path, "bar\n"), (child_path, "replacement child\n")]
+        ),
+    );
     Ok(())
 }
 
