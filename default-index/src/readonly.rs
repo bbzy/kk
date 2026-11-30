@@ -584,7 +584,7 @@ impl ReadonlyCommitIndexSegment {
         binary_search_pos_by(self.num_local_commits, |pos| {
             let local_pos = self.commit_lookup_pos(pos);
             let entry = self.graph_entry(local_pos);
-            entry.commit_id_bytes().cmp(prefix)
+            compare_id_bytes(entry.commit_id_bytes(), prefix)
         })
     }
 
@@ -592,7 +592,7 @@ impl ReadonlyCommitIndexSegment {
     fn change_id_byte_prefix_to_lookup_pos(&self, prefix: &[u8]) -> PositionLookupResult {
         binary_search_pos_by(self.num_local_change_ids, |pos| {
             let change_id_bytes = self.change_lookup_id_bytes(pos);
-            change_id_bytes.cmp(prefix)
+            compare_id_bytes(change_id_bytes, prefix)
         })
     }
 }
@@ -1011,6 +1011,19 @@ impl PositionLookupResult {
     }
 }
 
+fn compare_id_bytes(key: &[u8], query: &[u8]) -> Ordering {
+    if let Some((key_head, key_tail)) = key.split_first_chunk::<4>()
+        && let Some((query_head, query_tail)) = query.split_first_chunk::<4>()
+    {
+        // A big-endian integer preserves the lexicographic order of the leading bytes.
+        u32::from_be_bytes(*key_head)
+            .cmp(&u32::from_be_bytes(*query_head))
+            .then_with(|| key_tail.cmp(query_tail))
+    } else {
+        key.cmp(query)
+    }
+}
+
 /// Binary searches u32 position with the given comparison function.
 fn binary_search_pos_by(size: u32, mut f: impl FnMut(u32) -> Ordering) -> PositionLookupResult {
     let mut low = 0;
@@ -1029,4 +1042,22 @@ fn binary_search_pos_by(size: u32, mut f: impl FnMut(u32) -> Ordering) -> Positi
     }
     let result = Err(low);
     PositionLookupResult { result, size }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_id_bytes_matches_lexicographic_order() {
+        let keys: &[&[u8]] = &[
+            b"", b"ab", b"abc", b"abcd", b"abcd\0", b"abcdz", b"abce", b"bbcd", b"\x80bcd",
+            b"\xffbcd",
+        ];
+        for &key in keys {
+            for &query in keys {
+                assert_eq!(compare_id_bytes(key, query), key.cmp(query));
+            }
+        }
+    }
 }
