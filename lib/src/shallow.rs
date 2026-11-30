@@ -825,6 +825,7 @@ mod tests {
         let mut graph = HistoryGraph {
             version: 3,
             generation: 0,
+            native: BTreeSet::new(),
             missing: BTreeMap::new(),
         };
         assert!(graph.validate().is_err());
