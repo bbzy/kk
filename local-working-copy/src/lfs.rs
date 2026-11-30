@@ -237,6 +237,7 @@ impl WorkingCopyConversion {
         let mut directory_rules: Option<(RepoPathBuf, Arc<DirectoryRules>)> = None;
         let mut directory_tree = None;
         let mut outcome = gix_attributes::search::Outcome::default();
+        let mut bytes = Vec::new();
         let added_files = self
             .added_files
             .get()
@@ -259,6 +260,7 @@ impl WorkingCopyConversion {
             if !rules.may_disable_lfs() || rules.at_path(path, &mut outcome).lfs != Some(false) {
                 continue;
             }
+            let path_value;
             let values = if let Some((_, basename)) = path.split() {
                 if directory_tree.is_none() {
                     directory_tree = Some(
@@ -274,54 +276,62 @@ impl WorkingCopyConversion {
                     .as_ref()
                     .unwrap()
                     .as_ref()
-                    .map_or_else(Merge::absent, |trees| trees.value(basename).cloned())
+                    .map_or_else(Merge::absent, |trees| trees.value(basename))
             } else {
-                tree.path_value(path).await.map_err(io::Error::other)?
+                path_value = tree.path_value(path).await.map_err(io::Error::other)?;
+                path_value.map(Option::as_ref)
             };
-            if !values.is_resolved() {
+            let Some(value) = values.as_resolved() else {
                 return Err(io::Error::other(format!(
                     "Resolve the LFS conflict at {path:?} before disabling LFS"
                 )));
-            }
-            let mut restored = Vec::new();
-            for value in &values {
-                let mut value = value.clone();
-                if let Some(TreeValue::File { id, .. }) = &mut value {
-                    let mut bytes = Vec::new();
-                    tree.store()
-                        .read_file(path, id)
-                        .await
-                        .map_err(io::Error::other)?
-                        .take(POINTER_LIMIT)
-                        .read_to_end(&mut bytes)
-                        .await?;
-                    if let Some(pointer) = Pointer::parse(&bytes) {
-                        let payload = self.cache.open(&pointer)?.ok_or_else(|| {
-                            io::Error::other(format!(
-                                "LFS content for {path:?} is unavailable; fetch it before \
-                                 disabling LFS"
-                            ))
-                        })?;
-                        let contents = AllowStdIo::new(payload);
-                        let mut ordinary = if let Some(rules) = eol {
-                            rules.policy(path)?.clean(contents, tree, path).await?
-                        } else {
-                            fallback.convert_eol_for_snapshot(contents).await?
-                        };
-                        *id = tree
-                            .store()
-                            .write_file(path, &mut ordinary)
-                            .await
-                            .map_err(io::Error::other)?;
-                    }
-                }
-                restored.push(value);
-            }
-            let restored = Merge::from_vec(restored);
-            if restored != values {
+            };
+            let Some(TreeValue::File {
+                id,
+                executable,
+                copy_id,
+            }) = value
+            else {
+                continue;
+            };
+
+            bytes.clear();
+            tree.store()
+                .read_file(path, id)
+                .await
+                .map_err(io::Error::other)?
+                .take(POINTER_LIMIT)
+                .read_to_end(&mut bytes)
+                .await?;
+            let Some(pointer) = Pointer::parse(&bytes) else {
+                continue;
+            };
+            let payload = self.cache.open(&pointer)?.ok_or_else(|| {
+                io::Error::other(format!(
+                    "LFS content for {path:?} is unavailable; fetch it before disabling LFS"
+                ))
+            })?;
+            let contents = AllowStdIo::new(payload);
+            let mut ordinary = if let Some(rules) = eol {
+                rules.policy(path)?.clean(contents, tree, path).await?
+            } else {
+                fallback.convert_eol_for_snapshot(contents).await?
+            };
+            let new_id = tree
+                .store()
+                .write_file(path, &mut ordinary)
+                .await
+                .map_err(io::Error::other)?;
+            if new_id != *id {
+                let restored = Merge::normal(TreeValue::File {
+                    id: new_id,
+                    executable: *executable,
+                    copy_id: copy_id.clone(),
+                });
                 builder
                     .get_or_insert_with(|| MergedTreeBuilder::new(tree.clone()))
-                    .set_or_remove_merge(path.clone(), restored).map_err(io::Error::other)?;
+                    .set_or_remove_merge(path.clone(), restored)
+                    .map_err(io::Error::other)?;
             }
         }
 
