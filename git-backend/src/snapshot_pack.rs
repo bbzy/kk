@@ -3,6 +3,7 @@
 
 //! Batches ordinary snapshot blobs into standard Git packs.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read as _, Write as _};
@@ -166,24 +167,9 @@ fn publish(
     let temp = TempDir::new_in(&directory)?;
     let pack = temp.path().join("input");
     let mut file = BufWriter::new(File::create(&pack)?);
-    let entries = blobs.iter().map(|(id, data)| {
-        let count = output::Count {
-            id: *id,
-            entry_pack_location: output::count::PackLocation::NotLookedUp,
-        };
-        output::Entry::from_data(
-            &count,
-            &gix::objs::Data {
-                kind: gix::objs::Kind::Blob,
-                data,
-                object_hash: kind,
-            },
-            gix_zlib::Compression::BEST_SPEED,
-        )
-        .map(|entry| vec![entry])
-    });
+    let output = RefCell::default();
     for entry in output::bytes::FromEntriesIter::new(
-        entries,
+        compressed_entries(blobs, &output),
         &mut file,
         blobs.len() as u32,
         gix_pack::data::Version::V2,
@@ -217,6 +203,45 @@ fn publish(
     state.keeps.lock().unwrap().push(keep);
 
     Ok(())
+}
+
+struct CompressedOutput<'a>(&'a RefCell<Vec<u8>>);
+
+impl io::Write for CompressedOutput<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn compressed_entries<'a>(
+    blobs: &'a BTreeMap<ObjectId, Vec<u8>>,
+    output: &'a RefCell<Vec<u8>>,
+) -> impl Iterator<Item = gix::Result<Vec<output::Entry>>> + 'a {
+    use gix::error::{ResultExt as _, message};
+
+    let mut compressor = gix_zlib::stream::deflate::Write::new(
+        CompressedOutput(output),
+        gix_zlib::Compression::BEST_SPEED,
+    );
+    blobs.iter().map(move |(&id, bytes)| {
+        io::copy(&mut bytes.as_slice(), &mut compressor)
+            .or_raise(|| message("Failed to compress pack entry"))?;
+        compressor
+            .flush()
+            .or_raise(|| message("Failed to finish compressing pack entry"))?;
+        let compressed_data = output.take();
+        compressor.reset();
+        Ok(vec![output::Entry {
+            id,
+            kind: output::entry::Kind::Base(gix::objs::Kind::Blob),
+            decompressed_size: bytes.len(),
+            compressed_data,
+        }])
+    })
 }
 
 fn install(source: &Path, target: &Path) -> io::Result<()> {
@@ -276,6 +301,52 @@ pub(crate) fn reap_abandoned_keeps(repo: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reused_compressor_emits_independent_identical_entries() {
+        let mut state = 0x4a25b513_u32;
+        let incompressible = (0..73_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect::<Vec<_>>();
+        for kind in [gix::hash::Kind::Sha1, gix::hash::Kind::Sha256] {
+            let blobs = [
+                Vec::new(),
+                b"first short entry".to_vec(),
+                vec![b'Z'; 95_000],
+                incompressible.clone(),
+                b"last short entry".to_vec(),
+            ]
+            .into_iter()
+            .map(|data| {
+                let id = gix::objs::compute_hash(kind, gix::objs::Kind::Blob, &data).unwrap();
+                (id, data)
+            })
+            .collect::<BTreeMap<_, _>>();
+            let output = RefCell::default();
+            let entries = compressed_entries(&blobs, &output)
+                .collect::<gix::Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(entries.len(), blobs.len());
+            for (actual, (&id, data)) in entries.into_iter().zip(&blobs) {
+                let expected = output::Entry::from_data(
+                    &output::Count::from_data(id, None),
+                    &gix::objs::Data {
+                        kind: gix::objs::Kind::Blob,
+                        data,
+                        object_hash: kind,
+                    },
+                    gix_zlib::Compression::BEST_SPEED,
+                )
+                .unwrap();
+                assert_eq!(actual, [expected]);
+            }
+        }
+    }
+
     use futures::executor::block_on;
     use gix::hash::Kind;
     use jj_core::object_id::ObjectId as _;
