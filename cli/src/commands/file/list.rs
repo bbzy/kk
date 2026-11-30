@@ -191,7 +191,7 @@ pub(crate) async fn cmd_file_list(
                 path,
                 value: value?,
             };
-            template.format(&entry, formatter)?;
+            template.format_owned(entry, formatter)?;
         }
         Ok(())
     })
