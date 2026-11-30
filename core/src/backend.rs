@@ -747,7 +747,7 @@ impl Tree {
     }
 
     /// Returns an iterator over the names of the entries in this tree.
-    pub fn names(&self) -> impl Iterator<Item = &RepoPathComponent> {
+    pub fn names(&self) -> impl ExactSizeIterator<Item = &RepoPathComponent> {
         self.entries.iter().map(|(name, _)| name.as_ref())
     }
 

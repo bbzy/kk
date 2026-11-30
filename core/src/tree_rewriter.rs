@@ -30,6 +30,7 @@ use futures::FutureExt as _;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
+use itertools::EitherOrBoth;
 use itertools::Itertools as _;
 
 use crate::backend;
@@ -40,6 +41,7 @@ use crate::content_hash::ContentHash;
 use crate::merge::Merge;
 use crate::repo_path::RepoPath;
 use crate::repo_path::RepoPathBuf;
+use crate::repo_path::RepoPathComponent;
 use crate::repo_path::RepoPathComponentBuf;
 use crate::store::Store;
 use crate::tree::Tree;
@@ -371,20 +373,8 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
                 .filter_map(|(name, value)| Some((name, value?)))
                 .collect(),
         );
-        let changes = changed_names.map(|names| {
-            names
-                .into_iter()
-                .filter_map(|name| {
-                    let before = base_tree.data().value(&name).cloned();
-                    let after = tree.value(&name).cloned();
-                    (before != after).then_some(crate::backend::TreeEntryChange {
-                        name,
-                        before,
-                        after,
-                    })
-                })
-                .collect::<Vec<_>>()
-        });
+        let changes =
+            changed_names.map(|names| collect_tree_entry_changes(base_tree.data(), &tree, names));
         if tree.is_empty() && !key.0.is_root() {
             // Empty subtrees are omitted from their parents, so there's no need to write
             // them
@@ -473,5 +463,99 @@ impl<V: TreeRewriteVisitor> TreeRewriter<'_, V> {
             .map(|tree| tree.id().clone());
             WorkItem::WrittenTree { key, content_hash, result }
         });
+    }
+}
+
+fn collect_tree_entry_changes(
+    base: &backend::Tree,
+    tree: &backend::Tree,
+    names: Vec<RepoPathComponentBuf>,
+) -> Vec<backend::TreeEntryChange> {
+    let largest_tree = base.names().len().max(tree.names().len());
+    // When most names are visited, compare sorted trees once and preserve the
+    // visitor's order when emitting the differences.
+    let differences = (names.len() >= 128 && names.len() >= largest_tree.div_ceil(2))
+        .then(|| tree_entry_differences(base, tree));
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let (before, after) = if let Some(differences) = &differences {
+                differences.get::<RepoPathComponent>(&name).copied()?
+            } else {
+                (base.value(&name), tree.value(&name))
+            };
+            let before = before.cloned();
+            let after = after.cloned();
+            (before != after).then_some(backend::TreeEntryChange {
+                name,
+                before,
+                after,
+            })
+        })
+        .collect()
+}
+
+fn tree_entry_differences<'a>(
+    base: &'a backend::Tree,
+    tree: &'a backend::Tree,
+) -> HashMap<&'a RepoPathComponent, (Option<&'a TreeValue>, Option<&'a TreeValue>)> {
+    base.entries()
+        .merge_join_by(tree.entries(), |before, after| {
+            before.name().cmp(after.name())
+        })
+        .filter_map(|pair| match pair {
+            EitherOrBoth::Left(before) => Some((before.name(), (Some(before.value()), None))),
+            EitherOrBoth::Right(after) => Some((after.name(), (None, Some(after.value())))),
+            EitherOrBoth::Both(before, after) => (before.value() != after.value())
+                .then_some((before.name(), (Some(before.value()), Some(after.value())))),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_name_lookup_preserves_values_and_order() {
+        let name = |number| {
+            RepoPathComponent::new(&format!("item-{number:03}"))
+                .unwrap()
+                .to_owned()
+        };
+        let value = |byte| TreeValue::Tree(TreeId::from_bytes(&[byte]));
+        let base = backend::Tree::from_sorted_entries(
+            (0..256)
+                .filter(|number| number % 4 != 0)
+                .map(|number| (name(number), value(1)))
+                .collect(),
+        );
+        let after = backend::Tree::from_sorted_entries(
+            (0..256)
+                .filter(|number| number % 4 != 1)
+                .map(|number| (name(number), value(if number % 4 == 2 { 1 } else { 2 })))
+                .collect(),
+        );
+
+        let dense: Vec<_> = (0..260)
+            .flat_map(|number| [name(number), name(number)])
+            .collect();
+        let descending = dense.iter().rev().cloned().collect();
+        let sparse = vec![name(2), name(3), name(90), name(256)];
+        for names in [dense, descending, sparse] {
+            let expected: Vec<_> = names
+                .iter()
+                .filter_map(|name| {
+                    let before = base.value(name).cloned();
+                    let after = after.value(name).cloned();
+                    (before != after).then_some((name.clone(), before, after))
+                })
+                .collect();
+            let actual: Vec<_> = collect_tree_entry_changes(&base, &after, names)
+                .into_iter()
+                .map(|change| (change.name, change.before, change.after))
+                .collect();
+            assert_eq!(actual, expected);
+        }
     }
 }
