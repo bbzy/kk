@@ -409,7 +409,9 @@ impl RepositoryAttributes {
     }
 
     pub fn at_path(&self, path: &RepoPath) -> io::Result<PathAttributes> {
-        Ok(self.resolve(path, false)?.values)
+        let directory = path.parent().unwrap_or(RepoPath::root());
+        let rules = self.directory_rules(directory)?;
+        Ok(rules.at_path(path, &mut gix_attributes::search::Outcome::default()))
     }
 
     /// Whether all rules actually used by this scan match the resulting tree.

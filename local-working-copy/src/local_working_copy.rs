@@ -4635,8 +4635,9 @@ impl TreeState {
         let mut process_diff_entry = async |path: RepoPathBuf,
                                             before: MergedTreeValue,
                                             after: MaterializedTreeValue,
-                                            apply_eol_conversion: bool|
+                                            lfs_match: Option<bool>|
                -> Result<(), CheckoutError> {
+            let apply_eol_conversion = !lfs_match.unwrap_or(false);
             if after.is_absent() {
                 stats.removed_files += 1;
             } else if before.is_absent() {
@@ -4962,12 +4963,15 @@ impl TreeState {
             };
             #[cfg(feature = "git")]
             if let Some(conversion) = &lfs
-                && conversion
-                    .matches(&path)
-                    .map_err(|err| CheckoutError::Other {
-                        message: format!("Failed to read LFS attributes for {path:?}"),
-                        err: err.into(),
-                    })?
+                && match lfs_match {
+                    Some(matched) => matched,
+                    None => conversion
+                        .matches(&path)
+                        .map_err(|err| CheckoutError::Other {
+                            message: format!("Failed to read LFS attributes for {path:?}"),
+                            err: err.into(),
+                        })?,
+                }
             {
                 file_state.conversion_policy = 9;
             }
@@ -5015,31 +5019,34 @@ impl TreeState {
                 break;
             }
             let (before, after) = data?;
-            let apply_eol_conversion = true;
+            #[cfg(not(feature = "git"))]
+            let lfs_match = None;
             #[cfg(feature = "git")]
-            let apply_eol_conversion = if let Some(conversion) = &lfs
+            let lfs_match = if let Some(conversion) = &lfs
                 && matches!(&after, MaterializedTreeValue::File(_))
             {
-                !conversion
-                    .matches(&path)
-                    .map_err(|err| CheckoutError::Other {
-                        message: format!("Failed to read LFS attributes for {path:?}"),
-                        err: err.into(),
-                    })?
+                Some(
+                    conversion
+                        .matches(&path)
+                        .map_err(|err| CheckoutError::Other {
+                            message: format!("Failed to read LFS attributes for {path:?}"),
+                            err: err.into(),
+                        })?,
+                )
             } else {
-                apply_eol_conversion
+                None
             };
             conflicts_to_rematerialize.remove(&path);
             if preserves_coverage {
                 preserves_coverage = ordinary_checkout_path(&path, &before, &after)
-                    && apply_eol_conversion
+                    && !lfs_match.unwrap_or(false)
                     && self.file_states.all().get(&path).is_none_or(|state| {
                         state.conversion_policy != 9
                             && matches!(state.file_type, FileType::Normal { .. })
                             && state.materialized_conflict_data.is_none()
                     });
             }
-            process_diff_entry(path, before, after, apply_eol_conversion).await?;
+            process_diff_entry(path, before, after, lfs_match).await?;
         }
 
         if !conflicts_to_rematerialize.is_empty() {
@@ -5048,7 +5055,7 @@ impl TreeState {
                 let materialized =
                     materialize_tree_value(&self.store, &path, conflict.clone(), new_tree.labels())
                         .await?;
-                process_diff_entry(path, conflict, materialized, true).await?;
+                process_diff_entry(path, conflict, materialized, None).await?;
             }
 
             // We need to re-sort the changed file states since we may have inserted a
