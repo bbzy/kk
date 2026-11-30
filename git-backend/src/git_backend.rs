@@ -3873,6 +3873,39 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn copy_matcher_retains_exact_rename_without_copy_destinations() -> TestResult {
+        use gix::object::tree::EntryKind;
+
+        let dir = new_temp_dir();
+        let backend =
+            GitBackend::init_internal(&backend_settings(), dir.path(), gix::hash::Kind::Sha1)?;
+        let git = backend.git_repo();
+        let renamed = git.write_blob(b"renamed")?.detach();
+        let old_content = git.write_blob(b"old content")?.detach();
+        let new_content = git.write_blob(b"new content")?.detach();
+        let write_tree = |name: &str, content| -> TestResult<gix::Tree<'_>> {
+            let mut editor = git.empty_tree().edit()?;
+            editor.upsert(name, EntryKind::Blob, renamed)?;
+            editor.upsert("modified", EntryKind::Blob, content)?;
+            Ok(git.find_tree(editor.write()?)?)
+        };
+        let before = write_tree("old", old_content)?;
+        let after = write_tree("new", new_content)?;
+        let records =
+            crate::copy_matcher::detect(&before, &after, &mut backend.new_diff_platform()?)?
+                .unwrap();
+        assert_eq!(
+            records,
+            [crate::copy_records::TreeCopyRecord {
+                source: b"old".to_vec(),
+                target: b"new".to_vec(),
+                source_file: renamed.as_bytes().to_vec(),
+            }]
+        );
+        Ok(())
+    }
+
     #[test_case(gix::hash::Kind::Sha1; "sha1")]
     #[test_case(gix::hash::Kind::Sha256; "sha256")]
     fn copy_records_cache_filters_and_rebinds_commits(kind: gix::hash::Kind) -> TestResult {

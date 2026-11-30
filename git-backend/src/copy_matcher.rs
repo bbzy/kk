@@ -156,6 +156,15 @@ pub(crate) fn detect(
     if visited >= LARGE_TRACKER {
         return Ok(None);
     }
+    if additions.is_empty() {
+        tracing::debug!(
+            compared = 0,
+            rejected = 0,
+            exact_diffs = 0,
+            "copy similarity candidates"
+        );
+        return Ok(Some(records));
+    }
     for entries in [&mut additions, &mut deletions, &mut modifications] {
         entries.sort_unstable_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
     }
