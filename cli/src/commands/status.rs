@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::TryStreamExt as _;
@@ -69,7 +70,17 @@ pub(crate) async fn cmd_status(
     command: &CommandHelper,
     args: &StatusArgs,
 ) -> Result<(), CommandError> {
-    let (workspace_command, snapshot_stats, _) = command.workspace_helper_with_stats(ui).await?;
+    let workspace_command = command.workspace_helper_no_snapshot(ui).await?;
+    let store = workspace_command.repo().store().clone();
+    let tree_cache_expansion = command
+        .is_working_copy_writable()
+        .then(|| store.expand_tree_cache());
+    let (workspace_command, snapshot_stats, _) = command
+        .snapshot_loaded_workspace(ui, workspace_command)
+        .await?;
+    let _tree_cache_expansion =
+        tree_cache_expansion.filter(|_| Arc::ptr_eq(&store, workspace_command.repo().store()));
+    drop(store);
     print_snapshot_stats(
         ui,
         &snapshot_stats,

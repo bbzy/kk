@@ -94,6 +94,10 @@ where
         self.entries.lock().unwrap().put(key, Entry::Loaded(value));
     }
 
+    pub fn resize(&self, capacity: NonZeroUsize) {
+        self.entries.lock().unwrap().resize(capacity);
+    }
+
     /// Removes all values from the cache. Loads that are in progress still
     /// store their results when they finish.
     pub fn clear(&self) {

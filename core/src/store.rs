@@ -54,6 +54,7 @@ use crate::tree_merge::TreeMergeCache;
 // commits.
 const COMMIT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 const TREE_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(1000).unwrap();
+const EXPANDED_TREE_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(2048).unwrap();
 
 /// Wraps the low-level backend and makes it return more convenient types. Also
 /// adds caching.
@@ -63,10 +64,27 @@ pub struct Store {
     // Concurrent cache misses for the same object share a single backend read.
     commit_cache: CachedLoader<CommitId, Arc<backend::Commit>>,
     tree_cache: CachedLoader<(RepoPathBuf, TreeId), Arc<backend::Tree>>,
+    tree_cache_expansions: Mutex<usize>,
     merge_options: MergeOptions,
     tree_merge_cache: OnceLock<TreeMergeCache>,
     extension_caches: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     empty_cache: OnceLock<Option<crate::commit_empty_cache::CommitEmptyCache>>,
+}
+
+/// Keeps an expanded tree cache on a store until the last guard is dropped.
+#[must_use = "the tree cache returns to its normal capacity when the last guard is dropped"]
+pub struct TreeCacheExpansion {
+    store: Arc<Store>,
+}
+
+impl Drop for TreeCacheExpansion {
+    fn drop(&mut self) {
+        let mut expansions = self.store.tree_cache_expansions.lock().unwrap();
+        *expansions -= 1;
+        if *expansions == 0 {
+            self.store.tree_cache.resize(TREE_CACHE_CAPACITY);
+        }
+    }
 }
 
 impl Debug for Store {
@@ -89,6 +107,7 @@ impl Store {
             signer,
             commit_cache: CachedLoader::new(COMMIT_CACHE_CAPACITY),
             tree_cache: CachedLoader::new(TREE_CACHE_CAPACITY),
+            tree_cache_expansions: Mutex::new(0),
             merge_options,
             tree_merge_cache: OnceLock::new(),
             extension_caches: Mutex::new(HashMap::new()),
@@ -264,6 +283,21 @@ impl Store {
         self.commit_cache.insert(commit_id.clone(), data.clone());
 
         Ok(Commit::new(self.clone(), commit_id, data))
+    }
+
+    /// Temporarily increases the capacity of this store's decoded tree cache.
+    ///
+    /// Use before operations that read or write trees and soon revisit them.
+    /// Other users of the same store share the cache and its expanded capacity.
+    pub fn expand_tree_cache(self: &Arc<Self>) -> TreeCacheExpansion {
+        let mut expansions = self.tree_cache_expansions.lock().unwrap();
+        if *expansions == 0 {
+            self.tree_cache.resize(EXPANDED_TREE_CACHE_CAPACITY);
+        }
+        *expansions += 1;
+        TreeCacheExpansion {
+            store: self.clone(),
+        }
     }
 
     /// Reads the tree at directory `dir`, using the cache if possible.
