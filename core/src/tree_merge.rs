@@ -241,7 +241,8 @@ impl TreeMerger {
         // If there are no non-trivial merges, we can write the tree now.
         if non_trivial.is_empty() {
             let backend_trees = Merge::resolved(backend::Tree::from_sorted_entries(resolved));
-            self.enqueue_tree_write(dir, backend_trees);
+            let base = tree.first().id().clone();
+            self.enqueue_tree_write(dir, backend_trees, Some(base));
             return;
         }
 
@@ -269,9 +270,15 @@ impl TreeMerger {
         self.work.push(key, work_fut);
     }
 
-    fn enqueue_tree_write(&mut self, dir: RepoPathBuf, backend_trees: Merge<backend::Tree>) {
+    fn enqueue_tree_write(
+        &mut self,
+        dir: RepoPathBuf,
+        backend_trees: Merge<backend::Tree>,
+        base: Option<TreeId>,
+    ) {
         let key = TreeMergeWorkItemKey::WriteTrees { dir: dir.clone() };
-        let work_fut = write_trees(self.store.clone(), dir.clone(), backend_trees)
+
+        let work_fut = write_trees(self.store.clone(), dir.clone(), backend_trees, base)
             .map(|result| TreeMergerWorkOutput::WrittenTrees { dir, result });
         self.work.push(key, work_fut);
     }
@@ -292,7 +299,7 @@ impl TreeMerger {
         // conflict), schedule the writing of the tree(s) to the backend.
         if tree.pending_lookup.is_empty() {
             let tree = self.trees_to_resolve.remove(dir).unwrap();
-            self.enqueue_tree_write(dir.to_owned(), tree.into_backend_trees());
+            self.enqueue_tree_write(dir.to_owned(), tree.into_backend_trees(), None);
         }
     }
 }
@@ -313,13 +320,14 @@ async fn write_trees(
     store: Arc<Store>,
     dir: RepoPathBuf,
     backend_trees: Merge<backend::Tree>,
+    base: Option<TreeId>,
 ) -> BackendResult<Merge<Tree>> {
     // TODO: Could use `backend_trees.try_map_async()` here if it took `self` by
     // value or if `Backend::write_tree()` to an `Arc<backend::Tree>`.
     let trees = try_join_all(
         backend_trees
             .into_iter()
-            .map(|backend_tree| store.write_tree(&dir, backend_tree)),
+            .map(|backend_tree| store.write_tree_with_base(&dir, backend_tree, base.as_ref())),
     )
     .await?;
     Ok(Merge::from_vec(trees))
