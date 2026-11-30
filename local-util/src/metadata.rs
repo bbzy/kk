@@ -1901,7 +1901,7 @@ impl MetadataBatch {
         let mut touched = BTreeSet::new();
         let mut queries = BTreeMap::new();
         let mut tombstone_queries = BTreeMap::new();
-        let mut range_delete_allowed = None;
+        let mut range_writes = RecordRangeWrites::default();
         let mut rows = Vec::with_capacity(RECORD_BATCH);
         let mut keys = Vec::with_capacity(RECORD_BATCH);
         let mut records = self.records.into_iter().peekable();
@@ -1963,7 +1963,7 @@ impl MetadataBatch {
                         &keys,
                         provisional_generation,
                         &mut tombstone_queries,
-                        &mut range_delete_allowed,
+                        &mut range_writes,
                     )?
                 }
             };
@@ -2001,13 +2001,27 @@ impl MetadataBatch {
     }
 }
 
+#[derive(Default)]
+struct RecordRangeWrites {
+    delete_allowed: Option<bool>,
+    tombstone_update_allowed: Option<bool>,
+    tombstone_scope: Option<TombstoneScope>,
+}
+
+struct TombstoneScope {
+    module: Identity,
+    workspace: Identity,
+    kind: String,
+    has_later_keys: bool,
+}
+
 fn delete_records(
     connection: &Connection,
     identity: &RecordKey,
     keys: &[Vec<u8>],
     generation: i64,
     tombstone_queries: &mut BTreeMap<usize, String>,
-    range_delete_allowed: &mut Option<bool>,
+    range_writes: &mut RecordRangeWrites,
 ) -> Result<usize, MetadataError> {
     let module = identity.module.as_slice();
     let workspace = identity.workspace.as_slice();
@@ -2015,7 +2029,7 @@ fn delete_records(
     let common: [&dyn rusqlite::ToSql; 3] = [&module, &workspace, &kind];
     let mut deleted = Vec::with_capacity(keys.len());
     if keys.len() == RECORD_BATCH
-        && try_delete_record_range(connection, identity, keys, range_delete_allowed)?
+        && try_delete_record_range(connection, identity, keys, &mut range_writes.delete_allowed)?
     {
         deleted.extend(keys);
     } else {
@@ -2036,6 +2050,17 @@ fn delete_records(
     }
     if deleted.is_empty() {
         return Ok(0);
+    }
+    if deleted.len() == RECORD_BATCH
+        && try_update_tombstone_range(
+            connection,
+            identity,
+            &deleted,
+            generation,
+            range_writes,
+        )?
+    {
+        return Ok(deleted.len());
     }
 
     let query = tombstone_queries.entry(deleted.len()).or_insert_with(|| {
@@ -2064,26 +2089,7 @@ fn try_delete_record_range(
     keys: &[Vec<u8>],
     range_delete_allowed: &mut Option<bool>,
 ) -> Result<bool, MetadataError> {
-    // A row trigger can change which keys survive or depend on statement order.
-    let allowed = match *range_delete_allowed {
-        Some(allowed) => allowed,
-        None => {
-            let allowed = connection.query_row(
-                "SELECT NOT EXISTS (
-                     SELECT 1 FROM main.sqlite_schema
-                     WHERE type='trigger' AND tbl_name='metadata_records' COLLATE NOCASE
-                     UNION ALL
-                     SELECT 1 FROM temp.sqlite_schema
-                     WHERE type='trigger' AND tbl_name='metadata_records' COLLATE NOCASE
-                 )",
-                [],
-                |row| row.get(0),
-            )?;
-            *range_delete_allowed = Some(allowed);
-            allowed
-        }
-    };
-    if !allowed {
+    if !range_write_allowed(connection, "metadata_records", range_delete_allowed)? {
         return Ok(false);
     }
 
@@ -2094,26 +2100,11 @@ fn try_delete_record_range(
         &keys[0],
         keys.last().unwrap(),
     ];
-    {
-        // The enclosing immediate transaction prevents another writer changing
-        // the verified range before the DELETE.
-        let mut statement = connection.prepare_cached(
-            "SELECT key FROM metadata_records
-             WHERE module=?1 AND workspace=?2 AND kind=?3 AND key BETWEEN ?4 AND ?5
-             ORDER BY key",
-        )?;
-        let mut rows = statement.query(bounds)?;
-        for key in keys {
-            let Some(row) = rows.next()? else {
-                return Ok(false);
-            };
-            if row.get_ref(0)? != rusqlite::types::ValueRef::Blob(key) {
-                return Ok(false);
-            }
-        }
-        if rows.next()?.is_some() {
-            return Ok(false);
-        }
+    let scan = "SELECT key FROM metadata_records
+                WHERE module=?1 AND workspace=?2 AND kind=?3 AND key BETWEEN ?4 AND ?5
+                ORDER BY key";
+    if !range_matches(connection, scan, bounds, keys.iter().map(Vec::as_slice))? {
+        return Ok(false);
     }
     let affected = connection
         .prepare_cached(
@@ -2125,6 +2116,144 @@ fn try_delete_record_range(
         return Err(rusqlite::Error::StatementChangedRows(affected).into());
     }
     Ok(true)
+}
+
+fn try_update_tombstone_range(
+    connection: &Connection,
+    identity: &RecordKey,
+    keys: &[&Vec<u8>],
+    generation: i64,
+    range_writes: &mut RecordRangeWrites,
+) -> Result<bool, MetadataError> {
+    if !range_write_allowed(
+        connection,
+        "metadata_record_deletions",
+        &mut range_writes.tombstone_update_allowed,
+    )? {
+        return Ok(false);
+    }
+    if !tombstone_scope_has_later_keys(
+        connection,
+        identity,
+        keys[0],
+        &mut range_writes.tombstone_scope,
+    )? {
+        return Ok(false);
+    }
+    let bounds = params![
+        identity.module.as_slice(),
+        identity.workspace.as_slice(),
+        identity.kind.as_str(),
+        keys[0],
+        *keys.last().unwrap(),
+    ];
+    let scan = "SELECT key FROM metadata_record_deletions
+                WHERE module=?1 AND workspace=?2 AND kind=?3 AND key BETWEEN ?4 AND ?5
+                ORDER BY key";
+    if !range_matches(
+        connection,
+        scan,
+        bounds,
+        keys.iter().map(|key| key.as_slice()),
+    )? {
+        return Ok(false);
+    }
+    let parameters = bounds
+        .iter()
+        .copied()
+        .chain(std::iter::once(&generation as &dyn rusqlite::ToSql));
+    let affected = connection
+        .prepare_cached(
+            "UPDATE metadata_record_deletions SET generation=?6
+             WHERE module=?1 AND workspace=?2 AND kind=?3 AND key BETWEEN ?4 AND ?5",
+        )?
+        .execute(rusqlite::params_from_iter(parameters))?;
+    if affected != keys.len() {
+        return Err(rusqlite::Error::StatementChangedRows(affected).into());
+    }
+    Ok(true)
+}
+
+fn tombstone_scope_has_later_keys(
+    connection: &Connection,
+    identity: &RecordKey,
+    first_key: &[u8],
+    cached: &mut Option<TombstoneScope>,
+) -> Result<bool, MetadataError> {
+    if let Some(scope) = cached
+        && scope.module == identity.module
+        && scope.workspace == identity.workspace
+        && scope.kind == identity.kind
+    {
+        return Ok(scope.has_later_keys);
+    }
+    // Batches in this scope are ordered. Tombstones written by an earlier
+    // batch should not make a new range look eligible.
+    let has_later_keys = connection.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM metadata_record_deletions
+             WHERE module=?1 AND workspace=?2 AND kind=?3 AND key>=?4
+         )",
+        params![
+            identity.module.as_slice(),
+            identity.workspace.as_slice(),
+            identity.kind.as_str(),
+            first_key,
+        ],
+        |row| row.get(0),
+    )?;
+    *cached = Some(TombstoneScope {
+        module: identity.module,
+        workspace: identity.workspace,
+        kind: identity.kind.clone(),
+        has_later_keys,
+    });
+    Ok(has_later_keys)
+}
+
+fn range_write_allowed(
+    connection: &Connection,
+    table: &str,
+    cached: &mut Option<bool>,
+) -> Result<bool, MetadataError> {
+    if let Some(allowed) = *cached {
+        return Ok(allowed);
+    }
+    // Row triggers can change which keys survive or depend on statement order.
+    let allowed = connection.query_row(
+        "SELECT NOT EXISTS (
+             SELECT 1 FROM main.sqlite_schema
+             WHERE type='trigger' AND tbl_name=?1 COLLATE NOCASE
+             UNION ALL
+             SELECT 1 FROM temp.sqlite_schema
+             WHERE type='trigger' AND tbl_name=?1 COLLATE NOCASE
+         )",
+        [table],
+        |row| row.get(0),
+    )?;
+    *cached = Some(allowed);
+    Ok(allowed)
+}
+
+fn range_matches<'a>(
+    connection: &Connection,
+    query: &str,
+    bounds: &[&dyn rusqlite::ToSql],
+    keys: impl IntoIterator<Item = &'a [u8]>,
+) -> Result<bool, MetadataError> {
+    // The enclosing immediate transaction prevents another writer changing
+    // the verified range before the next statement.
+    let mut statement = connection.prepare_cached(query)?;
+    let mut rows = statement.query(bounds)?;
+    for key in keys {
+        let Some(row) = rows.next()? else {
+            return Ok(false);
+        };
+        if row.get_ref(0)? != rusqlite::types::ValueRef::Blob(key) {
+            return Ok(false);
+        }
+    }
+    Ok(rows.next()?.is_none())
 }
 
 fn upsert_records(
@@ -2548,6 +2677,175 @@ mod tests {
             )?;
             assert_eq!(retained_tombstone, 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn tombstone_range_updates_only_keys_deleted_by_this_batch() -> TestResult {
+        let (_directory, store) = scoped_database();
+        let keys: Vec<_> = (0..RECORD_BATCH * 3)
+            .map(|index| vec![0, index as u8])
+            .collect();
+        let missing_tombstone = RECORD_BATCH + 32;
+        let missing_record = RECORD_BATCH * 2 + 32;
+        let neighbor = vec![0, (missing_tombstone - 1) as u8, 0];
+        let mut initial = store.batch()?;
+        for (index, key) in keys.iter().enumerate() {
+            if index != missing_tombstone {
+                initial.set_record(ROOT, ROOT, "rows", key, Some(vec![1]));
+            }
+        }
+        initial.set_record(ROOT, ROOT, "rows", &neighbor, Some(vec![1]));
+        initial.commit()?;
+
+        let mut first_deletion = store.batch()?;
+        for key in &keys {
+            first_deletion.set_record(ROOT, ROOT, "rows", key, None);
+        }
+        first_deletion.set_record(ROOT, ROOT, "rows", &neighbor, None);
+        let previous_tombstone_generation = first_deletion.commit()?;
+
+        let mut restored = store.batch()?;
+        for (index, key) in keys.iter().enumerate() {
+            if index != missing_record {
+                restored.set_record(ROOT, ROOT, "rows", key, Some(vec![2]));
+            }
+        }
+        let generation = restored.commit()?;
+
+        let mut deletion = store.batch()?;
+        for key in &keys {
+            deletion.set_record(ROOT, ROOT, "rows", key, None);
+        }
+        let next = deletion.commit()?;
+        assert_eq!(next, generation + 1);
+        assert!(
+            store
+                .snapshot()?
+                .records(ROOT, ROOT, "rows", b"")?
+                .is_empty()
+        );
+        let connection = store.connection.lock().unwrap();
+        let mut statement = connection
+            .prepare("SELECT key,generation FROM metadata_record_deletions ORDER BY key")?;
+        let tombstones = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let mut expected: BTreeMap<_, _> = keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let expected_generation = if index == missing_record {
+                    previous_tombstone_generation
+                } else {
+                    next
+                };
+                (key.clone(), expected_generation)
+            })
+            .collect();
+        expected.insert(neighbor, previous_tombstone_generation);
+        assert_eq!(tombstones, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn tombstone_range_preserves_main_and_temp_insert_triggers() -> TestResult {
+        for schema in ["", "TEMP "] {
+            let (_directory, store) = scoped_database();
+            let keys: Vec<_> = (0..RECORD_BATCH as u32).map(u32::to_be_bytes).collect();
+            let mut initial = store.batch()?;
+            for key in &keys {
+                initial.set_record(ROOT, ROOT, "rows", key, Some(vec![1]));
+            }
+            initial.commit()?;
+
+            let mut first_deletion = store.batch()?;
+            for key in &keys {
+                first_deletion.set_record(ROOT, ROOT, "rows", key, None);
+            }
+            let previous_tombstone_generation = first_deletion.commit()?;
+
+            let mut restored = store.batch()?;
+            for key in &keys {
+                restored.set_record(ROOT, ROOT, "rows", key, Some(vec![1]));
+            }
+            let generation = restored.commit()?;
+            store.connection.lock().unwrap().execute_batch(&format!(
+                "CREATE {schema}TRIGGER keep_generation BEFORE INSERT ON main.metadata_record_deletions
+                 WHEN NEW.key=x'00000000'
+                 BEGIN SELECT RAISE(IGNORE); END;"
+            ))?;
+
+            let mut deletion = store.batch()?;
+            for key in &keys {
+                deletion.set_record(ROOT, ROOT, "rows", key, None);
+            }
+            let next = deletion.commit()?;
+            assert_eq!(next, generation + 1);
+            assert!(
+                store
+                    .snapshot()?
+                    .records(ROOT, ROOT, "rows", b"")?
+                    .is_empty()
+            );
+            let connection = store.connection.lock().unwrap();
+            let mut statement = connection
+                .prepare("SELECT generation FROM metadata_record_deletions ORDER BY key")?;
+            let tombstones = statement
+                .query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut expected = vec![next; RECORD_BATCH];
+            expected[0] = previous_tombstone_generation;
+            assert_eq!(tombstones, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tombstone_range_update_rolls_back_after_later_record_failure() -> TestResult {
+        let (_directory, store) = scoped_database();
+        let keys: Vec<_> = (0..RECORD_BATCH as u32).map(u32::to_be_bytes).collect();
+        let mut initial = store.batch()?;
+        for key in &keys {
+            initial.set_record(ROOT, ROOT, "rows", key, Some(vec![1]));
+        }
+        initial.commit()?;
+        let mut remove = store.batch()?;
+        for key in &keys {
+            remove.set_record(ROOT, ROOT, "rows", key, None);
+        }
+        let tombstone_generation = remove.commit()?;
+        let mut restore = store.batch()?;
+        for key in &keys {
+            restore.set_record(ROOT, ROOT, "rows", key, Some(vec![2]));
+        }
+        let generation = restore.commit()?;
+        store.connection.lock().unwrap().execute_batch(
+            "CREATE TRIGGER reject_record BEFORE INSERT ON metadata_records
+             WHEN NEW.kind='reject'
+             BEGIN SELECT RAISE(ABORT,'rejected test row'); END;",
+        )?;
+
+        let mut batch = store.batch()?;
+        for key in &keys {
+            batch.set_record(ROOT, ROOT, "rows", key, None);
+        }
+        batch.set_record([1; 16], ROOT, "reject", b"later", Some(vec![3]));
+        assert!(batch.commit().is_err());
+        let snapshot = store.snapshot()?;
+        assert_eq!(snapshot.generation(), generation);
+        assert_eq!(
+            snapshot.records(ROOT, ROOT, "rows", b"")?,
+            keys.iter().map(|key| (key.to_vec(), vec![2])).collect::<Vec<_>>()
+        );
+        let retained: i64 = store.connection.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM metadata_record_deletions WHERE generation=?1",
+            [tombstone_generation],
+            |row| row.get(0),
+        )?;
+        assert_eq!(retained, RECORD_BATCH as i64);
         Ok(())
     }
 
