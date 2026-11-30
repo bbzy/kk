@@ -528,6 +528,32 @@ pub(crate) fn schema(connection: &rusqlite::Connection) -> rusqlite::Result<()> 
     )
 }
 
+fn removal_names<'a>(
+    parent: &DirectoryId,
+    name: &'a str,
+    changes: &mut std::iter::Peekable<std::slice::Iter<'a, Mutation>>,
+    names: &mut Vec<&'a str>,
+) {
+    names.clear();
+    names.push(name);
+    while names.len() < 64
+        && let Some(Mutation::Entry(next_parent, name, None)) = changes.peek()
+        && next_parent == parent
+    {
+        names.push(name.as_str());
+        changes.next();
+    }
+}
+
+fn removal_parameters<'a>(
+    parent: &'a DirectoryId,
+    names: &'a [&str],
+) -> impl rusqlite::Params + 'a {
+    let parameters = std::iter::once(parent as &dyn rusqlite::ToSql)
+        .chain(names.iter().map(|name| name as &dyn rusqlite::ToSql));
+    rusqlite::params_from_iter(parameters)
+}
+
 pub(crate) fn publish(
     transaction: &rusqlite::Transaction<'_>,
     changes: &[Mutation],
@@ -550,7 +576,10 @@ pub(crate) fn publish(
         }
     }
     let mut garbage = Vec::<Vec<u8>>::new();
-    for change in changes {
+    let mut names = Vec::new();
+    let mut removal_queries = BTreeMap::new();
+    let mut preflight = changes.iter().peekable();
+    while let Some(change) = preflight.next() {
         match change {
             Mutation::Prune(id) => garbage.push(id.to_vec()),
             Mutation::Root { scope, id, .. } => {
@@ -567,7 +596,7 @@ pub(crate) fn publish(
                     }
                 }
             }
-            Mutation::Entry(parent, name, value) => {
+            Mutation::Entry(parent, name, Some(value)) => {
                 let old = query_row(
                     transaction,
                     "SELECT child FROM directory_entries WHERE parent=?1 AND name=?2",
@@ -577,7 +606,7 @@ pub(crate) fn publish(
                 .optional()?
                 .flatten();
                 let new = match value {
-                    Some(Entry::Directory(child, _, _)) => Some(&child[..]),
+                    Entry::Directory(child, _, _) => Some(&child[..]),
                     _ => None,
                 };
                 if let Some(old) = old {
@@ -586,10 +615,29 @@ pub(crate) fn publish(
                     }
                 }
             }
+            Mutation::Entry(parent, name, None) => {
+                // Every append observes the original graph, including repeated keys.
+                removal_names(parent, name, &mut preflight, &mut names);
+                let (select, _) = removal_queries.entry(names.len()).or_insert_with(|| {
+                    let keys = vec!["?"; names.len()].join(",");
+                    let predicate = format!("parent=? AND name IN ({keys})");
+                    (
+                        format!("SELECT child FROM directory_entries WHERE {predicate} AND child IS NOT NULL ORDER BY name"),
+                        format!("DELETE FROM directory_entries WHERE {predicate}"),
+                    )
+                });
+                let mut statement = transaction.prepare_cached(select)?;
+                for child in statement.query_map(removal_parameters(parent, &names), |row| {
+                    row.get::<_, Vec<u8>>(0)
+                })? {
+                    garbage.push(child?);
+                }
+            }
             _ => {}
         }
     }
-    for change in changes {
+    let mut changes = changes.iter().peekable();
+    while let Some(change) = changes.next() {
         match change {
             Mutation::Node(id, node) => {
                 execute_cached(
@@ -611,11 +659,9 @@ pub(crate) fn publish(
                 )?;
             }
             Mutation::Entry(id, name, None) => {
-                execute_cached(
-                    transaction,
-                    "DELETE FROM directory_entries WHERE parent=?1 AND name=?2",
-                    params![&id[..], name],
-                )?;
+                removal_names(id, name, &mut changes, &mut names);
+                let (_, delete) = &removal_queries[&names.len()];
+                execute_cached(transaction, delete, removal_parameters(id, &names))?;
             }
             Mutation::Entry(id, name, Some(entry)) => {
                 let (child, pointer, bytes, candidates) = match entry {
@@ -868,6 +914,90 @@ mod tests {
         assert_eq!(second.root, roots[1]);
         assert_eq!(candidates(&cache, b"old")?.unwrap()["file"], b"pointer");
         assert!(candidates(&cache, b"new")?.unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn batched_removals_prune_only_unreferenced_children() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = Arc::new(LfsCache::new(temp.path().to_owned()));
+        let (mut index, _) = DirectoryIndex::load(cache.clone(), b"workspace".to_vec(), b"old")?;
+        let root = index.root;
+        let removed = index.create(b"removed");
+        let moved = index.create(b"moved");
+        let pointer = Entry::File(true, Some(b"pointer".to_vec()));
+        for child in [removed, moved] {
+            index.set(child, "file-00", Some(pointer.clone()))?;
+        }
+        index.set(
+            root,
+            "subdir-a",
+            Some(Entry::Directory(removed, true, true)),
+        )?;
+        index.set(root, "subdir-b", Some(Entry::Directory(moved, true, true)))?;
+        let names: Vec<_> = (0..66).map(|number| format!("file-{number:02}")).collect();
+        for name in &names {
+            index.set(root, name, Some(pointer.clone()))?;
+        }
+        commit(&mut index, &cache)?;
+
+        for name in &names {
+            index.set(root, name, None)?;
+        }
+        index.set(root, "subdir-a", None)?;
+        index.set(root, "subdir-b", None)?;
+        index.set(root, "subdir-c", Some(Entry::Directory(moved, true, true)))?;
+        index.set_oid(root, b"new")?;
+
+        cache.with_connection(|connection| {
+            connection.execute_batch(
+                "CREATE TRIGGER fail_removal BEFORE DELETE ON directory_entries
+                 WHEN OLD.name='file-65' BEGIN SELECT RAISE(ABORT,'failed deletion'); END;",
+            )
+        })?;
+        assert!(commit(&mut index, &cache).is_err());
+        assert_eq!(candidates(&cache, b"old")?.unwrap().len(), 68);
+        assert!(candidates(&cache, b"new")?.is_none());
+        cache
+            .with_connection(|connection| connection.execute_batch("DROP TRIGGER fail_removal"))?;
+        commit(&mut index, &cache)?;
+
+        assert_eq!(
+            candidates(&cache, b"new")?.unwrap(),
+            BTreeMap::from([("subdir-c/file-00".to_owned(), b"pointer".to_vec())]),
+        );
+        assert!(candidates(&cache, b"removed")?.is_none());
+        assert!(candidates(&cache, b"moved")?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn removal_after_replacement_uses_child_before_publication() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = Arc::new(LfsCache::new(temp.path().to_owned()));
+        let (mut index, _) = DirectoryIndex::load(cache.clone(), b"workspace".to_vec(), b"root")?;
+        let root = index.root;
+        let old = index.create(b"old");
+        let replacement = index.create(b"replacement");
+        index.set(root, "dir", Some(Entry::Directory(old, false, false)))?;
+        commit(&mut index, &cache)?;
+
+        let mut batch = Batch::default();
+        index.set(
+            root,
+            "dir",
+            Some(Entry::Directory(replacement, false, false)),
+        )?;
+        index.append(&mut batch)?;
+        index.set(root, "dir", None)?;
+        index.append(&mut batch)?;
+        cache.publish(batch)?;
+
+        let (index, valid) = DirectoryIndex::load(cache.clone(), b"workspace".to_vec(), b"root")?;
+        assert!(valid);
+        assert_eq!(index.entry(root, "dir")?, None);
+        assert!(candidates(&cache, b"old")?.is_none());
+        assert!(candidates(&cache, b"replacement")?.is_some());
         Ok(())
     }
 
