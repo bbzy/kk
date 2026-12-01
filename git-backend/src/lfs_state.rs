@@ -316,8 +316,11 @@ impl State {
                             continue;
                         }
                         let child = &self.dirty_nodes[&entry.oid.to_owned()];
-                        if let Ok(name) = std::str::from_utf8(entry.filename) {
-                            extend(&mut node, name, child, !entry.mode.is_link());
+                        if !child.candidates.is_empty()
+                            && !entry.mode.is_link()
+                            && let Ok(name) = std::str::from_utf8(entry.filename)
+                        {
+                            extend(&mut node, name, child, true);
                         } else {
                             // Historical Git names need not be valid working-copy paths.
                             node.has_lfs |= child.has_lfs;
@@ -2166,6 +2169,53 @@ mod tests {
         assert!(
             error.to_string().contains(&first_missing.to_string()),
             "{error}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cold_tree_propagates_presence_without_encoding_unusable_names() -> crate::tests::TestResult {
+        use gix::objs::Write as _;
+
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let git = backend.git_repo();
+        let tree = gix::objs::Kind::Tree;
+        let blob = gix::objs::Kind::Blob;
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 1\n",
+            "a".repeat(64)
+        );
+        let pointer = git.objects.write_buf(blob, pointer.as_bytes())?;
+        let empty = git.objects.write_buf(blob, b"")?;
+
+        let mut bytes = b"100644 pointer\0".to_vec();
+        bytes.extend_from_slice(pointer.as_slice());
+        let pointer_tree = git.objects.write_buf(tree, &bytes)?;
+        let mut bytes = b"40000 \xff\0".to_vec();
+        bytes.extend_from_slice(pointer_tree.as_slice());
+        let invalid_name_tree = git.objects.write_buf(tree, &bytes)?;
+
+        let mut bytes = b"100644 empty\0".to_vec();
+        bytes.extend_from_slice(empty.as_slice());
+        let empty_tree = git.objects.write_buf(tree, &bytes)?;
+        let mut bytes = b"40000 directory\0".to_vec();
+        bytes.extend_from_slice(empty_tree.as_slice());
+        bytes.extend_from_slice(b"120000 link\0");
+        bytes.extend_from_slice(pointer.as_slice());
+        let linked_tree = git.objects.write_buf(tree, &bytes)?;
+
+        let mut state = shared(&backend)?.lock().unwrap();
+        let invalid = state.node(&backend, invalid_name_tree, tree)?;
+        assert!(invalid.has_lfs);
+        assert!(invalid.candidates.is_empty());
+        let linked = state.node(&backend, linked_tree, tree)?;
+        assert!(linked.has_lfs);
+        assert_eq!(
+            linked.candidates,
+            BTreeMap::from([("directory/empty".to_owned(), Vec::new())])
         );
         Ok(())
     }
