@@ -33,11 +33,24 @@ use jj_core::object_id::ObjectId as _;
 use crate::git_backend::GitBackend;
 
 /// Intrinsic object facts, independent of paths, attributes and working files.
-#[derive(Clone, Default, Deserialize, Serialize, ContentHash)]
+#[derive(Clone, Default)]
 struct Node {
     has_lfs: bool,
-    // Empty files and pointer bytes, relative to this directory (empty for a blob).
-    candidates: BTreeMap<String, Vec<u8>>,
+    // Empty files and pointers, keyed by relative path (empty for a blob).
+    // Most nodes have no candidates, so allocate the map on its first entry.
+    candidates: Option<Box<BTreeMap<String, Vec<u8>>>>,
+}
+
+impl Node {
+    fn blob_candidate(&self) -> Option<Vec<u8>> {
+        self.candidates.as_ref()?.get("").cloned()
+    }
+
+    #[cfg(test)]
+    fn candidates(&self) -> &BTreeMap<String, Vec<u8>> {
+        static EMPTY: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        self.candidates.as_deref().unwrap_or(&EMPTY)
+    }
 }
 
 /// Compact index entries keep unrelated directory contents out of shard reads.
@@ -138,8 +151,11 @@ impl State {
             self.dirty_ordinary_blobs.insert(id);
         }
         let candidates = match stored.candidates {
-            Some(block) => read_candidates(&self.data, block)?,
-            None => BTreeMap::new(),
+            Some(block) => {
+                let candidates = read_candidates(&self.data, block)?;
+                (!candidates.is_empty()).then(|| Box::new(candidates))
+            }
+            None => None,
         };
         let node = Node {
             has_lfs: stored.has_lfs,
@@ -176,14 +192,11 @@ impl State {
     fn store_node(&self, node: &Node) -> io::Result<StoredNode> {
         Ok(StoredNode {
             has_lfs: node.has_lfs,
-            candidates: if node.candidates.is_empty() {
-                None
-            } else {
-                Some(
-                    self.data
-                        .write_block(&encode_candidates(&node.candidates)?)?,
-                )
-            },
+            candidates: node
+                .candidates
+                .as_deref()
+                .map(|candidates| self.data.write_block(&encode_candidates(candidates)?))
+                .transpose()?,
         })
     }
 
@@ -203,7 +216,7 @@ impl State {
             && self
                 .loaded_nodes
                 .get(&id)
-                .is_some_and(|node| !node.has_lfs && node.candidates.is_empty())
+                .is_some_and(|node| !node.has_lfs && node.candidates.is_none())
         {
             return Ok(StoredNode {
                 has_lfs: false,
@@ -316,7 +329,7 @@ impl State {
                             continue;
                         }
                         let child = &self.dirty_nodes[&entry.oid.to_owned()];
-                        if !child.candidates.is_empty()
+                        if child.candidates.is_some()
                             && !entry.mode.is_link()
                             && let Ok(name) = std::str::from_utf8(entry.filename)
                         {
@@ -618,11 +631,8 @@ fn history_state(backend: &GitBackend) -> io::Result<std::sync::MutexGuard<'_, S
 
 fn blob(bytes: &[u8]) -> Node {
     let has_lfs = bytes.len() < POINTER_LIMIT as usize && Pointer::parse(bytes).is_some();
-    let candidates = if bytes.is_empty() || has_lfs {
-        BTreeMap::from([(String::new(), bytes.to_vec())])
-    } else {
-        BTreeMap::new()
-    };
+    let candidates = (bytes.is_empty() || has_lfs)
+        .then(|| Box::new(BTreeMap::from([(String::new(), bytes.to_vec())])));
     Node {
         has_lfs,
         candidates,
@@ -631,14 +641,15 @@ fn blob(bytes: &[u8]) -> Node {
 
 fn extend(node: &mut Node, name: &str, child: &Node, regular: bool) {
     node.has_lfs |= child.has_lfs;
-    if regular {
-        for (suffix, bytes) in &child.candidates {
+    if regular && let Some(child_candidates) = child.candidates.as_deref() {
+        let candidates = node.candidates.get_or_insert_with(Default::default);
+        for (suffix, bytes) in child_candidates {
             let path = if suffix.is_empty() {
                 name.to_owned()
             } else {
                 format!("{name}/{suffix}")
             };
-            node.candidates.insert(path, bytes.clone());
+            candidates.insert(path, bytes.clone());
         }
     }
 }
@@ -666,7 +677,7 @@ pub(crate) fn record_read_blob(backend: &GitBackend, id: &[u8], bytes: &[u8]) {
 fn remember_blob(state: &mut State, id: &[u8], bytes: &[u8]) {
     let id = gix::ObjectId::from_bytes_or_panic(id);
     let node = blob(bytes);
-    if !node.has_lfs && node.candidates.is_empty() {
+    if !node.has_lfs && node.candidates.is_none() {
         state.loaded_nodes.insert(id, node);
         return;
     }
@@ -976,7 +987,7 @@ impl State {
                 Some(jj_core::lfs_directory::Entry::File(
                     value.has_lfs,
                     (!entry.mode.is_link())
-                        .then(|| value.candidates.get("").cloned())
+                        .then(|| value.blob_candidate())
                         .flatten(),
                 ))
             };
@@ -1138,7 +1149,7 @@ impl State {
             gix::objs::Kind::Blob,
         )?;
         let bytes = if regular {
-            value.candidates.get("").cloned()
+            value.blob_candidate()
         } else {
             None
         };
@@ -1364,7 +1375,10 @@ pub fn candidates(
             gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
             gix::objs::Kind::Tree,
         )?;
-        for (path, bytes) in node.candidates {
+        let Some(candidates) = node.candidates else {
+            continue;
+        };
+        for (path, bytes) in *candidates {
             result.insert(
                 jj_core::repo_path::RepoPathBuf::from_internal_string(path)
                     .map_err(io::Error::other)?,
@@ -1386,7 +1400,7 @@ pub fn small_contents(
         gix::ObjectId::from_bytes_or_panic(id.as_bytes()),
         gix::objs::Kind::Blob,
     )?;
-    Ok(node.candidates.get("").cloned())
+    Ok(node.blob_candidate())
 }
 
 fn policy_key(
@@ -1566,9 +1580,9 @@ mod tests {
                 let has_lfs = Pointer::parse(bytes).is_some();
                 assert_eq!(node.has_lfs, has_lfs);
                 if bytes.is_empty() || has_lfs {
-                    assert_eq!(node.candidates.get("file"), Some(&bytes.to_vec()));
+                    assert_eq!(node.candidates().get("file"), Some(&bytes.to_vec()));
                 } else {
-                    assert!(node.candidates.is_empty());
+                    assert!(node.candidates().is_empty());
                 }
                 assert_eq!(discover(&backend, id.as_bytes())?, has_lfs);
                 flush(&backend);
@@ -1709,7 +1723,7 @@ mod tests {
                 gix::objs::Kind::Tree,
             )?;
             assert!(!directory.has_lfs);
-            assert!(directory.candidates.is_empty());
+            assert!(directory.candidates().is_empty());
             // An independent blob query must still classify the original
             // object correctly when no persisted negative fact exists.
             let file = state.node(
@@ -1718,8 +1732,33 @@ mod tests {
                 gix::objs::Kind::Blob,
             )?;
             assert!(!file.has_lfs);
-            assert!(file.candidates.is_empty());
+            assert!(file.candidates().is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn decoded_empty_candidate_map_preserves_lfs_presence() -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let id = backend.git_repo().write_blob(b"ordinary")?.detach();
+        let mut state = shared(&backend)?.lock().unwrap();
+        let block = state.data.write_block(b"{}")?;
+        state.blobs.put(
+            id.as_bytes(),
+            StoredNode {
+                has_lfs: true,
+                candidates: Some(block),
+            },
+        )?;
+
+        let node = state.node(&backend, id, gix::objs::Kind::Blob)?;
+        assert!(node.has_lfs);
+        assert!(node.candidates.is_none());
+        let stored = state.store_node(&node)?;
+        assert!(stored.has_lfs && stored.candidates.is_none());
         Ok(())
     }
 
@@ -1824,7 +1863,7 @@ mod tests {
                         gix::ObjectId::from_bytes_or_panic(second.as_bytes()),
                         gix::objs::Kind::Tree
                     )?
-                    .candidates
+                    .candidates()
                     .len(),
                 2
             );
@@ -1851,8 +1890,11 @@ mod tests {
                 gix::objs::Kind::Tree,
             )?;
             assert!(node.has_lfs);
-            assert_eq!(node.candidates.len(), 1);
-            assert_eq!(node.candidates.get("a"), Some(&pointer.as_bytes().to_vec()));
+            assert_eq!(node.candidates().len(), 1);
+            assert_eq!(
+                node.candidates().get("a"),
+                Some(&pointer.as_bytes().to_vec())
+            );
             assert!(state.dirty_node_ids.is_empty());
 
             // A legacy flat block remains usable and is migrated without
@@ -1868,8 +1910,8 @@ mod tests {
                     .lock()
                     .unwrap()
                     .node(&migrated, root, gix::objs::Kind::Tree)?
-                    .candidates,
-                node.candidates
+                    .candidates(),
+                node.candidates()
             );
             flush(&migrated);
             remove_metadata(temp.path(), "lfs-directory-state", Some("v4"))?;
@@ -1962,8 +2004,8 @@ mod tests {
             let node = state.node(&backend, id, gix::objs::Kind::Tree)?;
             assert!(node.has_lfs);
             assert_eq!(
-                node.candidates,
-                BTreeMap::from([
+                node.candidates(),
+                &BTreeMap::from([
                     ("direct".to_owned(), pointer.as_bytes().to_vec()),
                     ("directory/empty".to_owned(), Vec::new()),
                     ("directory/pointer".to_owned(), pointer.as_bytes().to_vec()),
@@ -1981,9 +2023,9 @@ mod tests {
             gix::ObjectId::from_bytes_or_panic(outer.as_bytes()),
             gix::objs::Kind::Tree,
         )?;
-        assert_eq!(outer.candidates.len(), 3);
+        assert_eq!(outer.candidates().len(), 3);
         assert_eq!(
-            outer.candidates.get("outer/direct"),
+            outer.candidates().get("outer/direct"),
             Some(&pointer.into_bytes())
         );
         Ok(())
@@ -2160,8 +2202,8 @@ mod tests {
         let result = state.node(&backend, complete, kind)?;
         assert!(result.has_lfs);
         assert_eq!(
-            result.candidates,
-            BTreeMap::from([("a-regular".to_owned(), pointer.into_bytes())])
+            result.candidates(),
+            &BTreeMap::from([("a-regular".to_owned(), pointer.into_bytes())])
         );
         let error = state
             .node(&backend, incomplete, kind)
@@ -2211,12 +2253,12 @@ mod tests {
         let mut state = shared(&backend)?.lock().unwrap();
         let invalid = state.node(&backend, invalid_name_tree, tree)?;
         assert!(invalid.has_lfs);
-        assert!(invalid.candidates.is_empty());
+        assert!(invalid.candidates().is_empty());
         let linked = state.node(&backend, linked_tree, tree)?;
         assert!(linked.has_lfs);
         assert_eq!(
-            linked.candidates,
-            BTreeMap::from([("directory/empty".to_owned(), Vec::new())])
+            linked.candidates(),
+            &BTreeMap::from([("directory/empty".to_owned(), Vec::new())])
         );
         Ok(())
     }
@@ -2326,7 +2368,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .node(&fresh, root, gix::objs::Kind::Tree)?
-                .candidates
+                .candidates()
                 .get("child/a"),
             Some(&pointer.into_bytes())
         );
