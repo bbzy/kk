@@ -114,6 +114,51 @@ fn error(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
 }
 
+fn publish_sorted<'a>(
+    connection: &mut Connection,
+    graph: &[crate::lfs_directory::Mutation],
+    records: impl IntoIterator<Item = (&'a Key, &'a Record)>,
+    blocks: &HashMap<Vec<u8>, Record>,
+) -> io::Result<()> {
+    let mut sorted_blocks: Vec<_> = blocks.iter().collect();
+    // Match SQLite's primary-key order to avoid random B-tree page churn.
+    sorted_blocks.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(error)?;
+    crate::lfs_directory::publish(&transaction, graph).map_err(error)?;
+    {
+        let mut statement = transaction.prepare_cached(
+            "INSERT INTO metadata(namespace,context,key,value,checksum) VALUES(?1,?2,?3,?4,?5)
+             ON CONFLICT(namespace,context,key) DO UPDATE SET value=excluded.value,checksum=excluded.checksum"
+        ).map_err(error)?;
+        for ((namespace, context, key), record) in records {
+            statement
+                .execute(params![
+                    namespace,
+                    context,
+                    key,
+                    record.bytes,
+                    record.checksum
+                ])
+                .map_err(error)?;
+        }
+        let mut statement = transaction
+            .prepare_cached(
+                "INSERT INTO blocks(key,value,checksum) VALUES(?1,?2,?3)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value,checksum=excluded.checksum",
+            )
+            .map_err(error)?;
+        for (key, record) in sorted_blocks {
+            statement
+                .execute(params![key, record.bytes, record.checksum])
+                .map_err(error)?;
+        }
+    }
+    transaction.commit().map_err(error)?;
+    Ok(())
+}
+
 fn block_references(bytes: &[u8], pending: &mut Vec<String>) {
     let bytes = bytes.strip_prefix(b"KKLFC001\n").unwrap_or(bytes);
     fn visit(value: &serde_json::Value, pending: &mut Vec<String>) {
@@ -443,61 +488,55 @@ impl LfsCache {
                 .or_default()
                 .insert(context.clone(), true);
         }
+        let direct = (database.records.is_empty() && batch.records.len() > 1)
+            .then(|| std::mem::take(&mut batch.records));
         database.records.extend(batch.records);
         database.blocks.extend(batch.blocks);
-        if database.records.is_empty() && database.blocks.is_empty() && batch.graph.is_empty() {
+        if direct.is_none()
+            && database.records.is_empty()
+            && database.blocks.is_empty()
+            && batch.graph.is_empty()
+        {
             return Ok(());
         }
-        self.connect(&mut database)?;
-        let Database {
-            connection,
-            records,
-            blocks,
-            ..
-        } = &mut *database;
-        let mut sorted_records: Vec<_> = records.iter().collect();
-        let mut sorted_blocks: Vec<_> = blocks.iter().collect();
-        // Match SQLite's primary-key order to avoid random B-tree page churn.
-        sorted_records.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        sorted_blocks.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        let transaction = connection
-            .as_mut()
-            .unwrap()
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(error)?;
-        crate::lfs_directory::publish(&transaction, &batch.graph).map_err(error)?;
-        {
-            let mut statement = transaction.prepare_cached(
-                "INSERT INTO metadata(namespace,context,key,value,checksum) VALUES(?1,?2,?3,?4,?5)
-                 ON CONFLICT(namespace,context,key) DO UPDATE SET value=excluded.value,checksum=excluded.checksum"
-            ).map_err(error)?;
-            for ((namespace, context, key), record) in sorted_records {
-                statement
-                    .execute(params![
-                        namespace,
-                        context,
-                        key,
-                        record.bytes,
-                        record.checksum
-                    ])
-                    .map_err(error)?;
+        let result = (|| {
+            self.connect(&mut database)?;
+            let Database {
+                connection,
+                records,
+                blocks,
+                ..
+            } = &mut *database;
+            let connection = connection.as_mut().unwrap();
+            if let Some(direct) = &direct {
+                // Within each key, the last entry in the original batch wins.
+                let mut order: Vec<_> = (0..direct.len()).collect();
+                order.sort_unstable_by(|&left, &right| {
+                    direct[left]
+                        .0
+                        .cmp(&direct[right].0)
+                        .then_with(|| right.cmp(&left))
+                });
+                order.dedup_by(|later, earlier| direct[*later].0 == direct[*earlier].0);
+                let sorted = order.into_iter().map(|index| {
+                    let (key, record) = &direct[index];
+                    (key, record)
+                });
+                publish_sorted(connection, &batch.graph, sorted, blocks)
+            } else {
+                let mut sorted: Vec<_> = records.iter().collect();
+                sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+                publish_sorted(connection, &batch.graph, sorted, blocks)
             }
-            let mut statement = transaction
-                .prepare_cached(
-                    "INSERT INTO blocks(key,value,checksum) VALUES(?1,?2,?3)
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value,checksum=excluded.checksum",
-                )
-                .map_err(error)?;
-            for (key, record) in sorted_blocks {
-                statement
-                    .execute(params![key, record.bytes, record.checksum])
-                    .map_err(error)?;
-            }
+        })();
+        if result.is_ok() {
+            database.records.clear();
+            database.blocks.clear();
+        } else if let Some(direct) = direct {
+            // Preserve the same in-memory overlay for the next retry, after rollback.
+            database.records.extend(direct);
         }
-        transaction.commit().map_err(error)?;
-        records.clear();
-        blocks.clear();
-        Ok(())
+        result
     }
 
     /// Stages a block dependency for the next metadata transaction.
@@ -853,6 +892,48 @@ mod tests {
     }
 
     #[test]
+    fn fresh_batch_writes_last_duplicate_once_in_primary_key_order() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = LfsCache::new(temp.path().to_owned());
+        cache.with_connection(|connection| {
+            connection.execute_batch(
+                "CREATE TEMP TABLE written(namespace TEXT, context TEXT, key BLOB, value BLOB);
+                 CREATE TEMP TRIGGER audit_metadata AFTER INSERT ON metadata BEGIN
+                     INSERT INTO written VALUES (NEW.namespace, NEW.context, NEW.key, NEW.value);
+                 END;",
+            )
+        })?;
+        let mut batch = Batch::default();
+        batch.put("z", "v1", b"key", b"last scope".to_vec());
+        batch.put("a", "v1", b"key", b"discard".to_vec());
+        batch.put("a", "v2", b"key", b"other context".to_vec());
+        batch.put("a", "v1", b"k\0", b"short key".to_vec());
+        batch.put("a", "v1", b"key", b"last value".to_vec());
+        cache.publish(batch)?;
+
+        let writes = cache.with_connection(|connection| {
+            let mut query = connection.prepare(
+                "SELECT namespace, context, hex(key), CAST(value AS TEXT) FROM written ORDER BY rowid"
+            )?;
+            query.query_map([], |row| {
+                Ok([row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+            })?.collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        assert_eq!(
+            writes,
+            [
+                ["a", "v1", "6B00", "short key"],
+                ["a", "v1", "6B6579", "last value"],
+                ["a", "v2", "6B6579", "other context"],
+                ["z", "v1", "6B6579", "last scope"],
+            ]
+        );
+        let fresh = LfsCache::new(temp.path().to_owned());
+        assert_eq!(fresh.get("a", "v1", b"key"), Some(b"last value".to_vec()));
+        Ok(())
+    }
+
+    #[test]
     fn block_failure_rolls_back_records_and_retains_both_for_retry() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let cache = LfsCache::new(temp.path().to_owned());
@@ -863,6 +944,13 @@ mod tests {
             )
         })?;
         let mut batch = Batch::default();
+        batch.put("objects", "v1", b"record", b"superseded".to_vec());
+        batch.put(
+            "objects",
+            "v2",
+            b"record",
+            b"absent from other handle".to_vec(),
+        );
         batch.put("objects", "v1", b"record", b"value".to_vec());
         batch.block(b"block", b"contents".to_vec());
         assert!(cache.publish(batch).is_err());
@@ -877,11 +965,17 @@ mod tests {
 
         cache
             .with_connection(|connection| connection.execute_batch("DROP TRIGGER reject_block"))?;
-        cache.publish(Batch::default())?;
+        let mut retry = Batch::default();
+        retry.put("objects", "v1", b"record", b"retry".to_vec());
+        cache.publish(retry)?;
         let fresh = LfsCache::new(temp.path().to_owned());
         assert_eq!(
             fresh.get("objects", "v1", b"record"),
-            Some(b"value".to_vec())
+            Some(b"retry".to_vec())
+        );
+        assert_eq!(
+            fresh.get("objects", "v2", b"record"),
+            Some(b"absent from other handle".to_vec())
         );
         assert_eq!(fresh.read_block(b"block"), Some(b"contents".to_vec()));
         Ok(())
