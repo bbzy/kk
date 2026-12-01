@@ -524,6 +524,7 @@ struct FileStatesMap {
     snapshot_validated: bool,
     dirty_rows: BTreeMap<RepoPathBuf, Option<FileState>>,
     reset_rows: bool,
+    rebuilt_base: Option<file_state_cache::RebuiltBase>,
 }
 
 impl FileStatesMap {
@@ -534,6 +535,7 @@ impl FileStatesMap {
             snapshot_validated: false,
             dirty_rows: BTreeMap::new(),
             reset_rows: false,
+            rebuilt_base: None,
         }
     }
 
@@ -555,6 +557,7 @@ impl FileStatesMap {
             snapshot_validated: false,
             dirty_rows: BTreeMap::new(),
             reset_rows: false,
+            rebuilt_base: None,
         }
     }
 
@@ -569,6 +572,7 @@ impl FileStatesMap {
             return;
         }
         self.snapshot_validated = false;
+        self.rebuilt_base = None;
         for (path, state) in &changed_file_states {
             self.dirty_rows.insert(path.clone(), Some(state.clone()));
         }
@@ -645,6 +649,7 @@ impl FileStatesMap {
         self.cached = None;
         self.dirty_rows.clear();
         self.reset_rows = true;
+        self.rebuilt_base = None;
     }
 
     /// Returns read-only map containing all file states.
@@ -1830,20 +1835,23 @@ impl TreeState {
         let (proto, files) = if let Some(cached) = cached {
             cached
         } else {
-            let (mut metadata, files) =
+            let (mut metadata, mut files) =
                 state_db::load_managed(&scope).map_err(|source| TreeStateError::ReadTreeState {
                     path: state_path.clone(),
                     source,
                 })?;
             if let Some(source) = source {
-                file_state_cache::save(
-                    &state_path,
-                    &mut metadata,
-                    files.all().data,
-                    source,
-                    false,
-                    false,
-                );
+                let entries = files.all().data;
+                if metadata.pending_lfs_checkout.is_none() {
+                    files.rebuilt_base = file_state_cache::rebuild_without_pending(
+                        &state_path,
+                        &mut metadata,
+                        entries,
+                        source,
+                    );
+                } else {
+                    file_state_cache::save(&state_path, &mut metadata, entries, source, false, false);
+                }
             }
             (metadata, files)
         };
@@ -2104,6 +2112,15 @@ impl TreeState {
                 .map(|pending| pending.take_encoded().unwrap_or_else(|| pending.encode()));
         }
 
+        let rebuilt_base = self.file_states.rebuilt_base.take().filter(|rebuilt| {
+            proto.pending_lfs_checkout.is_none()
+                && self.file_states.cached.is_none()
+                && self.file_states.dirty_rows.is_empty()
+                && !self.file_states.reset_rows
+                && self.owner_metadata.as_ref().and_then(state_db::managed_source)
+                    == Some(rebuilt.source)
+        });
+
         #[cfg(feature = "git")]
         let cache_eligible = self.file_states.all().data.len() >= file_state_cache::MIN_FILES;
         #[cfg(feature = "git")]
@@ -2163,14 +2180,28 @@ impl TreeState {
             let pending_unchanged = borrowed_pending;
             #[cfg(not(feature = "git"))]
             let pending_unchanged = false;
-            file_state_cache::save(
-                &self.state_path,
-                &mut proto,
-                self.file_states.all().data,
-                source,
-                self.file_states.snapshot_validated,
-                pending_unchanged,
-            );
+            let entries = self.file_states.all().data;
+            let reused = rebuilt_base.is_some_and(|rebuilt| {
+                file_state_cache::reuse_rebuilt_base(
+                    &self.state_path,
+                    &mut proto,
+                    entries.len(),
+                    rebuilt,
+                    source,
+                    self.file_states.snapshot_validated,
+                )
+                .unwrap_or(false)
+            });
+            if !reused {
+                file_state_cache::save(
+                    &self.state_path,
+                    &mut proto,
+                    entries,
+                    source,
+                    self.file_states.snapshot_validated,
+                    pending_unchanged,
+                );
+            }
         }
         #[cfg(feature = "git")]
         if borrowed_pending {

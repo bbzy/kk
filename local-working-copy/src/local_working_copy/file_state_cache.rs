@@ -58,7 +58,7 @@ impl std::fmt::Debug for CachedFileStates {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Signature([u8; 56]);
 
 impl Signature {
@@ -106,6 +106,13 @@ struct BaseCache {
     header: CacheHeader,
     id: [u8; 16],
     file: File,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RebuiltBase {
+    pub(super) source: Signature,
+    id: [u8; 16],
+    file_count: u64,
 }
 
 pub(super) fn signature(metadata: &Metadata) -> Option<Signature> {
@@ -317,8 +324,13 @@ fn read_header(reader: &mut impl io::Read, file_len: u64) -> io::Result<(CacheHe
     {
         return Err(invalid());
     }
-    let hash = jj_core::content_hash::blake2b_hash(bytes.as_slice());
-    Ok((header, hash[..16].try_into().unwrap()))
+    Ok((header, base_id(&bytes)))
+}
+
+fn base_id(bytes: &[u8]) -> [u8; 16] {
+    jj_core::content_hash::blake2b_hash(bytes)[..16]
+        .try_into()
+        .unwrap()
 }
 
 impl BaseCache {
@@ -661,6 +673,7 @@ pub(super) fn load(
             snapshot_validated,
             dirty_rows: BTreeMap::new(),
             reset_rows: false,
+            rebuilt_base: None,
         },
     ))
 }
@@ -813,8 +826,38 @@ pub(super) fn save(
     snapshot_validated: bool,
     pending_unchanged: bool,
 ) {
+    let _ = save_cache(
+        directory,
+        metadata,
+        entries,
+        source,
+        snapshot_validated,
+        pending_unchanged,
+        false,
+    );
+}
+
+pub(super) fn rebuild_without_pending(
+    directory: &Path,
+    metadata: &mut proto::TreeState,
+    entries: FileStateEntries<'_>,
+    source: Signature,
+) -> Option<RebuiltBase> {
+    debug_assert!(metadata.pending_lfs_checkout.is_none());
+    save_cache(directory, metadata, entries, source, false, false, true)
+}
+
+fn save_cache(
+    directory: &Path,
+    metadata: &mut proto::TreeState,
+    entries: FileStateEntries<'_>,
+    source: Signature,
+    snapshot_validated: bool,
+    pending_unchanged: bool,
+    capture_rebuilt: bool,
+) -> Option<RebuiltBase> {
     if entries.len() < MIN_FILES {
-        return;
+        return None;
     }
     let result = if save_delta(
         directory,
@@ -826,14 +869,77 @@ pub(super) fn save(
     )
     .unwrap_or(false)
     {
-        Ok(())
+        Ok(None)
     } else {
-        encode_body(metadata, entries, source, snapshot_validated)
-            .and_then(|(header, body)| write_base(directory, &header, &body))
+        encode_body(metadata, entries, source, snapshot_validated).and_then(|(header, body)| {
+            let bytes = write_base(directory, &header, &body)?;
+            Ok(capture_rebuilt.then(|| RebuiltBase {
+                source,
+                id: base_id(&bytes),
+                file_count: header.file_count,
+            }))
+        })
     };
-    if let Err(err) = result {
+    if let Err(err) = &result {
         tracing::debug!(%err, "could not persist file-state cache");
     }
+    save_sparse_for_metadata(directory, metadata, source);
+    result.ok().flatten()
+}
+
+pub(super) fn reuse_rebuilt_base(
+    directory: &Path,
+    metadata: &mut proto::TreeState,
+    file_count: usize,
+    rebuilt: RebuiltBase,
+    source: Signature,
+    snapshot_validated: bool,
+) -> io::Result<bool> {
+    if rebuilt.source == source
+        || rebuilt.source.0[..24] != source.0[..24]
+        || rebuilt.file_count != file_count as u64
+        || metadata.pending_lfs_checkout.is_some()
+    {
+        return Ok(false);
+    }
+
+    let base = BaseCache::open(directory)?;
+    if base.id != rebuilt.id || base.header.source != rebuilt.source.0 {
+        return Ok(false);
+    }
+    let mut file = base.file;
+    let mut body = (&mut file).take(base.header.body_len);
+    let mut buffer = [0; 32 * 1024];
+    let mut checksum = crc32fast::Hasher::new();
+    loop {
+        let count = body.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        checksum.update(&buffer[..count]);
+    }
+    if body.limit() != 0 || file.read(&mut [0])? != 0 || checksum.finalize() != base.header.body_crc
+    {
+        return Ok(false);
+    }
+
+    let written = write_delta(
+        directory,
+        &Delta {
+            source: source.0,
+            base_id: rebuilt.id,
+            snapshot_validated,
+            metadata: encode_metadata(metadata),
+            changes: Vec::new(),
+        },
+    )?;
+    if written {
+        save_sparse_for_metadata(directory, metadata, source);
+    }
+    Ok(written)
+}
+
+fn save_sparse_for_metadata(directory: &Path, metadata: &proto::TreeState, source: Signature) {
     save_sparse(
         directory,
         &SparseTreeState {
@@ -843,9 +949,10 @@ pub(super) fn save(
     );
 }
 
-fn write_base(directory: &Path, header: &CacheHeader, body: &[u8]) -> io::Result<()> {
+fn write_base(directory: &Path, header: &CacheHeader, body: &[u8]) -> io::Result<AlignedVec> {
     let (prefix, bytes) = encode_header(header)?;
-    write_cache_parts(directory, NAME, &[&prefix, &bytes, body])
+    write_cache_parts(directory, NAME, &[&prefix, &bytes, body])?;
+    Ok(bytes)
 }
 
 fn write_named_cache(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
@@ -883,7 +990,7 @@ pub(super) fn update_validation(directory: &Path, source: Signature, validated: 
         }
         let body = read_body(&mut base.file, &base.header)?;
         base.header.snapshot_validated = validated;
-        write_base(directory, &base.header, &body)
+        write_base(directory, &base.header, &body).map(drop)
     })();
     if let Err(err) = result {
         tracing::debug!(%err, "could not update file-state cache validation");
@@ -971,6 +1078,102 @@ mod tests {
             })
             .collect();
         FileStatesMap::from_proto(entries, false)
+    }
+
+    #[test]
+    fn rebuilt_base_accepts_new_source_and_preserves_old_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let map = fixtures(MIN_FILES);
+        let rows = map.all().data;
+        let old = Signature::managed([1; 16], [2; 16]);
+        let new = Signature::managed([1; 16], [3; 16]);
+        let mut metadata = proto::TreeState::default();
+        let rebuilt = rebuild_without_pending(dir.path(), &mut metadata, rows, old).unwrap();
+        let original = metadata.clone();
+        metadata.conversion_fingerprint = Some(42);
+        assert!(
+            !reuse_rebuilt_base(dir.path(), &mut metadata, rows.len(), rebuilt, old, true).unwrap()
+        );
+
+        let other_collection = Signature::managed([4; 16], [3; 16]);
+        assert!(
+            !reuse_rebuilt_base(
+                dir.path(),
+                &mut metadata,
+                rows.len(),
+                rebuilt,
+                other_collection,
+                true,
+            )
+            .unwrap()
+        );
+        metadata.pending_lfs_checkout = Some(Vec::new());
+        assert!(
+            !reuse_rebuilt_base(dir.path(), &mut metadata, rows.len(), rebuilt, new, true).unwrap()
+        );
+        metadata.pending_lfs_checkout = None;
+        assert!(
+            reuse_rebuilt_base(dir.path(), &mut metadata, rows.len(), rebuilt, new, true).unwrap()
+        );
+        assert_eq!(BaseCache::open(dir.path()).unwrap().id, rebuilt.id);
+
+        let (old_metadata, old_map) = load(dir.path(), old).unwrap();
+        assert_eq!(old_metadata, original);
+        assert!(!old_map.snapshot_validated);
+        let (new_metadata, new_map) = load(dir.path(), new).unwrap();
+        assert_eq!(new_metadata, metadata);
+        assert!(new_map.snapshot_validated);
+        for loaded in [old_map, new_map] {
+            assert_eq!(
+                loaded.all().entries_to_proto(),
+                map.all().entries_to_proto()
+            );
+        }
+    }
+
+    #[test]
+    fn rebuilt_base_checks_body_and_missing_delta_can_use_full_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let map = fixtures(MIN_FILES);
+        let rows = map.all().data;
+        let old = Signature::managed([1; 16], [2; 16]);
+        let new = Signature::managed([1; 16], [3; 16]);
+        let mut metadata = proto::TreeState::default();
+        let rebuilt = rebuild_without_pending(dir.path(), &mut metadata, rows, old).unwrap();
+        let file = dir.path().join(NAME);
+        let original = fs::read(&file).unwrap();
+        let mut bad_body = original.clone();
+        *bad_body.last_mut().unwrap() ^= 1;
+        fs::write(&file, bad_body).unwrap();
+        assert!(
+            !reuse_rebuilt_base(dir.path(), &mut metadata, rows.len(), rebuilt, new, true).unwrap()
+        );
+        assert!(load(dir.path(), old).is_none());
+
+        fs::write(&file, original).unwrap();
+        fs::create_dir(dir.path().join(DELTA_NAME)).unwrap();
+        assert!(
+            reuse_rebuilt_base(dir.path(), &mut metadata, rows.len(), rebuilt, new, true).is_err()
+        );
+        save(dir.path(), &mut metadata, rows, new, true, false);
+        let (_, restored) = load(dir.path(), new).unwrap();
+        assert!(restored.snapshot_validated);
+        assert_eq!(
+            restored.all().entries_to_proto(),
+            map.all().entries_to_proto()
+        );
+    }
+
+    #[test]
+    fn failed_rebuild_does_not_capture_a_base() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(NAME)).unwrap();
+        let map = fixtures(MIN_FILES);
+        let mut metadata = proto::TreeState::default();
+        let source = Signature::managed([1; 16], [2; 16]);
+        assert!(
+            rebuild_without_pending(dir.path(), &mut metadata, map.all().data, source).is_none()
+        );
     }
 
     #[test]
@@ -1089,6 +1292,7 @@ mod tests {
             snapshot_validated: false,
             dirty_rows: BTreeMap::new(),
             reset_rows: false,
+            rebuilt_base: None,
         };
         assert_eq!(
             cached.all().entries_to_proto(),
@@ -1172,6 +1376,7 @@ mod tests {
                     snapshot_validated: false,
                     dirty_rows: BTreeMap::new(),
                     reset_rows: false,
+                    rebuilt_base: None,
                 }
                 .all()
                 .entries_to_proto(),
