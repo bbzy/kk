@@ -160,6 +160,35 @@ impl WorkingCopyConversion {
         Ok(self.attributes.at_path(path)?.lfs)
     }
 
+    /// Returns a matcher that reuses attribute rules for consecutive paths in a directory.
+    pub fn directory_matcher(&self) -> impl FnMut(&RepoPath) -> io::Result<bool> + '_ {
+    let mut directory_context: Option<(
+        RepoPathBuf,
+        Arc<DirectoryRules>,
+        gix_attributes::search::Outcome,
+    )> = None;
+        move |path| {
+        let filter = if crate::lfs_manifest::is_control_file(path) {
+            Some(false)
+        } else {
+            let directory = path.parent().unwrap_or(RepoPath::root());
+            if directory_context
+                .as_ref()
+                .is_none_or(|(loaded, _, _)| &**loaded != directory)
+            {
+                directory_context = Some((
+                    directory.to_owned(),
+                    self.attributes.directory_rules(directory)?,
+                    gix_attributes::search::Outcome::default(),
+                ));
+            }
+            let (_, rules, outcome) = directory_context.as_mut().unwrap();
+            rules.at_path(path, outcome).lfs
+        };
+            Ok(filter.unwrap_or_else(|| self.is_recorded(path)))
+        }
+    }
+
     pub fn matches(&self, path: &RepoPath) -> io::Result<bool> {
         Ok(self.filter(path)?.unwrap_or_else(|| self.is_recorded(path)))
     }

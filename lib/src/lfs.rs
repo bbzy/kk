@@ -96,10 +96,11 @@ pub(crate) async fn list_files_cancellable(
         .expect("Git backend was checked above");
     let mut entries = Vec::new();
     let mut tree_entries = tree.entries_matching(&EverythingMatcher);
+    let mut matches = lfs.directory_matcher();
     while let Some((path, value)) = tree_entries.next().await {
         check()?;
         let value = value.map_err(io::Error::other)?;
-        if !lfs.matches(&path)? {
+        if !matches(&path)? {
             continue;
         }
 

@@ -252,6 +252,9 @@ fn test_lfs_list_reads_all_recorded_files_without_snapshotting() -> TestResult {
     let pointer = Pointer::parse(encoded.as_bytes()).unwrap();
     work.write_file("literal.txt", &encoded);
     work.write_file("assets/plain.bin", &encoded);
+    work.create_dir("other");
+    work.write_file("other/.gitattributes", "*.bin -filter\n");
+    work.write_file("other/with spaces, commas.bin", &encoded);
     work.run_jj(["status"]).success();
     let expected = format!(
         "{} 7 present assets/with spaces, commas.bin\n{} 7 present data.bin\n",
