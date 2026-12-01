@@ -54,9 +54,34 @@ pub struct Batch {
 impl Batch {
     /// Adds one namespaced metadata value.
     pub fn put(&mut self, namespace: &str, context: &str, key: &[u8], bytes: Vec<u8>) {
+        self.append_record(namespace, context, key, Record::new(bytes));
+    }
+
+    pub(crate) fn put_repeated_bool<'a>(
+        &mut self,
+        namespace: &str,
+        context: &str,
+        keys: impl IntoIterator<Item = &'a [u8]>,
+        value: bool,
+    ) -> io::Result<()> {
+        let mut record = None;
+        for key in keys {
+            if key.is_empty() {
+                return Err(io::Error::other("empty derived-data key"));
+            }
+            let record = record.get_or_insert_with(|| {
+                let bytes: &[u8] = if value { b"true" } else { b"false" };
+                Record::new(bytes.to_vec())
+            });
+            self.append_record(namespace, context, key, record.clone());
+        }
+        Ok(())
+    }
+
+    fn append_record(&mut self, namespace: &str, context: &str, key: &[u8], record: Record) {
         self.records.push((
             (namespace.to_owned(), context.to_owned(), key.to_vec()),
-            Record::new(bytes),
+            record,
         ));
     }
 
@@ -793,6 +818,37 @@ mod tests {
         cache.publish(Batch::default())?;
         let fresh = LfsCache::new(temp.path().to_owned());
         assert_eq!(fresh.get("objects", "v1", b"key"), Some(b"value".to_vec()));
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_booleans_encode_the_same_records() -> io::Result<()> {
+        let mut actual = Batch::default();
+        actual.put_repeated_bool("empty", "context", std::iter::empty(), true)?;
+        assert!(actual.records.is_empty());
+
+        let keys = [b"one".as_slice(), b"two".as_slice()];
+        let mut expected = Batch::default();
+        for (namespace, value) in [("true", true), ("false", false)] {
+            actual.put_repeated_bool(namespace, "context", keys, value)?;
+            for key in keys {
+                expected.put(namespace, "context", key, serde_json::to_vec(&value)?);
+            }
+        }
+        let error = actual
+            .put_repeated_bool("invalid", "context", [keys[0], b"", keys[1]], true)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "empty derived-data key");
+        expected.put("invalid", "context", keys[0], serde_json::to_vec(&true)?);
+
+        assert_eq!(actual.records.len(), expected.records.len());
+        for ((key, record), (expected_key, expected_record)) in
+            actual.records.into_iter().zip(expected.records)
+        {
+            assert_eq!(key, expected_key);
+            assert_eq!(record.bytes, expected_record.bytes);
+            assert_eq!(record.checksum, expected_record.checksum);
+        }
         Ok(())
     }
 

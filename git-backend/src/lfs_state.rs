@@ -502,11 +502,10 @@ impl State {
             &mut batch,
             blobs.iter().map(|(id, node)| (id.as_bytes(), node.clone())),
         )?;
-        self.ordinary_blobs.put_many_in(
+        self.ordinary_blobs.put_repeated_in(
             &mut batch,
-            self.dirty_ordinary_blobs
-                .iter()
-                .map(|id| (id.as_bytes(), true)),
+            self.dirty_ordinary_blobs.iter().map(|id| id.as_bytes()),
+            true,
         )?;
         self.history.put_many_in(
             &mut batch,

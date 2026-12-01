@@ -474,6 +474,22 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
     }
 }
 
+impl DerivedData<bool> {
+    /// Adds a common boolean value for multiple keys to an LFS transaction.
+    pub fn put_repeated_in<'a>(
+        &self,
+        batch: &mut crate::lfs_cache::Batch,
+        keys: impl IntoIterator<Item = &'a [u8]>,
+        value: bool,
+    ) -> io::Result<()> {
+        if let Some((_, name, context)) = &self.sqlite {
+            batch.put_repeated_bool(name, context, keys, value)
+        } else {
+            self.put_many(keys.into_iter().map(|key| (key, value)))
+        }
+    }
+}
+
 fn create_directories(repo_path: &Path, directory: &Path) -> io::Result<()> {
     let relative = directory
         .strip_prefix(repo_path)
