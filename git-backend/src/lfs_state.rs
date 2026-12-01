@@ -298,7 +298,8 @@ impl State {
                         pending.push((current, gix::objs::Kind::Tree, true));
                         // The stack pops the last entry first. Visit siblings in Git tree order.
                         for entry in tree.entries.iter().rev() {
-                            if !entry.mode.is_commit() {
+                            if !entry.mode.is_commit() && !self.dirty_nodes.contains_key(entry.oid)
+                            {
                                 let kind = if entry.mode.is_tree() {
                                     gix::objs::Kind::Tree
                                 } else {
@@ -2106,6 +2107,65 @@ mod tests {
             backend
                 .write_tree_with_base(RepoPath::root(), &changed, Some(&unknown))
                 .block_on()?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cold_tree_uses_known_children_and_keeps_missing_child_order() -> crate::tests::TestResult {
+        use gix::objs::Write as _;
+
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let git = backend.git_repo();
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 1\n",
+            "a".repeat(64)
+        );
+        let blob = git
+            .objects
+            .write_buf(gix::objs::Kind::Blob, pointer.as_bytes())?;
+        let kind = gix::objs::Kind::Tree;
+        let mut bytes = b"100644 a-regular\0".to_vec();
+        bytes.extend_from_slice(blob.as_slice());
+        bytes.extend_from_slice(b"120000 b-link\0");
+        bytes.extend_from_slice(blob.as_slice());
+        let complete = git.objects.write_buf(kind, &bytes)?;
+        let first_missing = gix::ObjectId::from_bytes_or_panic(&[0x11; 20]);
+        let second_missing = gix::ObjectId::from_bytes_or_panic(&[0x22; 20]);
+        bytes.extend_from_slice(b"100644 c-first-missing\0");
+        bytes.extend_from_slice(first_missing.as_slice());
+        bytes.extend_from_slice(b"100644 d-second-missing\0");
+        bytes.extend_from_slice(second_missing.as_slice());
+        let incomplete = git.objects.write_buf(kind, &bytes)?;
+
+        let mut state = shared(&backend)?.lock().unwrap();
+        assert!(state.node(&backend, blob, gix::objs::Kind::Blob)?.has_lfs);
+        let hex = blob.to_string();
+        std::fs::remove_file(
+            backend
+                .git_repo_path()
+                .join("objects")
+                .join(&hex[..2])
+                .join(&hex[2..]),
+        )?;
+        assert!(backend.git_repo().find_object(blob).is_err());
+
+        let result = state.node(&backend, complete, kind)?;
+        assert!(result.has_lfs);
+        assert_eq!(
+            result.candidates,
+            BTreeMap::from([("a-regular".to_owned(), pointer.into_bytes())])
+        );
+        let error = state
+            .node(&backend, incomplete, kind)
+            .err()
+            .expect("the first unknown child should be missing");
+        assert!(
+            error.to_string().contains(&first_missing.to_string()),
+            "{error}"
         );
         Ok(())
     }
