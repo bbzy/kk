@@ -392,6 +392,8 @@ pub mod watchman {
                     &self.resolved_root,
                     QueryRequestCommon {
                         since: previous_clock.map(|Clock(clock)| clock),
+                        // A fresh instance always triggers a full working-copy scan.
+                        empty_on_fresh_instance: true,
                         expression: Some(self.build_exclude_expr()),
                         ..Default::default()
                     },
