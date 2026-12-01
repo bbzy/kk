@@ -1225,13 +1225,12 @@ fn parents(
     backend: &GitBackend,
     id: &[u8],
     parents: impl Iterator<Item = gix::ObjectId>,
+    read_shallow: impl FnOnce() -> gix::Result<Option<gix::shallow::Commits>>,
 ) -> io::Result<Vec<gix::ObjectId>> {
     let graph = backend.history_graph().map_err(io::Error::other)?;
     let current = jj_core::backend::CommitId::from_bytes(id);
     if graph.is_none()
-        && backend
-            .git_repo()
-            .shallow_commits()
+        && read_shallow()
             .map_err(io::Error::other)?
             .is_some_and(|boundaries| boundaries.contains(&gix::ObjectId::from_bytes_or_panic(id)))
     {
@@ -1265,6 +1264,7 @@ pub(crate) fn record_commit(backend: &GitBackend, id: &[u8], commit: &Commit) {
                 .iter()
                 .filter(|p| *p != backend.root_commit_id())
                 .map(|p| gix::ObjectId::from_bytes_or_panic(p.as_bytes())),
+            || backend.git_repo().shallow_commits(),
         )? {
             values.push(state.history(parent));
         }
@@ -1299,7 +1299,9 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
         }
         let object = git.find_commit(current).map_err(io::Error::other)?;
         let commit = object.decode().map_err(io::Error::other)?;
-        let parents = parents(backend, current.as_bytes(), commit.parents())?;
+        let parents = parents(backend, current.as_bytes(), commit.parents(), || {
+            git.shallow_commits()
+        })?;
         if !expanded {
             pending.push((current, true));
             pending.extend(parents.into_iter().map(|p| (p, false)));
@@ -2217,6 +2219,68 @@ mod tests {
             linked.candidates,
             BTreeMap::from([("directory/empty".to_owned(), Vec::new())])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn read_history_parents_refreshes_custom_shallow_file_on_same_reader()
+    -> crate::tests::TestResult {
+        use std::fs::FileTimes;
+        use std::fs::OpenOptions;
+        use std::time::Duration;
+        use std::time::UNIX_EPOCH;
+
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let initial = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let config_path = initial.git_repo_path().join("config");
+        let mut config = std::fs::read(&config_path)?;
+        config.extend_from_slice(b"\n[gitoxide \"core\"]\n\tshallowFile = custom-shallow\n");
+        std::fs::write(&config_path, config)?;
+
+        let backend = GitBackend::load(&settings(), &path)?;
+        let git = backend.git_repo();
+        let shallow = backend.git_repo_path().join("custom-shallow");
+        assert_eq!(git.shallow_file()?, shallow);
+        let child = gix::ObjectId::from_bytes_or_panic(&[0x11; 20]);
+        let parent = gix::ObjectId::from_bytes_or_panic(&[0x22; 20]);
+        let read_parents = || {
+            parents(&backend, child.as_bytes(), [parent].into_iter(), || {
+                git.shallow_commits()
+            })
+        };
+        let write_shallow = |value: &str, tick: u64| -> io::Result<()> {
+            std::fs::write(&shallow, value)?;
+            let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + tick);
+            OpenOptions::new()
+                .write(true)
+                .open(&shallow)?
+                .set_times(FileTimes::new().set_modified(modified))
+        };
+        assert_eq!(read_parents()?, vec![parent]);
+        write_shallow(&format!("{child}\n"), 1)?;
+        assert!(read_parents()?.is_empty());
+        write_shallow(&format!("{parent}\n"), 2)?;
+        assert_eq!(read_parents()?, vec![parent]);
+        write_shallow("invalid boundary\n", 3)?;
+        assert!(read_parents().is_err());
+
+        backend.save_history_state(&crate::history::ShallowState {
+            graph: Some(crate::history::HistoryGraph {
+                version: 2,
+                missing: BTreeMap::from([(
+                    child.to_string(),
+                    BTreeSet::from([parent.to_string()]),
+                )]),
+                ..Default::default()
+            }),
+        })?;
+        let backend = GitBackend::load(&settings(), &path)?;
+        let filtered = parents(&backend, child.as_bytes(), [parent].into_iter(), || {
+            panic!("projected history must not read native shallow data")
+        })?;
+        assert!(filtered.is_empty());
         Ok(())
     }
 
