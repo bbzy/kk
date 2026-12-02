@@ -533,7 +533,7 @@ fn test_non_directory_parent_is_not_overwritten() {
     dir.run_jj(["new", "-m", "base"]).success();
     dir.remove_file("file");
     dir.run_jj(["new", "-m", "source"]).success();
-    dir.write_file("file/nested", "content\n");
+    dir.write_file("file/deep/nested", "content\n");
     dir.run_jj(["status"]).success();
     assert_rejected(
         &dir,
@@ -543,7 +543,7 @@ fn test_non_directory_parent_is_not_overwritten() {
             "@",
             "--into",
             "@--",
-            "file/nested",
+            "file/deep/nested",
         ],
         "parent path is not a directory",
     );

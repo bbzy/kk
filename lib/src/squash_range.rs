@@ -98,21 +98,26 @@ impl FileSnapshot {
         path: &RepoPath,
         previous_at_path: Option<&Self>,
     ) -> Result<Self, SquashRangeError> {
-        let mut parent = path.parent();
-        while let Some(dir) = parent.filter(|dir| !dir.is_root()) {
-            if !matches!(
-                tree.path_value(dir).await?.as_resolved(),
-                Some(None | Some(TreeValue::Tree(_)))
-            ) {
-                return Err(SquashRangeError::Invalid(format!(
-                    "A parent path is not a directory: {dir:?}"
-                )));
-            }
+        let value = tree.path_value(path).await?;
+        // In a conflict-free tree, a present entry can only be reached through directories.
+        // An absent entry can also mean that an ancestor is a file.
+        if value.is_absent() {
+            let mut parent = path.parent();
+            while let Some(dir) = parent.filter(|dir| !dir.is_root()) {
+                if !matches!(
+                    tree.path_value(dir).await?.as_resolved(),
+                    Some(None | Some(TreeValue::Tree(_)))
+                ) {
+                    return Err(SquashRangeError::Invalid(format!(
+                        "A parent path is not a directory: {dir:?}"
+                    )));
+                }
 
-            parent = dir.parent();
+                parent = dir.parent();
+            }
         }
 
-        let value = tree.path_value(path).await?.into_resolved().map_err(|_| {
+        let value = value.into_resolved().map_err(|_| {
             SquashRangeError::Invalid(format!("Unresolved file conflict at {path:?}"))
         })?;
         let bytes = match &value {
