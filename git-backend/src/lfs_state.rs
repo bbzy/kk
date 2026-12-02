@@ -298,11 +298,14 @@ impl State {
             }
             self.dirty_summaries.remove(&current);
             self.dirty_node_ids.remove(&current);
-            let header = git.find_header(current).map_err(io::Error::other)?;
-            if header.kind() == gix::objs::Kind::Blob && header.size() >= POINTER_LIMIT {
-                self.dirty_nodes.insert(current, Node::default());
-                self.dirty_node_ids.insert(current, gix::objs::Kind::Blob);
-                continue;
+            // Expanded frames already parsed this object as a tree.
+            if !expanded {
+                let header = git.find_header(current).map_err(io::Error::other)?;
+                if header.kind() == gix::objs::Kind::Blob && header.size() >= POINTER_LIMIT {
+                    self.dirty_nodes.insert(current, Node::default());
+                    self.dirty_node_ids.insert(current, gix::objs::Kind::Blob);
+                    continue;
+                }
             }
             let object = git.find_object(current).map_err(io::Error::other)?;
             let node = match object.kind {
