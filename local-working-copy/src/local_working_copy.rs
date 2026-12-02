@@ -4725,15 +4725,8 @@ impl TreeState {
             return Ok(None);
         }
         let roots = tree.trees().await?;
-        if roots
-            .as_resolved()
-            .unwrap()
-            .data()
-            .entries()
-            .take(2)
-            .count()
-            < 2
-        {
+        let root = roots.as_resolved().expect("resolved addition tree");
+        if root.data().entries().take(2).count() < 2 {
             return Ok(None);
         }
 
@@ -4741,9 +4734,9 @@ impl TreeState {
         let mut directories = BTreeMap::new();
         let mut root_files = Vec::new();
         let mut total = 0;
-        let mut entries = tree.entries_matching(matcher);
+        let mut entries = root.entries_matching(matcher);
         while let Some((path, value)) = entries.next().await {
-            if !matches!(value?.as_normal(), Some(TreeValue::File { .. })) {
+            if !matches!(value?, TreeValue::File { .. }) {
                 return Ok(None);
             }
             let mut parts = path.components();
