@@ -4,12 +4,14 @@
 //! Rebuildable LFS metadata. Payloads and authoritative repository state are
 //! deliberately outside this database.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -46,7 +48,7 @@ impl Record {
 /// A batch is committed atomically, after all computation has completed.
 #[derive(Default, Debug)]
 pub struct Batch {
-    records: Vec<(Key, Record)>,
+    records: Vec<(Key, Cow<'static, Record>)>,
     blocks: Vec<(Vec<u8>, Record)>,
     pub(crate) graph: Vec<crate::lfs_directory::Mutation>,
 }
@@ -54,7 +56,7 @@ pub struct Batch {
 impl Batch {
     /// Adds one namespaced metadata value.
     pub fn put(&mut self, namespace: &str, context: &str, key: &[u8], bytes: Vec<u8>) {
-        self.append_record(namespace, context, key, Record::new(bytes));
+        self.append_record(namespace, context, key, Cow::Owned(Record::new(bytes)));
     }
 
     pub(crate) fn put_repeated_bool<'a>(
@@ -64,21 +66,25 @@ impl Batch {
         keys: impl IntoIterator<Item = &'a [u8]>,
         value: bool,
     ) -> io::Result<()> {
-        let mut record = None;
+        static TRUE: LazyLock<Record> = LazyLock::new(|| Record::new(b"true".to_vec()));
+        static FALSE: LazyLock<Record> = LazyLock::new(|| Record::new(b"false".to_vec()));
+        let record: &Record = if value { &TRUE } else { &FALSE };
         for key in keys {
             if key.is_empty() {
                 return Err(io::Error::other("empty derived-data key"));
             }
-            let record = record.get_or_insert_with(|| {
-                let bytes: &[u8] = if value { b"true" } else { b"false" };
-                Record::new(bytes.to_vec())
-            });
-            self.append_record(namespace, context, key, record.clone());
+            self.append_record(namespace, context, key, Cow::Borrowed(record));
         }
         Ok(())
     }
 
-    fn append_record(&mut self, namespace: &str, context: &str, key: &[u8], record: Record) {
+    fn append_record(
+        &mut self,
+        namespace: &str,
+        context: &str,
+        key: &[u8],
+        record: Cow<'static, Record>,
+    ) {
         self.records.push((
             (namespace.to_owned(), context.to_owned(), key.to_vec()),
             record,
@@ -96,7 +102,7 @@ struct Database {
     connection: Option<Connection>,
     lifecycle: Option<fs::File>,
     unavailable: bool,
-    records: HashMap<Key, Record>,
+    records: HashMap<Key, Cow<'static, Record>>,
     blocks: HashMap<Vec<u8>, Record>,
     populated: HashMap<String, HashMap<String, bool>>,
 }
@@ -114,7 +120,7 @@ fn error(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
 }
 
-fn sorted_batch_indices(records: &[(Key, Record)]) -> Vec<usize> {
+fn sorted_batch_indices(records: &[(Key, Cow<'static, Record>)]) -> Vec<usize> {
     let mut order: Vec<_> = (0..records.len()).collect();
     let key = |i: usize| &records[i].0;
     let scope = |i: usize| (&key(i).0, &key(i).1);
@@ -134,7 +140,7 @@ fn sorted_batch_indices(records: &[(Key, Record)]) -> Vec<usize> {
 fn publish_sorted<'a>(
     connection: &mut Connection,
     graph: &[crate::lfs_directory::Mutation],
-    records: impl IntoIterator<Item = (&'a Key, &'a Record)>,
+    records: impl IntoIterator<Item = (&'a Key, &'a Cow<'static, Record>)>,
     blocks: &HashMap<Vec<u8>, Record>,
 ) -> io::Result<()> {
     let mut sorted_blocks: Vec<_> = blocks.iter().collect();
@@ -246,7 +252,7 @@ impl LfsCache {
     }
 
     /// Includes the module prefix used as part of the SQLite primary key.
-    pub(crate) fn storage_namespace<'a>(&self, namespace: &'a str) -> std::borrow::Cow<'a, str> {
+    pub(crate) fn storage_namespace<'a>(&self, namespace: &'a str) -> Cow<'a, str> {
         if self.namespace_prefix.is_empty() {
             namespace.into()
         } else {
@@ -996,6 +1002,9 @@ mod tests {
             b"absent from other handle".to_vec(),
         );
         batch.put("objects", "v1", b"record", b"value".to_vec());
+        let boolean_keys = [b"one".as_slice(), b"two".as_slice()];
+        batch.put_repeated_bool("flags", "v1", boolean_keys, false)?;
+        batch.put_repeated_bool("flags", "v1", [boolean_keys[1]], true)?;
         batch.block(b"block", b"contents".to_vec());
         assert!(cache.publish(batch).is_err());
         assert_eq!(
@@ -1003,9 +1012,11 @@ mod tests {
             Some(b"value".to_vec())
         );
         assert_eq!(cache.read_block(b"block"), Some(b"contents".to_vec()));
+        assert_eq!(cache.get("flags", "v1", b"two"), Some(b"true".to_vec()));
         let fresh = LfsCache::new(temp.path().to_owned());
         assert!(fresh.get("objects", "v1", b"record").is_none());
         assert!(fresh.read_block(b"block").is_none());
+        assert!(fresh.get("flags", "v1", b"two").is_none());
 
         cache
             .with_connection(|connection| connection.execute_batch("DROP TRIGGER reject_block"))?;
@@ -1022,6 +1033,8 @@ mod tests {
             Some(b"absent from other handle".to_vec())
         );
         assert_eq!(fresh.read_block(b"block"), Some(b"contents".to_vec()));
+        assert_eq!(fresh.get("flags", "v1", b"one"), Some(b"false".to_vec()));
+        assert_eq!(fresh.get("flags", "v1", b"two"), Some(b"true".to_vec()));
         Ok(())
     }
 
