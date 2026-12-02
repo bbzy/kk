@@ -55,7 +55,15 @@ pub struct DerivedData<V> {
     repo_path: PathBuf,
     directory: PathBuf,
     shards: Mutex<HashMap<String, CachedShard<V>>>,
-    sqlite: Option<(Arc<crate::lfs_cache::LfsCache>, String, String)>,
+    sqlite: Option<SqliteNamespace>,
+}
+
+#[derive(Debug)]
+struct SqliteNamespace {
+    cache: Arc<crate::lfs_cache::LfsCache>,
+    name: String,
+    context: String,
+    storage_name: String,
 }
 
 /// Content address of an immutable derived-data block.
@@ -181,10 +189,12 @@ impl DerivedDataStore {
             repo_path: self.repo_path.clone(),
             directory: self.repo_path.join(name).join(context),
             shards: Mutex::new(HashMap::new()),
-            sqlite: self
-                .sqlite
-                .as_ref()
-                .map(|cache| (cache.clone(), name.to_owned(), context.to_owned())),
+            sqlite: self.sqlite.as_ref().map(|cache| SqliteNamespace {
+                cache: cache.clone(),
+                name: name.to_owned(),
+                context: context.to_owned(),
+                storage_name: cache.storage_namespace(name).into_owned(),
+            }),
         })
     }
 
@@ -252,8 +262,11 @@ impl DataId {
 impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
     /// Reads a completed result, or returns `None` if it must be computed.
     pub fn get(&self, key: &[u8]) -> Option<V> {
-        if let Some((cache, name, context)) = &self.sqlite {
-            return serde_json::from_slice(&cache.get(name, context, key)?).ok();
+        if let Some(scope) = &self.sqlite {
+            let bytes = scope
+                .cache
+                .get_scoped(&scope.storage_name, &scope.context, key)?;
+            return serde_json::from_slice(&bytes).ok();
         }
         let key = hex_util::encode_hex(key);
         let shard = key.get(..2)?;
@@ -287,8 +300,8 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
 
     /// Drops the read snapshot, for example after waiting for another producer.
     pub fn refresh(&self) {
-        if let Some((cache, name, context)) = &self.sqlite {
-            cache.refresh_namespace(name, context);
+        if let Some(scope) = &self.sqlite {
+            scope.cache.refresh_namespace(&scope.name, &scope.context);
         }
         self.shards.lock().unwrap().clear();
     }
@@ -304,10 +317,10 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
     /// Persistence errors are reported to the caller, who may continue with its
     /// already-computed result. Neither calculation nor transport runs under a lock.
     pub fn put_many<'a>(&self, entries: impl IntoIterator<Item = (&'a [u8], V)>) -> io::Result<()> {
-        if let Some((cache, _, _)) = &self.sqlite {
+        if let Some(scope) = &self.sqlite {
             let mut batch = crate::lfs_cache::Batch::default();
             self.put_many_in(&mut batch, entries)?;
-            return cache.publish(batch);
+            return scope.cache.publish(batch);
         }
         let mut updates: BTreeMap<String, BTreeMap<String, V>> = BTreeMap::new();
         for (key, value) in entries {
@@ -445,12 +458,17 @@ impl<V: Clone + ContentHash + DeserializeOwned + Serialize> DerivedData<V> {
         batch: &mut crate::lfs_cache::Batch,
         entries: impl IntoIterator<Item = (&'a [u8], V)>,
     ) -> io::Result<()> {
-        if let Some((_, name, context)) = &self.sqlite {
+        if let Some(scope) = &self.sqlite {
             for (key, value) in entries {
                 if key.is_empty() {
                     return Err(io::Error::other("empty derived-data key"));
                 }
-                batch.put(name, context, key, serde_json::to_vec(&value)?);
+                batch.put(
+                    &scope.name,
+                    &scope.context,
+                    key,
+                    serde_json::to_vec(&value)?,
+                );
             }
             Ok(())
         } else {
@@ -482,8 +500,8 @@ impl DerivedData<bool> {
         keys: impl IntoIterator<Item = &'a [u8]>,
         value: bool,
     ) -> io::Result<()> {
-        if let Some((_, name, context)) = &self.sqlite {
-            batch.put_repeated_bool(name, context, keys, value)
+        if let Some(scope) = &self.sqlite {
+            batch.put_repeated_bool(&scope.name, &scope.context, keys, value)
         } else {
             self.put_many(keys.into_iter().map(|key| (key, value)))
         }

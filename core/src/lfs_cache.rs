@@ -228,7 +228,8 @@ impl LfsCache {
         })
     }
 
-    fn namespace<'a>(&self, namespace: &'a str) -> std::borrow::Cow<'a, str> {
+    /// Includes the module prefix used as part of the SQLite primary key.
+    pub(crate) fn storage_namespace<'a>(&self, namespace: &'a str) -> std::borrow::Cow<'a, str> {
         if self.namespace_prefix.is_empty() {
             namespace.into()
         } else {
@@ -393,8 +394,11 @@ impl LfsCache {
 
     /// Reads a verified record. All cache failures are misses.
     pub fn get(&self, namespace: &str, context: &str, key: &[u8]) -> Option<Vec<u8>> {
-        let namespace = self.namespace(namespace);
-        let namespace = namespace.as_ref();
+        self.get_scoped(&self.storage_namespace(namespace), context, key)
+    }
+
+    /// Reads using a storage namespace previously resolved by this handle.
+    pub(crate) fn get_scoped(&self, namespace: &str, context: &str, key: &[u8]) -> Option<Vec<u8>> {
         let mut database = self.database.lock().unwrap();
         if !database.records.is_empty() {
             let owned = (namespace.to_owned(), context.to_owned(), key.to_vec());
@@ -445,7 +449,7 @@ impl LfsCache {
 
     /// Drops a namespace's empty-read snapshot after waiting for another producer.
     pub fn refresh_namespace(&self, namespace: &str, context: &str) {
-        let namespace = self.namespace(namespace);
+        let namespace = self.storage_namespace(namespace);
         let namespace = namespace.as_ref();
         if let Some(contexts) = self.database.lock().unwrap().populated.get_mut(namespace) {
             contexts.remove(context);
@@ -478,7 +482,7 @@ impl LfsCache {
     /// Publishes a complete batch; failed persistence retains the results in memory.
     pub fn publish(&self, mut batch: Batch) -> io::Result<()> {
         for ((namespace, _, _), _) in &mut batch.records {
-            *namespace = self.namespace(namespace).into_owned();
+            *namespace = self.storage_namespace(namespace).into_owned();
         }
         let mut database = self.database.lock().unwrap();
         for ((namespace, context, _), _) in &batch.records {
@@ -553,7 +557,7 @@ impl LfsCache {
     where
         V: serde::de::DeserializeOwned + serde::Serialize + crate::content_hash::ContentHash,
     {
-        let namespace = self.namespace(namespace);
+        let namespace = self.storage_namespace(namespace);
         let namespace = namespace.as_ref();
         let mut database = self.database.lock().unwrap();
         let connection = self.connect(&mut database)?;
@@ -766,6 +770,20 @@ mod tests {
                 .map_err(error)?,
             42
         );
+        let flags = |cache| {
+            crate::derived_data::DerivedDataStore::with_lfs_cache(
+                temp.path().to_owned(),
+                std::sync::Arc::new(cache),
+            )
+            .namespace::<bool>("flags", "v1")
+        };
+        let first_flags = flags(first)?;
+        let second_flags = flags(second)?;
+        first_flags.put(&[1], true)?;
+        assert_eq!(second_flags.get(&[1]), None);
+        second_flags.put(&[1], false)?;
+        assert_eq!(first_flags.get(&[1]), Some(true));
+        assert_eq!(second_flags.get(&[1]), Some(false));
         let reopened = LfsCache::new_shared(temp.path().to_owned(), path, "first");
         assert_eq!(
             reopened.get("objects", "v1", b"key"),
