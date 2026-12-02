@@ -285,7 +285,10 @@ impl State {
             });
         }
         let mut pending = vec![(id, kind, false)];
+        // Only trees awaiting their children need a range. Keep it off the object stack.
+        let mut child_ranges = Vec::new();
         while let Some((current, kind, expanded)) = pending.pop() {
+            let range = expanded.then(|| child_ranges.pop().expect("expanded tree has a range"));
             if self.dirty_nodes.contains_key(&current) {
                 continue;
             }
@@ -307,12 +310,21 @@ impl State {
                 gix::objs::Kind::Tree => {
                     let tree = gix::objs::TreeRef::from_bytes(&object.data, git.object_hash())
                         .map_err(io::Error::other)?;
-                    if !expanded {
+                    let range = if let Some(range) = range {
+                        range
+                    } else {
                         pending.push((current, gix::objs::Kind::Tree, true));
+                        let mut relevant = 0..0;
                         // The stack pops the last entry first. Visit siblings in Git tree order.
-                        for entry in tree.entries.iter().rev() {
-                            if !entry.mode.is_commit() && !self.dirty_nodes.contains_key(entry.oid)
-                            {
+                        for (index, entry) in tree.entries.iter().enumerate().rev() {
+                            if entry.mode.is_commit() {
+                                continue;
+                            }
+                            if let Some(child) = self.dirty_nodes.get(entry.oid) {
+                                if !child.has_lfs && child.candidates.is_none() {
+                                    continue;
+                                }
+                            } else {
                                 let kind = if entry.mode.is_tree() {
                                     gix::objs::Kind::Tree
                                 } else {
@@ -320,11 +332,16 @@ impl State {
                                 };
                                 pending.push((entry.oid.to_owned(), kind, false));
                             }
+                            if relevant.is_empty() {
+                                relevant.end = index + 1;
+                            }
+                            relevant.start = index;
                         }
+                        child_ranges.push(relevant);
                         continue;
-                    }
+                    };
                     let mut node = Node::default();
-                    for entry in &tree.entries {
+                    for entry in &tree.entries[range] {
                         if entry.mode.is_commit() {
                             continue;
                         }
@@ -2174,10 +2191,21 @@ mod tests {
             .objects
             .write_buf(gix::objs::Kind::Blob, pointer.as_bytes())?;
         let kind = gix::objs::Kind::Tree;
-        let mut bytes = b"100644 a-regular\0".to_vec();
+        let empty = git.objects.write_buf(gix::objs::Kind::Blob, b"")?;
+        let ordinary = git.objects.write_buf(gix::objs::Kind::Blob, b"ordinary")?;
+        let unseen = git.objects.write_buf(gix::objs::Kind::Blob, b"unseen")?;
+        let mut bytes = b"100644 0-ordinary\0".to_vec();
+        bytes.extend_from_slice(ordinary.as_slice());
+        bytes.extend_from_slice(b"100644 a-empty\0");
+        bytes.extend_from_slice(empty.as_slice());
+        bytes.extend_from_slice(b"100644 a-new\0");
+        bytes.extend_from_slice(unseen.as_slice());
+        bytes.extend_from_slice(b"100644 a-regular\0");
         bytes.extend_from_slice(blob.as_slice());
         bytes.extend_from_slice(b"120000 b-link\0");
         bytes.extend_from_slice(blob.as_slice());
+        bytes.extend_from_slice(b"100644 b-ordinary\0");
+        bytes.extend_from_slice(ordinary.as_slice());
         let complete = git.objects.write_buf(kind, &bytes)?;
         let first_missing = gix::ObjectId::from_bytes_or_panic(&[0x11; 20]);
         let second_missing = gix::ObjectId::from_bytes_or_panic(&[0x22; 20]);
@@ -2189,6 +2217,8 @@ mod tests {
 
         let mut state = shared(&backend)?.lock().unwrap();
         assert!(state.node(&backend, blob, gix::objs::Kind::Blob)?.has_lfs);
+        assert!(!state.node(&backend, ordinary, gix::objs::Kind::Blob)?.has_lfs);
+        assert!(!state.node(&backend, empty, gix::objs::Kind::Blob)?.has_lfs);
         let hex = blob.to_string();
         std::fs::remove_file(
             backend
@@ -2203,7 +2233,10 @@ mod tests {
         assert!(result.has_lfs);
         assert_eq!(
             result.candidates(),
-            &BTreeMap::from([("a-regular".to_owned(), pointer.into_bytes())])
+            &BTreeMap::from([
+                ("a-empty".to_owned(), Vec::new()),
+                ("a-regular".to_owned(), pointer.into_bytes()),
+            ])
         );
         let error = state
             .node(&backend, incomplete, kind)
