@@ -471,7 +471,7 @@ impl RangeSquashPlan {
             chain: &chain,
             records: HashMap::new(),
         };
-        let mut processed = HashMap::new();
+        let mut processed_by_commit = vec![HashMap::new(); head_index + 1];
         for file in files {
             let path = file.path.as_ref();
             let selection = file.ranges.as_deref();
@@ -518,7 +518,9 @@ impl RangeSquashPlan {
                     let mut snapshots = Vec::new();
                     let mut previous_path = None;
                     let mut overlapping = false;
-                    for (commit, historical_path) in chain.iter().zip(&historical_paths) {
+                    for (index, (commit, historical_path)) in
+                        chain.iter().zip(&historical_paths).enumerate()
+                    {
                         if historical_path
                             .as_internal_file_string()
                             .split('/')
@@ -529,10 +531,9 @@ impl RangeSquashPlan {
                             ));
                         }
 
-                        if let Some(partial) = processed.insert(
-                            (commit.id().clone(), historical_path.clone()),
-                            selection.is_some(),
-                        ) {
+                        if let Some(partial) = processed_by_commit[index]
+                            .insert(historical_path.clone(), selection.is_some())
+                        {
                             if partial || selection.is_some() {
                                 return Err(SquashRangeError::Invalid(format!(
                                     "Overlapping rename paths require whole-file selections: \
