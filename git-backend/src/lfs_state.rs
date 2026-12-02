@@ -58,6 +58,69 @@ impl Node {
     }
 }
 
+/// The last fully classified ordinary history root with only directory entries.
+/// Git trees with different layouts continue through the regular decoder.
+#[derive(Default)]
+struct OrdinaryRoot {
+    bytes: Vec<u8>,
+    oid_offsets: Vec<usize>,
+}
+
+impl OrdinaryRoot {
+    fn remember(&mut self, bytes: &[u8], tree: &gix::objs::TreeRef<'_>, oid_len: usize) {
+        self.bytes.clear();
+        self.oid_offsets.clear();
+        // Bound the extra memory retained for this one history walk.
+        if bytes.len() > 1024 * 1024
+            || tree.entries.is_empty()
+            || !tree.entries.iter().all(|entry| entry.mode.is_tree())
+        {
+            return;
+        }
+        let mut start = 0;
+        for _ in &tree.entries {
+            let nul = bytes[start..]
+                .iter()
+                .position(|&byte| byte == 0)
+                .expect("decoded tree entry has a NUL-terminated filename");
+            let offset = start + nul + 1;
+            self.oid_offsets.push(offset);
+            start = offset + oid_len;
+        }
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    fn changed_directory(
+        &mut self,
+        bytes: &[u8],
+        oid_len: usize,
+    ) -> Option<(usize, gix::ObjectId)> {
+        if bytes.len() != self.bytes.len() {
+            return None;
+        }
+        let (group, (old, new)) = self
+            .bytes
+            .chunks(64)
+            .zip(bytes.chunks(64))
+            .enumerate()
+            .find(|(_, (old, new))| old != new)?;
+        let first = group * 64 + old.iter().zip(new).position(|(a, b)| a != b)?;
+        let index = self
+            .oid_offsets
+            .partition_point(|&offset| offset <= first)
+            .checked_sub(1)?;
+        let start = self.oid_offsets[index];
+        let end = start + oid_len;
+        // The prefix already matched. Check every byte beyond this exact OID.
+        if first >= end || self.bytes[end..] != bytes[end..] {
+            return None;
+        }
+        let oid = &bytes[start..end];
+        self.bytes[start..end].copy_from_slice(oid);
+        Some((index, gix::ObjectId::from_bytes_or_panic(oid)))
+    }
+}
+
 /// Compact index entries keep unrelated directory contents out of shard reads.
 #[derive(Clone, Deserialize, Serialize, ContentHash)]
 struct StoredNode {
@@ -257,7 +320,7 @@ impl State {
         id: gix::ObjectId,
         kind: gix::objs::Kind,
     ) -> io::Result<Node> {
-        self.node_with_reader(backend, id, kind, &mut None)
+        self.node_with_reader(backend, id, kind, &mut None, None)
     }
 
     fn node_with_reader(
@@ -266,6 +329,7 @@ impl State {
         id: gix::ObjectId,
         kind: gix::objs::Kind,
         reader: &mut Option<gix::Repository>,
+        mut ordinary_root: Option<&mut OrdinaryRoot>,
     ) -> io::Result<Node> {
         if id.as_bytes() == backend.empty_tree_id().as_bytes() {
             return Ok(Node::default());
@@ -338,8 +402,27 @@ impl State {
                 gix::objs::Kind::Blob => blob(&object.data),
                 gix::objs::Kind::Tree if all_ordinary => Node::default(),
                 gix::objs::Kind::Tree => {
+                    let oid_len = git.object_hash().len_in_bytes();
+                    let mut root = ordinary_root
+                        .as_deref_mut()
+                        .filter(|_| current == id && !expanded);
+                    if let Some((index, child)) = root
+                        .as_mut()
+                        .and_then(|root| root.changed_directory(&object.data, oid_len))
+                    {
+                        // Every unchanged entry contributed nothing to the previous root.
+                        pending.push((current, gix::objs::Kind::Tree, true));
+                        if !self.dirty_nodes.contains_key(&child) {
+                            pending.push((child, gix::objs::Kind::Tree, false));
+                        }
+                        child_ranges.push((index..index + 1, Some(child)));
+                        continue;
+                    }
                     let tree = gix::objs::TreeRef::from_bytes(&object.data, git.object_hash())
                         .map_err(io::Error::other)?;
+                    if let Some(root) = root {
+                        root.remember(&object.data, &tree, oid_len);
+                    }
                     let range = if let Some((range, _)) = children {
                         range
                     } else {
@@ -526,13 +609,19 @@ impl State {
         backend: &GitBackend,
         id: gix::ObjectId,
         reader: &mut Option<gix::Repository>,
+        previous_root: &mut OrdinaryRoot,
     ) -> io::Result<bool> {
         if let Some(value) = self.cached_tree_has_lfs(id) {
             return Ok(value);
         }
-        Ok(self
-            .node_with_reader(backend, id, gix::objs::Kind::Tree, reader)?
-            .has_lfs)
+        // Only a completed ordinary root can supply a template for another commit.
+        let mut root = std::mem::take(previous_root);
+        let node =
+            self.node_with_reader(backend, id, gix::objs::Kind::Tree, reader, Some(&mut root))?;
+        if node.is_ordinary() {
+            *previous_root = root;
+        }
+        Ok(node.has_lfs)
     }
 
     fn history(&self, id: gix::ObjectId) -> Option<bool> {
@@ -1359,6 +1448,7 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
     let git = backend.git_repo();
     // Neighboring commits often refer to trees stored as deltas of each other.
     let mut tree_reader = None;
+    let mut ordinary_root = OrdinaryRoot::default();
     let root = gix::ObjectId::from_bytes_or_panic(id);
     let mut pending = vec![(root, false)];
     while let Some((current, expanded)) = pending.pop() {
@@ -1375,7 +1465,8 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
             pending.extend(parents.into_iter().map(|p| (p, false)));
             continue;
         }
-        let mut value = state.tree_has_lfs(backend, commit.tree(), &mut tree_reader)?;
+        let mut value =
+            state.tree_has_lfs(backend, commit.tree(), &mut tree_reader, &mut ordinary_root)?;
         for parent in parents {
             value |= state.history(parent).expect("parents were processed first");
         }
@@ -2376,6 +2467,105 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(actual.to_string(), error.to_string());
+        Ok(())
+    }
+
+    #[test_case::test_case(gix::hash::Kind::Sha1; "sha1")]
+    #[test_case::test_case(gix::hash::Kind::Sha256; "sha256")]
+    fn history_root_reuses_only_a_single_changed_directory(
+        hash: gix::hash::Kind,
+    ) -> crate::tests::TestResult {
+        use gix::objs::Write as _;
+
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, hash)?;
+        let git = backend.git_repo();
+        let tree = gix::objs::Kind::Tree;
+        let append = |raw: &mut Vec<u8>, name: &[u8], oid: gix::ObjectId| {
+            raw.extend_from_slice(name);
+            raw.push(0);
+            raw.extend_from_slice(oid.as_bytes());
+        };
+        let directory = |value: &[u8]| -> crate::tests::TestResult<gix::ObjectId> {
+            let blob = git.objects.write_buf(gix::objs::Kind::Blob, value)?;
+            let mut raw = Vec::new();
+            append(&mut raw, b"100644 file", blob);
+            Ok(git.objects.write_buf(tree, &raw)?)
+        };
+        let left = directory(b"left")?;
+        let raw_root = |right: gix::ObjectId| {
+            let mut raw = Vec::new();
+            append(&mut raw, b"40000 left", left);
+            append(&mut raw, b"40000 right", right);
+            raw
+        };
+        let mut reader = None;
+        let mut root = OrdinaryRoot::default();
+        let mut state = shared(&backend)?.lock().unwrap();
+        let initial = raw_root(directory(b"before")?);
+        let initial_id = git.objects.write_buf(tree, &initial)?;
+        assert!(!state.tree_has_lfs(&backend, initial_id, &mut reader, &mut root)?);
+        assert_eq!(root.bytes, initial);
+
+        let changed = raw_root(directory(b"after")?);
+        let changed_id = git.objects.write_buf(tree, &changed)?;
+        assert!(!state.tree_has_lfs(&backend, changed_id, &mut reader, &mut root)?);
+        assert_eq!(root.bytes, changed);
+        let empty = git.objects.write_buf(tree, &raw_root(directory(b"")?))?;
+        assert!(!state.tree_has_lfs(&backend, empty, &mut reader, &mut root)?);
+        assert_eq!(
+            state.dirty_nodes[&empty].candidates()["right/file"].as_slice(),
+            b""
+        );
+        assert!(root.bytes.is_empty());
+
+        let ordinary = raw_root(directory(b"again")?);
+        let ordinary_id = git.objects.write_buf(tree, &ordinary)?;
+        assert!(!state.tree_has_lfs(&backend, ordinary_id, &mut reader, &mut root)?);
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 1\n",
+            "a".repeat(64)
+        );
+        let pointed = git
+            .objects
+            .write_buf(tree, &raw_root(directory(pointer.as_bytes())?))?;
+        assert!(state.tree_has_lfs(&backend, pointed, &mut reader, &mut root)?);
+        assert_eq!(
+            state.dirty_nodes[&pointed].candidates()["right/file"].as_slice(),
+            pointer.as_bytes()
+        );
+        assert!(root.bytes.is_empty());
+
+        let base = raw_root(directory(b"before two changes")?);
+        let base_id = git.objects.write_buf(tree, &base)?;
+        assert!(!state.tree_has_lfs(&backend, base_id, &mut reader, &mut root)?);
+        let mut both = Vec::new();
+        append(&mut both, b"40000 left", directory(b"")?);
+        append(&mut both, b"40000 right", directory(pointer.as_bytes())?);
+        let both_id = git.objects.write_buf(tree, &both)?;
+        assert!(state.tree_has_lfs(&backend, both_id, &mut reader, &mut root)?);
+        let both_candidates = state.dirty_nodes[&both_id].candidates();
+        assert_eq!(both_candidates.len(), 2);
+        assert_eq!(both_candidates["left/file"].as_slice(), b"");
+        assert_eq!(both_candidates["right/file"].as_slice(), pointer.as_bytes());
+        assert!(root.bytes.is_empty());
+
+        let base = raw_root(directory(b"last")?);
+        let base_id = git.objects.write_buf(tree, &base)?;
+        assert!(!state.tree_has_lfs(&backend, base_id, &mut reader, &mut root)?);
+        let mut malformed = base;
+        let at = root.oid_offsets[0];
+        malformed[at..at + hash.len_in_bytes()].fill(0x11);
+        malformed[at + hash.len_in_bytes()] = b'!';
+        let error = gix::objs::TreeRef::from_bytes(&malformed, hash).unwrap_err();
+        let bad = git.objects.write_buf(tree, &malformed)?;
+        let actual = state
+            .tree_has_lfs(&backend, bad, &mut reader, &mut root)
+            .unwrap_err();
+        assert_eq!(actual.to_string(), error.to_string());
+        assert!(root.bytes.is_empty());
         Ok(())
     }
 
