@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::hash_map::Entry;
 use std::ops::Range;
+use std::sync::Arc;
 
 use futures::AsyncReadExt as _;
 use futures::TryStreamExt as _;
@@ -81,12 +82,12 @@ pub enum SquashRangeError {
 #[derive(Clone)]
 struct FileSnapshot {
     value: Option<TreeValue>,
-    bytes: Option<Vec<u8>>,
+    bytes: Option<Arc<[u8]>>,
 }
 
 struct WrittenBlob<'a> {
     path: &'a RepoPath,
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     id: FileId,
 }
 
@@ -133,7 +134,7 @@ impl FileSnapshot {
                     .read_to_end(&mut bytes)
                     .await
                     .map_err(|err| BackendError::Other(err.into()))?;
-                Some(bytes)
+                Some(Arc::from(bytes))
             }
             _ => {
                 return Err(SquashRangeError::Invalid(format!(
@@ -166,7 +167,7 @@ impl FileSnapshot {
         &self,
         repo: &dyn Repo,
         path: &'a RepoPath,
-        bytes: Option<Vec<u8>>,
+        bytes: Option<Arc<[u8]>>,
         executable: bool,
         creation: &Self,
         last_write: &mut Option<WrittenBlob<'a>>,
@@ -186,7 +187,7 @@ impl FileSnapshot {
         {
             blob.id.clone()
         } else {
-            let id = repo.store().write_file(path, &mut bytes.as_slice()).await?;
+            let id = repo.store().write_file(path, &mut bytes.as_ref()).await?;
             *last_write = Some(WrittenBlob {
                 path,
                 bytes,

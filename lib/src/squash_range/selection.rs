@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use super::LineSelection;
 use super::SelectionSide;
@@ -176,11 +177,11 @@ fn selected(atom: &Atom, edits: &[Edit], selection: &LineSelection) -> bool {
 
 /// Project a final selection through its own historical line alignments.
 pub(super) fn project(
-    snapshots: &[Option<Vec<u8>>],
+    snapshots: &[Option<Arc<[u8]>>],
     base_index: usize,
     selection: Option<&[LineSelection]>,
     forward: bool,
-) -> Result<Vec<Option<Vec<u8>>>, SquashRangeError> {
+) -> Result<Vec<Option<Arc<[u8]>>>, SquashRangeError> {
     // Equal neighbors have identical line identities and projections. Keep the
     // base as a run boundary because whole-file selection treats it separately.
     let (earlier, source) = snapshots.split_at(base_index);
@@ -329,7 +330,7 @@ pub(super) fn project(
         let value = if projected.is_empty() && !exists {
             None
         } else {
-            Some(projected)
+            Some(Arc::from(projected))
         };
         result.extend(std::iter::repeat_n(value, run.len()));
     }
@@ -341,10 +342,10 @@ pub(super) fn project(
 mod tests {
     use super::*;
 
-    fn history(texts: &[&str]) -> Vec<Option<Vec<u8>>> {
+    fn history(texts: &[&str]) -> Vec<Option<Arc<[u8]>>> {
         texts
             .iter()
-            .map(|text| Some(text.as_bytes().to_vec()))
+            .map(|text| Some(Arc::from(text.as_bytes())))
             .collect()
     }
 
@@ -411,12 +412,12 @@ mod tests {
     #[test]
     fn adjacent_empty_and_absent_snapshots_keep_their_existence() {
         let snapshots = vec![
-            Some(vec![]),
-            Some(vec![]),
+            Some(Arc::<[u8]>::default()),
+            Some(Arc::<[u8]>::default()),
             None,
             None,
-            Some(b"x\n".to_vec()),
-            Some(b"x\n".to_vec()),
+            Some(Arc::from(b"x\n".as_slice())),
+            Some(Arc::from(b"x\n".as_slice())),
         ];
         let selection = LineSelection {
             side: SelectionSide::Modified,
@@ -425,12 +426,12 @@ mod tests {
         assert_eq!(
             project(&snapshots, 0, Some(&[selection]), true).unwrap(),
             vec![
-                Some(vec![]),
-                Some(vec![]),
+                Some(Arc::<[u8]>::default()),
+                Some(Arc::<[u8]>::default()),
                 None,
                 None,
-                Some(vec![]),
-                Some(vec![])
+                Some(Arc::<[u8]>::default()),
+                Some(Arc::<[u8]>::default())
             ]
         );
     }
@@ -482,7 +483,7 @@ mod tests {
 
     #[test]
     fn partial_addition_and_deletion_keep_file_existence() {
-        let snapshots = vec![None, Some(b"one\ntwo\n".to_vec())];
+        let snapshots = vec![None, Some(Arc::from(b"one\ntwo\n".as_slice()))];
         let selection = LineSelection {
             side: SelectionSide::Modified,
             lines: 0..1,
@@ -493,7 +494,7 @@ mod tests {
         );
         assert_eq!(
             project(&snapshots, 0, Some(std::slice::from_ref(&selection)), true).unwrap(),
-            vec![None, Some(b"two\n".to_vec())]
+            vec![None, Some(Arc::from(b"two\n".as_slice()))]
         );
     }
     #[test]
