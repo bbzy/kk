@@ -252,6 +252,16 @@ impl State {
         id: gix::ObjectId,
         kind: gix::objs::Kind,
     ) -> io::Result<Node> {
+        self.node_with_reader(backend, id, kind, &mut None)
+    }
+
+    fn node_with_reader(
+        &mut self,
+        backend: &GitBackend,
+        id: gix::ObjectId,
+        kind: gix::objs::Kind,
+        reader: &mut Option<gix::Repository>,
+    ) -> io::Result<Node> {
         if id.as_bytes() == backend.empty_tree_id().as_bytes() {
             return Ok(Node::default());
         }
@@ -266,24 +276,27 @@ impl State {
         self.dirty_summaries.remove(&id);
         self.dirty_node_ids.remove(&id);
         // Imported objects are discovered once, stopping at cached subtrees.
-        let mut git = backend.git_repo();
-        if kind == gix::objs::Kind::Tree
-            && git
-                .config_snapshot()
-                .integer("core.deltaBaseCacheLimit")
-                .is_none()
-            && git
-                .config_snapshot()
-                .integer("gitoxide.core.deltaBaseCacheLimit")
-                .is_none()
-        {
-            // Keep decoded bases across neighboring files during this tree walk.
-            git.objects.set_pack_cache(|| {
-                Box::new(gix::odb::pack::cache::lru::MemoryCappedHashmap::new(
-                    1024 * 1024,
-                ))
-            });
-        }
+        let git = reader.get_or_insert_with(|| {
+            let mut git = backend.git_repo();
+            if kind == gix::objs::Kind::Tree
+                && git
+                    .config_snapshot()
+                    .integer("core.deltaBaseCacheLimit")
+                    .is_none()
+                && git
+                    .config_snapshot()
+                    .integer("gitoxide.core.deltaBaseCacheLimit")
+                    .is_none()
+            {
+                // Keep decoded bases across neighboring files during this tree walk.
+                git.objects.set_pack_cache(|| {
+                    Box::new(gix::odb::pack::cache::lru::MemoryCappedHashmap::new(
+                        1024 * 1024,
+                    ))
+                });
+            }
+            git
+        });
         let mut pending = vec![(id, kind, false)];
         // Only trees awaiting their children need a range. Keep it off the object stack.
         let mut child_ranges = Vec::new();
@@ -492,11 +505,18 @@ impl State {
             .map(|stored| stored.has_lfs)
     }
 
-    fn tree_has_lfs(&mut self, backend: &GitBackend, id: gix::ObjectId) -> io::Result<bool> {
+    fn tree_has_lfs(
+        &mut self,
+        backend: &GitBackend,
+        id: gix::ObjectId,
+        reader: &mut Option<gix::Repository>,
+    ) -> io::Result<bool> {
         if let Some(value) = self.cached_tree_has_lfs(id) {
             return Ok(value);
         }
-        Ok(self.node(backend, id, gix::objs::Kind::Tree)?.has_lfs)
+        Ok(self
+            .node_with_reader(backend, id, gix::objs::Kind::Tree, reader)?
+            .has_lfs)
     }
 
     fn history(&self, id: gix::ObjectId) -> Option<bool> {
@@ -1321,6 +1341,8 @@ pub(crate) fn record_commit(backend: &GitBackend, id: &[u8], commit: &Commit) {
 pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
     let mut state = history_state(backend)?;
     let git = backend.git_repo();
+    // Neighboring commits often refer to trees stored as deltas of each other.
+    let mut tree_reader = None;
     let root = gix::ObjectId::from_bytes_or_panic(id);
     let mut pending = vec![(root, false)];
     while let Some((current, expanded)) = pending.pop() {
@@ -1337,7 +1359,7 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
             pending.extend(parents.into_iter().map(|p| (p, false)));
             continue;
         }
-        let mut value = state.tree_has_lfs(backend, commit.tree())?;
+        let mut value = state.tree_has_lfs(backend, commit.tree(), &mut tree_reader)?;
         for parent in parents {
             value |= state.history(parent).expect("parents were processed first");
         }
