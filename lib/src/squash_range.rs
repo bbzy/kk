@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use futures::AsyncReadExt as _;
 use futures::TryStreamExt as _;
+use itertools::Itertools as _;
 use thiserror::Error;
 
 use crate::backend::BackendError;
@@ -155,14 +156,6 @@ impl FileSnapshot {
         )
     }
 
-    fn is_text(&self) -> bool {
-        self.bytes.as_ref().is_none_or(|bytes| {
-            !bytes.contains(&0)
-                && std::str::from_utf8(bytes).is_ok()
-                && jj_core::lfs_pointer::Pointer::parse(bytes).is_none()
-        })
-    }
-
     async fn with_content<'a>(
         &self,
         repo: &dyn Repo,
@@ -201,6 +194,12 @@ impl FileSnapshot {
             copy_id: copy_id.clone(),
         }))
     }
+}
+
+fn is_text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0)
+        && std::str::from_utf8(bytes).is_ok()
+        && jj_core::lfs_pointer::Pointer::parse(bytes).is_none()
 }
 
 async fn linear_path(lower: &Commit, upper: &Commit) -> Result<Vec<Commit>, SquashRangeError> {
@@ -559,7 +558,11 @@ impl RangeSquashPlan {
                     else {
                         continue;
                     };
-                    let text = snapshots.iter().all(FileSnapshot::is_text);
+                    let text = snapshots
+                        .iter()
+                        .filter_map(|snapshot| snapshot.bytes.as_deref())
+                        .dedup_by(|left, right| std::ptr::eq(*left, *right))
+                        .all(is_text);
                     if !text && selection.is_some() {
                         return Err(SquashRangeError::Invalid(
                             "Line selection requires UTF-8 text; select binary and LFS files as \
