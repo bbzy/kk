@@ -114,6 +114,23 @@ fn error(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
 }
 
+fn sorted_batch_indices(records: &[(Key, Record)]) -> Vec<usize> {
+    let mut order: Vec<_> = (0..records.len()).collect();
+    let key = |i: usize| &records[i].0;
+    let scope = |i: usize| (&key(i).0, &key(i).1);
+    // The history walk appends one contiguous batch per namespace and context.
+    if order.is_sorted_by(|&a, &b| scope(a) <= scope(b)) {
+        for group in order.chunk_by_mut(|&a, &b| scope(a) == scope(b)) {
+            group.sort_unstable_by(|&a, &b| key(a).2.cmp(&key(b).2).then_with(|| b.cmp(&a)));
+        }
+    } else {
+        order.sort_unstable_by(|&a, &b| key(a).cmp(key(b)).then_with(|| b.cmp(&a)));
+    }
+    // On duplicate keys, keep the last value in original insertion order.
+    order.dedup_by(|later, earlier| key(*later) == key(*earlier));
+    order
+}
+
 fn publish_sorted<'a>(
     connection: &mut Connection,
     graph: &[crate::lfs_directory::Mutation],
@@ -513,15 +530,7 @@ impl LfsCache {
             } = &mut *database;
             let connection = connection.as_mut().unwrap();
             if let Some(direct) = &direct {
-                // Within each key, the last entry in the original batch wins.
-                let mut order: Vec<_> = (0..direct.len()).collect();
-                order.sort_unstable_by(|&left, &right| {
-                    direct[left]
-                        .0
-                        .cmp(&direct[right].0)
-                        .then_with(|| right.cmp(&left))
-                });
-                order.dedup_by(|later, earlier| direct[*later].0 == direct[*earlier].0);
+                let order = sorted_batch_indices(direct);
                 let sorted = order.into_iter().map(|index| {
                     let (key, record) = &direct[index];
                     (key, record)
@@ -911,6 +920,15 @@ mod tests {
 
     #[test]
     fn fresh_batch_writes_last_duplicate_once_in_primary_key_order() -> io::Result<()> {
+        check_direct_batch_order(false)
+    }
+
+    #[test]
+    fn grouped_batch_writes_last_duplicate_once_in_primary_key_order() -> io::Result<()> {
+        check_direct_batch_order(true)
+    }
+
+    fn check_direct_batch_order(grouped: bool) -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let cache = LfsCache::new(temp.path().to_owned());
         cache.with_connection(|connection| {
@@ -921,12 +939,20 @@ mod tests {
                  END;",
             )
         })?;
+        let mut inputs = [
+            ("z", "v1", b"key".as_slice(), "last scope"),
+            ("a", "v1", b"key", "discard"),
+            ("a", "v2", b"key", "other context"),
+            ("a", "v1", b"k\0", "short key"),
+            ("a", "v1", b"key", "last value"),
+        ];
+        if grouped {
+            inputs.sort_by_key(|&(namespace, context, _, _)| (namespace, context));
+        }
         let mut batch = Batch::default();
-        batch.put("z", "v1", b"key", b"last scope".to_vec());
-        batch.put("a", "v1", b"key", b"discard".to_vec());
-        batch.put("a", "v2", b"key", b"other context".to_vec());
-        batch.put("a", "v1", b"k\0", b"short key".to_vec());
-        batch.put("a", "v1", b"key", b"last value".to_vec());
+        for (namespace, context, key, value) in inputs {
+            batch.put(namespace, context, key, value.as_bytes().to_vec());
+        }
         cache.publish(batch)?;
 
         let writes = cache.with_connection(|connection| {
