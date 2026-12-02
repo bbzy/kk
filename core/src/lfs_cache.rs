@@ -137,10 +137,65 @@ fn sorted_batch_indices(records: &[(Key, Cow<'static, Record>)]) -> Vec<usize> {
     order
 }
 
+fn publish_metadata<'a>(
+    transaction: &rusqlite::Transaction<'_>,
+    mut records: impl ExactSizeIterator<Item = (&'a Key, &'a Record)>,
+) -> rusqlite::Result<()> {
+    const WIDTH: usize = 32;
+    fn upsert(values: &str) -> String {
+        format!(
+            "INSERT INTO metadata(namespace,context,key,value,checksum) VALUES {values}
+             ON CONFLICT(namespace,context,key) DO UPDATE SET value=excluded.value,checksum=excluded.checksum"
+        )
+    }
+    static SINGLE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| upsert("(?1,?2,?3,?4,?5)"));
+    static GROUP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let values = (5..5 + WIDTH)
+            .map(|key| format!("(?1,?2,?{key},?3,?4)"))
+            .collect::<Vec<_>>()
+            .join(",");
+        upsert(&values)
+    });
+    let mut single = transaction.prepare_cached(&SINGLE)?;
+    let mut write_one = |((ns, ctx, key), row): (&Key, &Record)| {
+        single.execute(params![ns, ctx, key, row.bytes, row.checksum])?;
+        Ok(())
+    };
+    if records.len() >= WIDTH {
+        let mut multiple = transaction.prepare_cached(&GROUP)?;
+        let mut group = Vec::with_capacity(WIDTH);
+        while records.len() >= WIDTH {
+            group.extend(records.by_ref().take(WIDTH));
+            let ((ns, ctx, _), first) = group[0];
+            // Ordinary blobs and directory summaries often share all columns except the key.
+            if group[1..].iter().all(|((next_ns, next_ctx, _), row)| {
+                next_ns == ns
+                    && next_ctx == ctx
+                    && row.checksum == first.checksum
+                    && row.bytes == first.bytes
+            }) {
+                multiple.raw_bind_parameter(1, ns)?;
+                multiple.raw_bind_parameter(2, ctx)?;
+                multiple.raw_bind_parameter(3, &first.bytes)?;
+                multiple.raw_bind_parameter(4, &first.checksum)?;
+                for (i, ((_, _, key), _)) in group.iter().enumerate() {
+                    multiple.raw_bind_parameter(i + 5, key)?;
+                }
+                multiple.raw_execute()?;
+            } else {
+                group.iter().copied().try_for_each(&mut write_one)?;
+            }
+            group.clear();
+        }
+    }
+    records.try_for_each(write_one)
+}
+
 fn publish_sorted<'a>(
     connection: &mut Connection,
     graph: &[crate::lfs_directory::Mutation],
-    records: impl IntoIterator<Item = (&'a Key, &'a Cow<'static, Record>)>,
+    records: impl ExactSizeIterator<Item = (&'a Key, &'a Cow<'static, Record>)>,
     blocks: &HashMap<Vec<u8>, Record>,
 ) -> io::Result<()> {
     let mut sorted_blocks: Vec<_> = blocks.iter().collect();
@@ -151,21 +206,8 @@ fn publish_sorted<'a>(
         .map_err(error)?;
     crate::lfs_directory::publish(&transaction, graph).map_err(error)?;
     {
-        let mut statement = transaction.prepare_cached(
-            "INSERT INTO metadata(namespace,context,key,value,checksum) VALUES(?1,?2,?3,?4,?5)
-             ON CONFLICT(namespace,context,key) DO UPDATE SET value=excluded.value,checksum=excluded.checksum"
-        ).map_err(error)?;
-        for ((namespace, context, key), record) in records {
-            statement
-                .execute(params![
-                    namespace,
-                    context,
-                    key,
-                    record.bytes,
-                    record.checksum
-                ])
-                .map_err(error)?;
-        }
+        let rows = records.map(|(key, record)| (key, record.as_ref()));
+        publish_metadata(&transaction, rows).map_err(error)?;
         let mut statement = transaction
             .prepare_cached(
                 "INSERT INTO blocks(key,value,checksum) VALUES(?1,?2,?3)
@@ -545,7 +587,7 @@ impl LfsCache {
             } else {
                 let mut sorted: Vec<_> = records.iter().collect();
                 sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
-                publish_sorted(connection, &batch.graph, sorted, blocks)
+                publish_sorted(connection, &batch.graph, sorted.into_iter(), blocks)
             }
         })();
         if result.is_ok() {
@@ -921,6 +963,52 @@ mod tests {
             assert_eq!(record.bytes, expected_record.bytes);
             assert_eq!(record.checksum, expected_record.checksum);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_metadata_survives_rollback_and_mixed_replacements() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = LfsCache::new(temp.path().to_owned());
+        cache.with_connection(|db| db.execute_batch(
+            "CREATE TRIGGER reject_block BEFORE INSERT ON blocks BEGIN SELECT RAISE(ABORT,'block'); END;"
+        ))?;
+        let mut first = Batch::default();
+        for key in 0u8..97 {
+            first.put("scope", "ctx", &[key], b"old".to_vec());
+        }
+        first.block(b"block", b"contents".to_vec());
+        assert!(cache.publish(first).is_err());
+        let fresh = LfsCache::new(temp.path().to_owned());
+        assert_eq!(fresh.get("scope", "ctx", &[32]), None);
+        assert_eq!(cache.get("scope", "ctx", &[32]), Some(b"old".to_vec()));
+        cache.with_connection(|db| db.execute_batch("DROP TRIGGER reject_block"))?;
+        cache.publish(Batch::default())?;
+        let mut next = Batch::default();
+        for key in 0u8..97 {
+            let value = if key == 66 {
+                &b"other"[..]
+            } else {
+                &b"new"[..]
+            };
+            next.put("scope", "ctx", &[key], value.to_vec());
+        }
+        next.put("scope", "other", &[20], b"separate".to_vec());
+        cache.publish(next)?;
+        let fresh = LfsCache::new(temp.path().to_owned());
+        for key in 0u8..97 {
+            let value = if key == 66 {
+                &b"other"[..]
+            } else {
+                &b"new"[..]
+            };
+            assert_eq!(fresh.get("scope", "ctx", &[key]).as_deref(), Some(value));
+        }
+        assert_eq!(
+            fresh.get("scope", "other", &[20]),
+            Some(b"separate".to_vec())
+        );
+        assert_eq!(fresh.read_block(b"block"), Some(b"contents".to_vec()));
         Ok(())
     }
 
