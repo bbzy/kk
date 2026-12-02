@@ -125,6 +125,9 @@ use jj_working_copy::working_copy::WorkingCopyStateError;
 use once_cell::unsync::OnceCell;
 use pollster::FutureExt as _;
 use prost::Message as _;
+#[cfg(target_os = "macos")]
+use rayon::iter::IntoParallelRefIterator as _;
+#[cfg(not(target_os = "macos"))]
 use rayon::iter::IntoParallelRefMutIterator as _;
 use rayon::prelude::IndexedParallelIterator as _;
 use rayon::prelude::ParallelIterator as _;
@@ -2679,6 +2682,8 @@ impl TreeState {
                 } else {
                     let directory_to_visit = DirectoryToVisit {
                         dir: RepoPathBuf::root(),
+                        #[cfg(target_os = "macos")]
+                        shared: None,
                         deletion_candidate: None,
                         disk_dir: self.working_copy_path.clone(),
                         git_ignore: base_ignores.clone(),
@@ -2942,6 +2947,8 @@ impl TreeState {
                     snapshotter.visit_directory(
                         DirectoryToVisit {
                             dir: RepoPathBuf::root(),
+                            #[cfg(target_os = "macos")]
+                            shared: None,
                             deletion_candidate: None,
                             disk_dir: self.working_copy_path.clone(),
                             git_ignore: options.base_ignores.clone(),
@@ -3198,6 +3205,8 @@ struct SnapshotChanges {
 }
 
 struct DirectoryToVisit<'a> {
+    #[cfg(target_os = "macos")]
+    shared: Option<Arc<case_aliases::SharedDirectory>>,
     dir: RepoPathBuf,
     disk_dir: PathBuf,
     git_ignore: Arc<GitIgnoreFile>,
@@ -3325,6 +3334,8 @@ impl FileSnapshotter<'_> {
             return Err(SnapshotError::Cancelled);
         }
         let DirectoryToVisit {
+            #[cfg(target_os = "macos")]
+            shared,
             dir,
             disk_dir,
             mut git_ignore,
@@ -3332,6 +3343,18 @@ impl FileSnapshotter<'_> {
             deletion_candidate,
         } = directory_to_visit;
 
+        #[cfg(target_os = "macos")]
+        let owned_entries;
+        #[cfg(target_os = "macos")]
+        let entries = if let Some(shared) = &shared {
+            shared.entries(&disk_dir)
+        } else {
+            owned_entries = case_aliases::read_entries(&disk_dir);
+            owned_entries
+                .as_ref()
+                .map_err(|err| io::Error::new(err.kind(), err.to_string()))
+        };
+        #[cfg(not(target_os = "macos"))]
         let entries = disk_dir.read_dir().and_then(|entries| {
             entries
                 .map(|entry| {
@@ -3342,7 +3365,7 @@ impl FileSnapshotter<'_> {
                 })
                 .collect::<io::Result<Vec<_>>>()
         });
-        let mut dir_entries = match entries {
+        let dir_entries = match entries {
             Ok(entries) => entries,
             Err(_) if !dir.is_root() && has_nested_repository(&disk_dir) => {
                 self.emit_deleted_files(&dir, file_states, &PresentDirEntries::default());
@@ -3384,28 +3407,68 @@ impl FileSnapshotter<'_> {
             })?;
         #[cfg(target_os = "macos")]
         let aliases = case_aliases::DirectoryAliases::default();
-        let (dirs, files) = dir_entries
-            .par_iter_mut()
-            // Don't split into too many small jobs. For a small directory,
-            // sequential scan should be fast enough.
-            .with_min_len(100)
-            .map_init(
-                gix_attributes::search::Outcome::default,
-                |outcome, (entry, name)| {
-                    self.process_dir_entry(
-                        &dir,
-                        &git_ignore,
-                        file_states,
-                        (entry, std::mem::take(name)),
-                        #[cfg(target_os = "macos")]
-                        &aliases,
-                        scope,
-                        attributes.as_deref().map(|rules| (rules, outcome)),
-                    )
-                    .block_on()
-                    .transpose()
-                },
+        #[cfg(target_os = "macos")]
+        let local_routes;
+        #[cfg(target_os = "macos")]
+        let routes = if let Some(shared) = &shared {
+            shared.routes(
+                &self.tree_state.working_copy_path,
+                self.tree_state.file_states.all(),
+                dir_entries,
             )
+        } else {
+            local_routes = case_aliases::routes(
+                &self.tree_state.working_copy_path,
+                &dir,
+                std::slice::from_ref(&dir),
+                self.tree_state.file_states.all(),
+                dir_entries,
+                false,
+            );
+            &local_routes
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut dir_entries = dir_entries;
+        #[cfg(not(target_os = "macos"))]
+        let entries = dir_entries.par_iter_mut().with_min_len(100);
+        #[cfg(target_os = "macos")]
+        let entries = dir_entries.par_iter().with_min_len(100);
+        #[cfg(target_os = "macos")]
+        let entries = entries.flat_map_iter(|(entry, name)| {
+            if let Some(paths) = routes.get(name) {
+                let dir = &dir;
+                Either::Left(paths.iter().filter_map(move |(path, child)| {
+                    let (parent, name) = path.split()?;
+                    (parent == dir.as_ref())
+                        .then(|| (entry, OsString::from(name.as_internal_str()), child.clone()))
+                }))
+            } else {
+                Either::Right(std::iter::once((entry, name.clone(), None)))
+            }
+        });
+        let (dirs, files) = entries
+            .map_init(gix_attributes::search::Outcome::default, |outcome, item| {
+                #[cfg(target_os = "macos")]
+                let (entry, name, child) = item;
+                #[cfg(not(target_os = "macos"))]
+                let (entry, name) = item;
+                #[cfg(not(target_os = "macos"))]
+                let name = std::mem::take(name);
+                self.process_dir_entry(
+                    &dir,
+                    &git_ignore,
+                    file_states,
+                    (entry, name),
+                    #[cfg(target_os = "macos")]
+                    child,
+                    #[cfg(target_os = "macos")]
+                    &aliases,
+                    scope,
+                    attributes.as_deref().map(|rules| (rules, outcome)),
+                )
+                .block_on()
+                .transpose()
+            })
             .flatten()
             .map(|item| match item {
                 Ok((PresentDirEntryKind::Dir, name)) => Ok(Either::Left(name)),
@@ -3479,6 +3542,7 @@ impl FileSnapshotter<'_> {
         git_ignore: &Arc<GitIgnoreFile>,
         file_states: FileStates<'scope>,
         entry: (&DirEntry, OsString),
+        #[cfg(target_os = "macos")] shared: Option<Arc<case_aliases::SharedDirectory>>,
         #[cfg(target_os = "macos")] aliases: &case_aliases::DirectoryAliases<'scope>,
         scope: &rayon::Scope<'scope>,
         attributes: Option<(&DirectoryRules, &mut gix_attributes::search::Outcome)>,
@@ -3594,6 +3658,8 @@ impl FileSnapshotter<'_> {
                     };
                     let directory_to_visit = DirectoryToVisit {
                         dir: path,
+                        #[cfg(target_os = "macos")]
+                        shared,
                         disk_dir,
                         git_ignore: git_ignore.clone(),
                         file_states,

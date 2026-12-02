@@ -102,6 +102,223 @@ fn tracked_regular_names<'a>(
     })
 }
 
+/// Immediate tracked directories. Skip entire ranges of descendants at once.
+fn tracked_directories<'a>(
+    dir: &RepoPath,
+    states: FileStates<'a>,
+) -> impl Iterator<Item = &'a str> {
+    let prefix_len = dir.as_internal_file_string().len() + usize::from(!dir.is_root());
+    let entries = states.data;
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        while start < entries.len() {
+            let tail = entries.entry(start).path.get(prefix_len..).unwrap_or("");
+            start += 1;
+            if let Some((name, _)) = tail.split_once('/') {
+                start += entries.slice(start..entries.len()).partition_point(|path| {
+                    path.get(prefix_len..)
+                        .and_then(|tail| tail.strip_prefix(name))
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+                });
+                return Some(name);
+            }
+        }
+        None
+    })
+}
+
+fn directory_identity_matches(
+    fd: &OwnedFd,
+    actual: &OsStr,
+    tracked: &str,
+    deleted_event: bool,
+) -> bool {
+    let stat = |name: &OsStr| fs::statat(fd, name, AtFlags::SYMLINK_NOFOLLOW);
+    match (stat(actual), stat(tracked.as_ref())) {
+        (Ok(a), Ok(b)) => {
+            fs::FileType::from_raw_mode(a.st_mode).is_dir()
+                && a.st_dev == b.st_dev
+                && a.st_ino == b.st_ino
+        }
+        // A monitor may report the last disk spelling after the directory has
+        // been removed. Include the tracked spelling in the deletion matcher.
+        (Err(rustix::io::Errno::NOENT), Err(rustix::io::Errno::NOENT)) => {
+            deleted_event
+                && actual
+                    .to_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(tracked))
+        }
+        _ => false,
+    }
+}
+
+type Entries = Vec<(std::fs::DirEntry, OsString)>;
+type Child = std::sync::Arc<SharedDirectory>;
+type Routes = HashMap<OsString, Vec<(RepoPathBuf, Option<Child>)>>;
+
+/// One physical directory can supply several independent logical directory visits.
+/// Share its enumeration, but keep each visit's matcher, ignores and attributes.
+#[derive(Debug)]
+pub(super) struct SharedDirectory {
+    physical: RepoPathBuf,
+    parents: Vec<RepoPathBuf>,
+    entries: OnceLock<std::io::Result<Entries>>,
+    routes: OnceLock<Routes>,
+}
+
+pub(super) fn read_entries(path: &Path) -> std::io::Result<Entries> {
+    std::fs::read_dir(path)?
+        .map(|entry| {
+            let entry = entry?;
+            let name = entry.file_name();
+            Ok((entry, name))
+        })
+        .collect()
+}
+
+impl SharedDirectory {
+    pub(super) fn entries(&self, disk: &Path) -> std::io::Result<&Entries> {
+        self.entries
+            .get_or_init(|| read_entries(disk))
+            .as_ref()
+            .map_err(|err| std::io::Error::new(err.kind(), err.to_string()))
+    }
+
+    pub(super) fn routes(
+        &self,
+        working_copy: &Path,
+        states: FileStates<'_>,
+        entries: &Entries,
+    ) -> &Routes {
+        self.routes.get_or_init(|| {
+            routes(
+                working_copy,
+                &self.physical,
+                &self.parents,
+                states,
+                entries,
+                true,
+            )
+        })
+    }
+}
+
+// Only missing tracked spellings with a plausible disk candidate require I/O.
+pub(super) fn routes(
+    working_copy: &Path,
+    physical: &RepoPath,
+    parents: &[RepoPathBuf],
+    states: FileStates<'_>,
+    entries: &Entries,
+    shared: bool,
+) -> Routes {
+    // d_type is already available from readdir on APFS. A directory containing
+    // only leaves cannot have an observed child directory alias.
+    if !shared
+        && !entries
+            .iter()
+            .any(|(entry, _)| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+    {
+        return Routes::new();
+    }
+    let names = OnceLock::new();
+    let fd = OnceLock::new();
+    let mut aliases: HashMap<&OsStr, Vec<RepoPathBuf>> = HashMap::new();
+    for parent in parents {
+        for tracked in tracked_directories(parent, states.prefixed(parent)) {
+            if names
+                .get_or_init(|| {
+                    entries
+                        .iter()
+                        .map(|(_, name)| name.as_os_str())
+                        .collect::<HashSet<_>>()
+                })
+                .contains(OsStr::new(tracked))
+                || RESERVED_DIR_NAMES.contains(&tracked)
+            {
+                continue;
+            }
+            for (entry, actual) in entries {
+                if is_possible_spelling(actual, tracked)
+                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && !actual
+                        .to_str()
+                        .is_some_and(|s| RESERVED_DIR_NAMES.contains(&s))
+                    && fd
+                        .get_or_init(|| {
+                            open_directory(working_copy, physical)
+                                .ok()
+                                .filter(is_case_insensitive)
+                        })
+                        .as_ref()
+                        .is_some_and(|fd| directory_identity_matches(fd, actual, tracked, false))
+                {
+                    aliases
+                        .entry(actual)
+                        .or_default()
+                        .push(parent.join(RepoPathComponent::new(tracked).unwrap()));
+                    break;
+                }
+            }
+        }
+    }
+    let mut result = Routes::new();
+    if !shared && aliases.is_empty() {
+        return result;
+    }
+    let file_aliases: Vec<_> = parents
+        .iter()
+        .map(|_| DirectoryAliases::default())
+        .collect();
+    for (entry, actual) in entries {
+        let Some(name) = actual.to_str().and_then(|s| RepoPathComponent::new(s).ok()) else {
+            continue;
+        };
+        let alternate = aliases.remove(actual.as_os_str());
+        if !shared && alternate.is_none() {
+            continue;
+        }
+        let disk_path = physical.join(name);
+        let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let mut paths = alternate.unwrap_or_default();
+        for (parent, aliases) in parents.iter().zip(&file_aliases) {
+            let path = parent.join(name);
+            if !states.prefixed(&path).is_empty() {
+                paths.push(path);
+            } else if shared
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+                && let Some(spelling) = aliases.resolve(
+                    parent,
+                    working_copy,
+                    states.prefixed(parent),
+                    name.as_internal_str(),
+                )
+            {
+                paths.push(parent.join(RepoPathComponent::new(spelling).unwrap()));
+            }
+        }
+        if (directory || paths.is_empty()) && !paths.contains(&disk_path) {
+            paths.push(disk_path.clone());
+        }
+        let child = (directory && (paths.len() > 1 || paths[0] != disk_path)).then(|| {
+            std::sync::Arc::new(SharedDirectory {
+                physical: disk_path,
+                parents: paths.clone(),
+                entries: OnceLock::new(),
+                routes: OnceLock::new(),
+            })
+        });
+        result.insert(
+            actual.clone(),
+            paths
+                .into_iter()
+                .map(|path| (path, child.clone()))
+                .collect(),
+        );
+    }
+    result
+}
+
 fn is_possible_spelling(actual: &OsStr, tracked: &str) -> bool {
     // For two ASCII names, only case changes are in scope. Filesystem-specific
     // aliases such as short names are separate names. If either name is
@@ -214,20 +431,60 @@ pub(super) fn add_monitor_aliases(
 ) -> Vec<RepoPathBuf> {
     let mut directory_aliases = HashMap::new();
     let mut canonical_paths = Vec::new();
+    let mut children = HashMap::new();
+    let mut alternate_dirs = HashMap::new();
     for path in &paths {
         if states.contains_path(path) {
             continue;
         }
-        let Some((dir, name)) = path.split() else {
-            continue;
-        };
-        let (states, aliases) = directory_aliases
-            .entry(dir)
-            .or_insert_with(|| (states.prefixed(dir), DirectoryAliases::default()));
-        if let Some(canonical) = aliases.resolve(dir, working_copy, *states, name.as_internal_str())
-        {
-            canonical_paths.push(dir.join(RepoPathComponent::new(canonical).unwrap()));
+        let mut prefixes = vec![RepoPathBuf::root()];
+        let mut components = path.components().peekable();
+        while let Some(name) = components.next() {
+            let mut next = Vec::new();
+            for prefix in prefixes {
+                let exact = prefix.join(name);
+                let alternatives = alternate_dirs.entry(exact.clone()).or_insert_with(|| {
+                    let tracked = children.entry(prefix.clone()).or_insert_with(|| {
+                        tracked_directories(&prefix, states.prefixed(&prefix)).collect::<Vec<_>>()
+                    });
+                    let fd = OnceLock::new();
+                    tracked
+                        .iter()
+                        .copied()
+                        .filter(|tracked| {
+                            *tracked != name.as_internal_str()
+                                && !RESERVED_DIR_NAMES.contains(tracked)
+                                && is_possible_spelling(OsStr::new(name.as_internal_str()), tracked)
+                                && fd
+                                    .get_or_init(|| {
+                                        open_directory(working_copy, &prefix)
+                                            .ok()
+                                            .filter(is_case_insensitive)
+                                    })
+                                    .as_ref()
+                                    .is_some_and(|fd| {
+                                        directory_identity_matches(fd, name.as_internal_str().as_ref(), tracked, true)
+                                    })
+                        })
+                        .map(|tracked| prefix.join(RepoPathComponent::new(tracked).unwrap()))
+                        .collect::<Vec<_>>()
+                });
+                next.extend(alternatives.iter().cloned());
+                if components.peek().is_none() {
+                    let (states, aliases) = directory_aliases
+                        .entry(prefix.clone())
+                        .or_insert_with(|| (states.prefixed(&prefix), DirectoryAliases::default()));
+                    if let Some(canonical) =
+                        aliases.resolve(&prefix, working_copy, *states, name.as_internal_str())
+                    {
+                        next.push(prefix.join(RepoPathComponent::new(canonical).unwrap()));
+                    }
+                }
+                next.push(exact);
+            }
+            prefixes = next;
         }
+        canonical_paths.extend(prefixes.into_iter().filter(|candidate| candidate != path));
     }
     if !canonical_paths.is_empty() {
         let unique: HashSet<&RepoPath> = paths.iter().map(AsRef::as_ref).collect();

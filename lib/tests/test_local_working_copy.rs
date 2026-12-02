@@ -4440,6 +4440,111 @@ fn test_snapshot_macos_alias_of_tracked_file(
     Ok(())
 }
 
+#[test_case(false, false; "full scan")]
+#[test_case(true, false; "monitor")]
+#[test_case(true, true; "sparse monitor")]
+fn test_snapshot_directory_spellings(monitor: bool, sparse: bool) -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &work.repo;
+    let root = work.workspace.workspace_root().to_owned();
+    let state_path = work.env.root().join("alias-state");
+    std::fs::create_dir(&state_path)?;
+    let settings = TreeStateSettings {
+        fsmonitor_settings: FsmonitorSettings::None,
+        ..TreeStateSettings::try_from_user_settings(repo.settings())?
+    };
+    let mut state = TreeState::init(
+        repo.store().clone(),
+        root.clone(),
+        state_path.clone(),
+        &settings,
+    )?;
+    let upper = repo_path("Docs/Ecs/upper");
+    let lower = repo_path("docs/nested/lower");
+    let removed = repo_path("docs/removed");
+    let tree = create_tree(
+        repo,
+        &[(upper, "upper"), (lower, "lower"), (removed, "remove")],
+    );
+    if sparse {
+        state
+            .set_sparse_patterns(vec![lower.to_owned()])
+            .block_on()?;
+    }
+    state.check_out(&tree).block_on()?;
+    state.save()?;
+
+    let disk = if root.join("DOCS/nested/lower").exists() {
+        // Force the physical spelling independently of checkout order.
+        std::fs::rename(root.join("docs"), root.join("intermediate"))?;
+        std::fs::rename(root.join("intermediate"), root.join("Docs"))?;
+        "Docs"
+    } else {
+        "docs"
+    };
+    let settings = TreeStateSettings {
+        fsmonitor_settings: if monitor {
+            FsmonitorSettings::Test {
+                changed_files: ["nested/lower", "removed", "new"]
+                    .map(|name| PathBuf::from(disk).join(name))
+                    .to_vec(),
+            }
+        } else {
+            FsmonitorSettings::None
+        },
+        ..settings
+    };
+    let load = || {
+        TreeState::load(
+            repo.store().clone(),
+            root.clone(),
+            state_path.clone(),
+            &settings,
+        )
+    };
+    let mut state = load()?;
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_tree_eq!(*state.current_tree(), tree);
+    state.save()?;
+
+    std::fs::write(root.join(disk).join("nested/lower"), "edited lower")?;
+    let mut expected = vec![(upper, "upper"), (lower, "edited lower")];
+    let new_name = format!("{disk}/new");
+    if sparse {
+        expected.push((removed, "remove"));
+    } else {
+        std::fs::remove_file(root.join(disk).join("removed"))?;
+        std::fs::write(root.join(disk).join("new"), "new")?;
+        expected.push((repo_path(&new_name), "new"));
+    }
+
+    let mut state = load()?;
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_tree_eq!(*state.current_tree(), create_tree(repo, &expected));
+    state.save()?;
+    if monitor && !sparse {
+        std::fs::remove_dir_all(root.join(disk))?;
+        let removed_dir = TreeStateSettings {
+            fsmonitor_settings: FsmonitorSettings::Test {
+                // Watchman reports deleted leaves using their last physical spelling.
+                changed_files: ["Ecs/upper", "nested/lower", "new"]
+                    .map(|name| PathBuf::from(disk).join(name))
+                    .to_vec(),
+            },
+            ..settings
+        };
+        let mut state = TreeState::load(repo.store().clone(), root, state_path, &removed_dir)?;
+        state.snapshot(&empty_snapshot_options()).block_on()?;
+        let remaining = if disk == "Docs" {
+            vec![]
+        } else {
+            vec![(upper, "upper")]
+        };
+        assert_tree_eq!(*state.current_tree(), create_tree(repo, &remaining));
+    }
+    Ok(())
+}
+
 #[test]
 fn track_ignored_with_flag_and_fsmonitor() -> TestResult {
     let test_repo = TestRepo::init();
