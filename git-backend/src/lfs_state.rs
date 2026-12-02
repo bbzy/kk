@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io;
+use std::ops::Range;
 use std::sync::Mutex;
 
 use blake2::Digest as _;
@@ -42,6 +43,10 @@ struct Node {
 }
 
 impl Node {
+    fn is_ordinary(&self) -> bool {
+        !self.has_lfs && self.candidates.is_none()
+    }
+
     fn blob_candidate(&self) -> Option<Vec<u8>> {
         self.candidates.as_ref()?.get("").cloned()
     }
@@ -299,9 +304,9 @@ impl State {
         });
         let mut pending = vec![(id, kind, false)];
         // Only trees awaiting their children need a range. Keep it off the object stack.
-        let mut child_ranges = Vec::new();
+        let mut child_ranges: Vec<(Range<usize>, Option<gix::ObjectId>)> = Vec::new();
         while let Some((current, kind, expanded)) = pending.pop() {
-            let range = expanded.then(|| child_ranges.pop().expect("expanded tree has a range"));
+            let children = expanded.then(|| child_ranges.pop().expect("expanded tree has a range"));
             if self.dirty_nodes.contains_key(&current) {
                 continue;
             }
@@ -321,12 +326,21 @@ impl State {
                 }
             }
             let object = git.find_object(current).map_err(io::Error::other)?;
+            // The first pass validated the entire tree. If its only outstanding child
+            // also proved ordinary, no names or pointer candidates need folding.
+            let all_ordinary = children.as_ref().is_some_and(|(range, child)| {
+                range.is_empty()
+                    || child
+                        .as_ref()
+                        .is_some_and(|id| self.dirty_nodes[id].is_ordinary())
+            });
             let node = match object.kind {
                 gix::objs::Kind::Blob => blob(&object.data),
+                gix::objs::Kind::Tree if all_ordinary => Node::default(),
                 gix::objs::Kind::Tree => {
                     let tree = gix::objs::TreeRef::from_bytes(&object.data, git.object_hash())
                         .map_err(io::Error::other)?;
-                    let range = if let Some(range) = range {
+                    let range = if let Some((range, _)) = children {
                         range
                     } else {
                         pending.push((current, gix::objs::Kind::Tree, true));
@@ -337,7 +351,7 @@ impl State {
                                 continue;
                             }
                             if let Some(child) = self.dirty_nodes.get(entry.oid) {
-                                if !child.has_lfs && child.candidates.is_none() {
+                                if child.is_ordinary() {
                                     continue;
                                 }
                             } else {
@@ -353,7 +367,9 @@ impl State {
                             }
                             relevant.start = index;
                         }
-                        child_ranges.push(relevant);
+                        let only_child = (relevant.len() == 1)
+                            .then(|| tree.entries[relevant.start].oid.to_owned());
+                        child_ranges.push((relevant, only_child));
                         continue;
                     };
                     let mut node = Node::default();
@@ -2318,6 +2334,48 @@ mod tests {
             linked.candidates(),
             &BTreeMap::from([("directory/empty".to_owned(), Vec::new())])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn single_child_tree_keeps_empty_files_and_lfs_presence() -> crate::tests::TestResult {
+        use gix::objs::Write as _;
+
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, gix::hash::Kind::Sha1)?;
+        let git = backend.git_repo();
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 1\n",
+            "a".repeat(64)
+        );
+        let mut state = shared(&backend)?.lock().unwrap();
+        for (mode, bytes, has_lfs, candidate) in [
+            ("100644", b"ordinary".as_slice(), false, None),
+            ("100644", b"".as_slice(), false, Some(b"".as_slice())),
+            ("120000", pointer.as_bytes(), true, None),
+            ("100644", pointer.as_bytes(), true, Some(pointer.as_bytes())),
+        ] {
+            let blob = git.objects.write_buf(gix::objs::Kind::Blob, bytes)?;
+            let mut contents = format!("{mode} only\0").into_bytes();
+            contents.extend_from_slice(blob.as_slice());
+            let tree = git.objects.write_buf(gix::objs::Kind::Tree, &contents)?;
+            let node = state.node(&backend, tree, gix::objs::Kind::Tree)?;
+            assert_eq!(node.has_lfs, has_lfs);
+            assert_eq!(node.candidates().get("only").map(Vec::as_slice), candidate);
+        }
+        // Even an absent child must not mask malformed entries later in the tree.
+        let mut malformed = b"100644 absent\0".to_vec();
+        malformed.extend_from_slice(&[0x11; 20]);
+        malformed.extend_from_slice(b"invalid entry");
+        let error = gix::objs::TreeRef::from_bytes(&malformed, git.object_hash()).unwrap_err();
+        let tree = git.objects.write_buf(gix::objs::Kind::Tree, &malformed)?;
+        let actual = state
+            .node(&backend, tree, gix::objs::Kind::Tree)
+            .err()
+            .unwrap();
+        assert_eq!(actual.to_string(), error.to_string());
         Ok(())
     }
 
