@@ -1444,33 +1444,70 @@ pub(crate) fn record_commit(backend: &GitBackend, id: &[u8], commit: &Commit) {
 
 /// Computes missing history summaries without rebuilding an upload manifest.
 pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
+    enum Work {
+        Visit(gix::ObjectId),
+        Summarize {
+            commit: gix::ObjectId,
+            tree: gix::ObjectId,
+            first_parent: usize,
+        },
+    }
+
     let mut state = history_state(backend)?;
     let git = backend.git_repo();
     // Neighboring commits often refer to trees stored as deltas of each other.
     let mut tree_reader = None;
     let mut ordinary_root = OrdinaryRoot::default();
     let root = gix::ObjectId::from_bytes_or_panic(id);
-    let mut pending = vec![(root, false)];
-    while let Some((current, expanded)) = pending.pop() {
-        if state.history(current).is_some() {
-            continue;
+    let mut pending = vec![Work::Visit(root)];
+    let mut raw_parents = Vec::new();
+    while let Some(work) = pending.pop() {
+        match work {
+            Work::Visit(current) => {
+                if state.history(current).is_some() {
+                    continue;
+                }
+                let object = git.find_commit(current).map_err(io::Error::other)?;
+                let commit = object.decode().map_err(io::Error::other)?;
+                let first_parent = raw_parents.len();
+                raw_parents.extend(commit.parents());
+                pending.push(Work::Summarize {
+                    commit: current,
+                    tree: commit.tree(),
+                    first_parent,
+                });
+                let visible = parents(
+                    backend,
+                    current.as_bytes(),
+                    raw_parents[first_parent..].iter().copied(),
+                    || git.shallow_commits(),
+                )?;
+                pending.extend(visible.into_iter().map(Work::Visit));
+            }
+            Work::Summarize {
+                commit,
+                tree,
+                first_parent,
+            } => {
+                // Tree and parent IDs belong to the immutable commit. Native shallow
+                // boundaries can change while its parents are being visited.
+                let raw = raw_parents.drain(first_parent..);
+                if state.history(commit).is_some() {
+                    continue;
+                }
+                let visible = parents(backend, commit.as_bytes(), raw, || git.shallow_commits())?;
+                let mut value =
+                    state.tree_has_lfs(backend, tree, &mut tree_reader, &mut ordinary_root)?;
+                for parent in visible {
+                    value |= state.history(parent).ok_or_else(|| {
+                        io::Error::other(
+                            "Git history changed during LFS discovery; retry the operation",
+                        )
+                    })?;
+                }
+                state.dirty_history.insert(commit, value);
+            }
         }
-        let object = git.find_commit(current).map_err(io::Error::other)?;
-        let commit = object.decode().map_err(io::Error::other)?;
-        let parents = parents(backend, current.as_bytes(), commit.parents(), || {
-            git.shallow_commits()
-        })?;
-        if !expanded {
-            pending.push((current, true));
-            pending.extend(parents.into_iter().map(|p| (p, false)));
-            continue;
-        }
-        let mut value =
-            state.tree_has_lfs(backend, commit.tree(), &mut tree_reader, &mut ordinary_root)?;
-        for parent in parents {
-            value |= state.history(parent).expect("parents were processed first");
-        }
-        state.dirty_history.insert(current, value);
     }
     Ok(state.history(root).expect("root was processed"))
 }
@@ -1746,6 +1783,67 @@ mod tests {
                 assert_eq!(node.has_lfs, has_lfs);
             }
         }
+        Ok(())
+    }
+
+    #[test_case::test_case(gix::hash::Kind::Sha1; "sha1")]
+    #[test_case::test_case(gix::hash::Kind::Sha256; "sha256")]
+    fn discover_inherits_lfs_across_merge_parents(
+        hash: gix::hash::Kind,
+    ) -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let store = temp.path().join("store");
+        std::fs::create_dir(&store)?;
+        let backend = GitBackend::init_internal(&settings(), &store, hash)?;
+        let git = backend.git_repo();
+        let empty = git
+            .write_object(&gix::objs::Tree { entries: vec![] })?
+            .detach();
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 7\n",
+            "1".repeat(64)
+        );
+        let pointed = git
+            .write_object(&gix::objs::Tree {
+                entries: vec![gix::objs::tree::Entry {
+                    mode: gix::object::tree::EntryKind::Blob.into(),
+                    filename: "file".into(),
+                    oid: git.write_blob(pointer.as_bytes())?.detach(),
+                }],
+            })?
+            .detach();
+        // Write directly to Git so the history starts without any derived summaries.
+        let commit = |name: &str,
+                      tree: gix::ObjectId,
+                      parents: &[gix::ObjectId]|
+         -> crate::tests::TestResult<gix::ObjectId> {
+            use std::fmt::Write as _;
+            let mut raw = format!("tree {tree}\n");
+            for parent in parents {
+                writeln!(raw, "parent {parent}")?;
+            }
+            let signature = "User <user@example.org> 0 +0000";
+            write!(raw, "author {signature}\ncommitter {signature}\n\n{name}\n")?;
+            Ok(git
+                .write_object(&gix::objs::CommitRef::from_bytes(raw.as_bytes(), hash)?)?
+                .detach())
+        };
+        let base = commit("base", empty, &[])?;
+        let ordinary = commit("ordinary", empty, &[base])?;
+        let with_pointer = commit("add pointer", pointed, &[base])?;
+        let removed = commit("remove pointer", empty, &[with_pointer])?;
+        let sibling = commit("sibling", empty, &[base])?;
+        let merged = commit("merge", empty, &[ordinary, removed, sibling])?;
+        assert_eq!(get(&backend, merged.as_bytes()), None);
+        assert!(discover(&backend, merged.as_bytes())?);
+        for id in [base, ordinary, sibling] {
+            assert_eq!(get(&backend, id.as_bytes()), Some(false));
+        }
+        for id in [with_pointer, removed, merged] {
+            assert_eq!(get(&backend, id.as_bytes()), Some(true));
+        }
+        let reordered = commit("cached parents", empty, &[sibling, ordinary, removed])?;
+        assert!(discover(&backend, reordered.as_bytes())?);
         Ok(())
     }
 
