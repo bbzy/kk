@@ -101,6 +101,8 @@ use jj_core::repo_path::RepoPathBuf;
 use jj_core::repo_path::RepoPathComponent;
 use jj_core::repo_path::RepoPathComponentBuf;
 use jj_core::store::Store;
+use jj_core::tree::Tree;
+use jj_core::tree::TreeMergeExt as _;
 use jj_local_util::file_util::FileIdentity;
 use jj_local_util::file_util::check_symlink_support;
 use jj_local_util::file_util::copy_async_to_sync;
@@ -3447,28 +3449,32 @@ impl FileSnapshotter<'_> {
             }
         });
         let (dirs, files) = entries
-            .map_init(gix_attributes::search::Outcome::default, |outcome, item| {
-                #[cfg(target_os = "macos")]
-                let (entry, name, child) = item;
-                #[cfg(not(target_os = "macos"))]
-                let (entry, name) = item;
-                #[cfg(not(target_os = "macos"))]
-                let name = std::mem::take(name);
-                self.process_dir_entry(
-                    &dir,
-                    &git_ignore,
-                    file_states,
-                    (entry, name),
+            .map_init(
+                || (gix_attributes::search::Outcome::default(), None),
+                |(outcome, parent_tree), item| {
                     #[cfg(target_os = "macos")]
-                    child,
-                    #[cfg(target_os = "macos")]
-                    &aliases,
-                    scope,
-                    attributes.as_deref().map(|rules| (rules, outcome)),
-                )
-                .block_on()
-                .transpose()
-            })
+                    let (entry, name, child) = item;
+                    #[cfg(not(target_os = "macos"))]
+                    let (entry, name) = item;
+                    #[cfg(not(target_os = "macos"))]
+                    let name = std::mem::take(name);
+                    self.process_dir_entry(
+                        &dir,
+                        &git_ignore,
+                        file_states,
+                        (entry, name),
+                        #[cfg(target_os = "macos")]
+                        child,
+                        #[cfg(target_os = "macos")]
+                        &aliases,
+                        scope,
+                        attributes.as_deref().map(|rules| (rules, outcome)),
+                        parent_tree,
+                    )
+                    .block_on()
+                    .transpose()
+                },
+            )
             .flatten()
             .map(|item| match item {
                 Ok((PresentDirEntryKind::Dir, name)) => Ok(Either::Left(name)),
@@ -3546,6 +3552,7 @@ impl FileSnapshotter<'_> {
         #[cfg(target_os = "macos")] aliases: &case_aliases::DirectoryAliases<'scope>,
         scope: &rayon::Scope<'scope>,
         attributes: Option<(&DirectoryRules, &mut gix_attributes::search::Outcome)>,
+        parent_tree: &mut Option<Merge<Tree>>,
     ) -> Result<Option<(PresentDirEntryKind, String)>, SnapshotError> {
         if self.cancelled.is_some_and(|cancel| cancel()) {
             return Err(SnapshotError::Cancelled);
@@ -3726,6 +3733,7 @@ impl FileSnapshotter<'_> {
                         maybe_current_file_state.as_ref(),
                         new_file_state,
                         values,
+                        parent_tree,
                     )
                     .await?;
                     Ok(Some((PresentDirEntryKind::File, name_string)))
@@ -3744,6 +3752,7 @@ impl FileSnapshotter<'_> {
         &self,
         file_states: impl IntoIterator<Item = (&'a RepoPath, FileState)>,
     ) -> Result<(), SnapshotError> {
+        let mut parent_tree = None;
         for (tracked_path, current_file_state) in file_states {
             #[cfg(feature = "git")]
             if self.lfs.is_some() && tracked_path == crate::lfs_manifest::path() {
@@ -3785,6 +3794,7 @@ impl FileSnapshotter<'_> {
                     Some(&current_file_state),
                     new_file_state,
                     attributes,
+                    &mut parent_tree,
                 )
                 .await?;
             } else {
@@ -3801,6 +3811,7 @@ impl FileSnapshotter<'_> {
         maybe_current_file_state: Option<&FileState>,
         mut new_file_state: FileState,
         attributes: PathAttributes,
+        parent_tree: &mut Option<Merge<Tree>>,
     ) -> Result<(), SnapshotError> {
         if self.cancelled.is_some_and(|cancel| cancel()) {
             return Err(SnapshotError::Cancelled);
@@ -3861,6 +3872,7 @@ impl FileSnapshotter<'_> {
                 maybe_current_file_state,
                 &new_file_state,
                 conversion,
+                parent_tree,
             )
             .await?;
         #[cfg(feature = "git")]
@@ -3964,6 +3976,7 @@ impl FileSnapshotter<'_> {
         maybe_current_file_state: Option<&FileState>,
         new_file_state: &FileState,
         conversion: SnapshotConversion,
+        parent_tree: &mut Option<Merge<Tree>>,
     ) -> Result<Option<SnapshotTreeUpdate>, SnapshotError> {
         let clean = match maybe_current_file_state {
             None => {
@@ -3997,7 +4010,22 @@ impl FileSnapshotter<'_> {
         {
             Ok(None)
         } else {
-            let current_tree_values = self.current_tree.path_value(repo_path).await?;
+            let (dir, name) = repo_path
+                .split()
+                .expect("a working file has a parent directory");
+            // Reuse the immutable directory for neighboring files in this worker.
+            // Ignored-directory traversal may pass files from several directories.
+            if parent_tree.as_ref().is_none_or(|tree| tree.dir() != dir) {
+                *parent_tree = self
+                    .current_tree
+                    .trees()
+                    .await?
+                    .sub_tree_recursive(dir)
+                    .await?;
+            }
+            let current_tree_values = parent_tree
+                .as_ref()
+                .map_or_else(Merge::absent, |tree| tree.value(name).cloned());
             let new_file_type = if !self.tree_state.symlink_support {
                 let mut new_file_type = new_file_state.file_type.clone();
                 if matches!(new_file_type, FileType::Normal { .. })

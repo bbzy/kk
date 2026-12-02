@@ -3049,8 +3049,12 @@ fn test_gitignores_ignored_directory_already_tracked() -> TestResult {
     let unchanged_symlink_path = repo_path("ignored/unchanged_symlink");
     let modified_symlink_path = repo_path("ignored/modified_symlink");
     let deleted_symlink_path = repo_path("ignored/deleted_symlink");
+    let first_nested_path = repo_path("ignored/a/shared");
+    let second_nested_path = repo_path("ignored/b/shared");
     let tree = create_tree_with(&repo, |builder| {
         builder.file(gitignore_path, "/ignored/\n");
+        builder.file(first_nested_path, "first");
+        builder.file(second_nested_path, "second");
         builder.file(unchanged_normal_path, "contents");
         builder.file(modified_normal_path, "contents");
         builder.file(deleted_normal_path, "contents");
@@ -3095,9 +3099,19 @@ fn test_gitignores_ignored_directory_already_tracked() -> TestResult {
         std::fs::write(fs_path, "modified")?;
     }
     std::fs::remove_file(deleted_symlink_path.to_fs_path_unchecked(&workspace_root))?;
+    std::fs::write(
+        first_nested_path.to_fs_path_unchecked(&workspace_root),
+        "updated",
+    )?;
+    std::fs::write(
+        second_nested_path.to_fs_path_unchecked(&workspace_root),
+        "first",
+    )?;
     let new_tree = test_workspace.snapshot()?;
     let expected_tree = create_tree_with(&repo, |builder| {
         builder.file(gitignore_path, "/ignored/\n");
+        builder.file(first_nested_path, "updated");
+        builder.file(second_nested_path, "first");
         builder.file(unchanged_normal_path, "contents");
         builder.file(modified_normal_path, "modified");
         builder
