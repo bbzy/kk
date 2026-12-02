@@ -389,18 +389,25 @@ impl State {
                     continue;
                 }
             }
-            let object = git.find_object(current).map_err(io::Error::other)?;
-            // The first pass validated the entire tree. If its only outstanding child
-            // also proved ordinary, no names or pointer candidates need folding.
             let all_ordinary = children.as_ref().is_some_and(|(range, child)| {
                 range.is_empty()
                     || child
                         .as_ref()
                         .is_some_and(|id| self.dirty_nodes[id].is_ordinary())
             });
+            // The first pass validated the tree's contents. Once its remaining
+            // children prove ordinary, only the object's presence and kind matter.
+            if all_ordinary
+                && git.find_header(current).map_err(io::Error::other)?.kind()
+                    == gix::objs::Kind::Tree
+            {
+                self.dirty_nodes.insert(current, Node::default());
+                self.dirty_node_ids.insert(current, gix::objs::Kind::Tree);
+                continue;
+            }
+            let object = git.find_object(current).map_err(io::Error::other)?;
             let node = match object.kind {
                 gix::objs::Kind::Blob => blob(&object.data),
-                gix::objs::Kind::Tree if all_ordinary => Node::default(),
                 gix::objs::Kind::Tree => {
                     let oid_len = git.object_hash().len_in_bytes();
                     let mut root = ordinary_root
