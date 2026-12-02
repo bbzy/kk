@@ -229,6 +229,7 @@ pub async fn cmd_clone(
     let remove_repo_dirs = || -> io::Result<()> {
         if metadata_created.replace(false) {
             let dir = canonical_wc_path.join(".kk");
+            command.discard_clone_destination(&dir.join("repo"));
             fs::remove_dir_all(&dir).or_else(|err| match err.kind() {
                 io::ErrorKind::NotFound => Ok(()),
                 _ => Err(err),
@@ -389,7 +390,7 @@ async fn fetch_new_remote(
     let mut tx = workspace_command.start_transaction();
     let (default_branch, import_stats) = {
         let mut git_fetch = GitFetch::new(tx.repo_mut(), subprocess_options, &import_options)?;
-        git_fetch.fetch(
+        git_fetch.fetch_initial(
             remote_name,
             ref_expr,
             &mut GitSubprocessUi::new(ui),

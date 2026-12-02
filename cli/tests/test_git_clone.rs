@@ -236,7 +236,7 @@ fn test_git_clone_choose_dest_path() {
         [exit status: 1]
         ");
 
-        let output = root_dir.run_jj(["git", "clone", "/.git/"]);
+        let output = root_dir.run_jj(["clone", "/.git/"]);
         insta::assert_snapshot!(output, @"
         ------- stderr -------
         Error: No destination specified and wasn't able to guess it
@@ -254,7 +254,7 @@ fn test_git_clone_choose_dest_path() {
     "#);
 
     git::init(test_env.env_root().join("source2.git"));
-    let output = root_dir.run_jj(["git", "clone", "source2.git/"]);
+    let output = root_dir.run_jj(["clone", "source2.git/"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Fetching into new repo in "$TEST_ENV/source2"
@@ -331,6 +331,51 @@ fn test_git_clone_default_bookmarks_and_tags() {
     bookmark: branch2@origin [new] untracked
     [EOF]
     "#);
+}
+
+#[test]
+fn test_git_clone_excludes_detached_head_outside_fetched_refs() -> TestResult {
+    let test_env = TestEnvironment::default();
+    let source = git::init(test_env.env_root().join("source"));
+    let branch = git::add_commit(&source, "refs/heads/main", "file", b"main", "main", &[]);
+    let other = git::add_commit(&source, "refs/notes/draft", "file", b"draft", "draft", &[]);
+    git::set_head_to_id(&source, other.commit_id);
+
+    test_env
+        .work_dir("")
+        .run_jj(["clone", "source", "dest"])
+        .success();
+    let cloned = gix::open(test_env.work_dir("dest").git_dir())?;
+    assert!(cloned.has_object(branch.commit_id));
+    assert!(!cloned.has_object(other.commit_id));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_git_clone_rejects_non_utf8_fetched_refs() -> TestResult {
+    use bstr::ByteSlice as _;
+    use gix::refs::transaction::PreviousValue;
+
+    let test_env = TestEnvironment::default();
+    let root = test_env.work_dir("");
+    for namespace in ["heads", "tags"] {
+        let source = git::init(test_env.env_root().join(namespace));
+        set_up_non_empty_git_repo(&source);
+        let name = [format!("refs/{namespace}/").as_bytes(), b"byte-\xff"].concat();
+        source.reference(
+            name.as_bstr(),
+            source.head_id()?.detach(),
+            PreviousValue::MustNotExist,
+            "test",
+        )?;
+
+        let output = root.run_jj(["clone", namespace, "dest"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stderr.raw().contains("non-UTF-8 ref name"));
+        assert!(!test_env.env_root().join("dest").exists());
+    }
+    Ok(())
 }
 
 #[test]
@@ -846,9 +891,8 @@ fn test_git_clone_object_format() {
     .to_thread_local();
     set_up_non_empty_git_repo(&git_repo);
 
-    // The remote's object format is used by default. Colocate to check that the
-    // .git directory of the first attempt is removed too.
-    let output = root_dir.run_jj(["git", "clone", "--colocate", "source", "clone"]);
+    // The remote's object format is used by default.
+    let output = root_dir.run_jj(["clone", "source", "clone"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Fetching into new repo in "$TEST_ENV/clone"
@@ -861,16 +905,16 @@ fn test_git_clone_object_format() {
     Added 1 files, modified 0 files, removed 0 files
     [EOF]
     "#);
-    let clone_repo = git::open(test_env.env_root().join("clone"));
+    let clone_repo = git::open(test_env.env_root().join("clone/.kk/repo/store/git"));
     assert_eq!(clone_repo.object_hash(), gix::hash::Kind::Sha256);
 
     // An explicit --object-hash must match the remote's
-    let output = root_dir.run_jj(["git", "clone", "--object-hash=sha1", "source", "failed"]);
+    let output = root_dir.run_jj(["clone", "--object-hash=sha1", "source", "failed"]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     Fetching into new repo in "$TEST_ENV/failed"
     Error: The remote repository uses a different object format
-    Hint: jj cannot convert between object formats. To use this remote, clone it into a new repository with `jj git clone`.
+    Hint: kk cannot convert between object formats. To use this remote, clone it into a new repository with `kk clone`.
     Hint: Remove `--object-hash` to clone with the remote's object format.
     [EOF]
     [exit status: 1]

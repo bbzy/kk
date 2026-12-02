@@ -16,6 +16,7 @@ use std::fmt::Write as _;
 use std::io;
 use std::io::BufReader;
 use std::io::Read;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
 use std::process::Command;
@@ -102,13 +103,19 @@ impl GitSubprocessContext {
 
     /// Create the Git command
     pub(crate) fn create_command(&self) -> Command {
-        let mut git_cmd = Command::new(&self.options.executable_path);
-        suppress_console_window(&mut git_cmd);
+        let mut git_cmd = self.base_command();
 
         // TODO: here we are passing the full path to the git_dir, which can lead to UNC
         // bugs in Windows. The ideal way to do this is to pass the workspace
         // root to Command::current_dir and then pass a relative path to the git
         // dir
+        git_cmd.arg("--git-dir").arg(&self.git_dir);
+        git_cmd
+    }
+
+    fn base_command(&self) -> Command {
+        let mut git_cmd = Command::new(&self.options.executable_path);
+        suppress_console_window(&mut git_cmd);
         git_cmd
             // The gitconfig-controlled automated spawning of the macOS `fsmonitor--daemon`
             // can cause strange behavior with certain subprocess operations.
@@ -124,8 +131,6 @@ impl GitSubprocessContext {
             // user has `submodule.recurse` configured to true in their Git
             // config (#7565).
             .args(["-c", "submodule.recurse=false"])
-            .arg("--git-dir")
-            .arg(&self.git_dir)
             // Disable translation so we can parse the output. We don't set
             // LC_ALL=C because it would change the encoding. Also note that
             // "C.UTF-8" locale isn't always available.
@@ -307,6 +312,55 @@ impl GitSubprocessContext {
         let output = wait_with_progress(self.spawn_cmd(command)?, callback)?;
 
         parse_git_fetch_output(&output)
+    }
+
+    /// Let Git check the initial pack's connectivity while indexing it.
+    pub(crate) fn clone_initial_pack(
+        &self,
+        url: &gix::Url,
+        remote: &RemoteName,
+        refspecs: &[RefSpec],
+        target: &Path,
+        callback: &mut dyn GitSubprocessCallback,
+    ) -> Result<(), GitSubprocessError> {
+        let mut command = self.base_command();
+        command.args([
+            "clone",
+            "--quiet",
+            "--bare",
+            "--no-local",
+            "--no-tags",
+            "--template=",
+            "--origin",
+            remote.as_str(),
+        ]);
+        for spec in refspecs {
+            command.arg("-c").arg(format!(
+                "remote.{}.fetch={}",
+                remote.as_str(),
+                spec.to_git_format()
+            ));
+        }
+        if callback.needs_progress() {
+            command.arg("--progress");
+        }
+        command
+            .arg("--")
+            .arg(
+                url.to_bstring()
+                    .to_os_str()
+                    .map_err(|err| GitSubprocessError::External(err.to_string()))?,
+            )
+            .arg(target);
+        command.stdout(Stdio::piped());
+        let output = wait_with_progress(self.spawn_cmd(command)?, callback)?;
+        if !output.status.success() {
+            if let Some(remote) = parse_no_such_remote(&output.stderr) {
+                return Err(GitSubprocessError::NoSuchRepository(remote));
+            }
+            return Err(external_git_error(&output.stderr));
+        }
+        Ok(())
     }
 
     /// How we retrieve the remote's default branch:

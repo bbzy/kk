@@ -19,6 +19,8 @@
 //! Fetch imports real remote refs into the repository view. Push updates the
 //! selected remote directly; local Git branch and tag mirrors are unsupported.
 
+mod initial_clone;
+
 use std::borrow::Borrow;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -2134,13 +2136,35 @@ impl<'a> GitFetch<'a> {
     /// Unshallowing changes existing commits' parent links. The caller must
     /// exclude concurrent repository access, reopen the store, and rebuild the
     /// index before importing with [`Self::into_import()`].
-    #[tracing::instrument(skip(self, callback))]
     pub fn fetch(
         &mut self,
         remote_name: &RemoteName,
         expr: &GitFetchRefExpression,
         callback: &mut dyn GitSubprocessCallback,
         depth: Option<GitFetchDepth>,
+    ) -> Result<(), GitFetchError> {
+        self.fetch_inner(remote_name, expr, callback, depth, false)
+    }
+
+    /// Fetches the initial references into a newly initialized clone.
+    pub fn fetch_initial(
+        &mut self,
+        remote_name: &RemoteName,
+        expr: &GitFetchRefExpression,
+        callback: &mut dyn GitSubprocessCallback,
+        depth: Option<GitFetchDepth>,
+    ) -> Result<(), GitFetchError> {
+        self.fetch_inner(remote_name, expr, callback, depth, true)
+    }
+
+    #[tracing::instrument(name = "fetch", skip(self, callback))]
+    fn fetch_inner(
+        &mut self,
+        remote_name: &RemoteName,
+        expr: &GitFetchRefExpression,
+        callback: &mut dyn GitSubprocessCallback,
+        depth: Option<GitFetchDepth>,
+        initial: bool,
     ) -> Result<(), GitFetchError> {
         validate_remote_name(remote_name)?;
 
@@ -2162,29 +2186,43 @@ impl<'a> GitFetch<'a> {
         //
         // even more unfortunately, git errors out one refspec at a time,
         // meaning that the below cycle runs in O(#failed refspecs)
-        let updates = loop {
-            let status = self.git_ctx.spawn_fetch(
+        let fetched_initial = initial
+            && depth.is_none()
+            && negative_refspecs.is_empty()
+            && initial_clone::try_fetch(
+                &self.git_repo,
+                &self.git_ctx,
                 remote_name,
                 &remaining_refspecs,
-                &negative_refspecs,
                 callback,
-                depth,
             )?;
-            let failing_refspec = match status {
-                GitFetchStatus::Updates(updates) => break updates,
-                GitFetchStatus::NoRemoteRef(failing_refspec) => failing_refspec,
-            };
-            tracing::debug!(failing_refspec, "failed to fetch ref");
-            for refspec in
-                remaining_refspecs.extract_if(.., |r| r.source.as_ref() == Some(&failing_refspec))
-            {
-                // Even with --prune, an explicit ref won't be deleted during fetch.
-                if let Some(git_ref) = self
-                    .git_repo
-                    .try_find_reference(&refspec.destination)
-                    .map_err(GitFetchError::FailedToPrune)?
+        let updates = if fetched_initial {
+            Default::default()
+        } else {
+            loop {
+                let status = self.git_ctx.spawn_fetch(
+                    remote_name,
+                    &remaining_refspecs,
+                    &negative_refspecs,
+                    callback,
+                    depth,
+                )?;
+                let failing_refspec = match status {
+                    GitFetchStatus::Updates(updates) => break updates,
+                    GitFetchStatus::NoRemoteRef(failing_refspec) => failing_refspec,
+                };
+                tracing::debug!(failing_refspec, "failed to fetch ref");
+                for refspec in remaining_refspecs
+                    .extract_if(.., |r| r.source.as_ref() == Some(&failing_refspec))
                 {
-                    git_ref.delete().map_err(GitFetchError::FailedToPrune)?;
+                    // Even with --prune, an explicit ref won't be deleted during fetch.
+                    if let Some(git_ref) = self
+                        .git_repo
+                        .try_find_reference(&refspec.destination)
+                        .map_err(GitFetchError::FailedToPrune)?
+                    {
+                        git_ref.delete().map_err(GitFetchError::FailedToPrune)?;
+                    }
                 }
             }
         };
