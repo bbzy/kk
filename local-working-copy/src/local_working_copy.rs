@@ -1143,6 +1143,7 @@ impl Drop for CheckoutDirectories {
 }
 
 struct CheckoutChanges {
+    blocked_additions: Vec<RepoPathBuf>,
     stats: CheckoutStats,
     preserves_coverage: bool,
     changed: Vec<(RepoPathBuf, FileState)>,
@@ -4837,8 +4838,35 @@ impl TreeState {
         let changes = self
             .update_files(old_tree, new_tree, matcher, preserves_coverage, None)
             .await?;
+        let mut stats = changes.stats;
+        let coverage = changes.preserves_coverage;
+        #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
+        let mut restore = changes.blocked_additions;
+        let blocked_count = restore.len() as u32;
+        #[cfg(target_os = "macos")]
+        restore.extend(case_aliases::missing_retained_files(
+            &changes.deleted,
+            self.working_copy_path(),
+            self.file_states.all(),
+        ));
+        // Restore from the target after all old names have been unlinked. The
+        // ordinary addition path still protects files created by another writer.
+        let retry = if !changes.deleted.is_empty() && !restore.is_empty() {
+            let selection = FilesMatcher::new(restore);
+            let retry = self
+                .update_files(&self.store.empty_merged_tree(), new_tree, &selection, false, None)
+                .await?;
+            stats.skipped_files = stats.skipped_files - blocked_count + retry.stats.skipped_files;
+            Some(retry)
+        } else {
+            None
+        };
         self.file_states.merge_in(changes.changed, &changes.deleted);
-        Ok((changes.stats, changes.preserves_coverage))
+        if let Some(retry) = retry {
+            self.file_states.merge_in(retry.changed, &retry.deleted);
+            return Ok((stats, false));
+        }
+        Ok((stats, coverage))
     }
 
     async fn update_files(
@@ -4859,6 +4887,7 @@ impl TreeState {
         };
         let mut changed_file_states = Vec::new();
         let mut deleted_files = HashSet::new();
+        let mut blocked_additions = Vec::new();
         let mut prev_created_path: RepoPathBuf = RepoPathBuf::root();
         let mut directory_cleanup = DirectoryCleanup::default();
 
@@ -5040,6 +5069,9 @@ impl TreeState {
                     // Falling through to the "after" state code in case there
                     // are parents to be deleted.
                 } else {
+                    if before.is_absent() && matches!(after, MaterializedTreeValue::File(_)) {
+                        blocked_additions.push(path.clone());
+                    }
                     changed_file_states.push((path, FileState::placeholder()));
                     stats.skipped_files += 1;
                     return Ok(());
@@ -5321,6 +5353,7 @@ impl TreeState {
 
         preserves_coverage &= stats.skipped_files == 0;
         Ok(CheckoutChanges {
+            blocked_additions,
             stats,
             preserves_coverage,
             changed: changed_file_states,

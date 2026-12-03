@@ -417,6 +417,39 @@ fn file_aliases<'a>(
     aliases
 }
 
+/// A snapshot from an older client may contain both logical spellings of a
+/// directory entry. Removing one can unlink the only physical copy of the other.
+pub(super) fn missing_retained_files(
+    deleted: &HashSet<RepoPathBuf>,
+    working_copy: &Path,
+    states: FileStates<'_>,
+) -> Vec<RepoPathBuf> {
+    let mut parents = HashMap::new();
+    let mut missing = Vec::new();
+    for path in deleted {
+        let Some((parent, name)) = path.split() else {
+            continue;
+        };
+        let alternatives = parents.entry(parent).or_insert_with(|| {
+            add_monitor_aliases(vec![parent.to_owned()], working_copy, states)
+        });
+        // The original spelling is always first.
+        for directory in alternatives.iter().skip(1) {
+            let candidate = directory.join(name);
+            if !deleted.contains(&candidate)
+                && states.contains_path(&candidate)
+                && candidate.to_fs_path(working_copy).is_ok_and(|disk| {
+                    disk.symlink_metadata()
+                        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+                })
+            {
+                missing.push(candidate);
+            }
+        }
+    }
+    missing
+}
+
 /// Keeps the original monitor notifications and adds recorded spellings for
 /// aliases, including when the monitor reports only the new spelling.
 pub(super) fn add_monitor_aliases(

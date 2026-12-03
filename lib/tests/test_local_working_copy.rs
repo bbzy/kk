@@ -4454,6 +4454,50 @@ fn test_snapshot_macos_alias_of_tracked_file(
     Ok(())
 }
 
+#[test]
+fn test_checkout_case_only_parent_rename_with_blocked_addition() -> TestResult {
+    let work = TestWorkspace::init_with_backend(TestRepoBackend::Git);
+    let repo = &work.repo;
+    let root = work.workspace.workspace_root().to_owned();
+    let state_path = work.env.root().join("checkout-alias-state");
+    std::fs::create_dir(&state_path)?;
+    let settings = TreeStateSettings::try_from_user_settings(repo.settings())?;
+    let mut state = TreeState::init(repo.store().clone(), root.clone(), state_path, &settings)?;
+    let old = repo_path("docs/Ecs/tracked");
+    let new = repo_path("Docs/Ecs/tracked");
+    let sibling = repo_path("docs/unchanged");
+    let occupied = repo_path("occupied");
+    let before = create_tree(repo, &[(old, "before"), (sibling, "keep")]);
+    let after = create_tree(
+        repo,
+        &[(new, "after"), (sibling, "keep"), (occupied, "incoming")],
+    );
+
+    state.check_out(&before).block_on()?;
+    std::fs::write(root.join("occupied"), "untracked")?;
+    let stats = state.check_out(&after).block_on()?;
+    assert_eq!(stats.skipped_files, 1);
+    assert_eq!(std::fs::read(root.join("Docs/Ecs/tracked"))?, b"after");
+    assert_eq!(std::fs::read(root.join("occupied"))?, b"untracked");
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    let expected = create_tree(
+        repo,
+        &[(new, "after"), (sibling, "keep"), (occupied, "untracked")],
+    );
+    assert_tree_eq!(*state.current_tree(), expected);
+
+    // An exact-path monitor from an older writer can record both spellings.
+    let duplicate = create_tree(repo, &[(old, "after"), (new, "after"), (sibling, "keep")]);
+    state.check_out(&duplicate).block_on()?;
+    let retained = create_tree(repo, &[(new, "after"), (sibling, "keep")]);
+    let stats = state.check_out(&retained).block_on()?;
+    assert_eq!(stats.skipped_files, 0);
+    assert_eq!(std::fs::read(root.join("Docs/Ecs/tracked"))?, b"after");
+    state.snapshot(&empty_snapshot_options()).block_on()?;
+    assert_tree_eq!(*state.current_tree(), retained);
+    Ok(())
+}
+
 #[test_case(false, false; "full scan")]
 #[test_case(true, false; "monitor")]
 #[test_case(true, true; "sparse monitor")]
