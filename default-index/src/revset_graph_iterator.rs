@@ -29,6 +29,7 @@ use jj_core::revset_backend::RevsetEvaluationError;
 use smallvec::SmallVec;
 
 use super::bit_set::PositionsBitSet;
+use super::composite::CompositeCommitIndex;
 use super::composite::CompositeIndex;
 use super::entry::CommitIndexEntry;
 use super::entry::GlobalCommitPosition;
@@ -235,7 +236,7 @@ impl<'a> RevsetGraphWalk<'a> {
                 }
             }
             if self.skip_transitive_edges {
-                self.remove_transitive_edges(index, &mut edges);
+                self.remove_transitive_edges(index.commits(), &mut edges);
             }
             Ok(edges.into())
         }
@@ -343,7 +344,7 @@ impl<'a> RevsetGraphWalk<'a> {
                 }
                 parents_complete.then(|| {
                     if self.skip_transitive_edges {
-                        self.remove_transitive_edges(index, &mut edges);
+                        self.remove_transitive_edges(index.commits(), &mut edges);
                     }
                     edges.into()
                 })
@@ -417,10 +418,9 @@ impl<'a> RevsetGraphWalk<'a> {
 
     fn remove_transitive_edges(
         &mut self,
-        composite: &CompositeIndex,
+        index: &CompositeCommitIndex,
         edges: &mut Vec<CommitGraphEdge>,
     ) {
-        let index = composite.commits();
         if !edges.iter().any(|edge| edge.is_indirect()) {
             return;
         }
@@ -437,27 +437,18 @@ impl<'a> RevsetGraphWalk<'a> {
             // from it. For wide merges, find all heads in one ordered walk.
             targets.sort_unstable_by(|a, b| b.cmp(a));
             targets.dedup();
-            // A previous merge-base query may already have built this snapshot's table.
-            let compact = composite
-                .sweep_parents
-                .as_ref()
-                .and_then(|cache| cache.loaded());
             let uncached;
             // With 16 entries, keys and results together hold at most 32 KiB
             // of positions. Larger sets still use the same heads computation.
             let heads: &[GlobalCommitPosition] = if targets.len() <= 256 {
                 self.wide_heads.put_or_modify(
                     targets.into_boxed_slice(),
-                    |key, ()| {
-                        index
-                            .wide_merge_heads(key.to_vec(), compact)
-                            .into_boxed_slice()
-                    },
+                    |key, ()| index.wide_merge_heads(key.to_vec()).into_boxed_slice(),
                     |_, _, ()| {},
                     (),
                 )
             } else {
-                uncached = index.wide_merge_heads(targets, compact);
+                uncached = index.wide_merge_heads(targets);
                 &uncached
             };
             edges.retain(|edge| {

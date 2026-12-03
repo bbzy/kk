@@ -527,7 +527,6 @@ impl CompositeCommitIndex {
     pub(super) fn wide_merge_heads(
         &self,
         candidates: Vec<GlobalCommitPosition>,
-        compact: Option<&super::compressed::CompactParents>,
     ) -> Vec<GlobalCommitPosition> {
         debug_assert!(candidates.is_sorted_by(|a, b| a > b));
         if candidates.len() < 2 {
@@ -578,16 +577,11 @@ impl CompositeCommitIndex {
                 covered[word] &= !mask;
                 let entry = self.entry_by_pos(pos);
                 if entry.generation_number() > min_generation {
-                    let mark_parent = |parent: GlobalCommitPosition| {
+                    for parent in entry.parent_positions() {
                         if parent >= lowest {
                             let offset = (parent.0 - lowest.0) as usize;
                             covered[offset / 64] |= 1u64 << (offset % 64);
                         }
-                    };
-                    if let Some(table) = compact {
-                        table.at(pos).iter().copied().for_each(mark_parent);
-                    } else {
-                        entry.parent_positions().into_iter().for_each(mark_parent);
                     }
                 }
             }
