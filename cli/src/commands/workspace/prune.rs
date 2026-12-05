@@ -172,6 +172,18 @@ pub async fn cmd_workspace_prune(
         user_error_with_message(message, err)
             .hinted("Run `kk workspace prune` again to retry path cleanup.")
     })?;
+    #[cfg(feature = "watchman")]
+    {
+        // A directory with only its .kk metadata missing may still be in use.
+        let missing_paths = candidates
+            .iter()
+            .filter(|(_, path, _)| {
+                fs::symlink_metadata(path).is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+            })
+            .map(|(_, path, _)| path.clone())
+            .collect_vec();
+        super::watchman::release_workspace_roots(ui, &missing_paths).await?;
+    }
     for (name, path, reason) in candidates {
         writeln!(
             ui.status(),

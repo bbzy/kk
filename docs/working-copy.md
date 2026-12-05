@@ -146,6 +146,12 @@ removed. Removing the current workspace works on Unix, but Windows won't remove
 a directory that a process is running in; run the command from another directory
 using `kk -R` instead.
 
+With Watchman support, removal asks the running daemon to release a watch
+whose root matches the workspace directory. Pruning also checks for leftover
+watches on missing workspace directories. Shared parent watches stay active,
+as do watches on directories kept by `workspace forget` or by pruning only
+missing `.kk` metadata.
+
 Use `kk workspace prune` after manually deleting workspace directories. It
 removes registrations and recorded paths when the workspace directory or its
 `.kk` directory is missing, including stale paths left by `kk workspace forget`.

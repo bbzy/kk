@@ -161,6 +161,9 @@ pub async fn cmd_workspace_remove(
 
     workspace_store.forget(&remove_ws.iter().map(|ws| ws.as_ref()).collect_vec())?;
 
+    #[cfg(feature = "watchman")]
+    super::watchman::release_workspace_roots(ui, &paths_to_remove).await?;
+
     for path in &paths_to_remove {
         if let Err(err) = std::fs::remove_dir_all(path) {
             writeln!(

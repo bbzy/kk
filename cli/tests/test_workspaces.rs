@@ -2802,3 +2802,90 @@ fn test_workspace_tui_list_template_and_explicit_remove_target() {
     assert!(!output.status.success());
     assert!(main.root().exists());
 }
+
+#[cfg(all(unix, feature = "watchman"))]
+#[test]
+#[ignore = "requires an installed Watchman executable"]
+fn test_workspaces_remove_watchman_roots() {
+    use std::process::Child;
+    use std::process::Command;
+    use std::process::Stdio;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    struct Daemon(Child);
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            drop(self.0.kill());
+            drop(self.0.wait());
+        }
+    }
+
+    let mut env = TestEnvironment::default();
+    let socket = env.env_root().join("wm.sock");
+    env.add_env_var("WATCHMAN_SOCK", &socket);
+    let daemon = Daemon(
+        Command::new("watchman")
+            .args(["--foreground", "--no-save-state", "--unix-listener-path"])
+            .arg(&socket)
+            .arg("--pidfile")
+            .arg(env.env_root().join("wm.pid"))
+            .arg("--logfile")
+            .arg(env.env_root().join("wm.log"))
+            .arg("--statefile")
+            .arg(env.env_root().join("wm.state"))
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !socket.exists() {
+        assert!(Instant::now() < deadline, "private Watchman failed to start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let watchman = |args: &[&str]| {
+        let out = Command::new("watchman")
+            .args(["--no-spawn", "--no-local", "--unix-listener-path"])
+            .arg(&socket)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+
+    env.run_jj_in(".", ["init", "main"]).success();
+    let main = env.work_dir("main");
+    std::fs::create_dir(env.env_root().join("shared")).unwrap();
+    for path in ["../exact", "../shared/child", "../sibling"] {
+        main.run_jj(["workspace", "add", path]).success();
+    }
+    for name in ["exact", "shared", "sibling"] {
+        let path = env.env_root().join(name);
+        let value = watchman(&["watch", path.to_str().unwrap()]);
+        assert_eq!(value["watch"], path.to_str().unwrap());
+    }
+    let removal = main
+        .run_jj(["--debug", "workspace", "remove", "exact", "child"])
+        .success();
+    // A live daemon can independently notice directory deletion. Verify kk
+    // explicitly released the watch while the directory was still present.
+    let released = removal
+        .stderr
+        .raw()
+        .matches("Released Watchman workspace root")
+        .count();
+    assert_eq!(released, 1);
+    main.run_jj(["workspace", "forget", "sibling"]).success();
+    std::fs::remove_dir_all(env.env_root().join("sibling/.kk")).unwrap();
+    main.run_jj(["workspace", "prune"]).success();
+    let list = watchman(&["watch-list"]);
+    let roots = list["roots"].as_array().unwrap();
+    assert_eq!(roots.len(), 2);
+    for name in ["shared", "sibling"] {
+        assert!(roots.contains(&serde_json::json!(env.env_root().join(name))));
+    }
+    assert!(!env.env_root().join("exact").exists());
+    assert!(!env.env_root().join("shared/child").exists());
+    drop(daemon);
+}

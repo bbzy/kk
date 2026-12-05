@@ -21,6 +21,8 @@ mod rename;
 mod repair;
 mod root;
 mod update_stale;
+#[cfg(feature = "watchman")]
+mod watchman;
 
 use clap::Subcommand;
 use tracing::instrument;
