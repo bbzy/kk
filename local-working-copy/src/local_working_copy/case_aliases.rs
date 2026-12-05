@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
-use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -14,6 +14,7 @@ use rustix::fs::{self, AtFlags, Mode, OFlags};
 
 use super::{FileStates, FileType, RESERVED_DIR_NAMES};
 use jj_core::repo_path::{RepoPath, RepoPathBuf, RepoPathComponent};
+use jj_local_util::file_util::is_case_insensitive;
 
 #[derive(Eq)]
 struct AsciiSpelling<'a>(&'a str);
@@ -340,12 +341,6 @@ fn open_directory(working_copy: &Path, dir: &RepoPath) -> rustix::io::Result<Own
         fd = fs::openat(&fd, name, flags, Mode::empty())?;
     }
     Ok(fd)
-}
-
-#[allow(unsafe_code)]
-fn is_case_insensitive(dir: &OwnedFd) -> bool {
-    // SAFETY: The owned directory descriptor stays open for the duration of the call.
-    (unsafe { libc::fpathconf(dir.as_raw_fd(), libc::_PC_CASE_SENSITIVE) }) == 0
 }
 
 /// Finds tracked regular files whose recorded spelling resolves to a different

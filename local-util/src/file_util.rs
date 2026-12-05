@@ -394,6 +394,16 @@ impl FileIdentity {
     }
 }
 
+/// Returns true when macOS reports that the open directory is case-insensitive.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn is_case_insensitive(dir: &impl std::os::fd::AsFd) -> bool {
+    use std::os::fd::AsRawFd as _;
+
+    // SAFETY: The borrowed directory descriptor remains open throughout the call.
+    (unsafe { libc::fpathconf(dir.as_fd().as_raw_fd(), libc::_PC_CASE_SENSITIVE) }) == 0
+}
+
 /// Returns the number of bytes available to the current user on this volume.
 #[cfg(unix)]
 pub fn available_space(path: &Path) -> io::Result<u64> {
