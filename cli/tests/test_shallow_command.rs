@@ -1565,6 +1565,123 @@ fn test_fetch_unshallow_failure_before_boundary_change_does_not_block_repo() {
     work.run_jj(["fetch", "--unshallow"]).success();
 }
 
+#[cfg(unix)]
+#[test]
+fn test_fetch_unshallow_retries_after_tips_were_fetched() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    env.run_jj_in(".", ["clone", "--depth", "1", "remote", "shallow-clone"])
+        .success();
+    let work = env.work_dir("shallow-clone");
+    let original = current(&work);
+    let shallow = work.git_dir().join("shallow");
+    let boundaries = fs::read(&shallow).unwrap();
+
+    set_ref(&fixture.remote, "refs/heads/pick-old", fixture.tip);
+    work.run_jj(["fetch", "--branch", "pick-old"]).success();
+    fixture
+        .remote
+        .find_reference("refs/heads/pick-old")
+        .unwrap()
+        .delete()
+        .unwrap();
+    let new = git::add_commit(
+        &fixture.remote,
+        "refs/heads/pick-new",
+        "f",
+        b"new",
+        "new",
+        &[],
+    );
+    set_ref(&fixture.remote, "refs/heads/other", new.commit_id);
+    set_ref(&fixture.remote, "refs/tags/pick-new", new.commit_id);
+    set_ref(&fixture.remote, "refs/tags/other", new.commit_id);
+
+    let wrapper = env.env_root().join("git-wrapper");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+for arg do
+    if test "$arg" = --unshallow; then exit 1; fi
+done
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let config = format!(
+        "--config=git.executable-path={}",
+        crate::common::to_toml_value(wrapper.to_str().unwrap())
+    );
+    let args = [
+        "fetch",
+        "--unshallow",
+        "--branch",
+        "pick-*",
+        "--tag",
+        "pick-*",
+    ];
+    let failed = work.run_jj(std::iter::once(config.as_str()).chain(args));
+    assert!(!failed.status.success(), "{failed}");
+    assert_eq!(fs::read(&shallow).unwrap(), boundaries);
+    let local = git::open(work.git_dir());
+    assert_eq!(
+        local
+            .find_reference("refs/remotes/origin/pick-new")
+            .unwrap()
+            .id()
+            .detach(),
+        new.commit_id
+    );
+    assert!(
+        local
+            .try_find_reference("refs/remotes/origin/pick-old")
+            .unwrap()
+            .is_none()
+    );
+    let journal = work.root().join(".kk/repo/unshallow-journal");
+    assert!(journal.is_file());
+    assert!(!work.run_jj(["fetch", "--unshallow"]).status.success());
+    assert!(
+        !work
+            .run_jj(std::iter::once(config.as_str()).chain(args))
+            .status
+            .success()
+    );
+    assert!(journal.is_file());
+
+    for _ in 0..2 {
+        work.run_jj(args).success();
+        assert_eq!(target(&work, "pick-new@origin"), new.commit_id.to_string());
+        assert_eq!(current(&work), original);
+        assert!(!journal.exists());
+        assert!(
+            local
+                .try_find_reference("refs/remotes/origin/other")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            local
+                .try_find_reference("refs/jj/remote-tags/origin/other")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !work
+                .run_jj(["log", "-r", "pick-old@origin"])
+                .status
+                .success()
+        );
+        assert_eq!(
+            target(&work, "remote_tags(pick-new)"),
+            new.commit_id.to_string()
+        );
+    }
+}
+
 #[test]
 fn test_fetch_unshallow_resumes_after_later_remote_fails() {
     let env = TestEnvironment::default();

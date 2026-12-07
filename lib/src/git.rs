@@ -2127,6 +2127,26 @@ impl<'a> GitFetch<'a> {
         &self.advertised_bookmarks
     }
 
+    /// Checks whether a failed fetch must still import selected native refs.
+    pub fn has_unimported_refs(
+        &self,
+        remote: &RemoteName,
+        expr: &GitFetchRefExpression,
+    ) -> Result<bool, GitImportError> {
+        let bookmarks = expr.bookmark.to_matcher();
+        let tags = expr.tag.to_matcher();
+        let changes = diff_refs_to_import(self.mut_repo.view(), &self.git_repo, |kind, symbol| {
+            symbol.remote == remote && match kind {
+                GitRefKind::Bookmark => bookmarks.is_match(symbol.name.as_str()),
+                GitRefKind::Tag => tags.is_match(symbol.name.as_str()),
+            }
+        })?;
+        Ok(!changes.changed_git_refs.is_empty()
+            || !changes.changed_remote_bookmarks.is_empty()
+            || !changes.changed_remote_tags.is_empty()
+            || !changes.failed_ref_names.is_empty())
+    }
+
     /// Perform a `git fetch` on the local git repo, updating the
     /// remote-tracking branches in the git repo.
     ///

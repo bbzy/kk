@@ -335,7 +335,16 @@ pub async fn cmd_fetch(
                 ),
                 None => GitFetchDepth::Unshallow,
             });
-        let result = git_fetch.fetch(remote, ref_expr, &mut callback, depth);
+        // Some servers omit newly requested tips from the pack when negotiating
+        // full history. Fetch the same refs at the current depth before deepening.
+        let fetch_tips = matches!(depth, Some(GitFetchDepth::Unshallow))
+            && shallow_path.try_exists()?;
+        let result = if fetch_tips {
+            git_fetch.fetch(remote, ref_expr, &mut callback, None)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| git_fetch.fetch(remote, ref_expr, &mut callback, depth));
         if let Some((path, journal)) = &mut restoration
             && let Some(baseline) = &mut journal.baseline
         {
@@ -346,10 +355,13 @@ pub async fn cmd_fetch(
             }
         }
         if let Err(err) = result {
-            // Git may have published a new shallow boundary before a later
-            // remote or reference failed. Keep recovery required in that case.
+            // Even with identical boundaries, an earlier stage or remote may have
+            // published native refs that the kk transaction still needs to import.
             if let (Some((path, _)), Some(before)) = (&restoration, &old_boundaries)
                 && *before == read_boundaries(&shallow_path)?
+                && !remote_ref_exprs.iter().any(|(remote, expr)| {
+                    git_fetch.has_unimported_refs(remote, expr).unwrap_or(true)
+                })
             {
                 fs::remove_file(path)?;
             }
