@@ -372,21 +372,27 @@ impl GitBackend {
                     .map_err(|err| to_read_object_err(err, id))?
                     .detach(),
             );
-            // Legacy conflict trees can live only in the extras table.
-            let mut metadata = read_bundle_commit(&git, id)?;
-            if let Some(bytes) = self.extra_metadata(id.as_bytes())? {
-                deserialize_extras(&mut metadata, &bytes);
-            }
-            roots.extend(
-                metadata
-                    .root_tree
-                    .iter()
-                    .map(|tree| validate_git_object_id(&git, tree))
-                    .collect::<BackendResult<Vec<_>>>()?,
-            );
+            roots.extend(self.snapshot_tree_ids(&git, id)?);
         }
         tree_objects_with_progress(&git, roots, &mut |_| check())?;
         Ok(())
+    }
+
+    /// Includes legacy conflict trees recorded only in the extras table.
+    pub fn snapshot_tree_ids(
+        &self,
+        git: &gix::Repository,
+        id: &CommitId,
+    ) -> BackendResult<Vec<gix::ObjectId>> {
+        let mut metadata = read_bundle_commit(git, id)?;
+        if let Some(bytes) = self.extra_metadata(id.as_bytes())? {
+            deserialize_extras(&mut metadata, &bytes);
+        }
+        metadata
+            .root_tree
+            .iter()
+            .map(|tree| validate_git_object_id(git, tree))
+            .collect()
     }
 
     /// Expires references to discarded history and verifies physical collection.

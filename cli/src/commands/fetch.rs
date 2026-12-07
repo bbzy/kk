@@ -361,6 +361,9 @@ pub async fn cmd_fetch(
     let import_stats = if let Some(before) = old_boundaries {
         let mut pending_import = git_fetch.into_import();
         drop(tx);
+        if args.since.is_none() {
+            shallow::reconnect_complete_boundaries(backend)?;
+        }
         let after = read_boundaries(&shallow_path)?;
         if before != after {
             reindex_unshallow(command)?;

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::io::Write as _;
@@ -305,21 +306,7 @@ impl RestoreBaseline {
                 boundaries.remove(&id);
             }
         }
-        let path = backend.git_repo_path().join("shallow");
-        if boundaries.is_empty() {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                Err(err) => return Err(wrap(err.into())),
-            }
-        } else {
-            let contents = boundaries
-                .iter()
-                .map(|id| id.hex() + "\n")
-                .collect::<String>();
-            atomic_write(&path, contents.as_bytes()).map_err(|err| wrap(err.into()))?;
-        }
-        Ok(())
+        write_boundary_ids(backend.git_repo_path(), &boundaries).map_err(|err| wrap(err.into()))
     }
 
     /// Includes successful fetches in the baseline for the next remote or retry.
@@ -338,6 +325,121 @@ impl RestoreBaseline {
             read_boundary_ids(backend.git_repo_path()).map_err(|err| wrap(err.into()))?;
         Ok(())
     }
+}
+
+fn write_boundary_ids(path: &Path, boundaries: &BTreeSet<CommitId>) -> io::Result<()> {
+    let path = path.join("shallow");
+    if boundaries.is_empty() {
+        return match fs::remove_file(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+    }
+    let contents: String = boundaries.iter().map(|id| id.hex() + "\n").collect();
+    atomic_write(&path, contents.as_bytes())
+}
+
+/// Reconnects boundaries whose complete raw ancestry is available locally.
+/// The caller holds the maintenance lock and an active unshallow journal.
+pub fn reconnect_complete_boundaries(backend: &GitBackend) -> BackendResult<()> {
+    let wrap = |err| BackendError::Other(err);
+    let path = backend.git_repo_path();
+    let mut boundaries = read_boundary_ids(path).map_err(|err| wrap(err.into()))?;
+    if boundaries.is_empty() {
+        return Ok(());
+    }
+    let git = gix::open(path).map_err(|err| wrap(err.into()))?;
+    let mut complete = HashMap::new();
+    let mut restored = Vec::new();
+    for id in &boundaries {
+        let oid = gix::ObjectId::from_bytes_or_panic(id.as_bytes());
+        if oid.kind() != git.object_hash() {
+            return Err(wrap(format!("Invalid shallow boundary {oid}").into()));
+        }
+        if complete_history(backend, &git, oid, &mut complete)? {
+            restored.push(id.clone());
+        }
+    }
+    if !restored.is_empty() {
+        for id in restored {
+            boundaries.remove(&id);
+        }
+        write_boundary_ids(path, &boundaries).map_err(|err| wrap(err.into()))?;
+    }
+    Ok(())
+}
+
+type TypedObject = (gix::ObjectId, gix::objs::Kind);
+
+fn complete_history(
+    backend: &GitBackend,
+    git: &gix::Repository,
+    boundary: gix::ObjectId,
+    complete: &mut HashMap<TypedObject, bool>,
+) -> BackendResult<bool> {
+    use gix::objs::Kind;
+    use gix::objs::tree::EntryKind;
+
+    let wrap = |err| BackendError::Other(err);
+    let root = (boundary, Kind::Commit);
+    // Finish a node only after its dependencies. Avoid recursion on long histories.
+    let mut pending = vec![(root, None::<Vec<TypedObject>>)];
+    while let Some((node @ (id, kind), children)) = pending.pop() {
+        if complete.contains_key(&node) {
+            continue;
+        }
+        if let Some(children) = children {
+            complete.insert(node, children.iter().all(|child| complete[child]));
+            continue;
+        }
+        let Some(object) = git.try_find_object(id).map_err(|err| wrap(err.into()))? else {
+            complete.insert(node, false);
+            continue;
+        };
+        if object.kind != kind
+            || gix::objs::compute_hash(id.kind(), kind, &object.data)
+                .map_err(|err| wrap(err.into()))?
+                != id
+        {
+            return Err(wrap(format!("Invalid {kind} object {id}").into()));
+        }
+        let mut children = Vec::new();
+        match kind {
+            Kind::Commit => {
+                let commit = object.try_to_commit_ref().map_err(|err| wrap(err.into()))?;
+                children.extend(commit.parents().map(|id| (id, Kind::Commit)));
+                children.push((commit.tree(), Kind::Tree));
+                let id = CommitId::from_bytes(id.as_bytes());
+                children.extend(
+                    backend
+                        .snapshot_tree_ids(git, &id)?
+                        .into_iter()
+                        .map(|id| (id, Kind::Tree)),
+                );
+            }
+            Kind::Tree => {
+                let tree = object.into_tree();
+                for entry in tree.decode().map_err(|err| wrap(err.into()))?.entries {
+                    let kind = match entry.mode.kind() {
+                        EntryKind::Commit => continue, // Submodule objects belong to another repository.
+                        EntryKind::Tree => Kind::Tree,
+                        _ => Kind::Blob,
+                    };
+                    children.push((entry.oid.to_owned(), kind));
+                }
+            }
+            Kind::Blob => {}
+            Kind::Tag => unreachable!(),
+        }
+        if children.is_empty() {
+            complete.insert(node, true);
+        } else {
+            let next = pending.len();
+            pending.extend(children.iter().map(|child| (*child, None)));
+            pending.insert(next, (node, Some(children)));
+        }
+    }
+    Ok(complete[&root])
 }
 
 fn read_boundary_ids(git_path: &Path) -> io::Result<BTreeSet<CommitId>> {

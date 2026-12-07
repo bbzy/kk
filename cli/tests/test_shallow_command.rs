@@ -1449,6 +1449,66 @@ fn test_fetch_unshallow_preserves_protection_for_unrestored_history() {
     assert!(git::open(work.git_dir()).find_object(old.commit_id).is_ok());
 }
 
+#[test_case("parent")]
+#[test_case("tree")]
+#[test_case("blob")]
+fn test_fetch_unshallow_reconnects_only_complete_local_history(missing: &str) {
+    let env = TestEnvironment::default();
+    let fixture = setup(&env);
+    let work = env.work_dir("repo");
+    work.run_jj(["describe", "-m", "local only"]).success();
+    work.run_jj(["bookmark", "create", "local", "-r", "@"])
+        .success();
+    let local = current(&work);
+    let parent = target(&work, "@-");
+    let git = git::open(work.git_dir());
+
+    // A second, local-only boundary has a merge parent with incomplete history.
+    let side = git::add_commit(&git, "refs/test/side", "side", b"unique", "side", &[]);
+    let tree = git
+        .find_commit(fixture.tip)
+        .unwrap()
+        .tree_id()
+        .unwrap()
+        .detach();
+    let merge = git::write_commit(
+        &git,
+        "refs/test/merge",
+        tree,
+        "merge",
+        &[fixture.tip, side.commit_id],
+    );
+    git.find_reference("refs/test/side")
+        .unwrap()
+        .delete()
+        .unwrap();
+    let missing_id = match missing {
+        "parent" => side.commit_id,
+        "tree" => side.tree_id,
+        "blob" => git.write_blob(b"unique").unwrap().detach(),
+        _ => unreachable!(),
+    }
+    .to_string();
+    let shallow = work.git_dir().join("shallow");
+    fs::write(&shallow, format!("{local}\n{merge}\n")).unwrap();
+    fs::remove_file(
+        work.git_dir()
+            .join("objects")
+            .join(&missing_id[..2])
+            .join(&missing_id[2..]),
+    )
+    .unwrap();
+
+    for _ in 0..2 {
+        work.run_jj(["fetch", "--unshallow", "--branch", "master"])
+            .success();
+        assert_eq!(fs::read_to_string(&shallow).unwrap(), format!("{merge}\n"));
+        assert_eq!(current(&work), local);
+        assert_eq!(target(&work, "local"), local);
+        assert_eq!(target(&work, "local-"), parent);
+    }
+}
+
 #[test]
 fn test_fetch_unshallow_from_shallow_remote() {
     let env = TestEnvironment::default();
