@@ -115,6 +115,12 @@ pub fn is_legacy_backend(marker: &str) -> bool {
 
 /// Existing maintenance must finish in its original format before conversion.
 pub fn maintenance_pending(repository: &Path) -> super::Result<bool> {
+    Ok(!pending_repositories(repository)?.is_empty())
+}
+
+/// Enumerates legacy maintenance journals, including stores without a binding in this workspace.
+pub fn pending_repositories(repository: &Path) -> super::Result<Vec<PathBuf>> {
+    let mut pending = Vec::new();
     let mut repositories = vec![repository.to_owned()];
     while let Some(path) = repositories.pop() {
         if [
@@ -125,7 +131,7 @@ pub fn maintenance_pending(repository: &Path) -> super::Result<bool> {
         .iter()
         .any(|name| path.join(name).exists())
         {
-            return Ok(true);
+            pending.push(path.clone());
         }
         let children = path.join("submodules/repositories");
         if !children.exists() {
@@ -143,7 +149,7 @@ pub fn maintenance_pending(repository: &Path) -> super::Result<bool> {
             }
         }
     }
-    Ok(false)
+    Ok(pending)
 }
 
 /// Resolves legacy shared child stores to their single metadata owner.

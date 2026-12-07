@@ -43,6 +43,8 @@ struct Entry {
 struct Journal {
     kind: String,
     version: u32,
+    #[serde(default)]
+    cutoff: Option<i64>,
     entries: Vec<Entry>,
 }
 
@@ -55,7 +57,7 @@ fn pending(owner: &MetadataSession) -> io::Result<Option<Journal>> {
         return Ok(None);
     }
     let journal: Journal = serde_json::from_value(value)?;
-    if journal.version != 1 {
+    if !matches!(journal.version, 1 | 2) {
         return Err(io::Error::other(
             "Unsupported module shallow checkpoint version",
         ));
@@ -66,6 +68,14 @@ fn pending(owner: &MetadataSession) -> io::Result<Option<Journal>> {
 /// Recognizes maintenance without applying projections or publishing metadata.
 pub fn is_pending(owner: &MetadataSession) -> io::Result<bool> {
     Ok(pending(owner)?.is_some())
+}
+
+/// Returns the original time limit for the root phase after module recovery.
+/// Old checkpoints do not record the cutoff and can only finish their own phase.
+pub fn resume_cutoff(owner: &MetadataSession) -> io::Result<Option<Option<i64>>> {
+    Ok(pending(owner)?
+        .filter(|journal| journal.version == 2)
+        .map(|journal| journal.cutoff))
 }
 
 /// Restores staged history only for an explicit retry under the owner lock.
@@ -123,8 +133,12 @@ pub async fn collect(
                 Identity::try_from(key).map_err(|_| io::Error::other("Invalid module identity"))?;
             modules.insert(id, registry.get(id)?);
         }
+        if modules.is_empty() {
+            return Ok((0, 0));
+        }
         let root_backend = get_git_backend(repo.store()).map_err(io::Error::other)?;
         let mut objects = BTreeMap::from([(ROOT, RetainedObjects::scan(root_backend)?)]);
+        let parents: BTreeSet<_> = modules.values().map(|module| module.parent).collect();
         let mut plans = Vec::new();
         while !modules.is_empty() {
             let ready = modules
@@ -200,7 +214,9 @@ pub async fn collect(
                 backend
                     .validate_snapshots(&plan.retained)
                     .map_err(io::Error::other)?;
-                objects.insert(id, RetainedObjects::scan(backend)?);
+                if parents.contains(&id) {
+                    objects.insert(id, RetainedObjects::scan(backend)?);
+                }
                 if !plan.to_prune.is_empty() {
                     let mut state = backend.history_state().map_err(io::Error::other)?.clone();
 
@@ -239,7 +255,8 @@ pub async fn collect(
         }
         let journal = Journal {
             kind: "shallow-modules".to_owned(),
-            version: 1,
+            version: 2,
+            cutoff,
             entries,
         };
         if !dry_run && !journal.entries.is_empty() {

@@ -458,12 +458,20 @@ async fn export_git(
         .map_err(user_error)?;
     }
 
-    let heads = jj_lib::revset::RevsetExpression::commits(ids.into_iter().collect())
-        .heads()
-        .evaluate(repo.as_ref())?
-        .stream()
-        .try_collect::<Vec<_>>()
-        .await?;
+    // A gap in the export can disconnect two selected commits that are
+    // ancestors in kk. Print roots of reachability in the destination graph.
+    let mut heads = ids.clone();
+    let boundaries = destination.shallow_commits().map_err(user_error)?;
+    for id in &ids {
+        let oid = gix::ObjectId::from_bytes_or_panic(id.as_bytes());
+        if boundaries.as_ref().is_some_and(|cut| cut.contains(&oid)) {
+            continue;
+        }
+        let commit = destination.find_commit(oid).map_err(user_error)?;
+        for parent in commit.parent_ids() {
+            heads.remove(&jj_lib::backend::CommitId::from_bytes(parent.as_bytes()));
+        }
+    }
     for id in heads {
         writeln!(ui.stdout(), "{}", id.hex())?;
     }

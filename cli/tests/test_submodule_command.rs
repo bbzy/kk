@@ -2980,12 +2980,42 @@ fn test_managed_gc_preserves_loaded_and_cached_module_history(
     Ok(())
 }
 
+// File bundles retain gitlinks. Tests of transported module snapshots use
+// the package actually emitted by bundle sync, including its negotiated LFS.
+fn capture_module_sync(
+    env: &TestEnvironment,
+    source: &crate::common::TestWorkDir,
+    selection: &str,
+    file: &str,
+) -> testutils::TestResult {
+    let destination = format!(
+        "test-host:{}",
+        env.env_root().join("sync-capture").display()
+    );
+    source
+        .run_jj([
+            "bundle",
+            "sync-to",
+            &destination,
+            "-r",
+            selection,
+            "--no-edit",
+        ])
+        .success();
+    std::fs::write(
+        env.env_root().join(file),
+        super::test_bundle_command::captured_sync_bundle(env),
+    )?;
+    Ok(())
+}
+
 #[test_case(false; "absolute_source")]
 #[test_case(true; "relative_source")]
 fn test_managed_bundle_preserves_unpushed_module_contents_offline(
     relative: bool,
 ) -> testutils::TestResult {
-    let env = TestEnvironment::default();
+    let mut env = TestEnvironment::default();
+    super::test_bundle_command::configure_sync_transport(&mut env);
     env.add_config("git.write-change-id-header = false");
     let source_path = env.env_root().join("bundle-source.git");
     let source = testutils::git::init_bare(&source_path);
@@ -3013,9 +3043,7 @@ fn test_managed_bundle_preserves_unpushed_module_contents_offline(
     parent.write_file("child/file", "unpushed module contents\n");
     parent.run_jj(["status"]).success();
     let head = current(&env, "parent");
-    parent
-        .run_jj(["bundle", "pack", "root()..@", "../owner.kkbundle"])
-        .success();
+    capture_module_sync(&env, &parent, "root()..@", "owner.kkbundle")?;
     drop(source);
     std::fs::remove_dir_all(source_path)?;
 
@@ -3038,7 +3066,8 @@ fn test_managed_bundle_preserves_unpushed_module_contents_offline(
 
 #[test]
 fn test_managed_bundle_preserves_nested_module_contents_offline() -> testutils::TestResult {
-    let (env, url, _) = nested_fixture();
+    let (mut env, url, _) = nested_fixture();
+    super::test_bundle_command::configure_sync_transport(&mut env);
     init_bundle_owner_workspaces(&env, "owned")?;
     let parent = env.work_dir("owned");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
@@ -3049,9 +3078,7 @@ fn test_managed_bundle_preserves_nested_module_contents_offline() -> testutils::
     parent.write_file("child/nested/file", "unpushed nested module contents\n");
     parent.run_jj(["status"]).success();
     let head = current(&env, "owned");
-    parent
-        .run_jj(["bundle", "pack", "root()..@", "../nested.kkbundle"])
-        .success();
+    capture_module_sync(&env, &parent, "root()..@", "nested.kkbundle")?;
     std::fs::remove_dir_all(url)?;
 
     let receiver = env.work_dir("recipient/receiver");
@@ -3084,7 +3111,8 @@ fn test_managed_bundle_only_requires_selected_module_lfs() -> testutils::TestRes
     use jj_lib::metadata::ROOT;
     use sha2::Digest as _;
 
-    let env = TestEnvironment::default();
+    let mut env = TestEnvironment::default();
+    super::test_bundle_command::configure_sync_transport(&mut env);
     let source_path = env.env_root().join("lfs-source.git");
     let source = testutils::git::init_bare(&source_path);
     let attributes = testutils::git::add_commit(
@@ -3141,9 +3169,7 @@ fn test_managed_bundle_only_requires_selected_module_lfs() -> testutils::TestRes
     parent.write_file("child/data.bin", current_payload);
     parent.run_jj(["status"]).success();
     let head = current(&env, "parent");
-    parent
-        .run_jj(["bundle", "pack", "root()..@", "../lfs.kkbundle"])
-        .success();
+    capture_module_sync(&env, &parent, "root()..@", "lfs.kkbundle")?;
     drop(source);
     std::fs::remove_dir_all(source_path)?;
 
@@ -3189,7 +3215,8 @@ fn test_managed_bundle_validates_history_before_retention(
     use jj_lib::metadata::ROOT;
     use jj_lib::submodule::managed::ManagedModules;
 
-    let env = TestEnvironment::default();
+    let mut env = TestEnvironment::default();
+    super::test_bundle_command::configure_sync_transport(&mut env);
     let source_path = env.env_root().join("history-source.git");
     let source = testutils::git::init_bare(&source_path);
     let old = testutils::git::add_commit(
@@ -3217,9 +3244,7 @@ fn test_managed_bundle_validates_history_before_retention(
         .run_jj(["submodule", "add", source_path.to_str().unwrap(), "child"])
         .success();
     let head = current(&env, "parent");
-    parent
-        .run_jj(["bundle", "pack", "root()..@", "../history.kkbundle"])
-        .success();
+    capture_module_sync(&env, &parent, "root()..@", "history.kkbundle")?;
 
     let receiver = env.work_dir("recipient/receiver");
     let repository = receiver.root().join(".kk/repo");
@@ -3301,7 +3326,8 @@ fn test_managed_bundle_preserves_renamed_parent_source_context() -> testutils::T
     use jj_lib::submodule::managed::ManagedModules;
     use sha2::Digest as _;
 
-    let env = TestEnvironment::default();
+    let mut env = TestEnvironment::default();
+    super::test_bundle_command::configure_sync_transport(&mut env);
     let leaf_path = env.env_root().join("leaf-source.git");
     let leaf = testutils::git::init_bare(&leaf_path);
     let leaf_pin = testutils::git::add_commit(
@@ -3420,17 +3446,23 @@ fn test_managed_bundle_preserves_renamed_parent_source_context() -> testutils::T
         testutils::TestResult::Ok(revisions)
     })?;
     let parent = env.work_dir("parent");
-    parent
-        .run_jj([
-            "bundle",
-            "pack",
-            &format!("{}|{}", revisions[0], revisions[1]),
-            "../renamed.kkbundle",
-        ])
-        .success();
+    capture_module_sync(
+        &env,
+        &parent,
+        &format!("{}|{}", revisions[0], revisions[1]),
+        "renamed.kkbundle",
+    )?;
     let packed = std::fs::read(env.env_root().join("renamed.kkbundle"))?;
     let size = u64::from_le_bytes(packed[8..16].try_into()?) as usize;
     let manifest: serde_json::Value = serde_json::from_slice(&packed[16..16 + size])?;
+    let module_payload_count: usize = manifest["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|module| module["data"]["payloads"].as_array())
+        .map(Vec::len)
+        .sum();
+    assert_eq!(module_payload_count, 1);
     let contexts: Vec<_> = manifest["modules"]
         .as_array()
         .unwrap()
@@ -3494,28 +3526,6 @@ fn test_managed_bundle_preserves_renamed_parent_source_context() -> testutils::T
     assert_eq!(database.snapshot()?.generation(), generation);
     assert_eq!(current(&env, "recipient/receiver"), before);
     assert!(!receiver.root().join(".kk/repo/submodules/objects").exists());
-    let payload_count = pollster::block_on(async {
-        let settings = testutils::user_settings();
-        let factories = jj_lib::default_backend_factories::default_backend_factories();
-        let loader = factories.load_repo(&settings, &receiver.root().join(".kk/repo"))?;
-        let repo = loader.load_at_head(None).await?;
-        let owner = loader.owner_metadata().unwrap();
-        owner.begin()?;
-        let mut tx = repo.start_transaction();
-        let result = jj_lib::bundle::apply_in_workspace(
-            tx.repo_mut(),
-            &env.env_root().join("renamed.kkbundle"),
-            None,
-            jj_lib::git::GitSubprocessOptions::from_settings(&settings)?,
-            receiver.root(),
-        )
-        .await?;
-        tx.commit("apply owner bundle payload count regression")
-            .await?;
-        owner.commit()?;
-        testutils::TestResult::Ok(result.payloads)
-    })?;
-    assert_eq!(payload_count, 1);
     receiver
         .run_jj(["bundle", "apply", "../../renamed.kkbundle"])
         .success();

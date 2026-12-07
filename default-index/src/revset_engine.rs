@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::collections::BinaryHeap;
 use std::collections::HashSet;
 use std::collections::hash_map::HashMap;
@@ -1065,6 +1066,36 @@ fn to_u32_generation_range(range: &Range<u64>) -> Result<Range<u32>, RevsetEvalu
 }
 
 impl EvaluationContext<'_> {
+    fn ancestor_walk(
+        &self,
+        parents: &Range<u32>,
+    ) -> Result<RevWalkBuilder<'_>, RevsetEvaluationError> {
+        let builder = RevWalkBuilder::new(self.index).wanted_parents_range(parents.clone());
+        if parents == &PARENTS_RANGE_FULL {
+            return Ok(builder);
+        }
+        let mut boundaries = BTreeMap::new();
+        let index = self.index.commits();
+        for id in self.store.backend().incomplete_parent_commits()? {
+            let Some(pos) = index.try_commit_id_to_pos(&id) else {
+                continue;
+            };
+            let commit = self.store.get_commit(&id)?;
+            let visible = commit.parent_ids();
+            let selected = commit
+                .raw_parent_ids()?
+                .into_iter()
+                .enumerate()
+                .filter(|(slot, parent)| {
+                    parents.contains(&(*slot as u32)) && visible.contains(parent)
+                })
+                .filter_map(|(_, parent)| index.try_commit_id_to_pos(&parent))
+                .collect();
+            boundaries.insert(pos, selected);
+        }
+        Ok(builder.boundary_parents(boundaries))
+    }
+
     fn evaluate(
         &self,
         expression: &ResolvedExpression,
@@ -1092,9 +1123,9 @@ impl EvaluationContext<'_> {
                         roots: CompressedHeads::Positions(Vec::new()),
                     }));
                 }
-                let builder = RevWalkBuilder::new(index)
-                    .wanted_heads(head_positions)
-                    .wanted_parents_range(parents_range.clone());
+                let builder = self
+                    .ancestor_walk(parents_range)?
+                    .wanted_heads(head_positions);
                 if generation == &GENERATION_RANGE_FULL {
                     let walk = builder.ancestors().detach();
                     Ok(Box::new(RevWalkRevset { walk }))
@@ -1135,9 +1166,9 @@ impl EvaluationContext<'_> {
                         roots: CompressedHeads::Positions(root_positions),
                     }));
                 }
-                let builder = RevWalkBuilder::new(index)
+                let builder = self
+                    .ancestor_walk(parents_range)?
                     .wanted_heads(head_positions)
-                    .wanted_parents_range(parents_range.clone())
                     .unwanted_roots(root_positions);
                 if generation == &GENERATION_RANGE_FULL {
                     let walk = builder.ancestors().detach();
@@ -1651,7 +1682,13 @@ fn build_predicate_fn(
             let parent_count_range = parent_count_range.clone();
             box_pure_predicate_fn(move |index, pos| {
                 let entry = index.commits().entry_by_pos(pos);
-                Ok(parent_count_range.contains(&entry.num_parents()))
+                let id = entry.commit_id();
+                let count = if store.backend().missing_parent_ids(&id)?.is_empty() {
+                    entry.num_parents()
+                } else {
+                    store.get_commit(&id)?.raw_parent_ids()?.len() as u32
+                };
+                Ok(parent_count_range.contains(&count))
             })
         }
         RevsetFilterPredicate::Description(expression) => {

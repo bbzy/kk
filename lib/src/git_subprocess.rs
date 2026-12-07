@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fmt::Write as _;
 use std::io;
 use std::io::BufReader;
 use std::io::Read;
@@ -158,36 +157,44 @@ impl GitSubprocessContext {
         let mut command = self.create_command();
         command.args(["config", "--null", "--list", "--includes"]);
         let bytes = output(command)?;
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|err| GitSubprocessError::External(err.to_string()))?;
-        let quote = |value: &str| {
-            value
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-                .replace('\t', "\\t")
-        };
-        let mut config = String::new();
-        for record in text.split('\0').filter(|entry| !entry.is_empty()) {
-            let (key, value) = record.split_once('\n').unwrap_or((record, "true"));
-            let Some((section, rest)) = key.split_once('.') else {
+        fn quoted(output: &mut Vec<u8>, value: &[u8]) {
+            output.push(b'"');
+            for byte in value {
+                match byte {
+                    b'\\' => output.extend_from_slice(br"\\"),
+                    b'"' => output.extend_from_slice(br#"\""#),
+                    b'\n' => output.extend_from_slice(br"\n"),
+                    b'\t' => output.extend_from_slice(br"\t"),
+                    byte => output.push(*byte),
+                }
+            }
+            output.push(b'"');
+        }
+        let mut config = Vec::new();
+        for record in bytes.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let (key, value) = record.split_once_str(b"\n").unwrap_or((record, b"true"));
+            let Some((section, rest)) = key.split_once_str(b".") else {
                 continue;
             };
-            if section.eq_ignore_ascii_case("include") || section.eq_ignore_ascii_case("includeif")
+            if section.eq_ignore_ascii_case(b"include")
+                || section.eq_ignore_ascii_case(b"includeif")
             {
                 continue;
             }
-            let (subsection, key) = rest
-                .rsplit_once('.')
-                .map_or((None, rest), |(sub, key)| (Some(sub), key));
-            if let Some(subsection) = subsection {
-                writeln!(config, "[{section} \"{}\"]", quote(subsection))
-                    .expect("writing to a String cannot fail");
+            config.push(b'[');
+            config.extend_from_slice(section);
+            let key = if let Some((subsection, key)) = rest.rsplit_once_str(b".") {
+                config.push(b' ');
+                quoted(&mut config, subsection);
+                key
             } else {
-                writeln!(config, "[{section}]").expect("writing to a String cannot fail");
-            }
-            writeln!(config, "{key} = \"{}\"", quote(value))
-                .expect("writing to a String cannot fail");
+                rest
+            };
+            config.extend_from_slice(b"]\n");
+            config.extend_from_slice(key);
+            config.extend_from_slice(b" = ");
+            quoted(&mut config, value);
+            config.push(b'\n');
         }
         std::fs::write(git_dir.join("config"), config)
             .map_err(|err| GitSubprocessError::External(err.to_string()))

@@ -136,16 +136,31 @@ impl ShallowState {
         &mut self,
         backend: &crate::git_backend::GitBackend,
     ) -> BackendResult<bool> {
-        let Some(graph) = &self.graph else {
+        self.reconcile_with_heads(backend, None)
+    }
+
+    /// Includes the pre-fetch heads when a dated native fetch cuts a new merge.
+    pub fn reconcile_with_heads(
+        &mut self,
+        backend: &crate::git_backend::GitBackend,
+        heads: Option<&BTreeSet<CommitId>>,
+    ) -> BackendResult<bool> {
+        if self.graph.is_none() && heads.is_none() {
             return Ok(false);
-        };
+        }
         let git = backend.git_repo();
         let boundaries: BTreeSet<_> = backend.shallow_boundary_ids()?.into_iter().collect();
+        let empty = HistoryGraph::default();
+        let graph = self.graph.as_ref().unwrap_or(&empty);
+        if graph.missing.is_empty() && boundaries.is_empty() {
+            return Ok(false);
+        }
         let mut pending: Vec<_> = graph
             .missing
             .keys()
             .map(|id| CommitId::try_from_hex(id).unwrap())
             .collect();
+        pending.extend(heads.into_iter().flatten().cloned());
         let references = git
             .references()
             .map_err(|err| BackendError::Other(err.into()))?;
@@ -176,6 +191,27 @@ impl ShallowState {
                 {
                     pending.push(parent);
                 }
+            }
+        }
+        if self.graph.is_none() {
+            // Native Git is sufficient unless a boundary has both a retained and
+            // an unavailable parent. Avoid upgrading ordinary shallow clones.
+            let mut partial = false;
+            for id in boundaries.intersection(&retained) {
+                let raw = git
+                    .find_commit(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
+                    .map_err(|err| BackendError::Other(err.into()))?;
+                let known = raw
+                    .parent_ids()
+                    .filter(|p| retained.contains(&CommitId::from_bytes(p.as_bytes())))
+                    .count();
+                if known != 0 && known < raw.parent_ids().count() {
+                    partial = true;
+                    break;
+                }
+            }
+            if !partial {
+                return Ok(false);
             }
         }
         backend.validate_snapshots(&retained)?;

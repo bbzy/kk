@@ -230,6 +230,7 @@ impl<'repo> CommitRewriter<'repo> {
         self,
         empty: EmptyBehavior,
     ) -> BackendResult<Option<CommitBuilder<'repo>>> {
+        self.old_commit.require_complete_parents()?;
         let old_parents_fut = self.old_commit.parents();
         let new_parents_fut = try_join_all(
             self.new_parents
@@ -380,6 +381,8 @@ pub async fn rebase_to_dest_parent(
     destination: &Commit,
 ) -> BackendResult<MergedTree> {
     if let [source] = sources
+        && source.missing_parent_ids()?.is_empty()
+        && destination.missing_parent_ids()?.is_empty()
         && source.parent_ids() == destination.parent_ids()
     {
         return Ok(source.tree());

@@ -161,10 +161,12 @@ _Conversion: `Boolean`: no, `Serialize`: no, `Template`: no_
 
 The following methods are defined.
 
-* `.commit() -> Commit`: Commit responsible for changing the relevant line.
+* `.commit() -> Option<Commit>`: Commit responsible for changing the relevant line, if its origin is known.
 * `.content() -> ByteString`: Line content including newline character.
 * `.line_number() -> Integer`: 1-based line number.
-* `.original_line_number() -> Integer`: 1-based line number in the original commit.
+* `.original_line_number() -> Option<Integer>`: 1-based line number in the original commit, if its origin is known.
+  For shallow history, use `if(commit, commit.commit_id().short(), "(unknown origin)")`
+  to format an attribution that can be missing.
 * `.first_line_in_hunk() -> Boolean`: False when the directly preceding line
   references the same commit.
 * `.hunk_index() -> Integer`: 0-based hunk index, incremented whenever the

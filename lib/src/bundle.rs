@@ -1154,6 +1154,17 @@ async fn apply_inner(
             mapped.insert(id.clone(), commit);
         }
     }
+    if restore && let Some(graph) = backend.history_graph()? {
+        let selected: BTreeSet<_> = mapped.keys().cloned().collect();
+        if graph
+            .missing
+            .values()
+            .flatten()
+            .any(|hex| selected.contains(&CommitId::try_from_hex(hex).expect("validated graph")))
+        {
+            snapshot::stage_selected(repo.base_repo(), &selected, None, None).await?;
+        }
+    }
     let heads: Vec<_> = head_ids.iter().map(|id| mapped[id].clone()).collect();
     repo.add_heads(&heads).await?;
     Ok(ApplyResult {

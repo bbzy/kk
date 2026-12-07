@@ -144,13 +144,18 @@ pub async fn preserve_patches(
     backend: &GitBackend,
     candidates: &BTreeSet<CommitId>,
 ) -> BackendResult<()> {
+    let mut temporary_index = index
+        .is_none()
+        .then(|| crate::default_index::DefaultMutableIndex::for_store(store));
     let mut patches = Vec::new();
     let mut roots = Vec::new();
     for id in candidates {
         let commit = store.get_commit_async(id).await?;
         let baseline = match index {
             Some(index) => patch::capture(&commit, index).await?,
-            None => patch::capture_from_store(&commit).await?,
+            None => {
+                patch::capture_with_store_index(&commit, temporary_index.as_mut().unwrap()).await?
+            }
         };
         roots.extend(baseline.object_ids(store.commit_id_length())?);
         patches.push((id, baseline));
@@ -246,6 +251,11 @@ pub struct RestoreBaseline {
 }
 
 impl RestoreBaseline {
+    /// Indexed heads whose pre-fetch ancestry must remain reachable.
+    pub fn heads(&self) -> &BTreeSet<CommitId> {
+        &self.heads
+    }
+
     /// Captures visible and hidden indexed history before Git can shorten it.
     pub fn capture(repo: &ReadonlyRepo) -> BackendResult<Self> {
         let heads = repo

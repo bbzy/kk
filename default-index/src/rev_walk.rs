@@ -14,6 +14,7 @@
 
 use std::cmp::Reverse;
 use std::cmp::max;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::iter::Fuse;
@@ -306,6 +307,7 @@ pub(super) struct RevWalkBuilder<'a> {
     wanted: Vec<GlobalCommitPosition>,
     unwanted: Vec<GlobalCommitPosition>,
     wanted_parents_range: Range<u32>,
+    boundary_parents: BTreeMap<GlobalCommitPosition, Vec<GlobalCommitPosition>>,
 }
 
 impl<'a> RevWalkBuilder<'a> {
@@ -315,6 +317,7 @@ impl<'a> RevWalkBuilder<'a> {
             wanted: Vec::new(),
             unwanted: Vec::new(),
             wanted_parents_range: PARENTS_RANGE_FULL,
+            boundary_parents: BTreeMap::new(),
         }
     }
 
@@ -328,6 +331,14 @@ impl<'a> RevWalkBuilder<'a> {
     pub fn wanted_parents_range(mut self, wanted_parents_range: Range<u32>) -> Self {
         assert!(wanted_parents_range.start <= wanted_parents_range.end);
         self.wanted_parents_range = wanted_parents_range;
+        self
+    }
+
+    pub fn boundary_parents(
+        mut self,
+        parents: BTreeMap<GlobalCommitPosition, Vec<GlobalCommitPosition>>,
+    ) -> Self {
+        self.boundary_parents = parents;
         self
     }
 
@@ -355,6 +366,7 @@ impl<'a> RevWalkBuilder<'a> {
                 wanted_queue,
                 unwanted_queue,
                 wanted_parents_range,
+                boundary_parents: self.boundary_parents,
             },
         }
     }
@@ -379,6 +391,7 @@ impl<'a> RevWalkBuilder<'a> {
                 wanted_queue,
                 unwanted_queue,
                 wanted_parents_range,
+                boundary_parents: self.boundary_parents,
                 generation_end: generation_range.end,
             },
         }
@@ -458,6 +471,7 @@ impl<'a> RevWalkBuilder<'a> {
                 // Since we're using the descendants index, this actually is a range for the
                 // children instead of the parents.
                 wanted_parents_range: PARENTS_RANGE_FULL,
+                boundary_parents: BTreeMap::new(),
                 generation_end: generation_range.end,
             },
         }
@@ -473,6 +487,7 @@ pub(super) struct RevWalkImpl<P> {
     wanted_queue: RevWalkQueue<P, ()>,
     unwanted_queue: RevWalkQueue<P, ()>,
     wanted_parents_range: Range<u32>,
+    boundary_parents: BTreeMap<P, Vec<P>>,
 }
 
 impl<I: RevWalkIndex + ?Sized> RevWalk<I> for RevWalkImpl<I::Position> {
@@ -486,7 +501,12 @@ impl<I: RevWalkIndex + ?Sized> RevWalk<I> for RevWalkImpl<I::Position> {
             }
             let parents = index.adjacent_positions(item.pos);
             self.wanted_queue.extend(
-                filter_slice_by_range(parents.as_ref(), &self.wanted_parents_range)
+                self.boundary_parents
+                    .get(&item.pos)
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| {
+                        filter_slice_by_range(parents.as_ref(), &self.wanted_parents_range)
+                    })
                     .iter()
                     .copied(),
                 (),
@@ -511,6 +531,7 @@ pub(super) struct RevWalkGenerationRangeImpl<P> {
     wanted_queue: RevWalkQueue<P, Reverse<RevWalkItemGenerationRange>>,
     unwanted_queue: RevWalkQueue<P, ()>,
     wanted_parents_range: Range<u32>,
+    boundary_parents: BTreeMap<P, Vec<P>>,
     generation_end: u32,
 }
 
@@ -533,7 +554,12 @@ impl<P: Copy + Ord> RevWalkGenerationRangeImpl<P> {
         };
         let parents = index.adjacent_positions(pos);
         self.wanted_queue.extend(
-            filter_slice_by_range(parents.as_ref(), &self.wanted_parents_range)
+            self.boundary_parents
+                .get(&pos)
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| {
+                    filter_slice_by_range(parents.as_ref(), &self.wanted_parents_range)
+                })
                 .iter()
                 .copied(),
             Reverse(succ_generation),

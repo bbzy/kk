@@ -221,6 +221,7 @@ pub(crate) async fn shallow_submodules(
     ui: &mut Ui,
     command: &CommandHelper,
     args: &super::shallow::ShallowArgs,
+    cutoff: Option<i64>,
 ) -> Result<(), CommandError> {
     if !command.is_at_head_operation()
         || command.global_args().ignore_working_copy
@@ -247,11 +248,6 @@ pub(crate) async fn shallow_submodules(
         .workspace_helper_readonly_from(ui, workspace)
         .await?;
     if parent.repo().loader().owner_metadata().is_some() {
-        let cutoff = args
-            .before
-            .as_deref()
-            .map(|value| crate::time_util::parse_date_argument(value, command.settings()))
-            .transpose()?;
         let (modules, commits) = submodule::managed_shallow::collect(
             parent.repo(),
             parent.repo_path(),
@@ -272,6 +268,9 @@ pub(crate) async fn shallow_submodules(
         return Ok(());
     }
     let modules = select(&parent, &[])?;
+    let interrupted =
+        jj_lib::migration::owner::pending_repositories(parent.repo_path()).map_err(user_error)?;
+    let owner_path = parent.repo_path().to_owned();
     let mut pending = vec![(parent, modules, String::new())];
     let mut targets = BTreeMap::<PathBuf, ShallowTarget>::new();
     let mut visited = BTreeSet::new();
@@ -366,9 +365,17 @@ pub(crate) async fn shallow_submodules(
         }
     }
 
+    for repository in interrupted {
+        if repository != owner_path && !targets.contains_key(&repository) {
+            return Err(user_error(format!(
+                "Interrupted maintenance in {}. Resume from the workspace with this submodule initialized.",
+                repository.display()
+            )));
+        }
+    }
     for target in targets.values() {
         writeln!(ui.status(), "Submodule {}:", target.label)?;
-        super::shallow::shallow_at(ui, command, args, &target.root, &target.pins).await?;
+        super::shallow::shallow_at(ui, command, args, &target.root, &target.pins, cutoff).await?;
     }
     Ok(())
 }

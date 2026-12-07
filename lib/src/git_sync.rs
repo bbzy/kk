@@ -414,6 +414,7 @@ pub struct GitLock {
 impl GitLock {
     /// Waits for an existing Git operation, then reserves the protected file.
     pub fn acquire(path: std::path::PathBuf, progress: &mut Progress<'_>) -> Result<Self, String> {
+        let started = std::time::Instant::now();
         loop {
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -422,6 +423,12 @@ impl GitLock {
             {
                 Ok(_) => return Ok(Self { path }),
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if started.elapsed() >= std::time::Duration::from_secs(10) {
+                        return Err(format!(
+                            "Timed out waiting for {}. Check whether another Git operation holds this lock.",
+                            path.display()
+                        ));
+                    }
                     progress(ProgressEvent::Waiting(path.display().to_string()))?;
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
@@ -479,6 +486,13 @@ pub fn update_boundaries(
         }
     }
 
+    if boundaries.is_empty() {
+        return match std::fs::remove_file(path.join("shallow")) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.to_string()),
+        };
+    }
     let mut contents = String::new();
     for hex in boundaries {
         contents.push_str(&hex);

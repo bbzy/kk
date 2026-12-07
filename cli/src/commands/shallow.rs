@@ -57,19 +57,39 @@ pub async fn cmd_shallow(
 ) -> Result<(), CommandError> {
     let workspace = command.load_workspace()?;
     if workspace.repo_path().join("shallow-journal").exists() {
-        shallow_at(
+        return shallow_at(
             ui,
             command,
             args,
             workspace.workspace_root(),
             &BTreeSet::new(),
+            None,
         )
-        .await?;
+        .await;
     }
 
-    if let Some(owner) = workspace.repo_loader().owner_metadata()
-        && !jj_lib::submodule::managed_shallow::is_pending(owner)?
+    let configured_cutoff = args
+        .before
+        .as_deref()
+        .map(|value| parse_date_argument(value, command.settings()))
+        .transpose()?;
+    let mut cutoff = configured_cutoff;
+    let mut legacy_module_retry = false;
+    let owner = workspace.repo_loader().owner_metadata();
+    let module_pending = owner
+        .map(|owner| jj_lib::submodule::managed_shallow::is_pending(owner))
+        .transpose()?
+        .unwrap_or(false);
+    if let Some(owner) = owner
+        && module_pending
     {
+        if let Some(frozen) = jj_lib::submodule::managed_shallow::resume_cutoff(owner)? {
+            cutoff = frozen;
+        } else {
+            legacy_module_retry = true;
+        }
+    }
+    if owner.is_some() && !module_pending {
         // Reject stale root workspaces before preparing module maintenance.
         // Keep collection module-first so preview and execution see identical
         // parent gitlink pins. This preflight does not traverse root history.
@@ -80,17 +100,22 @@ pub async fn cmd_shallow(
             workspace.workspace_root(),
             &BTreeSet::new(),
             true,
+            cutoff,
         )
         .await?;
     }
 
-    super::submodule::shallow_submodules(ui, command, args).await?;
+    super::submodule::shallow_submodules(ui, command, args, cutoff).await?;
+    if legacy_module_retry {
+        return Ok(());
+    }
     shallow_at(
         ui,
         command,
         args,
         workspace.workspace_root(),
         &BTreeSet::new(),
+        cutoff,
     )
     .await
 }
@@ -102,8 +127,9 @@ pub(crate) async fn shallow_at(
     args: &ShallowArgs,
     root: &Path,
     extra_pins: &BTreeSet<CommitId>,
+    cutoff: Option<i64>,
 ) -> Result<(), CommandError> {
-    shallow_at_impl(ui, command, args, root, extra_pins, false).await
+    shallow_at_impl(ui, command, args, root, extra_pins, false, cutoff).await
 }
 
 async fn shallow_at_impl(
@@ -113,12 +139,8 @@ async fn shallow_at_impl(
     root: &Path,
     extra_pins: &BTreeSet<CommitId>,
     preflight_only: bool,
+    cutoff: Option<i64>,
 ) -> Result<(), CommandError> {
-    let cutoff = args
-        .before
-        .as_deref()
-        .map(|value| parse_date_argument(value, command.settings()))
-        .transpose()?;
     if !command.is_at_head_operation()
         || command.global_args().ignore_working_copy
         || command.global_args().no_integrate_operation
@@ -186,17 +208,20 @@ async fn shallow_at_impl(
                 )));
             }
             let env = command.workspace_environment(ui, &ws)?;
-            let prefixes = env.new_id_prefix_context();
-            let ids: BTreeSet<_> = RevsetExpressionEvaluator::new(
-                repo.as_ref(),
-                command.revset_extensions().clone(),
-                &prefixes,
-                env.immutable_expression(),
-            )
-            .evaluate_to_commit_ids().await?
-            .try_collect()
-            .await?;
-            immutable.retain(|id| ids.contains(id));
+            if !preflight_only {
+                let prefixes = env.new_id_prefix_context();
+                let ids: BTreeSet<_> = RevsetExpressionEvaluator::new(
+                    repo.as_ref(),
+                    command.revset_extensions().clone(),
+                    &prefixes,
+                    env.immutable_expression(),
+                )
+                .evaluate_to_commit_ids()
+                .await?
+                .try_collect()
+                .await?;
+                immutable.retain(|id| ids.contains(id));
+            }
             let expected_tree = repo.store().get_commit(expected)?.tree();
             let mut locked = ws.start_working_copy_mutation().await?;
             let old_operation = locked.locked_wc().old_operation_id().clone();

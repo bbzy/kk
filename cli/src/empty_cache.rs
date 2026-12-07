@@ -376,7 +376,7 @@ async fn process_request(path: &Path) -> Result<(), Box<dyn std::error::Error>> 
     }
     maintenance.unlock()?;
     for id in request.commits {
-        if maintenance.try_lock_shared().is_err() || !cache.history_is_current() {
+        if maintenance.try_lock_shared().is_err() || !cache.history_is_current(repo.store()) {
             return Ok(());
         }
         // Operation GC may have removed the snapshot between two calculations.

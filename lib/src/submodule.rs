@@ -125,8 +125,14 @@ impl PinCollector {
                     pending.push((dir.join(name), ids));
                 } else {
                     for value in values.iter().flatten() {
-                        if let TreeValue::GitSubmodule(id) = value {
-                            pins.insert(id.clone());
+                        match value {
+                            TreeValue::GitSubmodule(id) => {
+                                pins.insert(id.clone());
+                            }
+                            TreeValue::Tree(id) => {
+                                pending.push((dir.join(name), Merge::resolved(id.clone())))
+                            }
+                            _ => {}
                         }
                     }
                 }

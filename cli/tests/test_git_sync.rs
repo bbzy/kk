@@ -114,10 +114,10 @@ fn exact_selection_remains_shallow_and_can_deepen(format: &str) {
             .is_empty()
     );
     dir.run_jj(["sync-to-git", "::@-"]).success();
-    assert!(
-        std::fs::read_to_string(dir.root().join(".git/shallow"))
-            .unwrap()
-            .is_empty()
+    assert!(!dir.root().join(".git/shallow").exists());
+    assert_eq!(
+        git(dir.root(), &["rev-parse", "--is-shallow-repository"]).trim(),
+        "false"
     );
     assert!(git(dir.root(), &["for-each-ref"]).is_empty());
 }

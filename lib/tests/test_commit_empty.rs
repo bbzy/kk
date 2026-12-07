@@ -571,7 +571,7 @@ fn test_empty_cache_merge_options_and_history_context() -> TestResult {
     let id = commit.id();
     store.empty_cache().unwrap().put(&commit, true);
     let original_context = store.empty_cache().unwrap().context().to_owned();
-    assert!(store.empty_cache().unwrap().history_is_current());
+    assert!(store.empty_cache().unwrap().history_is_current(store));
     let mut config = testutils::base_user_config();
     let mut layer = ConfigLayer::empty(ConfigSource::User);
     layer.set_value("merge.same-change", "keep")?;
@@ -591,7 +591,7 @@ fn test_empty_cache_merge_options_and_history_context() -> TestResult {
         backend.git_repo().shallow_file()?,
         format!("{}\n", id.hex()),
     )?;
-    assert!(!store.empty_cache().unwrap().history_is_current());
+    assert!(!store.empty_cache().unwrap().history_is_current(store));
     let changed = test_repo
         .env
         .load_repo_at_head(repo.settings(), test_repo.repo_path());

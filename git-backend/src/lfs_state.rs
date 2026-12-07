@@ -170,7 +170,12 @@ impl State {
             ),
             (None, None) => DerivedDataStore::new_lfs(repository),
         };
-        let mut context = match std::fs::read(git.join("shallow")) {
+        let mut context = match std::fs::read(
+            backend
+                .git_repo()
+                .shallow_file()
+                .map_err(io::Error::other)?,
+        ) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(err) => return Err(err),
@@ -764,7 +769,12 @@ fn shared(backend: &GitBackend) -> io::Result<&Mutex<State>> {
 
 fn history_state(backend: &GitBackend) -> io::Result<std::sync::MutexGuard<'_, State>> {
     let mut state = shared(backend)?.lock().unwrap();
-    let mut inputs = match std::fs::read(backend.git_repo_path().join("shallow")) {
+    let mut inputs = match std::fs::read(
+        backend
+            .git_repo()
+            .shallow_file()
+            .map_err(io::Error::other)?,
+    ) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(err) => return Err(err),
@@ -2713,7 +2723,9 @@ mod tests {
         assert_eq!(read_parents()?, vec![parent]);
         write_shallow(&format!("{child}\n"), 1)?;
         assert!(read_parents()?.is_empty());
+        let cut_inputs = history_state(&backend)?.history_inputs.clone();
         write_shallow(&format!("{parent}\n"), 2)?;
+        assert_ne!(history_state(&backend)?.history_inputs, cut_inputs);
         assert_eq!(read_parents()?, vec![parent]);
         write_shallow("invalid boundary\n", 3)?;
         assert!(read_parents().is_err());

@@ -192,7 +192,9 @@ pub async fn cmd_fetch(
     command: &CommandHelper,
     args: &FetchArgs,
 ) -> Result<(), CommandError> {
-    if args.unshallow && command.global_args().no_integrate_operation {
+    if (args.unshallow || args.snapshot || args.depth.is_some() || !args.commits.is_empty())
+        && command.global_args().no_integrate_operation
+    {
         // TODO: Remove this restriction by fetching remote refs in memory or
         // into a temporary namespace.
         return Err(cli_error("--no-integrate-operation is not respected"));
@@ -301,6 +303,7 @@ pub async fn cmd_fetch(
     let shallow_path = get_git_backend(tx.repo().store())?
         .git_repo_path()
         .join("shallow");
+    let resuming = restoration.as_ref().is_some_and(|(path, _)| path.exists());
     let old_boundaries = if let Some((path, journal)) = &mut restoration {
         let boundaries = read_boundaries(&shallow_path)?;
         if journal.since.is_some() && journal.baseline.is_none() {
@@ -358,6 +361,7 @@ pub async fn cmd_fetch(
             // Even with identical boundaries, an earlier stage or remote may have
             // published native refs that the kk transaction still needs to import.
             if let (Some((path, _)), Some(before)) = (&restoration, &old_boundaries)
+                && !resuming
                 && *before == read_boundaries(&shallow_path)?
                 && !remote_ref_exprs.iter().any(|(remote, expr)| {
                     git_fetch.has_unimported_refs(remote, expr).unwrap_or(true)
@@ -370,14 +374,20 @@ pub async fn cmd_fetch(
     }
 
     let advertised_bookmarks = git_fetch.advertised_bookmarks().clone();
-    let import_stats = if let Some(before) = old_boundaries {
+    let partial_graph = backend
+        .history_graph()?
+        .is_some_and(|graph| !graph.missing.is_empty());
+    let import_stats = if old_boundaries.is_some() || partial_graph {
         let mut pending_import = git_fetch.into_import();
         drop(tx);
-        if args.since.is_none() {
+        if args.unshallow && args.since.is_none() {
             shallow::reconnect_complete_boundaries(backend)?;
         }
         let after = read_boundaries(&shallow_path)?;
-        if before != after {
+        if old_boundaries
+            .as_ref()
+            .is_some_and(|before| *before != after)
+        {
             reindex_unshallow(command)?;
         }
         // Reopen even when no boundary changed: a previous interrupted attempt
@@ -385,9 +395,14 @@ pub async fn cmd_fetch(
         workspace_command = command.workspace_helper_no_snapshot(ui).await?;
         let backend = get_git_backend(workspace_command.repo().store())?;
         let mut state = backend.history_state()?.clone();
-        if state.reconcile_native_history(backend)? {
-            backend.save_history_state(&state)?;
+        let baseline = restoration
+            .as_ref()
+            .and_then(|(_, journal)| journal.baseline.as_ref());
+        if state.reconcile_with_heads(backend, baseline.map(RestoreBaseline::heads))? {
+            // Invalidate the old projection before publishing newly traversable edges.
             reindex_unshallow(command)?;
+            state.write_git_boundaries(backend.git_repo_path())?;
+            backend.save_history_state(&state)?;
             workspace_command = command.workspace_helper_no_snapshot(ui).await?;
         }
         if !after.is_empty() && args.since.is_some() {
@@ -395,7 +410,7 @@ pub async fn cmd_fetch(
                 ui.status(),
                 "Some history remains shallow after date-limited restoration."
             )?;
-        } else if !after.is_empty() {
+        } else if args.unshallow && !after.is_empty() {
             writeln!(
                 ui.warning_default(),
                 "Some history remains shallow; the selected remotes did not provide all ancestors."
@@ -448,7 +463,8 @@ async fn fetch_partial(
     let request = serde_json::to_value(args).map_err(user_error)?;
     let repository = command.workspace_loader()?.repo_path();
     command.lock_repository(repository)?;
-    jj_lib::bundle::snapshot::verify_fetch_request(repository, &request).map_err(user_error)?;
+    let resume = jj_lib::bundle::snapshot::verify_import_request(repository, Some(&request))
+        .map_err(user_error)?;
     let mut workspace = command.load_workspace()?;
     if jj_lib::bundle::snapshot::recover_boundaries(workspace.repo_path(), workspace.repo_loader())
         .map_err(user_error)?
@@ -458,6 +474,10 @@ async fn fetch_partial(
         jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo)
             .await
             .map_err(user_error)?;
+        writeln!(ui.status(), "Resumed partial history publication.")?;
+        return Ok(());
+    }
+    if resume {
         writeln!(ui.status(), "Resumed partial history publication.")?;
         return Ok(());
     }
@@ -478,11 +498,13 @@ async fn fetch_partial(
     let branch = match args.branches.as_deref() {
         Some([branch]) => {
             let expr = parse_union_name_patterns(ui, [branch])?;
-            let exact: Vec<_> = expr.exact_strings().collect();
-            if exact.len() != 1 || !expr.to_matcher().is_match(exact[0]) {
+            let StringExpression::Pattern(pattern) = expr else {
                 return Err(user_error("Partial fetch requires one exact branch name"));
-            }
-            Some(exact[0].to_owned())
+            };
+            let Some(exact) = pattern.as_exact() else {
+                return Err(user_error("Partial fetch requires one exact branch name"));
+            };
+            Some(exact.to_owned())
         }
         None if !args.commits.is_empty() => None,
         _ => {
@@ -511,11 +533,7 @@ async fn fetch_partial(
     let result = jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo)
         .await
         .map_err(user_error)?;
-    writeln!(
-        ui.status(),
-        "Fetched {} snapshots; missing parent history remains shallow.",
-        result.commits
-    )?;
+    writeln!(ui.status(), "Fetched {} snapshots.", result.commits)?;
     Ok(())
 }
 

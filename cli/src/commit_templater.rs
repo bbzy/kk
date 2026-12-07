@@ -1923,14 +1923,10 @@ impl TreeDiff {
         commit: &Commit,
         matcher: Rc<dyn Matcher>,
     ) -> BackendResult<Self> {
-        let mut copy_records = CopyRecords::default();
-        for parent in commit.parent_ids() {
-            let records =
-                diff_util::get_copy_records(repo.store(), parent, commit.id(), &*matcher).await?;
-            copy_records.add_records(records);
-        }
+        let (from_tree, copy_records) =
+            diff_util::commit_patch_inputs(repo, commit, &*matcher).await?;
         Ok(Self {
-            from_tree: commit.parent_tree(repo.index()).await?,
+            from_tree,
             to_tree: commit.tree(),
             matcher,
             copy_records: Rc::new(copy_records),
@@ -2606,10 +2602,10 @@ fn register_cryptographic_signature_methods(table: &mut CommitTemplateSymbolTabl
 
 #[derive(Debug, Clone)]
 pub struct AnnotationLine {
-    pub commit: Commit,
+    pub commit: Option<Commit>,
     pub content: BString,
     pub line_number: usize,
-    pub original_line_number: usize,
+    pub original_line_number: Option<usize>,
     pub first_line_in_hunk: bool,
     pub hunk_index: usize,
 }
@@ -2644,8 +2640,8 @@ fn register_annotation_line_methods(table: &mut CommitTemplateSymbolTable<'_>) {
         "original_line_number",
         |_language, _diagnostics, _build_ctx, self_property, function| {
             function.expect_no_arguments()?;
-            let out_property =
-                self_property.and_then(|line| Ok(i64::try_from(line.original_line_number)?));
+            let out_property = self_property
+                .and_then(|line| Ok(line.original_line_number.map(i64::try_from).transpose()?));
             Ok(out_property.into_dyn_wrapped())
         },
     );

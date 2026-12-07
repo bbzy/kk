@@ -717,7 +717,6 @@ pub async fn stage_fetch(
 
     crate::git::validate_remote_name(remote).map_err(|err| invalid(err.to_string()))?;
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
-    let repo_path = backend.git_repo_path().parent().unwrap().parent().unwrap();
     let ctx = GitSubprocessContext::from_git_backend(backend, options);
     let mut targets = BTreeSet::new();
     let mut remote_ref = None;
@@ -763,6 +762,16 @@ pub async fn stage_fetch(
     ctx.quarantine_config(&staging)
         .map_err(|err| invalid(err.to_string()))?;
     let mut command = ctx.at_git_dir(staging.clone()).create_command();
+    // The flattened config already includes the source system, global and
+    // command scopes, including conditional includes resolved at the source.
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_COUNT", "0")
+        .env_remove("GIT_CONFIG_PARAMETERS");
     command
         .args([
             "fetch",
@@ -802,11 +811,16 @@ pub async fn stage_fetch(
         }
         let id = CommitId::from_bytes(oid.as_bytes());
         let commit = read_bundle_commit(&staged, &id)?;
-        let roots = commit
+        let mut roots = commit
             .root_tree
             .iter()
             .map(|id| parse_oid(&id.hex(), repo.store().commit_id_length()))
             .collect::<Result<Vec<_>>>()?;
+        roots.push(
+            raw.tree_id()
+                .map_err(|err| invalid(err.to_string()))?
+                .detach(),
+        );
         objects.extend(tree_objects(&staged, roots)?);
         objects.insert(oid);
         metadata.push((id, commit));
@@ -824,6 +838,17 @@ pub async fn stage_fetch(
             .map_err(|err| invalid(err.to_string()))?;
     }
     backend.import_bundle_metadata(&metadata)?;
+    stage_selected(repo, &selected, remote_ref, Some(request)).await
+}
+
+pub(super) async fn stage_selected(
+    repo: &ReadonlyRepo,
+    selected: &BTreeSet<CommitId>,
+    remote_ref: Option<(String, String)>,
+    request: Option<serde_json::Value>,
+) -> Result<()> {
+    let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
+    let repo_path = backend.git_repo_path().parent().unwrap().parent().unwrap();
     let mut state = if repo.loader().owner_metadata().is_some() {
         backend.history_state()?.clone()
     } else {
@@ -831,8 +856,8 @@ pub async fn stage_fetch(
     };
     let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
     retained.extend(selected.iter().cloned());
-    backend.validate_snapshots(&selected)?;
-    state.set_retained(&live, &retained)?;
+    backend.validate_snapshots(selected)?;
+    state.set_retained(&backend.git_repo(), &retained)?;
     let boundaries = state
         .graph
         .as_ref()
@@ -851,7 +876,7 @@ pub async fn stage_fetch(
             reindex: true,
             state: Some(state),
             remote_ref,
-            fetch_request: Some(request),
+            fetch_request: request,
             modules: Vec::new(),
             patches: BTreeMap::new(),
             patch_view_before: None,
@@ -869,7 +894,6 @@ pub async fn stage_local_git(
     progress: &mut crate::git_sync::Progress<'_>,
 ) -> Result<()> {
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
-    let repo_path = backend.git_repo_path().parent().unwrap().parent().unwrap();
     if staged.object_hash() != backend.git_repo().object_hash() {
         return Err(invalid("Git and kk use different object hash algorithms"));
     }
@@ -912,53 +936,23 @@ pub async fn stage_local_git(
         "Updating kk shallow history",
     ))
     .map_err(invalid)?;
-    let mut state = if repo.loader().owner_metadata().is_some() {
-        backend.history_state()?.clone()
-    } else {
-        ShallowState::load(repo_path)?
-    };
-    let mut retained: BTreeSet<_> = shallow::collect_history(repo).await?.into_keys().collect();
-    retained.extend(selected.iter().cloned());
     progress(crate::git_sync::ProgressEvent::Stage(
         "Verifying imported snapshots",
     ))
     .map_err(invalid)?;
-    backend.validate_snapshots(&selected)?;
-    state.set_retained(&live, &retained)?;
-    let boundaries = state
-        .graph
-        .as_ref()
-        .expect("calculated graph")
-        .missing
-        .keys()
-        .cloned()
-        .collect();
-    progress(crate::git_sync::ProgressEvent::Stage(
-        "Writing import recovery journal",
-    ))
-    .map_err(invalid)?;
-    save_journal(
-        repo,
-        repo_path,
-        Journal {
-            commits: selected.iter().map(|id| id.hex()).collect(),
-            boundaries,
-            payloads: 0,
-            reindex: true,
-            state: Some(state),
-            remote_ref: None,
-            fetch_request: None,
-            modules: Vec::new(),
-            patches: BTreeMap::new(),
-            patch_view_before: None,
-        },
-        Cancellation::default(),
-    )?;
-    Ok(())
+    stage_selected(repo, &selected, None, None).await
+}
+
+/// Checks the selection without resuming an interrupted finite fetch.
+pub fn verify_fetch_request(repo_path: &Path, request: &serde_json::Value) -> Result<()> {
+    verify_import_request(repo_path, Some(request)).map(|_| ())
 }
 
 /// Refuses to resume a different publication through a partial fetch request.
-pub fn verify_fetch_request(repo_path: &Path, request: &serde_json::Value) -> Result<()> {
+pub fn verify_import_request(
+    repo_path: &Path,
+    request: Option<&serde_json::Value>,
+) -> Result<bool> {
     let metadata_path = repo_path.join("metadata.db");
     if metadata_path.try_exists()? {
         if let Some(pending) = crate::metadata::MetadataStore::inspect_preparation(&metadata_path)
@@ -976,20 +970,20 @@ pub fn verify_fetch_request(repo_path: &Path, request: &serde_json::Value) -> Re
     }
     let bytes = match fs::read(repo_path.join(JOURNAL)) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(err.into()),
     };
     let journal: Journal = serde_json::from_slice(&bytes)?;
     verify_journal_request(&journal, request)
 }
 
-fn verify_journal_request(journal: &Journal, request: &serde_json::Value) -> Result<()> {
-    if journal.fetch_request.as_ref() != Some(request) {
+fn verify_journal_request(journal: &Journal, request: Option<&serde_json::Value>) -> Result<bool> {
+    if journal.fetch_request.as_ref() != request {
         return Err(invalid(
             "Interrupted history import; repeat the original command and selection",
         ));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Installs journaled boundaries and invalidates cached graph indices. The caller
@@ -1072,13 +1066,16 @@ pub async fn publish(repo_path: &Path, repo: &Arc<ReadonlyRepo>) -> Result<Apply
             "partial fetch",
         )
         .map_err(|err| invalid(err.to_string()))?;
-        crate::git::import_refs(
+        let selected_ref = crate::git::parse_git_ref(jj_core::ref_name::GitRefName::new(name))
+            .ok_or_else(|| invalid("Invalid partial fetch reference"))?;
+        crate::git::import_some_refs(
             tx.repo_mut(),
             &crate::git::GitImportOptions {
                 abandon_unreachable_commits: false,
                 record_synthetic_predecessors: false,
                 remote_auto_track_bookmarks: Default::default(),
             },
+            |kind, symbol| (kind, symbol) == selected_ref,
         )
         .await
         .map_err(|err| invalid(err.to_string()))?;

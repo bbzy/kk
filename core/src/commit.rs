@@ -280,7 +280,9 @@ impl Commit {
     /// A commit is discardable if it has no change from its parent, and an
     /// empty description.
     pub async fn is_discardable(&self, index: &dyn Index) -> BackendResult<bool> {
-        Ok(self.description().is_empty() && self.is_empty(index).await?)
+        Ok(self.description().is_empty()
+            && self.missing_parent_ids()?.is_empty()
+            && self.is_empty(index).await?)
     }
 
     /// A quick way to just check if a signature is present.
@@ -521,6 +523,11 @@ fn require_complete_merge_bases(
     // Older missing edges cannot change the best common ancestors. With multiple
     // bases an edge must be below every base, since it could otherwise hide an
     // ancestry relationship between the visible bases.
+    if let [base] = bases
+        && inputs.contains(base)
+    {
+        return Ok(());
+    }
     let heads = Box::new(ResolvedExpression::Commits(inputs.to_vec()));
     if bases.is_empty() {
         return check_parent_edges(

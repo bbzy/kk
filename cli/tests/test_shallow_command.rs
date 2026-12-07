@@ -1761,6 +1761,15 @@ fn test_fetch_unshallow_recovers_changed_boundaries_and_failed_reindex() {
         "{mismatched}"
     );
 
+    let failed = work.run_jj([
+        "--config=git.executable-path='missing-git-binary'",
+        "fetch",
+        "--unshallow",
+    ]);
+    assert!(!failed.status.success());
+    assert!(repo_path.join("unshallow-journal").is_file());
+    assert!(!work.run_jj(["status"]).status.success());
+
     let segments = repo_path.join("index/segments");
     let saved = repo_path.join("saved-segments");
     fs::rename(&segments, &saved).unwrap();
@@ -1996,6 +2005,24 @@ fn test_shallow_before_keeps_the_cutoff_commit(before: &str) {
     assert!(backing.find_commit(commits[2]).is_ok());
 }
 
+#[test]
+fn test_dated_shallow_recovery_stops_after_journal() {
+    let env = TestEnvironment::default();
+    let (_, commits) = setup_dated(&env, "sha1", None);
+    let work = env.work_dir("repo");
+    let failed = work.run_jj([
+        "--config=git.executable-path='missing-git-binary'",
+        "shallow",
+        "--before",
+        "2001-01-20",
+    ]);
+    assert!(!failed.status.success());
+    work.run_jj(["shallow"]).success();
+    let git = git::open(work.git_dir());
+    assert!(git.find_commit(commits[1]).is_err());
+    assert!(git.find_commit(commits[2]).is_ok());
+}
+
 #[test_case("sha1", false)]
 #[test_case("sha256", false)]
 #[test_case("sha1", true)]
@@ -2065,14 +2092,18 @@ fn test_fetch_unshallow_since_preserves_complete_history() {
     assert!(!work.git_dir().join("shallow").exists());
 }
 
-#[test]
-fn test_fetch_unshallow_since_connects_a_new_merge_to_existing_parents() {
+#[test_case(false)]
+#[test_case(true)]
+fn test_fetch_unshallow_since_connects_a_new_merge_to_existing_parents(partial: bool) {
     let env = TestEnvironment::default();
-    let (remote, commits) = setup_dated(&env, "sha1", None);
+    let (remote, commits) = setup_dated(&env, "sha1", partial.then_some("1"));
     let work = env.work_dir("repo");
     let tree = remote.find_commit(commits[3]).unwrap().tree().unwrap().id;
     let side = git::write_commit(&remote, "refs/heads/side", tree, "old side", &[commits[1]]);
-    work.run_jj(["fetch", "--branch", "side"]).success();
+    if !partial {
+        work.run_jj(["fetch", "--branch", "side"]).success();
+    }
+    let original_parent = target(&work, "@-");
     let output = std::process::Command::new("git")
         .arg("--git-dir")
         .arg(remote.path())
@@ -2097,9 +2128,22 @@ fn test_fetch_unshallow_since_connects_a_new_merge_to_existing_parents() {
     assert!(output.status.success(), "{output:?}");
     let merge = gix::ObjectId::from_hex(output.stdout.trim_ascii()).unwrap();
     set_ref(&remote, "refs/heads/master", merge);
-    work.run_jj(["fetch", "--unshallow", "--since", "2001-02-10"])
-        .success();
+    work.run_jj([
+        "fetch",
+        "--unshallow",
+        "--since",
+        "2001-02-10",
+        "-b",
+        "master",
+    ])
+    .success();
     assert_eq!(target(&work, "master@origin"), merge.to_string());
+    if partial {
+        assert_eq!(target(&work, "parents(master@origin)"), original_parent);
+        assert_eq!(target(&work, "@-"), original_parent);
+        assert_eq!(work.read_file("file"), "dated");
+        return;
+    }
     let history = dated_history(&work);
     assert_eq!(history.lines().count(), 6, "{history}");
     assert!(history.contains("old side"), "{history}");
@@ -2321,11 +2365,11 @@ fn test_shallow_exact_diffs_use_available_merge_bases() {
             "-r",
             &left.to_string(),
             "-T",
-            "commit.commit_id()",
+            "if(commit, commit.commit_id(), 'unknown') ++ if(original_line_number, ' has line')",
             "file",
         ])
         .success();
-    assert_eq!(annotation.stdout.raw(), "0".repeat(40));
+    assert_eq!(annotation.stdout.raw(), "unknown");
     assert_eq!(target(&work, "root() & empty()"), "0".repeat(40));
 }
 
@@ -2438,11 +2482,20 @@ fn test_partial_fetch_reconnects_merge_parents_independently() {
         target(&work, &format!("parents({})", m.commit_id)),
         "0".repeat(40)
     );
-    work.run_jj(["fetch", "--commit", &p.commit_id.to_string()])
+    work.run_jj(["fetch", "--commit", &q.commit_id.to_string()])
         .success();
     assert_eq!(
         target(&work, &format!("parents({})", m.commit_id)),
-        p.commit_id.to_string()
+        q.commit_id.to_string()
+    );
+    assert_eq!(target(&work, &format!("first_parent({})", m.commit_id)), "");
+    assert_eq!(
+        target(&work, &format!("first_ancestors({})", m.commit_id)),
+        m.commit_id.to_string()
+    );
+    assert_eq!(
+        target(&work, &format!("{} & merges()", m.commit_id)),
+        m.commit_id.to_string()
     );
     let raw = git::open(work.git_dir())
         .find_commit(m.commit_id)
@@ -2457,9 +2510,9 @@ fn test_partial_fetch_reconnects_merge_parents_independently() {
     let graph = work.run_jj(["log", "-r", &m.commit_id.to_string(), "-T", "commit_id"]);
     graph.success();
     work.run_jj(["util", "gc"]).success();
-    assert!(git::open(work.git_dir()).find_commit(p.commit_id).is_ok());
-    assert!(git::open(work.git_dir()).find_commit(q.commit_id).is_err());
-    work.run_jj(["fetch", "--commit", &q.commit_id.to_string()])
+    assert!(git::open(work.git_dir()).find_commit(q.commit_id).is_ok());
+    assert!(git::open(work.git_dir()).find_commit(p.commit_id).is_err());
+    work.run_jj(["fetch", "--commit", &p.commit_id.to_string()])
         .success();
     let parents = work
         .run_jj([
@@ -2548,9 +2601,20 @@ fn test_partial_fetch_rejects_invalid_selection_without_publication() {
     let work = env.work_dir("repo");
     work.run_jj(["shallow"]).success();
     let before = metadata_files(&work.root().join(".kk/repo/store"));
+    let repo = work.root().join(".kk/repo");
+    let state = serde_json::to_value(history_state(&repo)).unwrap();
+    let op = work.current_operation_id();
     for args in [
         vec!["fetch", "--snapshot"],
         vec!["fetch", "-b", "*", "--snapshot"],
+        vec!["fetch", "-b", "master | some-*", "--snapshot"],
+        vec![
+            "--no-integrate-operation",
+            "fetch",
+            "-b",
+            "master",
+            "--snapshot",
+        ],
         vec!["fetch", "--commit", "bad"],
         vec![
             "fetch",
@@ -2562,6 +2626,10 @@ fn test_partial_fetch_rejects_invalid_selection_without_publication() {
     ] {
         assert!(!work.run_jj(args).status.success());
     }
+    assert_eq!(work.current_operation_id(), op);
+    assert_eq!(serde_json::to_value(history_state(&repo)).unwrap(), state);
+    assert!(!repo.join(jj_lib::bundle::snapshot::JOURNAL).exists());
+    assert!(jj_lib::metadata::MetadataStore::inspect_preparation(&repo.join("metadata.db")).unwrap().is_none());
     assert_eq!(metadata_files(&work.root().join(".kk/repo/store")), before);
     assert_eq!(target(&work, "master@origin"), fixture.tip.to_string());
 }
@@ -2591,6 +2659,9 @@ fn test_partial_fetch_recovery_requires_the_same_selection() {
             .status
             .success()
     );
+    assert!(path.exists());
+    let wrong = work.run_jj(["bundle", "apply", "missing.kkbundle"]);
+    assert!(!wrong.status.success());
     assert!(path.exists());
     work.run_jj(["fetch", "-b", "master", "--snapshot"])
         .success();
@@ -2638,14 +2709,14 @@ fn test_partial_fetch_resolves_relative_config_includes_at_source() {
     fs::write(
         work.git_dir().join("extra.conf"),
         format!(
-            "[remote \"origin\"]\nurl = {}\n",
+            "[remote \"included\"]\nurl = {}\n",
             fixture.remote.path().display()
         ),
     )
     .unwrap();
-    work.run_jj(["fetch", "-b", "master", "--snapshot"])
+    work.run_jj(["fetch", "--remote", "included", "-b", "master", "--snapshot"])
         .success();
-    assert_eq!(target(&work, "master@origin"), fixture.tip.to_string());
+    assert_eq!(target(&work, "master@included"), fixture.tip.to_string());
 }
 
 #[test]

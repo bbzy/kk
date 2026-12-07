@@ -359,7 +359,10 @@ fn native_refs_are_published(
         .map_err(io::Error::other)?
     {
         let mut reference = reference.map_err(io::Error::other)?;
-        if reference.name().as_bstr().starts_with(b"refs/jj/keep/") {
+        let name = reference.name().as_bstr();
+        if name.starts_with(b"refs/jj/keep/")
+            || name.starts_with(crate::git_backend::GitBackend::PATCH_REF_NAMESPACE.as_bytes())
+        {
             continue;
         }
         let Ok(commit) = reference.peel_to_commit() else {

@@ -16,7 +16,6 @@ use clap_complete::ArgValueCandidates;
 use clap_complete::ArgValueCompleter;
 use jj_lib::annotate::FileAnnotation;
 use jj_lib::annotate::FileAnnotator;
-use jj_lib::annotate::LineOrigin;
 use jj_lib::backend::MergedTreeValueExt as _;
 use jj_lib::repo::Repo;
 use jj_lib::revset::RevsetExpression;
@@ -111,43 +110,35 @@ pub(crate) async fn cmd_file_annotate(
 
     ui.request_pager();
     ui.with_buffered_stdout_formatter(async |formatter| {
-        render_file_annotation(repo.as_ref(), formatter, &template, &annotation).await
+        render_file_annotation(formatter, &template, &annotation).await
     })
     .await
 }
 
 async fn render_file_annotation(
-    repo: &dyn Repo,
     formatter: &mut dyn Formatter,
     template_render: &TemplateRenderer<'_, AnnotationLine>,
     annotation: &FileAnnotation,
 ) -> Result<(), CommandError> {
     let mut last_id = None;
     let mut hunk_number = 0;
-    // At least in cases where the repository was jj-initialized shallowly,
-    // then unshallow'd with git, some changes will not have a commit id
-    // because kk does not import the unshallow'd commits. So we default
-    // to the root commit for now.
-    let default_line_origin = LineOrigin {
-        commit: repo.store().root_commit().await,
-        line_number: 0,
-    };
-    for (line_number, (line_origin, content)) in annotation.line_origins().enumerate() {
-        let line_origin = line_origin.unwrap_or(&default_line_origin);
-        let first_line_in_hunk = last_id != Some(line_origin.commit.id());
+    for (line_number, (origin, content)) in annotation.line_origins().enumerate() {
+        let origin = origin.ok();
+        let id = origin.map(|line| line.commit.id());
+        let first_line_in_hunk = last_id != Some(id);
         if first_line_in_hunk {
             hunk_number += 1;
         }
         let annotation_line = AnnotationLine {
-            commit: line_origin.commit.clone(),
+            commit: origin.map(|line| line.commit.clone()),
             content: content.to_owned(),
             line_number: line_number + 1,
-            original_line_number: line_origin.line_number + 1,
+            original_line_number: origin.map(|line| line.line_number + 1),
             first_line_in_hunk,
             hunk_index: hunk_number - 1,
         };
         template_render.format(&annotation_line, formatter)?;
-        last_id = Some(line_origin.commit.id());
+        last_id = Some(id);
     }
 
     Ok(())

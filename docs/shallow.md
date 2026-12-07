@@ -49,7 +49,11 @@ once; never-initialized children are skipped without downloading. Existing owner
 history pins protect locally available child commits. Submodules are processed
 before the owner, preserving their loaded state and local work. Repositories are
 processed sequentially; a failure retains earlier completed cleanup. Resolve the
-error and rerun `kk shallow` to resume.
+error and rerun `kk shallow` to resume the recorded cutoff. For a legacy
+child repository, retry from a workspace where the child is initialized.
+Owner-managed modules protect published pins, tips and unpublished history;
+their collection policy uses recorded child remote heads. The root workspace's
+custom immutable revset applies to root history.
 
 Other kk commands hold shared repository locks; shallow maintenance requires
 an exclusive lock. If interrupted after recording its intent, the repository
@@ -92,7 +96,7 @@ available history; servers may reject requests for unadvertised commit IDs.
 Each request adds to the existing history. Repeating it or requesting a smaller
 depth does not remove snapshots. To add descendants, fetch their IDs or an updated
 branch target. Commit-only requests create no bookmarks. Branch requests update
-only their remote bookmark. Neither changes the working-copy revision or files.
+the selected remote bookmark and reconcile its tracked local bookmark using the ordinary fetch rules. Neither changes the working-copy revision or files.
 Finite requests transfer Git snapshots; LFS downloads and submodule loading
 retain their existing separate behavior.
 
@@ -107,8 +111,7 @@ Explicitly fetched snapshots are not permanently pinned: a later `kk shallow`
 can remove eligible history under its normal publication, immutability and
 reference rules.
 
-The first graph update using independent parent edges upgrades the local store
-marker to `git-partial-history-v2`. Older kk versions reject this store rather
+The first graph update using independent parent edges records the format in the owner metadata database. Legacy stores use the `git-partial-history-v2` store marker. Older kk versions reject this store rather
 than misread its graph. Git objects and the bundle wire format stay unchanged;
 there is no automatic downgrade. The versioned shallow state records missing
 edges, while Git's shallow file conservatively cuts every parent at those

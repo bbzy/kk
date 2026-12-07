@@ -770,7 +770,7 @@ impl CommandHelper {
                 .is_some_and(|matches| matches.subcommand_name() == Some("gc"));
             let result = if shallow
                 || workspace_maintenance
-                || unshallow
+                || self.matches().subcommand_name() == Some("fetch")
                 || snapshot_import
                 || gc
                 || owner_migration
@@ -866,6 +866,10 @@ impl CommandHelper {
                 "Interrupted history restoration; rerun the original `kk fetch --unshallow` \
                  command",
             ));
+        }
+        #[cfg(feature = "git")]
+        if new_phase && snapshot_import && self.matches().subcommand_name() != Some("fetch") {
+            jj_lib::bundle::snapshot::verify_import_request(&path, None).map_err(user_error)?;
         }
         if path.join("bundle-import-journal").exists() && !snapshot_import {
             return Err(user_error(
@@ -2499,17 +2503,19 @@ impl WorkspaceOperationRunner {
                 .await?;
             let mut_repo = tx.repo_mut();
             let new_wc_commit;
-            if wc_immutable {
+            if wc_immutable || !wc_commit.missing_parent_ids()?.is_empty() {
                 new_wc_commit = mut_repo
                     .new_commit(vec![wc_commit.id().clone()], new_tree.clone())
                     .write()
                     .await?;
+                if wc_immutable {
                 event_handler
                     .event(RunnerEvent::SnapshotOnImmutableWorkingCopy {
                         new_wc_commit: new_wc_commit.clone(),
                     })
                     .await
                     .map_err(RunnerError::EventHandling)?;
+                }
             } else {
                 new_wc_commit = mut_repo
                     .rewrite_commit(&wc_commit)

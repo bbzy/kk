@@ -954,6 +954,15 @@ impl DefaultWorkspaceLoader {
                     && crate::shallow::owner_journal(owner)
                         .map_err(|err| recovery_error(err.into()))?
                         .is_some());
+            if pending.is_some() && !shallow && _shallow_recovery == Some(false) {
+                return Err(recovery_error(
+                    std::io::Error::other(
+                        "Cannot preview shallow maintenance during a pending owner operation",
+                    )
+                    .into(),
+                )
+                .into());
+            }
             if shallow && _shallow_recovery != Some(true) {
                 let message = if _shallow_recovery == Some(false) {
                     "Cannot preview interrupted shallow maintenance; run `kk shallow` to resume"

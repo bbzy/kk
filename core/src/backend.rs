@@ -848,6 +848,11 @@ pub trait Backend: Any + Send + Sync + Debug {
         Ok(None)
     }
 
+    /// Reads current published history inputs after reacquiring a maintenance lock.
+    fn current_merge_cache_context(&self) -> BackendResult<Option<MergeCacheContext>> {
+        self.merge_cache_context()
+    }
+
     /// Returns original parent identities when the backend projects its local graph.
     fn raw_parent_ids(&self, _id: &CommitId) -> BackendResult<Option<Vec<CommitId>>> {
         Ok(None)
@@ -855,6 +860,11 @@ pub trait Backend: Any + Send + Sync + Debug {
 
     /// Returns independently missing parent edges in completeness-aware repositories.
     fn missing_parent_ids(&self, _id: &CommitId) -> BackendResult<Vec<CommitId>> {
+        Ok(Vec::new())
+    }
+
+    /// Commits whose original parent list is only partially available.
+    fn incomplete_parent_commits(&self) -> BackendResult<Vec<CommitId>> {
         Ok(Vec::new())
     }
 

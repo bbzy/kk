@@ -70,7 +70,7 @@ fn pin_collector_preserves_conflict_terms() {
     }
 
     assert_eq!(expected, pins[..3].iter().cloned().collect());
-    assert_eq!(collector.into_pins(), expected);
+    assert_eq!(collector.into_pins(), pins.into_iter().collect());
 }
 
 #[cfg(feature = "git")]

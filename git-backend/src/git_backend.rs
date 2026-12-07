@@ -774,7 +774,11 @@ impl GitBackend {
         if let Some(graph) = self.history_graph()?
             && graph.missing.contains_key(&id.hex())
         {
-            return Ok(graph.native.contains(&id.hex()));
+            return Ok(graph.native.contains(&id.hex())
+                && self
+                    .raw_parent_ids(id)?
+                    .iter()
+                    .all(|p| graph.missing[&id.hex()].contains(&p.hex())));
         }
         let git = self.lock_git_repo();
         Ok(self.shallow_root_ids(&git)?.binary_search(id).is_ok())
@@ -2205,8 +2209,57 @@ impl Backend for GitBackend {
         }))
     }
 
+    fn current_merge_cache_context(
+        &self,
+    ) -> BackendResult<Option<jj_core::backend::MergeCacheContext>> {
+        let state = if let Some(scope) = &self.owner_metadata {
+            let path = scope.database_path().map_err(patch_error)?;
+            let database =
+                jj_local_util::metadata::MetadataStore::load(&path, false).map_err(patch_error)?;
+            let bytes = database
+                .snapshot()
+                .map_err(patch_error)?
+                .record(scope.module_id(), scope.workspace_id(), "history", b"state")
+                .map_err(patch_error)?;
+            bytes
+                .map(|b| serde_json::from_slice::<crate::history::ShallowState>(&b))
+                .transpose()
+                .map_err(patch_error)?
+                .unwrap_or_default()
+        } else {
+            crate::history::ShallowState::load(self.repo_path()).map_err(patch_error)?
+        };
+        let git = self.git_repo();
+        Ok(Some(jj_core::backend::MergeCacheContext {
+            repo_path: self.repo_path().to_owned(),
+            shallow_boundary_ids: git
+                .shallow_commits()
+                .map_err(patch_error)?
+                .into_iter()
+                .flat_map(|ids| {
+                    ids.iter()
+                        .map(|id| CommitId::from_bytes(id.as_bytes()))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+            history_graph: serde_json::to_vec(
+                &serde_json::to_value(state.graph).map_err(patch_error)?,
+            )
+            .map_err(patch_error)?,
+        }))
+    }
+
     fn raw_parent_ids(&self, id: &CommitId) -> BackendResult<Option<Vec<CommitId>>> {
         Self::raw_parent_ids(self, id).map(Some)
+    }
+
+    fn incomplete_parent_commits(&self) -> BackendResult<Vec<CommitId>> {
+        Ok(self
+            .history_graph()?
+            .into_iter()
+            .flat_map(|graph| graph.missing.keys())
+            .map(|hex| CommitId::try_from_hex(hex).expect("validated history graph"))
+            .collect())
     }
 
     fn missing_parent_ids(&self, id: &CommitId) -> BackendResult<Vec<CommitId>> {
@@ -2561,9 +2614,11 @@ impl Backend for GitBackend {
         if let Some(graph) = self.history_graph()? {
             for (child, missing) in &graph.missing {
                 let id = CommitId::try_from_hex(child).expect("validated graph ID");
-                let raw = git_repo
-                    .find_commit(validate_git_object_id(&git_repo, &id)?)
-                    .map_err(|err| to_read_object_err(err, &id))?;
+                let oid = validate_git_object_id(&git_repo, &id)?;
+                let Some(object) = git_repo.try_find_object(oid).map_err(patch_error)? else {
+                    continue;
+                };
+                let raw = object.try_into_commit().map_err(patch_error)?;
                 retained_roots.extend(
                     raw.parent_ids()
                         .filter(|parent| !missing.contains(&parent.to_string()))
@@ -2599,6 +2654,25 @@ impl Backend for GitBackend {
         // packed-refs cache should be invalidated without relying on mtime.
         git_repo.refs.force_refresh_packed_buffer().ok();
         drop(git_repo);
+        if let Some(graph) = self.history_graph()? {
+            let git = self.git_repo();
+            let mut state = self.history_state()?.clone();
+            let updated = state.graph.as_mut().expect("loaded graph");
+            for child in graph.missing.keys() {
+                let oid = gix::ObjectId::from_hex(child.as_bytes()).map_err(patch_error)?;
+                if git.try_find_object(oid).map_err(patch_error)?.is_none() {
+                    updated.missing.remove(child);
+                    updated.native.remove(child);
+                }
+            }
+            if updated.missing.len() != graph.missing.len() {
+                updated.generation += 1;
+                self.save_history_state(&state)?;
+                state
+                    .write_git_boundaries(self.git_repo_path())
+                    .map_err(patch_error)?;
+            }
+        }
         self.remove_patch_baselines(|git, id| {
             let oid = validate_git_object_id(git, id)?;
             Ok(git.try_find_object(oid).map_err(patch_error)?.is_none())

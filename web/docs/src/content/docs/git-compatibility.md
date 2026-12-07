@@ -68,13 +68,12 @@ a comparison with Git, including how workflows are different, see the
 * **Shallow clones: Yes.** Use `kk clone --depth N` to limit initial history and
   `kk fetch --unshallow` to restore the history available on the selected remote.
   This also restores commits removed by `kk shallow`, but not its discarded
-  operation history. Ordinary fetch keeps the existing shallow boundaries and
-  discarded-history protection. If the source is shallow, some history remains
+  operation history. Ordinary fetch may restore previously collected objects when a newly fetched reference reaches them. If the source is shallow, some history remains
   unavailable. Existing complete repositories are fetched normally.
   Interrupted restoration can be resumed by repeating the same fetch selection
-  with `--unshallow`. Missing merge parents are recorded independently; available edges remain
+  with `--unshallow` and the original `--since` expression, if used. Relative dates reuse the recorded cutoff. Missing merge parents are recorded independently; available edges remain
   visible. Explicit finite requests use `kk fetch -b BRANCH --snapshot`,
-  `--depth N`, or `kk fetch --commit FULL_ID`. This upgrades the local store
+  `--depth N`, or `kk fetch --commit FULL_ID`. This records the graph format in the owner metadata or legacy store
   marker and requires a version of kk supporting independent parent edges.
 * **git-worktree: No.** However, there's native support for multiple working
   copies backed by a single repo. See the `jj workspace` family of commands.
@@ -238,8 +237,7 @@ once, with all their active workspace baselines checked and updated.
 Locally available gitlinks in the owner's existing indexed history, including
 hidden history and conflicting pins, are conservatively protected. Child
 repositories are processed before the owner, so pins from the history present at
-the start of the command remain protected for this pass. Child mutable
-and unpublished work remains protected. Cleanup resets each child's old operation
+the start of the command remain protected for this pass. Legacy child workspaces protect mutable history using their immutable-heads policy. Owner-managed modules protect pins, required tips and unpublished work. Published ancestors outside that set are eligible even when the root workspace uses a custom immutable-heads policy. Cleanup resets each child's old operation
 history and does not remove LFS payloads. Repositories are processed sequentially;
 if a later repository fails, earlier cleanup remains completed. Retry the same
 command after resolving the error to resume interrupted cleanup.

@@ -210,18 +210,32 @@ pub fn verify_saved(
 
 /// Captures comparison inputs from a commit without an operation index.
 pub(crate) async fn capture_from_store(commit: &Commit) -> BackendResult<PatchBaseline> {
+    let mut index = DefaultMutableIndex::for_store(commit.store());
+    capture_with_store_index(commit, &mut index).await
+}
+
+pub(crate) async fn capture_with_store_index(
+    commit: &Commit,
+    index: &mut DefaultMutableIndex,
+) -> BackendResult<PatchBaseline> {
     let backend = get_git_backend(commit.store()).map_err(|err| invalid(err.to_string()))?;
     if let Some(baseline) = saved(backend, commit.id())? {
         return Ok(baseline);
     }
-    let mut index = DefaultMutableIndex::for_store(commit.store());
     if commit.parent_ids().len() > 1 {
         let commits = crate::dag_walk_async::topo_order_forward(
             [Ok(commit.clone())],
             |commit| commit.id().clone(),
-            async |commit| match commit.parents().await {
+            async |commit| {
+                match index.as_index().has_id(commit.id()).await {
+                    Ok(true) => return vec![],
+                    Err(err) => return vec![Err(invalid(err.to_string()))],
+                    Ok(false) => {}
+                }
+                match commit.parents().await {
                 Ok(parents) => parents.into_iter().map(Ok).collect(),
                 Err(err) => vec![Err(err)],
+                }
             },
             |commit| invalid(format!("Cycle in module history at {}", commit.id())),
         )

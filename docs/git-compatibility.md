@@ -268,8 +268,7 @@ once, with all their active workspace baselines checked and updated.
 Locally available gitlinks in the owner's existing indexed history, including
 hidden history and conflicting pins, are conservatively protected. Child
 repositories are processed before the owner, so pins from the history present at
-the start of the command remain protected for this pass. Child mutable
-and unpublished work remains protected. Cleanup resets each child's old operation
+the start of the command remain protected for this pass. Legacy child workspaces protect mutable history using their immutable-heads policy. Owner-managed modules protect pins, required tips and unpublished work. Published ancestors outside that set are eligible even when the root workspace uses a custom immutable-heads policy. Cleanup resets each child's old operation
 history and does not remove LFS payloads. Repositories are processed sequentially;
 if a later repository fails, earlier cleanup remains completed. Retry the same
 command after resolving the error to resume interrupted cleanup.

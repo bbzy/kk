@@ -236,6 +236,11 @@ fn test_bundle_lfs_uses_recorded_manifest() -> TestResult {
 
 fn sync_environment() -> TestEnvironment {
     let mut env = TestEnvironment::default();
+    configure_sync_transport(&mut env);
+    env
+}
+
+pub(super) fn configure_sync_transport(env: &mut TestEnvironment) {
     let bin = env.env_root().join("sync-bin");
     fs::create_dir(&bin).unwrap();
     let ssh = crate::common::test_binary!("fake-ssh");
@@ -253,14 +258,13 @@ fn sync_environment() -> TestEnvironment {
         "KK_TEST_SYNC_BUNDLE_CAPTURE",
         env.env_root().join("sync-bundle"),
     );
-    env
 }
 
 fn sync_destination(work: &TestWorkDir) -> String {
     format!("test-host:{}", work.root().display())
 }
 
-fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
+pub(super) fn captured_sync_bundle(env: &TestEnvironment) -> Vec<u8> {
     let bytes = fs::read(env.env_root().join("sync-input")).unwrap();
     let request_size = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
     let request: serde_json::Value = serde_json::from_slice(&bytes[8..8 + request_size]).unwrap();
@@ -1097,8 +1101,9 @@ fn test_bundle_sync_exact_selection_deepen_and_v4_apply(owner: bool) -> TestResu
                     let owner = loader.owner_metadata().unwrap();
                     let pending = owner.pending_preparation()?.unwrap();
                     let mut intent: serde_json::Value = serde_json::from_slice(&pending.intent)?;
-                    intent["journal"]["fetch_request"] =
-                        serde_json::json!({"selection": "original"});
+                    intent["journal"]["fetch_request"] = serde_json::json!({"branches":null,"tags":null,"tracked":false,"remotes":null,
+                            "all_remotes":false,"unshallow":false,"since":null,"snapshot":false,
+                            "commits":[c],"depth":null});
                     owner.prepare_filesystem(&serde_json::to_vec(&intent)?)?;
                 }
                 // End the process before publication; only durable recovery data survives.
@@ -1124,9 +1129,19 @@ fn test_bundle_sync_exact_selection_deepen_and_v4_apply(owner: bool) -> TestResu
                 assert_eq!(database.snapshot()?.generation(), generation);
                 assert!(database.pending_preparation()?.is_some());
             }
-            interrupted
-                .run_jj(["bundle", "apply", "../snapshot.kkbundle"])
-                .success();
+            if name == "checkpoint-only" {
+                assert!(
+                    !interrupted
+                        .run_jj(["bundle", "apply", "../snapshot.kkbundle"])
+                        .status
+                        .success()
+                );
+                interrupted.run_jj(["fetch", "--commit", &c]).success();
+            } else {
+                interrupted
+                    .run_jj(["bundle", "apply", "../snapshot.kkbundle"])
+                    .success();
+            }
             assert_eq!(revision(&interrupted, &c, "commit_id"), c);
             assert_eq!(
                 revision(&interrupted, &c, "change_id"),
@@ -1953,6 +1968,11 @@ fn test_bundle_sync_from_init_snapshot_repeat_and_deepen() -> TestResult {
     target.run_jj(["bundle", "sync-from", &remote]).success();
     assert!(fs::read(env.env_root().join("sync-bundle"))?.is_empty());
     assert_eq!(target.current_operation_id(), operation);
+    target.write_file("file", "receiver edit");
+    target.run_jj(["status"]).success();
+    assert_eq!(revision(&target, "@-", "commit_id"), head);
+    assert_eq!(target.read_file("file"), "receiver edit");
+    target.run_jj(["undo"]).success();
     // Revsets and aliases belong to the source, not the receiver.
     source
         .run_jj(["config", "set", "--repo", "revset-aliases.history", "::@"])

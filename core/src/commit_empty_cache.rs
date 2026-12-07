@@ -14,8 +14,6 @@
 
 //! Rebuildable, context-specific results of exact merge-empty checks.
 
-use std::fs;
-use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -90,32 +88,12 @@ impl CommitEmptyCache {
 
     /// Checks whether maintenance has changed this Store's history boundaries.
     /// Call while holding the repository maintenance lock.
-    pub fn history_is_current(&self) -> bool {
-        let path = self.repo_path.join("store/git/shallow");
-        let contents = match fs::read_to_string(path) {
-            Ok(contents) => contents,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(_) => return false,
-        };
-        let Some(mut boundaries) = contents
-            .lines()
-            .map(CommitId::try_from_hex)
-            .collect::<Option<Vec<_>>>()
-        else {
+    pub fn history_is_current(&self, store: &Store) -> bool {
+        let Ok(Some(mut current)) = store.backend().current_merge_cache_context() else {
             return false;
         };
-        boundaries.sort_unstable();
-        let graph = match fs::read(self.repo_path.join("shallow-state")) {
-            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes).ok(),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Some(serde_json::Value::Null),
-            Err(_) => None,
-        };
-        boundaries == self.boundaries
-            && graph
-                .and_then(|state| {
-                    serde_json::to_vec(state.get("graph").unwrap_or(&serde_json::Value::Null)).ok()
-                })
-                .is_some_and(|graph| graph == self.graph)
+        current.shallow_boundary_ids.sort_unstable();
+        self.boundaries == current.shallow_boundary_ids && self.graph == current.history_graph
     }
 
     fn key(commit: &Commit) -> Vec<u8> {

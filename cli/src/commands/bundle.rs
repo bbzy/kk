@@ -170,6 +170,16 @@ pub(crate) async fn cmd_bundle(
             .await
             .map_err(user_error)?;
             tx.finish(ui, "apply bundle").await?;
+            let raw = command.load_workspace()?;
+            if bundle::snapshot::recover_boundaries(raw.repo_path(), raw.repo_loader())
+                .map_err(user_error)?
+            {
+                let raw = command.load_workspace()?;
+                let repo = raw.repo_loader().load_at_head(None).await?;
+                bundle::snapshot::publish(raw.repo_path(), &repo)
+                    .await
+                    .map_err(user_error)?;
+            }
             report_apply(ui, result)?;
         }
         BundleCommand::SyncTo(_) | BundleCommand::SyncFrom(_) | BundleCommand::SyncReceive => {
