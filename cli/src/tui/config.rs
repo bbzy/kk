@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn frozen_defaults_cover_the_action_inventory() {
         let catalog = builtins().unwrap();
-        assert_eq!(catalog.len(), 378);
+        assert_eq!(catalog.len(), 379);
         assert!(catalog.values().all(|action| !action.scopes.is_empty()));
         let config = Configuration::embedded(paths(Path::new(""), false)).unwrap();
         assert!(config.bindings.len() > 300);

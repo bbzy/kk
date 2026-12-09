@@ -82,39 +82,133 @@ fn stale_reads_after_refresh_or_reopening_cannot_replace_list() {
 }
 
 #[test]
-fn command_failure_keeps_dialog_and_refreshes_list_and_history() {
-    let mut app = loaded();
+fn confirmed_commands_close_before_reply_and_refresh_history() {
+    for (keycode, command) in [('d', "remove"), ('f', "forget"), ('p', "prune")] {
+        let mut app = loaded();
+        app.open_workspaces();
+        let (id, workspace) = list_read(&mut app);
+        finish_list(&mut app, id, workspace.clone(), ROWS);
+        key(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+        key(&mut app, KeyCode::Char(keycode), KeyModifiers::NONE);
+        key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.overlay.is_none());
+        let request = app
+            .drain_effects()
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Menu { request, .. } => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(request.arguments[0], command);
+        let success = command == "prune";
+        if !success {
+            app.open_workspaces();
+            list_read(&mut app);
+        }
+        let new_id = app.next_dialog;
+        app.reply(Reply::Menu {
+            id,
+            workspace,
+            request,
+            result: if success {
+                Ok(Vec::new())
+            } else {
+                Err("workspace command failed".into())
+            },
+        });
+        if success {
+            assert!(app.overlay.is_none());
+        } else {
+            assert!(
+                matches!(&app.overlay, Some(Overlay::Workspaces(dialog)) if dialog.id == new_id)
+            );
+            assert_eq!(app.flash.last_text(), Some("workspace command failed"));
+        }
+        let effects = app.drain_effects();
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Read {
+                kind: Read::History(_),
+                ..
+            }
+        )));
+        assert!(!effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Read {
+                kind: Read::Workspaces(_),
+                ..
+            }
+        )));
+    }
+}
+
+fn enter_workspace(app: &mut App, commit: &str, parents: &[&str]) {
     app.open_workspaces();
-    let (id, workspace) = list_read(&mut app);
-    finish_list(&mut app, id, workspace.clone(), ROWS);
-    app.write_busy = true;
-    key(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
-    key(&mut app, KeyCode::Char('q'), KeyModifiers::NONE);
-    assert!(app.overlay.is_some());
-    assert!(app.drain_effects().is_empty());
-    app.write_busy = false;
-    app.reply(Reply::Menu {
-        id,
-        workspace,
-        request: Request::new("workspace", ["remove", "--", "other"]),
-        result: Err("Cannot remove workspace".into()),
-    });
-    assert!(matches!(app.overlay, Some(Overlay::Workspaces(_))));
-    let effects = app.drain_effects();
-    assert!(effects.iter().any(|effect| matches!(
-        effect,
-        Effect::Read {
-            kind: Read::Workspaces(_),
-            ..
+    let (id, workspace) = list_read(app);
+    let rows = format!(
+        "\"other\"\0null\0false\0\"{commit}\"\0{}\0other\0",
+        serde_json::to_string(parents).unwrap()
+    );
+    finish_list(app, id, workspace, rows.as_bytes());
+    key(app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn enter_selects_exact_commit_then_first_visible_parent() {
+    for (commit, parents) in [("bbb", vec!["aaa"]), ("ccc", vec!["bbb", "aaa"])] {
+        let mut app = loaded();
+        enter_workspace(&mut app, commit, &parents);
+        assert_eq!(app.revisions.selected().unwrap().commit_id, "bbb");
+        assert!(!app.drain_effects().iter().any(|effect| matches!(
+            effect,
+            Effect::Read {
+                kind: Read::WorkspaceAncestors { .. },
+                ..
+            }
+        )));
+    }
+}
+
+fn ancestor_read(app: &mut App) -> (Read, PathBuf) {
+    app.drain_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Read {
+                kind: kind @ Read::WorkspaceAncestors { .. },
+                workspace,
+                ..
+            } => Some((kind, workspace)),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn hidden_workspace_uses_distance_then_parent_order_across_merges() {
+    for (graph, expected) in [
+        ("ccc ddd eee\nddd fff\nfff aaa\neee bbb\n", "bbb"),
+        ("ccc ddd eee\nddd bbb\neee aaa\n", "bbb"),
+        ("ccc ddd eee\nddd fff\neee fff\nfff \n", "aaa"),
+    ] {
+        let mut app = loaded();
+        enter_workspace(&mut app, "ccc", &["ddd", "eee"]);
+        let (kind, workspace) = ancestor_read(&mut app);
+        app.reply(Reply::Read {
+            kind,
+            workspace,
+            result: Ok(graph.as_bytes().to_vec()),
+        });
+        assert_eq!(app.revisions.selected().unwrap().commit_id, expected);
+        if expected == "aaa" {
+            assert_eq!(
+                app.flash.last_text(),
+                Some("No workspace ancestor in the current revision graph")
+            );
         }
-    )));
-    assert!(effects.iter().any(|effect| matches!(
-        effect,
-        Effect::Read {
-            kind: Read::History(_),
-            ..
-        }
-    )));
+    }
 }
 
 #[test]
@@ -162,4 +256,67 @@ fn configured_workspace_list_template_is_reused() {
             .iter()
             .any(|argument| argument.to_string_lossy().contains(" custom"))
     );
+}
+
+#[test]
+fn enter_finds_workspace_commit_on_a_later_history_page() {
+    let mut app = loaded();
+    let ticket = app.revisions.request_recorded_with_minimum(0);
+    app.revisions.start_stream(&ticket);
+    let mut rows = history::parse_log(LOG.as_bytes()).unwrap();
+    let later = rows.pop().unwrap();
+    assert!(app.history_batch(
+        &ticket,
+        history::stream::Batch {
+            rows,
+            has_more: true
+        }
+    ));
+    enter_workspace(&mut app, "bbb", &[]);
+    assert!(
+        app.drain_effects()
+            .iter()
+            .any(|effect| matches!(effect, Effect::HistoryMore(_)))
+    );
+    assert!(app.history_batch(
+        &ticket,
+        history::stream::Batch {
+            rows: vec![later],
+            has_more: false
+        }
+    ));
+    assert_eq!(app.revisions.selected().unwrap().commit_id, "bbb");
+}
+
+#[test]
+fn deeper_ancestry_query_respects_newer_cursor_movement() {
+    for move_cursor in [false, true] {
+        let mut app = loaded();
+        enter_workspace(&mut app, "ccc", &["ddd"]);
+        let (kind, workspace) = ancestor_read(&mut app);
+        assert!(matches!(
+            kind,
+            Read::WorkspaceAncestors { bounded: true, .. }
+        ));
+        app.reply(Reply::Read {
+            kind,
+            workspace,
+            result: Ok(b"ccc ddd\nddd eee\n".to_vec()),
+        });
+        let (kind, workspace) = ancestor_read(&mut app);
+        assert!(matches!(
+            kind,
+            Read::WorkspaceAncestors { bounded: false, .. }
+        ));
+        if move_cursor {
+            key(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+        }
+        app.reply(Reply::Read {
+            kind,
+            workspace,
+            result: Ok(b"ccc ddd\nddd eee\neee aaa\n".to_vec()),
+        });
+        let expected = if move_cursor { "bbb" } else { "aaa" };
+        assert_eq!(app.revisions.selected().unwrap().commit_id, expected);
+    }
 }

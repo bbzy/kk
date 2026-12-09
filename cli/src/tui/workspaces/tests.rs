@@ -83,7 +83,6 @@ fn protects_current_workspace_and_defaults_confirmation_to_cancel() {
     assert!(!dialog.confirmation.as_ref().unwrap().confirm);
     assert_eq!(dialog.action("workspaces.apply"), Outcome::Changed);
     assert!(dialog.confirmation.is_none());
-    assert!(!dialog.busy);
 }
 
 #[test]
@@ -102,13 +101,9 @@ fn commands_use_explicit_name_and_confirmation_keeps_the_selection() {
             Outcome::ExecuteMenu {
                 request: Request::new("workspace", [command, "--", "-other"]),
                 id: 1,
-                close: false,
+                close: true,
             }
         );
-        assert!(dialog.busy);
-        assert_eq!(dialog.action("workspaces.prune"), Outcome::Changed);
-        assert_eq!(dialog.action("workspaces.cancel"), Outcome::Changed);
-        dialog.completed(Ok(vec![]));
     }
 }
 
@@ -164,9 +159,6 @@ fn read_failure_retains_rows_but_disables_destructive_actions() {
     assert_eq!(dialog.status, "permission denied");
     dialog.action("workspaces.remove");
     assert!(dialog.confirmation.is_none());
-    dialog.completed(Err("partial removal".into()));
-    dialog.received(Ok(vec![]));
-    assert_eq!(dialog.status, "partial removal");
 }
 
 fn render_buffer(dialog: &Dialog, width: u16, height: u16) -> Buffer {

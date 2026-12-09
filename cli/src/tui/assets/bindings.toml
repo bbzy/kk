@@ -46,6 +46,7 @@ bindings = [
     { key = ["up", "k"], action = "workspaces.prev", scope = "workspaces", desc = "up" },
     { key = ["down", "j"], action = "workspaces.next", scope = "workspaces", desc = "down" },
     { key = "ctrl+r", action = "workspaces.refresh", scope = "workspaces", desc = "refresh" },
+    { key = "enter", action = "workspaces.navigate", scope = "workspaces", desc = "jump to commit" },
     { key = "d", action = "workspaces.remove", scope = "workspaces", desc = "delete workspace" },
     { key = "f", action = "workspaces.forget", scope = "workspaces", desc = "forget workspace" },
     { key = "p", action = "workspaces.prune", scope = "workspaces", desc = "prune missing" },

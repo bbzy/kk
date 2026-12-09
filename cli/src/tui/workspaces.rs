@@ -42,7 +42,6 @@ pub struct Dialog {
     selected_commit: Option<String>,
     cursor: usize,
     loaded: bool,
-    busy: bool,
     confirmation: Option<Confirmation>,
     status: String,
 }
@@ -119,7 +118,6 @@ impl Dialog {
             selected_commit,
             cursor: 0,
             loaded: false,
-            busy: false,
             confirmation: None,
             status: String::new(),
         }
@@ -167,19 +165,7 @@ impl Dialog {
         }
     }
 
-    pub fn completed(&mut self, result: Result<Vec<u8>, String>) {
-        self.busy = false;
-        self.status = match result {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).trim().to_owned(),
-            Err(error) => error,
-        };
-    }
-
     pub fn action(&mut self, action: &str) -> Outcome {
-        if self.busy {
-            return Outcome::Changed;
-        }
-
         if let Some(confirmation) = &mut self.confirmation {
             match action {
                 "workspaces.cancel" | "ui.cancel" => self.confirmation = None,
@@ -194,11 +180,10 @@ impl Dialog {
                     if confirmation.confirm {
                         let request = confirmation.request.clone();
                         self.confirmation = None;
-                        self.busy = true;
                         return Outcome::ExecuteMenu {
                             request,
                             id: self.id,
-                            close: false,
+                            close: true,
                         };
                     }
                     self.confirmation = None;
@@ -210,6 +195,16 @@ impl Dialog {
 
         match action {
             "workspaces.cancel" | "ui.cancel" => return Outcome::Close(None),
+            "workspaces.navigate" => {
+                if self.loaded
+                    && let Some(row) = self.rows.get(self.cursor)
+                {
+                    return Outcome::NavigateWorkspace {
+                        commit: row.commit.clone(),
+                        parents: row.parents.clone(),
+                    };
+                }
+            }
             "workspaces.refresh" => {
                 self.status.clear();
                 return Outcome::RefreshWorkspaces;
@@ -416,9 +411,7 @@ impl Dialog {
             if self.rows.is_empty() && self.loaded {
                 lines.push(Line::styled("No registered workspaces.", dimmed));
             }
-            if self.busy {
-                lines.push(Line::styled("Executing workspace operation…", dimmed));
-            } else if !self.loaded && self.status.is_empty() {
+            if !self.loaded && self.status.is_empty() {
                 lines.push(Line::styled("Loading…", dimmed));
             }
             for line in self.status.lines() {

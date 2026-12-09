@@ -108,6 +108,10 @@ pub enum Read {
     AbsorbDefaults(u64),
     AbsorbTargets(u64),
     AbandonTargets(u64),
+    WorkspaceAncestors {
+        dialog: u64,
+        bounded: bool,
+    },
     Navigate {
         query: u64,
         selection: u64,
@@ -487,6 +491,7 @@ pub struct App {
     status_mode: String,
     pub search: String,
     pending_search: Option<PendingSearch>,
+    workspace_jump: Option<(String, Vec<String>)>,
     pub flash: super::flash::Flash,
     pub write_busy: bool,
     pub executing: bool,
@@ -611,6 +616,7 @@ impl App {
             status_mode: String::new(),
             search: String::new(),
             pending_search: None,
+            workspace_jump: None,
             size: Rect::default(),
             history_list: List::default(),
             history_height: 0,
@@ -734,6 +740,7 @@ impl App {
     }
 
     fn finish_overlay(&mut self, value: Option<String>) {
+        self.workspace_jump = None;
         if let Some(overlay) = self.overlay.take() {
             if let Overlay::Choose(dialog) = &overlay {
                 if let Some(failure) = &dialog.command_failure {
@@ -785,6 +792,13 @@ impl App {
 
     fn overlay_outcome(&mut self, outcome: overlay::Outcome) -> bool {
         match outcome {
+            overlay::Outcome::NavigateWorkspace { commit, parents } => {
+                self.finish_overlay(None);
+                self.pending_search = None;
+                self.select_after_refresh = None;
+                self.workspace_jump = Some((commit, parents));
+                self.continue_workspace_jump();
+            }
             overlay::Outcome::RefreshWorkspaces => self.refresh_workspaces(),
             overlay::Outcome::Pick { value, force } => self.apply_picked(value, force),
             overlay::Outcome::ExecuteMenu { request, id, close } => {
@@ -903,6 +917,7 @@ impl App {
     }
 
     fn refresh_with_minimum(&mut self, snapshot: bool, minimum_rows: usize) {
+        self.workspace_jump = None;
         self.pending_search = None;
         if matches!(self.startup, Startup::Failed) {
             self.startup = Startup::ReadingOperation;
@@ -980,6 +995,7 @@ impl App {
         }
         if self.revisions.fail_stream(ticket, error) {
             self.fail_details_opening();
+            self.workspace_jump = None;
             self.pending_search = None;
             self.refresh_count = self.refresh_count.wrapping_add(1);
             self.select_after_refresh = None;
@@ -988,6 +1004,7 @@ impl App {
 
     fn history_updated(&mut self) {
         self.continue_search();
+        self.continue_workspace_jump();
         self.refresh_count = self.refresh_count.wrapping_add(1);
         if let Some(target) = self.select_after_refresh.take() {
             if self.revisions.error.is_none()
@@ -1036,6 +1053,7 @@ impl App {
     }
 
     fn start_operation(&mut self, operation: Operation) {
+        self.workspace_jump = None;
         self.ace_jump = None;
         self.pending_search = None;
         self.diff_generation = self.diff_generation.wrapping_add(1);
@@ -1172,14 +1190,6 @@ impl App {
                 result,
             } => {
                 if workspace != self.revisions.workspace {
-                    return;
-                }
-                if let Some(Overlay::Workspaces(dialog)) = &mut self.overlay
-                    && dialog.id == id
-                {
-                    dialog.completed(result);
-                    self.refresh_workspaces();
-                    self.refresh(false);
                     return;
                 }
                 if matches!(&self.overlay, Some(Overlay::Menu(menu)) if menu.id == id) {
@@ -1448,6 +1458,9 @@ impl App {
             return;
         }
         let current = match &kind {
+            Read::WorkspaceAncestors { dialog, .. } => {
+                self.workspace_jump.is_some() && *dialog == self.next_dialog
+            }
             Read::DiffLoaded { generation, .. } => *generation == self.diff_generation,
             Read::DiffSummary(generation) => self
                 .diff
@@ -1539,6 +1552,9 @@ impl App {
             Ok(bytes) => bytes,
             Err(_) if matches!(kind, Read::Picker { .. }) => return,
             Err(error) => {
+                if matches!(kind, Read::WorkspaceAncestors { .. }) {
+                    self.workspace_jump = None;
+                }
                 if matches!(kind, Read::Details { .. }) {
                     self.fail_details_opening();
                 }
@@ -1690,6 +1706,9 @@ impl App {
                         .collect();
                 }
             }
+            Read::WorkspaceAncestors { bounded, .. } => {
+                self.select_workspace_ancestor(&text, bounded)
+            }
             Read::Navigate { ensure_view, .. } => {
                 if let Some(index) = text
                     .trim()
@@ -1745,6 +1764,7 @@ impl App {
     }
 
     fn select(&mut self, index: usize) {
+        self.workspace_jump = None;
         self.pending_search = None;
         if index >= self.revisions.rows.len() {
             self.more_history();

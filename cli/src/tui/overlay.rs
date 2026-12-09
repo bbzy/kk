@@ -83,6 +83,10 @@ pub enum Overlay {
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     RefreshWorkspaces,
+    NavigateWorkspace {
+        commit: String,
+        parents: Vec<String>,
+    },
     Pick {
         value: String,
         force: bool,

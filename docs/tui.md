@@ -100,6 +100,10 @@ Press `w` in the revision view to open the workspace list
 colors, including the configured `templates.workspace_list`. The default shows
 one line per workspace. The popup shrinks to fit the list.
 Use `j`/`k` or Up/Down to select, Ctrl+R to refresh, and Esc or `q` to close.
+Enter closes the list and selects the workspace commit in the current revision
+graph. If the graph omits that commit, the cursor moves to the nearest visible
+ancestor, following parent order for ties. If none is visible, the cursor stays
+in place and the TUI displays a message.
 
 - `d`: delete the selected workspace with `kk workspace remove`. This removes
   the directory and its contents. Tracked changes are snapshotted according to
@@ -114,9 +118,8 @@ Each operation requires confirmation, initially set to Cancel. Left/Right or Tab
 changes the choice; Enter applies it. PgUp/PgDn scrolls long confirmation text.
 Esc returns to the list. The current
 workspace cannot be deleted or forgotten from this dialog, and the CLI prevents
-deletion of a workspace containing repository storage. Workspace operations keep
-the dialog open and refresh both the list and revision history after completion,
-including failures. Warnings and command output remain in command history.
+deletion of a workspace containing repository storage. Confirming an operation closes the dialog immediately.
+The revision history refreshes when the command finishes, including on failure. Warnings and command output remain in command history.
 
 Bindings in the `workspaces` and `workspaces.confirmation` scopes can be
 customized through the normal binding configuration.

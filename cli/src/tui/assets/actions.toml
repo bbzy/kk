@@ -1487,6 +1487,10 @@ name = "workspaces.refresh"
 scopes = ["workspaces"]
 
 [[actions]]
+name = "workspaces.navigate"
+scopes = ["workspaces"]
+
+[[actions]]
 name = "workspaces.remove"
 scopes = ["workspaces"]
 
