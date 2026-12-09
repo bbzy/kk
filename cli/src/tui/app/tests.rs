@@ -3180,8 +3180,12 @@ fn bookmark_menu_moves_the_highlighted_local_bookmark_after_target_selection() {
                 "\"elsewhere\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"bbb\"\n",
             ),
         );
+        key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
         key(&mut app, KeyCode::Down, KeyModifiers::NONE);
         key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+        assert!(matches!(app.overlay, Some(Overlay::Menu(_))));
+        assert!(app.operation.is_none());
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert!(app.overlay.is_none());
         assert!(
             matches!(&app.operation, Some(Operation::BookmarkTarget(target))

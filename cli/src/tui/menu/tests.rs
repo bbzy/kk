@@ -70,7 +70,7 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
     let temporary_root = std::env::var_os("TEMP_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let directory = tempfile::tempdir_in(temporary_root).unwrap();
+    let directory = tempfile::tempdir_in(&temporary_root).unwrap();
     let run = |command: &str, args: &[std::ffi::OsString]| {
         let output = std::process::Command::new(&binary)
             .current_dir(directory.path())
@@ -105,10 +105,31 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
     command("new", &["root()", "-mB"]);
     command("new", &["root()", "-mC"]);
     command("bookmark", &["create", "unrelated", "-r", "subject(A)"]);
+    let origin = tempfile::tempdir_in(&temporary_root).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "--bare", "--quiet"])
+            .arg(origin.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    command(
+        "remote",
+        &["add", "origin", origin.path().to_str().unwrap()],
+    );
+    let base_op = command("op", &["log", "--no-graph", "-n1", "-T", "id"]);
     command("bookmark", &["create", "topic", "-r", "subject(A)"]);
+    command("push", &["--remote", "origin", "--bookmark", "topic"]);
     command(
         "bookmark",
-        &["create", "topic", "-r", "subject(B)", "--at-op=@-"],
+        &[
+            "create",
+            "topic",
+            "-r",
+            "subject(B)",
+            &format!("--at-op={base_op}"),
+        ],
     );
     command("log", &["--no-graph", "-r", "@"]);
     assert_eq!(
@@ -135,17 +156,32 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
         let output = run(&request.command, &request.arguments);
         menu.loaded(kind, &output);
     }
+    menu.cursor = menu
+        .visible
+        .iter()
+        .position(|index| menu.items[*index].title == "untrack 'topic@origin'")
+        .unwrap();
+    assert_eq!(menu.action("bookmarks.bookmark_move"), Outcome::Changed);
+    assert_eq!(menu.action("ui.cancel"), Outcome::Changed);
+    assert_eq!(
+        command(
+            "bookmark",
+            &["list", "topic", "-T", "if(!remote, conflict)"]
+        ),
+        "true"
+    );
+    assert_eq!(menu.action("bookmarks.bookmark_move"), Outcome::Changed);
     menu.action("bookmarks.move_down");
-    let Outcome::MoveBookmark(name) = menu.action("bookmarks.bookmark_move") else {
+    let Outcome::MoveBookmark(name) = menu.action("bookmarks.apply") else {
         panic!("expected target selection");
     };
     assert_eq!(name, "unrelated");
     menu.action("bookmarks.move_up");
-    let Outcome::MoveBookmark(name) = menu.action("bookmarks.bookmark_move") else {
+    let Outcome::MoveBookmark(name) = menu.action("bookmarks.apply") else {
         panic!("expected target selection");
     };
     assert_eq!(name, "topic");
-    let request = bookmarks::move_to("@", &name, false);
+    let request = bookmarks::move_to(&menu.revision.change, &name, false);
     run(&request.command, &request.arguments);
     assert_eq!(
         command(
@@ -155,12 +191,15 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
         "A\n"
     );
     assert_eq!(
-        command("bookmark", &["list", "topic", "-T", "conflict"]),
+        command(
+            "bookmark",
+            &["list", "topic", "-T", "if(!remote, conflict)"]
+        ),
         "false"
     );
     assert_eq!(
         command("log", &["--no-graph", "-r", "topic", "-T", "description"]),
-        "C\n"
+        "A\n"
     );
 }
 
@@ -265,13 +304,13 @@ fn bookmark_operations_use_each_refs_current_targets() {
     let titles = |menu: &Menu| {
         menu.visible
             .iter()
-            .map(|index| menu.items[*index].title.clone())
+            .map(|index| menu.items[*index].display_title().into_owned())
             .collect::<Vec<_>>()
     };
     assert_eq!(
         titles(&menu),
         [
-            "split",
+            "move 'split'",
             "delete 'split'",
             "track 'remote-only@origin'",
             "untrack 'split@backup'",
@@ -279,8 +318,12 @@ fn bookmark_operations_use_each_refs_current_targets() {
         ]
     );
 
+    menu.cursor = 3;
+    assert_eq!(menu.action("bookmarks.bookmark_move"), Outcome::Changed);
+    assert_eq!(titles(&menu), ["move 'split'"]);
+    assert_eq!(menu.action("bookmarks.bookmark_move"), Outcome::Changed);
     assert_eq!(
-        menu.action("bookmarks.bookmark_move"),
+        menu.action("bookmarks.apply"),
         Outcome::MoveBookmark("split".into())
     );
 }

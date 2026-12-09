@@ -563,7 +563,7 @@ fn move_one_of_two_local_bookmarks_to_a_sibling_in_the_terminal() {
     wait_for(&mut master, "DESTINATION");
     master.write_all(b"b").unwrap();
     wait_for(&mut master, "Choose destination");
-    master.write_all(b"jm").unwrap();
+    master.write_all(b"mjm\r").unwrap();
     wait_for(&mut master, "move bookmark");
     master.write_all(b"j\r").unwrap();
     wait_for(&mut master, "Moved");

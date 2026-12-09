@@ -77,6 +77,16 @@ struct Item {
     description: String,
 }
 
+impl Item {
+    fn display_title(&self) -> std::borrow::Cow<'_, str> {
+        if self.category == Category::Move {
+            format!("move '{}'", self.title).into()
+        } else {
+            self.title.as_str().into()
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Menu {
     git: Option<git::Git>,
@@ -277,7 +287,7 @@ impl Menu {
             .filter(|(_, item)| {
                 self.category
                     .is_none_or(|category| item.category == category)
-                    && item.title.to_lowercase().contains(&query)
+                    && item.display_title().to_lowercase().contains(&query)
             })
             .map(|(i, _)| i)
             .collect();
@@ -352,14 +362,10 @@ impl Menu {
                 self.filter(true);
             }
             "bookmark_move" => {
-                if self
-                    .visible
-                    .get(self.cursor)
-                    .is_some_and(|&i| self.items[i].category == Category::Move)
-                {
-                    return self.apply_index(self.cursor);
+                if self.category != Some(Category::Move) {
+                    self.category = Some(Category::Move);
+                    self.filter(true);
                 }
-                return Outcome::Changed;
             }
             "apply" => return self.apply_index(self.cursor),
             "cancel"
@@ -664,7 +670,7 @@ impl Menu {
                     theme.selection(scope, "", "shortcut", selected),
                 ));
             }
-            title.push(Span::styled(truncate(&item.title), style));
+            title.push(Span::styled(truncate(&item.display_title()), style));
             let lines = [
                 Line::from(title),
                 Line::styled(
