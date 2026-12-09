@@ -9,6 +9,7 @@ pub struct Remote {
     pub commit: String,
     pub targets: Vec<String>,
     pub present: bool,
+    pub conflict: bool,
     pub tracked: bool,
 }
 
@@ -32,7 +33,7 @@ pub fn list(revision: Option<&str>, movable: bool) -> Request {
     list_with_target(revision, movable, None)
 }
 
-pub fn at_commit(commit: &str) -> Request {
+pub fn at_commit_or_local_conflicts(commit: &str) -> Request {
     list_with_target(None, false, Some(commit))
 }
 
@@ -64,8 +65,8 @@ fn list_with_target(revision: Option<&str>, movable: bool, commit: Option<&str>)
     if let Some(commit) = commit {
         let commit = serde_json::to_string(commit).unwrap();
         template = format!(
-            "if(added_targets.any(|target| target && stringify(target.commit_id()) == {commit}), \
-             {template})"
+            "if((!remote && conflict) || added_targets.any(|target| target && \
+             stringify(target.commit_id()) == {commit}), {template})"
         );
     }
 
@@ -143,6 +144,7 @@ pub fn parse(text: &str) -> Vec<Bookmark> {
             commit,
             targets,
             present: fields[2] == "true",
+            conflict: fields[4] == "true",
             tracked: fields[3] == "true",
         };
         if remote.name == "." {

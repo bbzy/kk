@@ -66,6 +66,12 @@ fn bookmark_menu_keeps_text_and_description_colors_with_cli_colors() {
 #[test]
 #[ignore = "requires KK_TEST_BINARY pointing to a built kk executable"]
 fn conflicted_bookmark_is_visible_and_movable_across_branches() {
+    for target in ["A", "C"] {
+        resolve_conflicted_bookmark_at(target);
+    }
+}
+
+fn resolve_conflicted_bookmark_at(target: &str) {
     let binary = std::env::var_os("KK_TEST_BINARY").unwrap();
     let temporary_root = std::env::var_os("TEMP_DIR")
         .map(std::path::PathBuf::from)
@@ -136,13 +142,18 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
         command("bookmark", &["list", "-r", "::@ | @::", "-T", "name"]),
         ""
     );
+    let target_revset = if target == "A" {
+        "topic@origin".to_owned()
+    } else {
+        format!("subject({target})")
+    };
     let mut menu = Menu::new(
         1,
         Revision {
-            change: "subject(A)".into(),
+            change: target_revset.clone(),
             commit: command(
                 "log",
-                &["--no-graph", "-r", "subject(A)", "-T", "commit_id"],
+                &["--no-graph", "-r", &target_revset, "-T", "commit_id"],
             ),
         },
     );
@@ -156,11 +167,6 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
         let output = run(&request.command, &request.arguments);
         menu.loaded(kind, &output);
     }
-    menu.cursor = menu
-        .visible
-        .iter()
-        .position(|index| menu.items[*index].title == "untrack 'topic@origin'")
-        .unwrap();
     assert_eq!(menu.action("bookmarks.bookmark_move"), Outcome::Changed);
     assert_eq!(menu.action("ui.cancel"), Outcome::Changed);
     assert_eq!(
@@ -170,18 +176,15 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
         ),
         "true"
     );
+
     assert_eq!(menu.action("bookmarks.bookmark_move"), Outcome::Changed);
-    menu.action("bookmarks.move_down");
-    let Outcome::MoveBookmark(name) = menu.action("bookmarks.apply") else {
-        panic!("expected target selection");
+    assert_eq!(
+        menu.items[menu.visible[menu.cursor]].display_title(),
+        "move conflicted 'topic' here"
+    );
+    let Outcome::ExecuteMenu { request, .. } = menu.action("bookmarks.apply") else {
+        panic!("expected direct bookmark resolution");
     };
-    assert_eq!(name, "unrelated");
-    menu.action("bookmarks.move_up");
-    let Outcome::MoveBookmark(name) = menu.action("bookmarks.apply") else {
-        panic!("expected target selection");
-    };
-    assert_eq!(name, "topic");
-    let request = bookmarks::move_to(&menu.revision.change, &name, false);
     run(&request.command, &request.arguments);
     assert_eq!(
         command(
@@ -199,7 +202,7 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
     );
     assert_eq!(
         command("log", &["--no-graph", "-r", "topic", "-T", "description"]),
-        "A\n"
+        format!("{target}\n")
     );
 }
 
@@ -310,6 +313,7 @@ fn bookmark_operations_use_each_refs_current_targets() {
     assert_eq!(
         titles(&menu),
         [
+            "move conflicted 'split' here",
             "move 'split'",
             "delete 'split'",
             "track 'remote-only@origin'",
@@ -320,8 +324,12 @@ fn bookmark_operations_use_each_refs_current_targets() {
 
     menu.cursor = 3;
     assert_eq!(menu.action("bookmarks.bookmark_move"), Outcome::Changed);
-    assert_eq!(titles(&menu), ["move 'split'"]);
+    assert_eq!(
+        titles(&menu),
+        ["move conflicted 'split' here", "move 'split'"]
+    );
     assert_eq!(menu.action("bookmarks.bookmark_move"), Outcome::Changed);
+    menu.action("bookmarks.move_down");
     assert_eq!(
         menu.action("bookmarks.apply"),
         Outcome::MoveBookmark("split".into())

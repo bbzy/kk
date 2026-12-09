@@ -45,7 +45,9 @@ pub enum Hit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Category {
+    MoveConflictAtCursor,
     Move,
+    MoveConflictElsewhere,
     Delete,
     Track,
     Untrack,
@@ -57,7 +59,7 @@ enum Category {
 impl Category {
     fn name(self) -> &'static str {
         match self {
-            Self::Move => "move",
+            Self::MoveConflictAtCursor | Self::Move | Self::MoveConflictElsewhere => "move",
             Self::Delete => "delete",
             Self::Track => "track",
             Self::Untrack => "untrack",
@@ -149,7 +151,10 @@ impl Menu {
         }
         let commit = format!("commit_id(\"{}\")", self.revision.commit);
         vec![
-            (Read::Bookmarks, bookmarks::at_commit(&self.revision.commit)),
+            (
+                Read::Bookmarks,
+                bookmarks::at_commit_or_local_conflicts(&self.revision.commit),
+            ),
             (Read::LocalBookmarks, bookmarks::list(Some(&commit), false)),
             (
                 Read::Remotes,
@@ -196,6 +201,35 @@ impl Menu {
             return;
         }
         let mut items = Vec::new();
+        for bookmark in &self.bookmarks {
+            let Some(local) = bookmark
+                .local
+                .as_ref()
+                .filter(|local| local.present && local.conflict)
+            else {
+                continue;
+            };
+
+            let matches_cursor = local.points_to(&self.revision.commit)
+                || bookmark
+                    .remotes
+                    .iter()
+                    .any(|remote| remote.tracked && remote.points_to(&self.revision.commit));
+            let category = if matches_cursor {
+                Category::MoveConflictAtCursor
+            } else {
+                Category::MoveConflictElsewhere
+            };
+            let request = bookmarks::move_to(&self.revision.commit, &bookmark.name, false);
+            items.push(Item {
+                title: format!("move conflicted '{}' here", bookmark.name),
+                category,
+                description: request.display(),
+                request: Some(request),
+                shortcut: "",
+            });
+        }
+
         let mut add = |bookmark: &Bookmark, category: Category, remote: Option<&str>| {
             if category == Category::Move {
                 items.push(Item {
@@ -286,7 +320,7 @@ impl Menu {
             .enumerate()
             .filter(|(_, item)| {
                 self.category
-                    .is_none_or(|category| item.category == category)
+                    .is_none_or(|category| item.category.name() == category.name())
                     && item.display_title().to_lowercase().contains(&query)
             })
             .map(|(i, _)| i)

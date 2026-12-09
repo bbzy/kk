@@ -3116,7 +3116,10 @@ fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
 
         let data = match read {
             crate::tui::menu::Read::Bookmarks => {
-                assert_eq!(request, bookmarks::at_commit("full-commit"));
+                assert_eq!(
+                    request,
+                    bookmarks::at_commit_or_local_conflicts("full-commit")
+                );
                 concat!(
                     "\"feature*\"\t\"origin\"\ttrue\tfalse\tfalse\tfalse\t\"aaa\"\t",
                     "[\"full-commit\"]\n",
@@ -3161,6 +3164,42 @@ fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
         effect,
         Effect::Menu { request, .. }
             if request.arguments == ["track", "exact:\"feature*\"", "--remote", "exact:\"origin\""]
+    )));
+}
+
+#[test]
+fn bookmark_menu_resolves_conflicts_at_the_opening_commit() {
+    let mut app = loaded();
+    app.revisions.rows[0].identity = Some(("full-change".into(), "full-commit".into()));
+    key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+
+    let Some(Overlay::Menu(menu)) = &mut app.overlay else {
+        panic!("expected bookmark menu");
+    };
+    menu.loaded(
+        crate::tui::menu::Read::Bookmarks,
+        concat!(
+            "\"regular\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"full\"\t[\"full-commit\"]\n",
+            "\"other\"\t\".\"\ttrue\tfalse\ttrue\tfalse\t\"\"\t[\"side\",\"older\"]\n",
+            "\"trunk\"\t\".\"\ttrue\tfalse\ttrue\tfalse\t\"\"\t[\"full-commit\",\"older\"]\n",
+            "\"trunk\"\t\"origin\"\ttrue\ttrue\tfalse\tfalse\t\"full\"\t[\"full-commit\"]\n",
+            "\"backup\"\t\".\"\ttrue\tfalse\ttrue\tfalse\t\"\"\t[\"side\",\"older\"]\n",
+            "\"backup\"\t\"origin\"\ttrue\tfalse\tfalse\tfalse\t\"full\"\t[\"full-commit\"]\n",
+        ),
+    );
+    app.drain_effects();
+
+    key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+    assert!(app.drain_effects().is_empty());
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.drain_effects().is_empty());
+    key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.operation.is_none());
+    assert!(app.drain_effects().iter().any(|effect| matches!(
+        effect,
+        Effect::Menu { request, .. }
+            if request == &bookmarks::move_to("full-commit", "trunk", false)
     )));
 }
 
