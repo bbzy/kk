@@ -15,11 +15,13 @@ use super::overlay::{self};
 use super::render::Display;
 use super::theme::Theme;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Item {
     pub name: String,
     pub value: String,
     pub kind: &'static str,
+    pub(super) aliases: Vec<String>,
+    pub(super) commit: String,
 }
 
 impl Item {
@@ -28,6 +30,7 @@ impl Item {
             value: name.clone(),
             name,
             kind,
+            ..Self::default()
         }
     }
 }
@@ -93,14 +96,36 @@ impl Picker {
                 .into_iter()
                 .flat_map(|bookmark| {
                     let mut items = Vec::new();
-                    if bookmark.local.is_some_and(|local| local.present) {
-                        items.push(Item::named(bookmark.name.clone(), "bookmark"));
-                    }
+                    let local = bookmark.local.filter(|local| local.present);
+                    let mut local_item = local.as_ref().map(|local| Item {
+                        commit: local.commit.clone(),
+                        ..Item::named(bookmark.name.clone(), "bookmark")
+                    });
+                    let mut suffixes = Vec::new();
                     for remote in bookmark.remotes.into_iter().filter(|remote| remote.present) {
-                        items.push(Item::named(
-                            format!("{}@{}", bookmark.name, remote.name),
-                            "bookmark",
-                        ));
+                        let value = format!("{}@{}", bookmark.name, remote.name);
+                        if let Some(item) = &mut local_item
+                            && local.as_ref().is_some_and(|local| {
+                                !local.commit.is_empty()
+                                    && !remote.commit.is_empty()
+                                    && local.targets.len() == 1
+                                    && local.targets == remote.targets
+                            })
+                        {
+                            suffixes.push(format!("@{}", remote.name));
+                            item.aliases.push(value);
+                        } else {
+                            items.push(Item {
+                                commit: remote.commit,
+                                ..Item::named(value, "bookmark")
+                            });
+                        }
+                    }
+                    if let Some(mut item) = local_item {
+                        if !suffixes.is_empty() {
+                            item.name = format!("{}({})", item.name, suffixes.join(","));
+                        }
+                        items.insert(0, item);
                     }
                     items
                 })
@@ -128,16 +153,28 @@ impl Picker {
     }
 
     fn search(&mut self) {
+        let query = self.input.value();
         self.matches = fuzzy::search(
-            &self.input.value(),
+            &query,
             &self
                 .items
                 .iter()
                 .map(|item| item.name.clone())
                 .collect::<Vec<_>>(),
         );
-        self.cursor = self.cursor.min(self.matches.len().saturating_sub(1));
+        self.cursor = self
+            .exact_alias(&query)
+            .unwrap_or_else(|| self.cursor.min(self.matches.len().saturating_sub(1)));
         self.ensure_visible = true;
+    }
+
+    fn exact_alias(&self, query: &str) -> Option<usize> {
+        self.matches.iter().position(|matched| {
+            self.items[matched.index]
+                .aliases
+                .iter()
+                .any(|alias| alias == query)
+        })
     }
 
     pub fn key(&mut self, key: KeyEvent, width: usize) -> input::Effect {
@@ -161,8 +198,16 @@ impl Picker {
         match action {
             "apply" | "force_apply" => return self.apply(force || action == "force_apply"),
             "cancel" | "ui.cancel" => return Outcome::Close(None),
+            "autocomplete" => {
+                if let Some(index) = self.exact_alias(&self.input.value()) {
+                    self.cursor = index;
+                    self.ensure_visible = true;
+                } else {
+                    self.move_cursor(1);
+                }
+            }
             "move_up" | "autocomplete_back" => self.move_cursor(-1),
-            "move_down" | "autocomplete" => self.move_cursor(1),
+            "move_down" => self.move_cursor(1),
             _ => return Outcome::Unhandled,
         }
         Outcome::Changed
@@ -180,7 +225,15 @@ impl Picker {
         let value = self
             .matches
             .get(self.cursor)
-            .map(|item| self.items[item.index].value.clone())
+            .map(|matched| {
+                let item = &self.items[matched.index];
+                let query = self.input.value();
+                if item.aliases.contains(&query) {
+                    query
+                } else {
+                    item.value.clone()
+                }
+            })
             .unwrap_or_else(|| self.input.value().trim().to_owned());
         if value.is_empty() {
             Outcome::Changed
@@ -279,7 +332,7 @@ impl Picker {
                 151,
                 false,
             );
-            let spans = item
+            let mut spans = item
                 .name
                 .char_indices()
                 .map(|(index, character)| {
@@ -293,6 +346,12 @@ impl Picker {
                     )
                 })
                 .collect::<Vec<_>>();
+            if !item.commit.is_empty() {
+                spans.push(Span::styled(
+                    format!("   {}", item.commit),
+                    theme.selection("picker", "", "dimmed", selected),
+                ));
+            }
             let name = Line::from(spans);
             display.text(
                 Rect::new(

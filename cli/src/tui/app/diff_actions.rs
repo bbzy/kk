@@ -109,6 +109,7 @@ impl App {
                 name: file.display.clone(),
                 value: file.path.clone(),
                 kind: "file",
+                ..Item::default()
             }));
             let purpose = Purpose::Diff {
                 generation: diff.generation,

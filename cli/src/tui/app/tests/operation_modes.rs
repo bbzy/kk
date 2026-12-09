@@ -127,6 +127,71 @@ fn detail_confirmation_cannot_consume_revset_input() {
 }
 
 #[test]
+fn rebase_picker_groups_matching_remotes_and_selects_the_requested_name() {
+    let bookmarks = [
+        r#""main"	"."	true	false	false	false	"a82c"	["a82c01"]"#,
+        r#""main"	"origin"	true	true	false	false	"a82c"	["a82c01"]"#,
+        r#""main"	"upstream"	true	true	false	false	"a82c"	["a82c01"]"#,
+        r#""main"	"backup"	true	true	false	false	"f17d"	["f17d02"]"#,
+        r#""main"	"upstream2"	true	false	false	false	"f17d"	["f17d02"]"#,
+        r#""other"	"."	true	false	false	false	"a82c"	["a82c01"]"#,
+        r#""other"	"origin"	true	true	false	false	"a82c"	["a82c01"]"#,
+        r#""solo"	"origin"	true	false	false	false	"a82c"	["a82c01"]"#,
+        r#""conflicted"	"."	true	false	true	false	""	["a82c01","f17d02"]"#,
+        r#""conflicted"	"origin"	true	true	false	false	"a82c"	["a82c01"]"#,
+    ]
+    .join("\n");
+    for (query, expected) in [
+        ("", "main"),
+        ("main@upstream", "main@upstream"),
+        ("main@backup", "main@backup"),
+    ] {
+        let mut app = loaded();
+        press(&mut app, 'r');
+        press(&mut app, 't');
+        let kind = app
+            .drain_effects()
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Read {
+                    kind:
+                        kind @ Read::Picker {
+                            source: crate::tui::picker::Source::Bookmarks,
+                            ..
+                        },
+                    ..
+                } => Some(kind),
+                _ => None,
+            })
+            .unwrap();
+        app.reply(Reply::Read {
+            kind,
+            workspace: app.revisions.workspace.clone(),
+            result: Ok(bookmarks.as_bytes().to_vec()),
+        });
+        let screen = frame(&mut app, 120);
+        for row in [
+            "main(@origin,@upstream)   a82c",
+            "main@backup   f17d",
+            "solo@origin   a82c",
+            "other(@origin)   a82c",
+            "conflicted@origin   a82c",
+        ] {
+            assert!(screen.contains(row), "{row}");
+        }
+        assert_eq!(screen.matches("bookmark ").count(), 7);
+        if !query.is_empty() {
+            app.event(Event::Paste(query.into()));
+            key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        }
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.drain_effects().iter().any(|effect| matches!(effect,
+            Effect::Execute { applied, .. } if applied.request.command == "rebase"
+                && applied.request.arguments.iter().any(|arg| arg == expected))));
+    }
+}
+
+#[test]
 fn narrow_target_picker_does_not_advertise_unavailable_more_key() {
     let mut app = loaded();
     press(&mut app, 'y');

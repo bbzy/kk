@@ -310,6 +310,7 @@ impl Review {
                     name,
                     value: item.id.to_string(),
                     kind: "comment",
+                    ..Item::default()
                 }
             })
             .collect();

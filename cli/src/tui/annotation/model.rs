@@ -301,6 +301,7 @@ impl Review {
                             name: format!("{revision} · {}", description(label)),
                             value: revision.into(),
                             kind: "revision",
+                            ..Item::default()
                         })
                     })
                     .collect();
