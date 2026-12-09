@@ -23,17 +23,15 @@ fn bookmark_menu_keeps_text_and_description_colors_with_cli_colors() {
                 change: "current".into(),
                 commit: "abc123".into(),
             },
-            &[],
         );
         menu.items = ["first", "second"]
             .into_iter()
             .map(|name| Item {
                 title: format!("delete {name}"),
                 category: Category::Delete,
-                distance: 0,
-                request: Request::new("bookmark", ["delete", name]),
+                request: Some(Request::new("bookmark", ["delete", name])),
                 shortcut: "d",
-                description: Some(format!("description {name}")),
+                description: format!("description {name}"),
             })
             .collect();
         menu.visible = vec![0, 1];
@@ -120,10 +118,12 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
     let mut menu = Menu::new(
         1,
         Revision {
-            change: "@".into(),
-            commit: String::new(),
+            change: "subject(A)".into(),
+            commit: command(
+                "log",
+                &["--no-graph", "-r", "subject(A)", "-T", "commit_id"],
+            ),
         },
-        &[],
     );
     let mut pane = crate::tui::bookmark_pane::Pane::new();
     let (_, request) = pane.request();
@@ -135,22 +135,25 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
         let output = run(&request.command, &request.arguments);
         menu.loaded(kind, &output);
     }
-    let bookmark = menu
-        .movable
-        .iter()
-        .find(|bookmark| bookmark.name == "topic")
-        .unwrap();
-    assert!(bookmark.conflict);
-    assert!(bookmark.local.as_ref().unwrap().commit.is_empty());
-    let moves = menu
-        .visible
-        .iter()
-        .map(|&i| &menu.items[i])
-        .filter(|item| item.category == Category::Move)
-        .collect::<Vec<_>>();
-    assert_eq!(moves.len(), 1);
-    assert!(moves[0].title.contains("conflicted 'topic'"));
-    run(&moves[0].request.command, &moves[0].request.arguments);
+    menu.action("bookmarks.move_down");
+    let Outcome::MoveBookmark(name) = menu.action("bookmarks.bookmark_move") else {
+        panic!("expected target selection");
+    };
+    assert_eq!(name, "unrelated");
+    menu.action("bookmarks.move_up");
+    let Outcome::MoveBookmark(name) = menu.action("bookmarks.bookmark_move") else {
+        panic!("expected target selection");
+    };
+    assert_eq!(name, "topic");
+    let request = bookmarks::move_to("@", &name, false);
+    run(&request.command, &request.arguments);
+    assert_eq!(
+        command(
+            "log",
+            &["--no-graph", "-r", "unrelated", "-T", "description"]
+        ),
+        "A\n"
+    );
     assert_eq!(
         command("bookmark", &["list", "topic", "-T", "conflict"]),
         "false"
@@ -159,34 +162,6 @@ fn conflicted_bookmark_is_visible_and_movable_across_branches() {
         command("log", &["--no-graph", "-r", "topic", "-T", "description"]),
         "C\n"
     );
-}
-
-#[test]
-fn conflicted_bookmark_move_allows_sideways_resolution() {
-    for conflict in [false, true] {
-        let mut menu = Menu::new(
-            1,
-            Revision {
-                change: "target".into(),
-                commit: "abc".into(),
-            },
-            &[],
-        );
-        let text = format!("\"topic\"\t\".\"\ttrue\tfalse\t{conflict}\tfalse\t\"def\"\n");
-        menu.loaded(Read::Movable, &text);
-        let item = menu
-            .items
-            .iter()
-            .find(|item| item.category == Category::Move)
-            .unwrap();
-        assert_eq!(
-            item.request
-                .arguments
-                .iter()
-                .any(|arg| arg == "--allow-backwards"),
-            conflict
-        );
-    }
 }
 
 #[test]
@@ -215,7 +190,7 @@ fn menu_layouts_support_blending_and_narrow_windows() {
             let mut menu = if git {
                 Menu::new_git(1, revision, Vec::new())
             } else {
-                Menu::new(1, revision, &[])
+                Menu::new(1, revision)
             };
             menu.remotes = vec!["local".into(), "origin".into()];
             menu.remote = 1;
@@ -232,10 +207,9 @@ fn menu_layouts_support_blending_and_narrow_windows() {
             .map(|(title, description, shortcut)| Item {
                 title: title.into(),
                 category: Category::Push,
-                distance: 0,
-                request: Request::new("log", [] as [&str; 0]),
+                request: Some(Request::new("log", [] as [&str; 0])),
                 shortcut,
-                description: Some(description.into()),
+                description: description.into(),
             })
             .collect();
             menu.visible = vec![0, 1];
@@ -277,7 +251,6 @@ fn bookmark_operations_use_each_refs_current_targets() {
             change: "change".into(),
             commit: "current".into(),
         },
-        &[],
     );
     menu.loaded(
         Read::Bookmarks,
@@ -298,6 +271,7 @@ fn bookmark_operations_use_each_refs_current_targets() {
     assert_eq!(
         titles(&menu),
         [
+            "split",
             "delete 'split'",
             "track 'remote-only@origin'",
             "untrack 'split@backup'",
@@ -305,9 +279,10 @@ fn bookmark_operations_use_each_refs_current_targets() {
         ]
     );
 
-    menu.action("bookmarks.bookmark_move");
-    assert!(menu.visible.is_empty());
-    assert_eq!(menu.action("bookmarks.apply"), Outcome::Changed);
+    assert_eq!(
+        menu.action("bookmarks.bookmark_move"),
+        Outcome::MoveBookmark("split".into())
+    );
 }
 
 #[test]
@@ -318,7 +293,6 @@ fn local_bookmark_tracking_requires_a_configured_remote_without_a_branch() {
             change: "change".into(),
             commit: "current".into(),
         },
-        &[],
     );
     menu.loaded(
         Read::LocalBookmarks,
@@ -420,7 +394,6 @@ fn tracks_remote_and_local_bookmarks_at_the_current_commit() {
             change: "topic@origin".into(),
             commit,
         },
-        &[],
     );
     for (kind, request) in menu.requests() {
         menu.loaded(kind, &kk(&work, &request));
@@ -452,7 +425,7 @@ fn tracks_remote_and_local_bookmarks_at_the_current_commit() {
     );
 
     let open_menu = || {
-        let mut menu = Menu::new(1, revision.clone(), &[]);
+        let mut menu = Menu::new(1, revision.clone());
         for (kind, request) in menu.requests() {
             menu.loaded(kind, &kk(&work, &request));
         }

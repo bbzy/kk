@@ -28,12 +28,6 @@ impl App {
                 };
                 self.finish_overlay(None);
                 self.next_dialog = self.next_dialog.wrapping_add(1);
-                let commits = self
-                    .revisions
-                    .rows
-                    .iter()
-                    .map(|row| row.full_commit_id().to_owned())
-                    .collect::<Vec<_>>();
                 let menu = if name == "ui.open_git" {
                     super::super::menu::Menu::new_git(
                         self.next_dialog,
@@ -41,7 +35,7 @@ impl App {
                         self.selected_revisions(),
                     )
                 } else {
-                    super::super::menu::Menu::new(self.next_dialog, revision, &commits)
+                    super::super::menu::Menu::new(self.next_dialog, revision)
                 };
                 for (kind, request) in menu.requests() {
                     self.read(Read::Menu { id: menu.id, kind }, request);

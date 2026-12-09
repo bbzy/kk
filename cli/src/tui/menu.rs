@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
@@ -34,7 +32,6 @@ pub enum Read {
     Remotes,
     Bookmarks,
     LocalBookmarks,
-    Movable,
     Selected(usize),
     Deletions,
 }
@@ -75,10 +72,9 @@ impl Category {
 struct Item {
     title: String,
     category: Category,
-    distance: isize,
-    request: Request,
+    request: Option<Request>,
     shortcut: &'static str,
-    description: Option<String>,
+    description: String,
 }
 
 #[derive(Clone, Debug)]
@@ -86,12 +82,10 @@ pub struct Menu {
     git: Option<git::Git>,
     pub id: u64,
     revision: Revision,
-    distances: HashMap<String, isize>,
     remotes: Vec<String>,
     remote: usize,
     bookmarks: Vec<Bookmark>,
     local_bookmarks: Vec<Bookmark>,
-    movable: Vec<Bookmark>,
     items: Vec<Item>,
     visible: Vec<usize>,
     cursor: usize,
@@ -113,30 +107,20 @@ impl Menu {
     }
 
     pub fn new_git(id: u64, revision: Revision, selected: Vec<Revision>) -> Self {
-        let mut menu = Self::new(id, revision, &[]);
+        let mut menu = Self::new(id, revision);
         menu.git = Some(git::Git::new(selected));
         menu.rebuild();
         menu
     }
-    pub fn new(id: u64, revision: Revision, commits: &[String]) -> Self {
-        let position = commits
-            .iter()
-            .position(|commit| *commit == revision.commit)
-            .map_or(-1, |i| i as isize);
+    pub fn new(id: u64, revision: Revision) -> Self {
         Self {
             git: None,
             id,
             revision,
-            distances: commits
-                .iter()
-                .enumerate()
-                .map(|(i, commit)| (commit.clone(), i as isize - position))
-                .collect(),
             remotes: Vec::new(),
             remote: 0,
             bookmarks: Vec::new(),
             local_bookmarks: Vec::new(),
-            movable: Vec::new(),
             items: Vec::new(),
             visible: Vec::new(),
             cursor: 0,
@@ -161,10 +145,6 @@ impl Menu {
                 Read::Remotes,
                 Request::new("remote", ["list", "--ignore-working-copy"]),
             ),
-            (
-                Read::Movable,
-                bookmarks::list(Some(&self.revision.change), true),
-            ),
         ]
     }
 
@@ -182,7 +162,6 @@ impl Menu {
             }
             Read::Bookmarks => self.bookmarks = bookmarks::parse(text),
             Read::LocalBookmarks => self.local_bookmarks = bookmarks::parse(text),
-            Read::Movable => self.movable = bookmarks::parse(text),
             Read::Selected(index) => {
                 if let Some(git) = &mut self.git {
                     git.bookmarks.insert(index, bookmarks::parse(text));
@@ -207,48 +186,18 @@ impl Menu {
             return;
         }
         let mut items = Vec::new();
-        let distance = |bookmark: &Bookmark| {
-            bookmark
-                .local
-                .as_ref()
-                .and_then(|local| local.targets.first())
-                .and_then(|target| self.distances.get(target))
-                .copied()
-                .unwrap_or(isize::MIN)
-        };
-        for bookmark in &self.movable {
-            let Some(local) = &bookmark.local else {
-                continue;
-            };
-            if !local.present || (!bookmark.conflict && local.points_to(&self.revision.commit)) {
-                continue;
-            }
-            let name = &bookmark.name;
-            let title = if bookmark.backwards {
-                format!("move '{name}' backwards to {}", self.revision.change)
-            } else if bookmark.conflict {
-                format!("move conflicted '{name}' to {}", self.revision.change)
-            } else {
-                format!("move '{name}' to {}", self.revision.change)
-            };
-            items.push(Item {
-                description: None,
-                title,
-                category: Category::Move,
-                distance: distance(bookmark),
-                request: bookmarks::move_to(
-                    &self.revision.change,
-                    name,
-                    bookmark.backwards || bookmark.conflict,
-                ),
-                shortcut: if name == "main" || name == "master" {
-                    "m"
-                } else {
-                    ""
-                },
-            });
-        }
         let mut add = |bookmark: &Bookmark, category: Category, remote: Option<&str>| {
+            if category == Category::Move {
+                items.push(Item {
+                    title: bookmark.name.clone(),
+                    category,
+                    request: None,
+                    shortcut: "",
+                    description: "Choose destination in revision graph".into(),
+                });
+                return;
+            }
+
             let label = remote.map_or_else(
                 || bookmark.name.clone(),
                 |remote| format!("{}@{remote}", bookmark.name),
@@ -261,11 +210,10 @@ impl Menu {
                 request = request.args(["--remote", &backend::exact_pattern(remote)]);
             }
             items.push(Item {
-                description: None,
+                description: request.display(),
                 title: format!("{} '{label}'", category.name()),
                 category,
-                distance: distance(bookmark),
-                request,
+                request: Some(request),
                 shortcut: "",
             });
         };
@@ -275,6 +223,7 @@ impl Menu {
                 .as_ref()
                 .is_some_and(|local| local.points_to(&self.revision.commit))
             {
+                add(bookmark, Category::Move, None);
                 add(bookmark, Category::Delete, None);
                 add(bookmark, Category::Forget, None);
             }
@@ -311,15 +260,9 @@ impl Menu {
         }
 
         items.sort_by(|a, b| {
-            a.category.cmp(&b.category).then_with(|| {
-                if a.distance == b.distance {
-                    a.title.cmp(&b.title)
-                } else if a.distance >= 0 && b.distance >= 0 {
-                    a.distance.cmp(&b.distance)
-                } else {
-                    b.distance.cmp(&a.distance)
-                }
-            })
+            a.category
+                .cmp(&b.category)
+                .then_with(|| a.title.cmp(&b.title))
         });
         self.items = items;
         self.filter(false);
@@ -381,9 +324,12 @@ impl Menu {
         let Some(item) = self.visible.get(index).map(|index| &self.items[*index]) else {
             return Outcome::Changed;
         };
+        let Some(request) = &item.request else {
+            return Outcome::MoveBookmark(item.title.clone());
+        };
         self.running = true;
         Outcome::ExecuteMenu {
-            request: item.request.clone(),
+            request: request.clone(),
             id: self.id,
             close: self.git.is_some(),
         }
@@ -404,6 +350,16 @@ impl Menu {
             "apply" if self.editing => {
                 self.editing = false;
                 self.filter(true);
+            }
+            "bookmark_move" => {
+                if self
+                    .visible
+                    .get(self.cursor)
+                    .is_some_and(|&i| self.items[i].category == Category::Move)
+                {
+                    return self.apply_index(self.cursor);
+                }
+                return Outcome::Changed;
             }
             "apply" => return self.apply_index(self.cursor),
             "cancel"
@@ -446,7 +402,6 @@ impl Menu {
                     || (self.git.is_some() && matches!(action, "push" | "fetch" | "delete")) =>
             {
                 let category = match action {
-                    "bookmark_move" => Category::Move,
                     "bookmark_delete" => Category::Delete,
                     "bookmark_forget" => Category::Forget,
                     "bookmark_track" => Category::Track,
@@ -470,7 +425,7 @@ impl Menu {
                         );
                         self.visible
                             .iter()
-                            .position(|index| self.items[*index].request == default)
+                            .position(|index| self.items[*index].request.as_ref() == Some(&default))
                             .unwrap_or(self.cursor)
                     } else {
                         self.visible
@@ -710,21 +665,10 @@ impl Menu {
                 ));
             }
             title.push(Span::styled(truncate(&item.title), style));
-            let description = item.description.clone().unwrap_or_else(|| {
-                std::iter::once(item.request.command.clone())
-                    .chain(
-                        item.request
-                            .arguments
-                            .iter()
-                            .map(|arg| arg.to_string_lossy().into_owned()),
-                    )
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            });
             let lines = [
                 Line::from(title),
                 Line::styled(
-                    format!(" {} ", truncate(&description)),
+                    format!(" {} ", truncate(&item.description)),
                     theme.selection(scope, "", "dimmed", selected),
                 ),
                 Line::default(),

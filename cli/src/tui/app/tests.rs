@@ -1619,9 +1619,7 @@ fn bookmark_menu_filters_and_captures_request_without_closing_newer_overlay() {
     let mut app = loaded();
     key(&mut app, KeyCode::Char('b'), KeyModifiers::empty());
     let pending = app.drain_effects();
-    let data = "\"topic\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"bbb\"\n\"topic\"\t\"origin\"\ttrue\\
-                \
-                ttrue\tfalse\tfalse\t\"bbb\"\n";
+    let data = "\"topic\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"aaa\"\n";
     for effect in pending {
         if let Effect::Read {
             kind: kind @ Read::Menu { kind: read, .. },
@@ -1645,14 +1643,14 @@ fn bookmark_menu_filters_and_captures_request_without_closing_newer_overlay() {
     app.render(&mut buffer).unwrap();
     let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
     assert!(text.contains("Bookmark Operations"));
-    assert!(text.contains("move 'topic' to one"));
+    assert!(text.contains("delete 'topic'"));
     key(&mut app, KeyCode::Char('/'), KeyModifiers::empty());
     app.event(Event::Paste("topic".into()));
     key(&mut app, KeyCode::Enter, KeyModifiers::empty());
     assert!(app.drain_effects().is_empty());
-    key(&mut app, KeyCode::Char('m'), KeyModifiers::empty());
+    key(&mut app, KeyCode::Char('d'), KeyModifiers::empty());
     assert!(app.drain_effects().is_empty());
-    key(&mut app, KeyCode::Char('m'), KeyModifiers::empty());
+    key(&mut app, KeyCode::Char('d'), KeyModifiers::empty());
     let Effect::Menu {
         id,
         workspace,
@@ -1661,10 +1659,7 @@ fn bookmark_menu_filters_and_captures_request_without_closing_newer_overlay() {
     else {
         panic!("missing menu command")
     };
-    assert_eq!(
-        request.arguments,
-        ["move", "exact:\"topic\"", "--to", "one"]
-    );
+    assert_eq!(request.arguments, ["delete", "exact:\"topic\""]);
     key(&mut app, KeyCode::Enter, KeyModifiers::empty());
     assert!(
         app.drain_effects().is_empty(),
@@ -1674,7 +1669,7 @@ fn bookmark_menu_filters_and_captures_request_without_closing_newer_overlay() {
     app.reply(Reply::Menu {
         id,
         workspace,
-        request: Request::new("bookmark", ["move"]),
+        request,
         result: Ok(Vec::new()),
     });
     assert!(matches!(app.overlay, Some(Overlay::Help(_))));
@@ -3131,7 +3126,6 @@ fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
                     "[\"other\"]\n",
                 )
             }
-            crate::tui::menu::Read::Movable => "",
             crate::tui::menu::Read::LocalBookmarks => {
                 assert_eq!(
                     request,
@@ -3149,6 +3143,9 @@ fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
         });
     }
 
+    key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+    assert!(matches!(app.overlay, Some(Overlay::Menu(_))));
+    assert!(app.operation.is_none());
     key(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
     assert!(app.drain_effects().is_empty());
     let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
@@ -3165,4 +3162,60 @@ fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
         Effect::Menu { request, .. }
             if request.arguments == ["track", "exact:\"feature*\"", "--remote", "exact:\"origin\""]
     )));
+}
+
+#[test]
+fn bookmark_menu_moves_the_highlighted_local_bookmark_after_target_selection() {
+    for confirm in [false, true] {
+        let mut app = loaded();
+        key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        let Some(Overlay::Menu(menu)) = &mut app.overlay else {
+            panic!("expected bookmark menu");
+        };
+        menu.loaded(
+            crate::tui::menu::Read::Bookmarks,
+            concat!(
+                "\"first\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"aaa\"\n",
+                "\"topic*\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"aaa\"\n",
+                "\"elsewhere\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"bbb\"\n",
+            ),
+        );
+        key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+        assert!(app.overlay.is_none());
+        assert!(
+            matches!(&app.operation, Some(Operation::BookmarkTarget(target))
+            if target.name.as_deref() == Some("topic*") && target.revision.change == "one")
+        );
+        key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        assert!(
+            !app.drain_effects()
+                .iter()
+                .any(|effect| matches!(effect, Effect::Execute { .. } | Effect::Menu { .. }))
+        );
+        key(
+            &mut app,
+            if confirm {
+                KeyCode::Enter
+            } else {
+                KeyCode::Esc
+            },
+            KeyModifiers::NONE,
+        );
+        let writes: Vec<_> = app
+            .drain_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Execute { applied, .. } => Some(applied.request),
+                Effect::Menu { request, .. } => Some(request),
+                _ => None,
+            })
+            .collect();
+        if confirm {
+            assert_eq!(writes, [bookmarks::move_to("two", "topic*", false)]);
+        } else {
+            assert!(writes.is_empty());
+            assert!(app.operation.is_none());
+        }
+    }
 }

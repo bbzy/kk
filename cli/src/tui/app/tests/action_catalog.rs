@@ -73,7 +73,7 @@ fn activate(app: &mut App, scope: &str) {
         }
         "bookmarks" | "git" => {
             app.overlay = Some(Overlay::Menu(if scope == "bookmarks" {
-                menu::Menu::new(1, revision, &[])
+                menu::Menu::new(1, revision)
             } else {
                 menu::Menu::new_git(1, revision, Vec::new())
             }));

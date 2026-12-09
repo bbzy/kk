@@ -799,6 +799,16 @@ impl App {
                 self.workspace_jump = Some((commit, parents));
                 self.continue_workspace_jump();
             }
+            overlay::Outcome::MoveBookmark(name) => {
+                self.finish_overlay(None);
+                if let Some(revision) = self.current() {
+                    self.focus_primary();
+                    self.start_operation(Operation::BookmarkTarget(bookmarks::Target {
+                        revision,
+                        name: Some(name),
+                    }));
+                }
+            }
             overlay::Outcome::RefreshWorkspaces => self.refresh_workspaces(),
             overlay::Outcome::Pick { value, force } => self.apply_picked(value, force),
             overlay::Outcome::ExecuteMenu { request, id, close } => {

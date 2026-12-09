@@ -543,3 +543,48 @@ fn absorb_can_move_text_to_a_child_selected_in_the_terminal() {
         "child\n"
     );
 }
+
+#[test]
+fn move_one_of_two_local_bookmarks_to_a_sibling_in_the_terminal() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.run_jj(["new", "-m", "DESTINATION"]).success();
+    work.run_jj(["bookmark", "create", "destination"]).success();
+    work.run_jj(["new", "root()", "-m", "SOURCE"]).success();
+    work.run_jj(["bookmark", "create", "alpha", "topic"])
+        .success();
+    let config = env.env_root().join("tui");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "[askpass]\nenabled = false\n").unwrap();
+
+    let (mut child, mut master, _slave, _original) =
+        start_terminal_with(&env, work.root(), &config, 24, &["-r", "@ | destination"]);
+    wait_for(&mut master, "DESTINATION");
+    master.write_all(b"b").unwrap();
+    wait_for(&mut master, "Choose destination");
+    master.write_all(b"jm").unwrap();
+    wait_for(&mut master, "move bookmark");
+    master.write_all(b"j\r").unwrap();
+    wait_for(&mut master, "Moved");
+    master.write_all(b"q").unwrap();
+    wait_for(&mut master, "\x1b[?1049l");
+    assert!(child.0.wait().unwrap().success());
+
+    for (bookmark, expected) in [("alpha", "SOURCE"), ("topic", "DESTINATION")] {
+        assert_eq!(
+            work.run_jj([
+                "log",
+                "--no-graph",
+                "-r",
+                bookmark,
+                "-T",
+                "description.first_line()"
+            ])
+            .success()
+            .stdout
+            .into_raw(),
+            expected
+        );
+    }
+}

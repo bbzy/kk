@@ -82,6 +82,7 @@ pub enum Overlay {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
+    MoveBookmark(String),
     RefreshWorkspaces,
     NavigateWorkspace {
         commit: String,

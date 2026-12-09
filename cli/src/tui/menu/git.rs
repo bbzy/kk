@@ -83,10 +83,9 @@ impl Git {
             let item = Item {
                 category,
                 title,
-                description: Some(description),
-                request,
+                description,
+                request: Some(request),
                 shortcut,
-                distance: 0,
             };
             if related {
                 related_items.push(item);
@@ -407,15 +406,15 @@ mod tests {
             .unwrap();
         menu.cursor = index;
         assert_eq!(
-            menu.items[menu.visible[index]].request,
-            Request::new(
+            menu.items[menu.visible[index]].request.as_ref().unwrap(),
+            &Request::new(
                 "fetch",
                 ["--branch", "exact:\"topic*\"", "--remote", "origin"]
             )
         );
         let items = menu.git.as_ref().unwrap().items("backup", &menu.revision);
-        assert!(items.iter().any(|item| item.request
-            == Request::new(
+        assert!(items.iter().any(|item| item.request.as_ref().unwrap()
+            == &Request::new(
                 "fetch",
                 ["--branch", "exact:\"topic*\"", "--remote", "backup"]
             )));
@@ -446,9 +445,17 @@ mod tests {
         assert!(
             origin
                 .iter()
-                .filter(|item| item.request.arguments.iter().any(|arg| arg == "--bookmark"))
+                .filter(|item| item
+                    .request
+                    .as_ref()
+                    .unwrap()
+                    .arguments
+                    .iter()
+                    .any(|arg| arg == "--bookmark"))
                 .all(|item| item
                     .request
+                    .as_ref()
+                    .unwrap()
                     .arguments
                     .iter()
                     .any(|arg| arg.to_string_lossy().starts_with("exact:")))
@@ -458,15 +465,9 @@ mod tests {
             .filter(|item| item.category == Category::Delete)
             .collect();
         assert_eq!(deletions.len(), 2);
-        assert!(
-            deletions[0]
-                .description
-                .as_ref()
-                .unwrap()
-                .ends_with("(current change)")
-        );
+        assert!(deletions[0].description.ends_with("(current change)"));
         assert_eq!(
-            deletions[0].request.arguments,
+            deletions[0].request.as_ref().unwrap().arguments,
             ["--bookmark", "exact:\"old*\"", "--remote", "origin"]
         );
         let backup = git.items("backup", &current);
