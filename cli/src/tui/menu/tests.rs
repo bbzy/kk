@@ -204,6 +204,41 @@ fn resolve_conflicted_bookmark_at(target: &str) {
         command("log", &["--no-graph", "-r", "topic", "-T", "description"]),
         format!("{target}\n")
     );
+    command("new", &[&target_revset, "-mNext"]);
+    command("bookmark", &["create", "round-trip", "-r", &target_revset]);
+    for (destination, title) in [
+        ("subject(Next)", "move 'round-trip' here"),
+        (target_revset.as_str(), "move 'round-trip' backwards here"),
+    ] {
+        let commit = command("log", &["--no-graph", "-r", destination, "-T", "commit_id"]);
+        let mut menu = Menu::new(
+            2,
+            Revision {
+                change: destination.into(),
+                commit: commit.clone(),
+            },
+        );
+        for (kind, request) in menu.requests() {
+            menu.loaded(kind, &run(&request.command, &request.arguments));
+        }
+        menu.action("bookmarks.bookmark_move");
+        let index = menu
+            .visible
+            .iter()
+            .position(|&i| menu.items[i].display_title() == title)
+            .unwrap();
+        let Outcome::ExecuteMenu { request, .. } = menu.apply_index(index) else {
+            panic!("expected direct move");
+        };
+        run(&request.command, &request.arguments);
+        assert_eq!(
+            command(
+                "log",
+                &["--no-graph", "-r", "round-trip", "-T", "commit_id"]
+            ),
+            commit
+        );
+    }
 }
 
 #[test]
@@ -304,6 +339,13 @@ fn bookmark_operations_use_each_refs_current_targets() {
             "\"elsewhere\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"other\"\t[\"other\"]\n",
         ),
     );
+    menu.loaded(
+        Read::Movable,
+        concat!(
+            "\"elsewhere\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"other\"\n",
+            "\"elsewhere\"\t\"origin\"\ttrue\ttrue\tfalse\ttrue\t\"newer\"\n",
+        ),
+    );
     let titles = |menu: &Menu| {
         menu.visible
             .iter()
@@ -318,7 +360,12 @@ fn bookmark_operations_use_each_refs_current_targets() {
             "delete 'split'",
             "track 'remote-only@origin'",
             "untrack 'split@backup'",
+            "forget 'remote-only'",
             "forget 'split'",
+            "move 'elsewhere' here",
+            "delete 'elsewhere'",
+            "untrack 'split@origin'",
+            "forget 'elsewhere'",
         ]
     );
 
@@ -326,7 +373,11 @@ fn bookmark_operations_use_each_refs_current_targets() {
     assert_eq!(menu.action("bookmarks.bookmark_move"), Outcome::Changed);
     assert_eq!(
         titles(&menu),
-        ["move conflicted 'split' here", "move 'split'"]
+        [
+            "move conflicted 'split' here",
+            "move 'split'",
+            "move 'elsewhere' here"
+        ]
     );
     assert_eq!(menu.action("bookmarks.bookmark_move"), Outcome::Changed);
     menu.action("bookmarks.move_down");
@@ -346,7 +397,7 @@ fn local_bookmark_tracking_requires_a_configured_remote_without_a_branch() {
         },
     );
     menu.loaded(
-        Read::LocalBookmarks,
+        Read::Bookmarks,
         concat!(
             "\"feature*\"\t\".\"\ttrue\tfalse\tfalse\tfalse\t\"cur\"\t[\"current\"]\n",
             "\"feature*\"\t\"backup\"\ttrue\tfalse\tfalse\tfalse\t\"other\"\t[\"other\"]\n",
@@ -356,7 +407,7 @@ fn local_bookmark_tracking_requires_a_configured_remote_without_a_branch() {
     );
 
     menu.action("bookmarks.bookmark_track");
-    assert!(menu.visible.is_empty());
+    assert_eq!(menu.items[menu.visible[0]].title, "track 'feature*@backup'");
     menu.loaded(
         Read::Remotes,
         "origin url\nbackup url\nupstream url\n\"镜像\" url\n",
@@ -366,7 +417,15 @@ fn local_bookmark_tracking_requires_a_configured_remote_without_a_branch() {
         .iter()
         .map(|&index| menu.items[index].title.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(titles, ["track 'feature*@origin'", "track 'feature*@镜像'"]);
+    assert_eq!(
+        titles,
+        [
+            "track 'feature*@origin'",
+            "track 'feature*@镜像'",
+            "track 'elsewhere@origin'",
+            "track 'feature*@backup'"
+        ]
+    );
 
     menu.action("bookmarks.bookmark_untrack");
     assert_eq!(menu.visible.len(), 1);
@@ -451,7 +510,11 @@ fn tracks_remote_and_local_bookmarks_at_the_current_commit() {
     }
 
     menu.action("bookmarks.bookmark_track");
-    assert_eq!(menu.visible.len(), 1);
+    assert!(
+        menu.visible
+            .iter()
+            .any(|&i| menu.items[i].title == "track 'elsewhere@origin'")
+    );
     assert_eq!(menu.items[menu.visible[0]].title, "track 'topic@origin'");
     let Outcome::ExecuteMenu { request, .. } = menu.action("bookmarks.apply") else {
         panic!("Track must submit a command");
@@ -488,7 +551,6 @@ fn tracks_remote_and_local_bookmarks_at_the_current_commit() {
     ] {
         let mut menu = open_menu();
         menu.action(action);
-        assert_eq!(menu.visible.len(), 1);
         assert_eq!(menu.items[menu.visible[0]].title, title);
         let Outcome::ExecuteMenu { request, .. } = menu.action("bookmarks.apply") else {
             panic!("{action} must submit a command");

@@ -3099,7 +3099,7 @@ fn default_selection_toggles_then_requests_parent() {
 }
 
 #[test]
-fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
+fn bookmark_track_prioritizes_remote_targets_at_the_cursor() {
     let mut app = loaded();
     app.revisions.rows[0].identity = Some(("full-change".into(), "full-commit".into()));
     key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
@@ -3116,10 +3116,7 @@ fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
 
         let data = match read {
             crate::tui::menu::Read::Bookmarks => {
-                assert_eq!(
-                    request,
-                    bookmarks::at_commit_or_local_conflicts("full-commit")
-                );
+                assert_eq!(request, bookmarks::list(None, false));
                 concat!(
                     "\"feature*\"\t\"origin\"\ttrue\tfalse\tfalse\tfalse\t\"aaa\"\t",
                     "[\"full-commit\"]\n",
@@ -3129,10 +3126,10 @@ fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
                     "[\"other\"]\n",
                 )
             }
-            crate::tui::menu::Read::LocalBookmarks => {
+            crate::tui::menu::Read::Movable => {
                 assert_eq!(
                     request,
-                    bookmarks::list(Some(r#"commit_id("full-commit")"#), false)
+                    bookmarks::list(Some(r#"commit_id("full-commit")"#), true)
                 );
                 ""
             }
@@ -3155,8 +3152,8 @@ fn bookmark_track_offers_only_remote_targets_at_the_cursor() {
     app.render(&mut buffer).unwrap();
     let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
     assert!(text.contains("track 'feature*@origin'"));
-    assert!(!text.contains("feature*@backup"));
-    assert!(!text.contains("elsewhere@origin"));
+    assert!(text.contains("feature*@backup"));
+    assert!(text.contains("elsewhere@origin"));
     assert!(!text.contains("Remotes:"));
 
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);

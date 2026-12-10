@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
@@ -31,7 +33,7 @@ mod tests;
 pub enum Read {
     Remotes,
     Bookmarks,
-    LocalBookmarks,
+    Movable,
     Selected(usize),
     Deletions,
 }
@@ -48,6 +50,7 @@ enum Category {
     MoveConflictAtCursor,
     Move,
     MoveConflictElsewhere,
+    MoveHere,
     Delete,
     Track,
     Untrack,
@@ -59,7 +62,10 @@ enum Category {
 impl Category {
     fn name(self) -> &'static str {
         match self {
-            Self::MoveConflictAtCursor | Self::Move | Self::MoveConflictElsewhere => "move",
+            Self::MoveConflictAtCursor
+            | Self::Move
+            | Self::MoveConflictElsewhere
+            | Self::MoveHere => "move",
             Self::Delete => "delete",
             Self::Track => "track",
             Self::Untrack => "untrack",
@@ -97,7 +103,7 @@ pub struct Menu {
     remotes: Vec<String>,
     remote: usize,
     bookmarks: Vec<Bookmark>,
-    local_bookmarks: Vec<Bookmark>,
+    movable: HashMap<String, bool>,
     items: Vec<Item>,
     visible: Vec<usize>,
     cursor: usize,
@@ -132,7 +138,7 @@ impl Menu {
             remotes: Vec::new(),
             remote: 0,
             bookmarks: Vec::new(),
-            local_bookmarks: Vec::new(),
+            movable: HashMap::new(),
             items: Vec::new(),
             visible: Vec::new(),
             cursor: 0,
@@ -151,11 +157,8 @@ impl Menu {
         }
         let commit = format!("commit_id(\"{}\")", self.revision.commit);
         vec![
-            (
-                Read::Bookmarks,
-                bookmarks::at_commit_or_local_conflicts(&self.revision.commit),
-            ),
-            (Read::LocalBookmarks, bookmarks::list(Some(&commit), false)),
+            (Read::Bookmarks, bookmarks::list(None, false)),
+            (Read::Movable, bookmarks::list(Some(&commit), true)),
             (
                 Read::Remotes,
                 Request::new("remote", ["list", "--ignore-working-copy"]),
@@ -176,7 +179,18 @@ impl Menu {
                 self.remote = self.remote.min(self.remotes.len().saturating_sub(1));
             }
             Read::Bookmarks => self.bookmarks = bookmarks::parse(text),
-            Read::LocalBookmarks => self.local_bookmarks = bookmarks::parse(text),
+            Read::Movable => {
+                self.movable = bookmarks::parse(text)
+                    .into_iter()
+                    .filter(|bookmark| {
+                        bookmark
+                            .local
+                            .as_ref()
+                            .is_some_and(|local| local.present && !local.conflict)
+                    })
+                    .map(|bookmark| (bookmark.name, bookmark.backwards))
+                    .collect();
+            }
             Read::Selected(index) => {
                 if let Some(git) = &mut self.git {
                     git.bookmarks.insert(index, bookmarks::parse(text));
@@ -201,114 +215,113 @@ impl Menu {
             return;
         }
         let mut items = Vec::new();
-        for bookmark in &self.bookmarks {
-            let Some(local) = bookmark
-                .local
-                .as_ref()
-                .filter(|local| local.present && local.conflict)
-            else {
-                continue;
-            };
-
-            let matches_cursor = local.points_to(&self.revision.commit)
-                || bookmark
-                    .remotes
-                    .iter()
-                    .any(|remote| remote.tracked && remote.points_to(&self.revision.commit));
-            let category = if matches_cursor {
-                Category::MoveConflictAtCursor
-            } else {
-                Category::MoveConflictElsewhere
-            };
-            let request = bookmarks::move_to(&self.revision.commit, &bookmark.name, false);
-            items.push(Item {
-                title: format!("move conflicted '{}' here", bookmark.name),
-                category,
-                description: request.display(),
-                request: Some(request),
-                shortcut: "",
-            });
-        }
-
-        let mut add = |bookmark: &Bookmark, category: Category, remote: Option<&str>| {
-            if category == Category::Move {
-                items.push(Item {
-                    title: bookmark.name.clone(),
+        let commit = &self.revision.commit;
+        let mut add = |at_cursor: bool, category, title: String, request: Option<Request>| {
+            let description = request.as_ref().map_or_else(
+                || "Choose destination in revision graph".into(),
+                Request::display,
+            );
+            items.push((
+                !at_cursor,
+                Item {
+                    title,
                     category,
-                    request: None,
+                    request,
                     shortcut: "",
-                    description: "Choose destination in revision graph".into(),
-                });
-                return;
-            }
-
-            let label = remote.map_or_else(
-                || bookmark.name.clone(),
-                |remote| format!("{}@{remote}", bookmark.name),
-            );
-            let mut request = Request::new(
-                "bookmark",
-                [category.name(), &backend::exact_pattern(&bookmark.name)],
-            );
-            if let Some(remote) = remote {
-                request = request.args(["--remote", &backend::exact_pattern(remote)]);
-            }
-            items.push(Item {
-                description: request.display(),
-                title: format!("{} '{label}'", category.name()),
-                category,
-                request: Some(request),
-                shortcut: "",
-            });
+                    description,
+                },
+            ));
         };
         for bookmark in &self.bookmarks {
-            if bookmark
-                .local
-                .as_ref()
-                .is_some_and(|local| local.points_to(&self.revision.commit))
+            let name = &bookmark.name;
+            let local = bookmark.local.as_ref().filter(|local| local.present);
+            let local_here = local.is_some_and(|local| local.points_to(commit));
+            let tracked_here = bookmark
+                .remotes
+                .iter()
+                .any(|remote| remote.tracked && remote.points_to(commit));
+            if local.is_some_and(|local| local.conflict) {
+                let here = local_here || tracked_here;
+                let category = if here {
+                    Category::MoveConflictAtCursor
+                } else {
+                    Category::MoveConflictElsewhere
+                };
+                add(
+                    here,
+                    category,
+                    format!("move conflicted '{name}' here"),
+                    Some(bookmarks::move_to(commit, name, false)),
+                );
+            } else if local.is_some()
+                && !local_here
+                && let Some(&backwards) = self.movable.get(name)
             {
-                add(bookmark, Category::Move, None);
-                add(bookmark, Category::Delete, None);
-                add(bookmark, Category::Forget, None);
+                let direction = if backwards { " backwards" } else { "" };
+                add(
+                    tracked_here,
+                    Category::MoveHere,
+                    format!("move '{name}'{direction} here"),
+                    Some(bookmarks::move_to(commit, name, backwards)),
+                );
             }
-
+            if local_here {
+                add(true, Category::Move, name.clone(), None);
+            }
+            let mut operation = |here, category: Category, remote: Option<&str>| {
+                let mut request =
+                    Request::new("bookmark", [category.name(), &backend::exact_pattern(name)]);
+                let label = if let Some(remote) = remote {
+                    request = request.args(["--remote", &backend::exact_pattern(remote)]);
+                    format!("{name}@{remote}")
+                } else {
+                    name.clone()
+                };
+                add(
+                    here,
+                    category,
+                    format!("{} '{label}'", category.name()),
+                    Some(request),
+                );
+            };
+            if local.is_some() {
+                operation(local_here, Category::Delete, None);
+            }
+            operation(
+                local_here || bookmark.remotes.iter().any(|r| r.points_to(commit)),
+                Category::Forget,
+                None,
+            );
             for remote in &bookmark.remotes {
-                if remote.points_to(&self.revision.commit) {
-                    let category = if remote.tracked {
-                        Category::Untrack
-                    } else {
-                        Category::Track
-                    };
-                    add(bookmark, category, Some(&remote.name));
+                let category = if remote.tracked {
+                    Category::Untrack
+                } else {
+                    Category::Track
+                };
+                operation(
+                    remote.points_to(commit) || (!remote.present && local_here),
+                    category,
+                    Some(&remote.name),
+                );
+            }
+            if local_here || (local.is_some() && bookmark.remotes.is_empty()) {
+                for remote in &self.remotes {
+                    if !bookmark.remotes.iter().any(|r| &r.name == remote) {
+                        operation(local_here, Category::Track, Some(remote));
+                    }
+                    if !local_here {
+                        break;
+                    }
                 }
             }
         }
-
-        for bookmark in &self.local_bookmarks {
-            if !bookmark
-                .local
-                .as_ref()
-                .is_some_and(|local| local.points_to(&self.revision.commit))
-            {
-                continue;
-            }
-
-            for name in &self.remotes {
-                let category = match bookmark.remotes.iter().find(|remote| remote.name == *name) {
-                    Some(remote) if remote.present => continue,
-                    Some(remote) if remote.tracked => Category::Untrack,
-                    _ => Category::Track,
-                };
-                add(bookmark, category, Some(name));
-            }
-        }
-
-        items.sort_by(|a, b| {
-            a.category
-                .cmp(&b.category)
+        items.sort_by(|(other_a, a), (other_b, b)| {
+            other_a
+                .cmp(other_b)
+                .then_with(|| a.category.cmp(&b.category))
                 .then_with(|| a.title.cmp(&b.title))
         });
-        self.items = items;
+        self.items = items.into_iter().map(|(_, item)| item).collect();
         self.filter(false);
     }
 

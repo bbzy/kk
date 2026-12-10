@@ -30,14 +30,6 @@ pub struct Bookmark {
 
 // JSON fields preserve legal names containing quotes, semicolons or tabs.
 pub fn list(revision: Option<&str>, movable: bool) -> Request {
-    list_with_target(revision, movable, None)
-}
-
-pub fn at_commit_or_local_conflicts(commit: &str) -> Request {
-    list_with_target(None, false, Some(commit))
-}
-
-fn list_with_target(revision: Option<&str>, movable: bool, commit: Option<&str>) -> Request {
     let backwards = if movable {
         format!(
             "if(normal_target, normal_target.contained_in({}), false)",
@@ -62,14 +54,6 @@ fn list_with_target(revision: Option<&str>, movable: bool, commit: Option<&str>)
             );
         }
     }
-    if let Some(commit) = commit {
-        let commit = serde_json::to_string(commit).unwrap();
-        template = format!(
-            "if((!remote && conflict) || added_targets.any(|target| target && \
-             stringify(target.commit_id()) == {commit}), {template})"
-        );
-    }
-
     let mut request = Request::new(
         "bookmark",
         [
@@ -138,7 +122,6 @@ pub fn parse(text: &str) -> Vec<Bookmark> {
             });
         let bookmark = &mut bookmarks[index];
         bookmark.conflict |= fields[4] == "true";
-        bookmark.backwards |= fields[5] == "true";
         let remote = Remote {
             name: remote,
             commit,
@@ -148,6 +131,7 @@ pub fn parse(text: &str) -> Vec<Bookmark> {
             tracked: fields[3] == "true",
         };
         if remote.name == "." {
+            bookmark.backwards = fields[5] == "true";
             bookmark.local = Some(remote);
         } else if remote.name == "origin" {
             bookmark.remotes.insert(0, remote);

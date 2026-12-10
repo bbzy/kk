@@ -588,3 +588,48 @@ fn move_one_of_two_local_bookmarks_to_a_sibling_in_the_terminal() {
         );
     }
 }
+
+#[test]
+fn move_a_bookmark_to_an_unbookmarked_cursor_in_the_terminal() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.run_jj(["new", "-m", "SOURCE"]).success();
+    work.run_jj(["bookmark", "create", "topic"]).success();
+    work.run_jj(["new", "-m", "DESTINATION"]).success();
+    let config = env.env_root().join("tui");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "[askpass]\nenabled = false\n").unwrap();
+
+    let (child, mut master, _slave, _original) =
+        start_terminal_with(&env, work.root(), &config, 24, &["-r", "@"]);
+    wait_for(&mut master, "DESTINATION");
+    master.write_all(b"b").unwrap();
+    wait_for(&mut master, "move 'topic' here");
+    master.write_all(b"m\r").unwrap();
+    let start = Instant::now();
+    loop {
+        let target = work
+            .run_jj([
+                "log",
+                "--ignore-working-copy",
+                "--no-graph",
+                "-r",
+                "topic",
+                "-T",
+                "description.first_line()",
+            ])
+            .success()
+            .stdout
+            .into_raw();
+        if target == "DESTINATION" {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "topic still points to {target}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(child);
+}
