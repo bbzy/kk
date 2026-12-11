@@ -31,6 +31,7 @@ use renderdag::pipeline::PrefixLinesToText;
 use renderdag::pipeline::coloring::build_line_id_allocator_from_rules;
 use renderdag::pipeline::row_shape_to_prefix_lines::box_drawing::Curved;
 use renderdag::pipeline::row_shape_to_prefix_lines::box_drawing::Square;
+use renderdag::pipeline::types::PadLine;
 
 use crate::formatter::Formatter;
 use crate::formatter::FormatterExt as _;
@@ -57,6 +58,7 @@ pub trait GraphLog<K: Clone + Eq + Hash> {
 }
 
 pub struct SaplingGraphLog<'writer, K> {
+    omit_empty_term_padding: bool,
     shaper: GraphRowShaper<K>,
     prefix_lines: Box<dyn PrefixLineRenderer<K>>,
     text: PrefixLinesToText,
@@ -129,6 +131,19 @@ where
             text,
             self.shaper.options().min_row_height,
         );
+        if self.omit_empty_term_padding
+            && row_shape.term_line.is_some()
+            && row_shape
+                .ancestry_line
+                .iter()
+                .all(|line| *line == PadLine::Blank)
+        {
+            // The text stage can queue a padding line for the next node. All
+            // message lines have been written, and the terminator already
+            // separates these nodes. Keep the graph shaper and its line IDs.
+            self.text = PrefixLinesToText::new();
+        }
+
         result
     }
 
@@ -181,6 +196,15 @@ pub fn get_graphlog<'a, K: Clone + Debug + Eq + Hash + 'a>(
     style: GraphStyle,
     formatter: &'a mut dyn Formatter,
 ) -> Box<dyn GraphLog<K> + 'a> {
+    get_graphlog_with_term_padding(ui, style, formatter, false)
+}
+
+pub(crate) fn get_graphlog_with_term_padding<'a, K: Clone + Debug + Eq + Hash + 'a>(
+    ui: &'a Ui,
+    style: GraphStyle,
+    formatter: &'a mut dyn Formatter,
+    omit_empty_term_padding: bool,
+) -> Box<dyn GraphLog<K> + 'a> {
     let prefix_lines: Box<dyn PrefixLineRenderer<K>> = match style {
         GraphStyle::Ascii => Box::new(Ascii::new()),
         GraphStyle::AsciiLarge => Box::new(AsciiLarge),
@@ -205,6 +229,7 @@ pub fn get_graphlog<'a, K: Clone + Debug + Eq + Hash + 'a>(
     options.min_row_height = 0;
     options.graph_row_shape_style.crossing_priority = CrossingPriority::Vertical;
     Box::new(SaplingGraphLog {
+        omit_empty_term_padding,
         shaper,
         prefix_lines,
         text: PrefixLinesToText::new(),
@@ -212,4 +237,64 @@ pub fn get_graphlog<'a, K: Clone + Debug + Eq + Hash + 'a>(
         formatter,
         ui,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formatter::PlainTextFormatter;
+    use crate::ui::OutputBuffer;
+
+    fn render_nodes(nodes: &[(u8, Vec<GraphEdge<u8>>, &str)], compact: bool) -> Vec<String> {
+        let ui = Ui::null();
+        let output = OutputBuffer::default();
+        let mut formatter = PlainTextFormatter::new(output.clone());
+        let mut graph =
+            get_graphlog_with_term_padding(&ui, GraphStyle::Curved, &mut formatter, compact);
+        nodes
+            .iter()
+            .map(|(id, edges, text)| {
+                graph
+                    .add_node(id, edges, &|f| write!(f, "o"), text)
+                    .unwrap();
+                String::from_utf8(output.take()).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tui_omits_only_empty_padding_after_terminated_edges() {
+        let nodes = [
+            (1, vec![GraphEdge::missing(9)], "one\nfirst"),
+            (2, vec![], "two\nsecond"),
+            (3, vec![], "three"),
+            (4, vec![], "four"),
+        ];
+        let log = render_nodes(&nodes, false);
+        let tui = render_nodes(&nodes, true);
+        assert!(log[0].contains('~'));
+        assert_eq!(tui[0], log[0]);
+        assert_eq!(Some(tui[1].as_str()), log[1].strip_prefix('\n'));
+        assert_eq!(tui[1].lines().count(), 2);
+        assert!(tui[1].starts_with('o'));
+        assert_eq!(tui[2..], log[2..]);
+        assert!(tui[3].starts_with('\n'));
+
+        let nodes = [
+            (1, vec![GraphEdge::direct(3)], "one"),
+            (2, vec![GraphEdge::missing(9)], "two"),
+            (3, vec![], "three"),
+        ];
+        let log = render_nodes(&nodes, false);
+        assert!(log[2].starts_with("│\n"));
+        assert_eq!(render_nodes(&nodes, true), log);
+
+        let nodes = [
+            (1, vec![GraphEdge::missing(9)], "one\nfirst\nmore\n\nlast"),
+            (2, vec![], "two"),
+        ];
+        let log = render_nodes(&nodes, false);
+        assert!(log[0].contains("more\n\n"));
+        assert_eq!(render_nodes(&nodes, true), log);
+    }
 }

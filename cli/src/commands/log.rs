@@ -50,7 +50,7 @@ use crate::diff_util::DiffFormatArgs;
 use crate::formatter::Formatter;
 use crate::formatter::FormatterExt as _;
 use crate::graphlog::GraphStyle;
-use crate::graphlog::get_graphlog;
+use crate::graphlog::get_graphlog_with_term_padding;
 use crate::revset_util::UserRevsetEvaluationError;
 use crate::templater::TemplateRenderer;
 use crate::ui::Ui;
@@ -134,6 +134,9 @@ pub(crate) struct LogArgs {
     #[arg(long, conflicts_with_all = ["DiffFormatArgs", "no_graph", "patch", "reversed", "template"])]
     count: bool,
 
+    #[arg(skip)]
+    omit_empty_term_padding: bool,
+
     #[command(flatten)]
     diff_format: DiffFormatArgs,
 }
@@ -159,6 +162,7 @@ impl LogArgs {
                 .then(|| RevisionArg::from(revset))
                 .into_iter()
                 .collect(),
+            omit_empty_term_padding: true,
             limit: (limit != 0).then_some(limit),
             template: Some(template),
             ..Self::default()
@@ -329,7 +333,12 @@ pub(crate) async fn render_log(
     let ui = &*ui;
     let mut render = async |formatter: &mut dyn Formatter| -> Result<(), CommandError> {
         if !args.no_graph {
-            let mut graph = get_graphlog(ui, graph_style, formatter);
+            let mut graph = get_graphlog_with_term_padding(
+                ui,
+                graph_style,
+                formatter,
+                args.omit_empty_term_padding,
+            );
             let stream: LocalBoxStream<_> = {
                 let mut topo_order = TopoGroupedGraph::new(revset.stream_graph(), |id| id);
 
