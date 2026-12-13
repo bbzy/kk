@@ -13,6 +13,9 @@ fn metadata_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .into_iter()
         .map(Result::unwrap)
         .filter(|entry| entry.file_type().is_file() && entry.file_name() != "maintenance.lock")
+        // SQLite readers update the transient WAL index. Compare the database
+        // and WAL themselves, along with all other persistent metadata.
+        .filter(|entry| !entry.path().ends_with("repo/metadata.db-shm"))
         .map(|entry| {
             (
                 entry.path().strip_prefix(root).unwrap().to_owned(),
@@ -313,6 +316,10 @@ fn test_clean_preserves_loaded_and_unloaded_submodules() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "APFS rejects non-UTF-8 filenames before clean runs"
+)]
 fn test_clean_scan_failure_does_not_delete_earlier_candidates() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;

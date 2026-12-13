@@ -292,8 +292,11 @@ impl ManagedModuleWorkingCopy {
     pub fn checkout_state(
         scope: &MetadataScope,
     ) -> Result<Option<(CommitId, bool)>, ManagedModuleError> {
-        let checkout = Self::checkout(scope)?;
-        Ok(checkout.pin().map(|pin| (pin.clone(), checkout.loaded())))
+        Ok(match Self::checkout(scope)? {
+            CheckoutState::Uninitialized => None,
+            CheckoutState::Loaded(pin) => Some((pin, true)),
+            CheckoutState::Cached(pin) | CheckoutState::UnloadedInPlace(pin) => Some((pin, false)),
+        })
     }
 
     /// Reads the active pin without loading file-state rows or a native Git store.
@@ -314,7 +317,10 @@ impl ManagedModuleWorkingCopy {
 
     /// Whether the retained checkout has an empty baseline at its logical path.
     pub fn unloaded_in_place(scope: &MetadataScope) -> Result<bool, ManagedModuleError> {
-        Ok(matches!(Self::checkout(scope)?, CheckoutState::UnloadedInPlace(_)))
+        Ok(matches!(
+            Self::checkout(scope)?,
+            CheckoutState::UnloadedInPlace(_)
+        ))
     }
 
     /// Stages load/unload state without discarding the saved tree or Git pin.

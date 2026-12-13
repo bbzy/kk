@@ -37,6 +37,7 @@ mod unload;
 pub(super) use add::add;
 pub(super) use checkout::prepare_checkout;
 use checkout::prepare_nested_checkout;
+pub(crate) use checkout::protect_gitlinks;
 use diagnostics::report_skipped_checkouts;
 pub(super) use list::list;
 pub(super) use load::load;

@@ -110,7 +110,7 @@ async fn check_removable(
             }
             identities.push(id);
         } else if let Some(directory) = &directory
-            && std::fs::read_dir(directory)?.next().is_some()
+            && DirectoryState::read(directory)? == DirectoryState::NonEmpty
         {
             return Err(user_error("Submodule directory is not empty"));
         }

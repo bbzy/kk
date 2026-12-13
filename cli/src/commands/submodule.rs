@@ -58,6 +58,7 @@ use crate::progress::ProgressWriter;
 use crate::ui::Ui;
 
 mod managed_commands;
+pub(crate) use managed_commands::protect_gitlinks;
 pub(crate) use managed_commands::discover_in_commit;
 pub(crate) use managed_commands::registry as managed_registry;
 mod managed_snapshot;

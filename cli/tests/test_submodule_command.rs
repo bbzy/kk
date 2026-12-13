@@ -1697,7 +1697,6 @@ fn managed_status_snapshots_child(watchman: bool) -> testutils::TestResult {
     use jj_lib::object_id::ObjectId as _;
     use jj_lib::ref_name::WorkspaceName;
     use jj_lib::repo::Repo as _;
-    use jj_lib::repo::RepoLoader;
     use jj_lib::repo_path::RepoPath;
     use jj_lib::submodule::managed::ManagedModules;
     use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
@@ -1709,7 +1708,7 @@ fn managed_status_snapshots_child(watchman: bool) -> testutils::TestResult {
         env.add_config("fsmonitor.backend = 'watchman'\nfsmonitor.watchman.register-snapshot-trigger = false\n");
         env.add_env_var(
             "KK_LOG",
-            "jj_lib::fsmonitor=info,jj_cli::commands::submodule::managed_snapshot=debug",
+            "jj_local_working_copy::fsmonitor=info,jj_cli::commands::submodule::managed_snapshot=debug",
         );
         std::fs::write(root.join(".watchmanconfig"), "{}\n")?;
     }
@@ -3688,7 +3687,7 @@ fn test_watchman_root_preflight_without_modules() -> testutils::TestResult {
     );
     env.add_env_var(
         "KK_LOG",
-        "jj_lib::local_working_copy=debug,jj_lib::fsmonitor=info,jj_cli::commands::submodule=debug",
+        "jj_local_working_copy::local_working_copy=debug,jj_local_working_copy::fsmonitor=info,jj_cli::commands::submodule=debug",
     );
     env.run_jj_in(".", ["init", "parent"]).success();
     let parent = env.work_dir("parent");
@@ -3805,7 +3804,7 @@ fn test_watchman_preflight_reuses_nested_subtree() {
     );
     env.add_env_var(
         "KK_LOG",
-        "jj_cli::commands::submodule=debug,jj_lib::fsmonitor=info,jj_lib::local_working_copy=debug",
+        "jj_cli::commands::submodule=debug,jj_local_working_copy::fsmonitor=info,jj_local_working_copy::local_working_copy=debug",
     );
     let parent = env.work_dir("parent");
     parent.write_file(".watchmanconfig", "{}\n");
@@ -4801,7 +4800,7 @@ fn test_watchman_snapshot_preflight_reuses_and_invalidates_leaf_results() {
     );
     env.add_env_var(
         "KK_LOG",
-        "jj_cli::commands::submodule::managed_snapshot=debug,jj_lib::fsmonitor=info",
+        "jj_cli::commands::submodule::managed_snapshot=debug,jj_local_working_copy::fsmonitor=info",
     );
     let parent = env.work_dir("parent");
     parent.write_file(".watchmanconfig", "{}\n");
@@ -4973,7 +4972,7 @@ fn test_watchman_parent_pending_lfs_preserves_shared_coverage() -> testutils::Te
     );
     env.add_env_var(
         "KK_LOG",
-        "jj_cli::commands::submodule=debug,jj_lib::fsmonitor=info,jj_lib::local_working_copy=debug",
+        "jj_cli::commands::submodule=debug,jj_local_working_copy::fsmonitor=info,jj_local_working_copy::local_working_copy=debug",
     );
     let parent = env.work_dir("parent");
     parent.write_file(".watchmanconfig", "{}\n");
@@ -5166,7 +5165,7 @@ fn test_watchman_snapshot_preflight_batches_metadata_and_checkout() {
     );
     env.add_env_var(
         "KK_LOG",
-        "jj_cli::commands::submodule::managed_snapshot=debug,jj_lib::fsmonitor=info",
+        "jj_cli::commands::submodule::managed_snapshot=debug,jj_local_working_copy::fsmonitor=info",
     );
     let parent = env.work_dir("parent");
     parent.write_file(".watchmanconfig", "{}\n");
@@ -8218,7 +8217,7 @@ fn test_watchman_snapshot_preflight_shares_across_batches_and_failed_passes() {
     );
     env.add_env_var(
         "KK_LOG",
-        "jj_cli::commands::submodule::managed_snapshot=debug,jj_lib::fsmonitor=info",
+        "jj_cli::commands::submodule::managed_snapshot=debug,jj_local_working_copy::fsmonitor=info",
     );
     let parent = env.work_dir("parent");
     parent.write_file(".watchmanconfig", "{}\n");
@@ -8319,7 +8318,9 @@ fn unmanaged_fixture() -> TestEnvironment {
     let (env, url, _) = fixture();
     let parent = env.work_dir("parent");
     parent.run_jj(["submodule", "add", &url, "child"]).success();
-    parent.run_jj(["workspace", "add", "-r", "@", "../sibling"]).success();
+    parent
+        .run_jj(["workspace", "add", "-r", "@", "../sibling"])
+        .success();
     let sibling = env.work_dir("sibling");
     sibling.write_file("child/.local", "private\n");
     env
@@ -8338,7 +8339,10 @@ fn test_unmanaged_directory_is_not_a_parent_file() {
         assert_eq!(result.status.code(), Some(1), "{result}");
     }
     assert_eq!(current(&env, "sibling"), before);
-    assert_eq!(std::fs::read(sibling.root().join("child/.local")).unwrap(), b"private\n");
+    assert_eq!(
+        std::fs::read(sibling.root().join("child/.local")).unwrap(),
+        b"private\n"
+    );
     assert_managed_loaded(&env, "parent/child", true);
 }
 
@@ -8351,14 +8355,31 @@ fn test_unmanaged_module_warnings_and_mixed_unload() {
     let listed = sibling.run_jj(["submodule", "list"]).success();
     assert!(listed.stdout.raw().starts_with("uninitialized child "));
     assert_eq!(listed.stdout.raw().split_whitespace().count(), 6);
-    assert!(listed.stderr.raw().contains("child is uninitialized"), "{listed}");
-    let repeated = sibling.run_jj(["--quiet", "submodule", "unload", "child", "child"]).success();
-    assert_eq!(repeated.stderr.raw().matches("child is uninitialized").count(), 1);
+    assert!(
+        listed.stderr.raw().contains("child is uninitialized"),
+        "{listed}"
+    );
+    let repeated = sibling
+        .run_jj(["--quiet", "submodule", "unload", "child", "child"])
+        .success();
+    assert_eq!(
+        repeated
+            .stderr
+            .raw()
+            .matches("child is uninitialized")
+            .count(),
+        1
+    );
     assert_eq!(before, current(&env, "sibling"));
     let url = env.env_root().join("child.git").display().to_string();
-    sibling.run_jj(["submodule", "add", &url, "other"]).success();
+    sibling
+        .run_jj(["submodule", "add", &url, "other"])
+        .success();
     let result = sibling.run_jj(["submodule", "unload", "--all"]).success();
-    assert!(result.stderr.raw().contains("child is uninitialized"), "{result}");
+    assert!(
+        result.stderr.raw().contains("child is uninitialized"),
+        "{result}"
+    );
     assert_managed_unloaded(&env, "sibling/other");
     assert_eq!(std::fs::read(&path).unwrap(), b"private\n");
     std::fs::remove_file(path).unwrap();
@@ -8376,10 +8397,161 @@ fn test_unmanaged_files_beside_cache_survive_repeated_unload() {
     parent.write_file("child/new", "different");
     for action in ["list", "unload"] {
         let result = parent.run_jj(["submodule", action, "child"]).success();
-        assert!(result.stderr.raw().contains("child is already unloaded"), "{result}");
+        assert!(
+            result.stderr.raw().contains("child is already unloaded"),
+            "{result}"
+        );
     }
-    assert_eq!(std::fs::read(parent.root().join("child/new")).unwrap(), b"different");
+    assert_eq!(
+        std::fs::read(parent.root().join("child/new")).unwrap(),
+        b"different"
+    );
     std::fs::remove_file(parent.root().join("child/new")).unwrap();
     parent.run_jj(["submodule", "load", "child"]).success();
-    assert_eq!(std::fs::read(parent.root().join("child/private")).unwrap(), b"cached");
+    assert_eq!(
+        std::fs::read(parent.root().join("child/private")).unwrap(),
+        b"cached"
+    );
+}
+
+#[test_case(&["new", "root()"]; "new")]
+#[test_case(&["restore", "--from", "root()"]; "restore")]
+#[test_case(&["rebase", "-r", "@", "-d", "root()"]; "rebase")]
+fn test_unmanaged_gitlink_loss_is_atomic(args: &[&str]) {
+    let env = unmanaged_fixture();
+    let sibling = env.work_dir("sibling");
+    let before = current(&env, "sibling");
+    let result = sibling.run_jj(args.iter().copied());
+    assert_eq!(result.status.code(), Some(1), "{result}");
+    assert!(result.stderr.raw().contains("unmanaged files"), "{result}");
+    assert_eq!(current(&env, "sibling"), before);
+    assert_eq!(
+        sibling
+            .run_jj(["file", "list", "child"])
+            .success()
+            .stdout
+            .raw(),
+        "child\n"
+    );
+    assert_eq!(
+        std::fs::read(sibling.root().join("child/.local")).unwrap(),
+        b"private\n"
+    );
+    std::fs::remove_file(sibling.root().join("child/.local")).unwrap();
+    sibling.run_jj(args.iter().copied()).success();
+}
+
+#[test]
+fn test_unmanaged_lfs_path_and_clean() {
+    let env = unmanaged_fixture();
+    let sibling = env.work_dir("sibling");
+    sibling.write_file(".gitignore", "*.bin\n");
+    sibling.write_file("child/local.bin", "private");
+    let result = sibling.run_jj(["lfs", "checkout", "child/local.bin"]);
+    assert_eq!(result.status.code(), Some(1), "{result}");
+    assert!(result.stderr.raw().contains("not loaded"), "{result}");
+    sibling.run_jj(["clean"]).success();
+    assert_eq!(
+        std::fs::read(sibling.root().join("child/local.bin")).unwrap(),
+        b"private"
+    );
+}
+
+#[test_case("child"; "file")]
+#[test_case("child/tracked"; "directory")]
+fn test_unmanaged_edit_replacement(target: &str) {
+    let env = unmanaged_fixture();
+    let sibling = env.work_dir("sibling");
+    let before = current(&env, "sibling");
+    let parent = env.work_dir("parent");
+    parent.run_jj(["new", "root()"]).success();
+    parent.write_file(target, "replacement");
+    parent.run_jj(["status"]).success();
+    let replacement = current(&env, "parent");
+    parent.run_jj(["new"]).success();
+    let result = sibling.run_jj(["edit", &replacement]);
+    assert_eq!(result.status.code(), Some(1), "{result}");
+    assert!(result.stderr.raw().contains("unmanaged files"), "{result}");
+    assert_eq!(current(&env, "sibling"), before);
+    assert_eq!(
+        std::fs::read(sibling.root().join("child/.local")).unwrap(),
+        b"private\n"
+    );
+}
+
+#[test]
+fn test_unmanaged_nested_path_and_cached_ancestor() {
+    let (env, url, _) = nested_fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent.write_file("child/nested/.local", "private");
+    for args in [["list", "--recursive"], ["unload", "child/nested"]] {
+        let result = parent.run_jj(["submodule", args[0], args[1]]).success();
+        assert!(
+            result
+                .stderr
+                .raw()
+                .contains("child/nested is uninitialized"),
+            "{result}"
+        );
+    }
+    let before = current(&env, "parent");
+    let refused = parent.run_jj(["submodule", "load", "child/nested", "--revision", "main"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused}");
+    assert!(refused.stderr.raw().contains("not empty"), "{refused}");
+    assert_eq!(current(&env, "parent"), before);
+    parent.run_jj(["submodule", "unload", "child"]).success();
+    let result = parent
+        .run_jj(["submodule", "list", "--recursive"])
+        .success();
+    assert!(!result.stderr.raw().contains("not empty"));
+    parent.run_jj(["submodule", "load", "child"]).success();
+    assert_eq!(
+        std::fs::read(parent.root().join("child/nested/.local")).unwrap(),
+        b"private"
+    );
+}
+
+#[test]
+fn test_unmanaged_sparse_round_trip() {
+    let env = unmanaged_fixture();
+    let sibling = env.work_dir("sibling");
+    let before = current(&env, "sibling");
+    sibling
+        .run_jj(["sparse", "set", "--clear", "--add", ".gitmodules"])
+        .success();
+    let skipped = sibling.run_jj(["submodule", "load"]).success();
+    assert!(
+        skipped.stderr.raw().contains("sparse-excluded"),
+        "{skipped}"
+    );
+    sibling.run_jj(["sparse", "reset"]).success();
+    sibling.run_jj(["status"]).success();
+    assert_eq!(current(&env, "sibling"), before);
+    assert_eq!(
+        std::fs::read(sibling.root().join("child/.local")).unwrap(),
+        b"private\n"
+    );
+}
+
+#[test]
+fn test_unmanaged_cached_directory_blocks_gitlink_loss() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent.run_jj(["submodule", "unload", "child"]).success();
+    let before = current(&env, "parent");
+    let cache = managed_module_cache(&env, "parent/child");
+    parent.write_file("child/extra", "private");
+    let rejected = parent.run_jj(["new", "root()"]);
+    assert!(
+        rejected.stderr.raw().contains("unmanaged files"),
+        "{rejected}"
+    );
+    assert_eq!(current(&env, "parent"), before);
+    assert_eq!(std::fs::read(cache.join("file")).unwrap(), b"original\n");
+    assert_eq!(
+        std::fs::read(parent.root().join("child/extra")).unwrap(),
+        b"private"
+    );
 }

@@ -25,6 +25,7 @@ pub(super) async fn prepare_nested_checkout(
     )];
     let mut targets = Vec::new();
     while let Some((id, directory, logical_directory, old, new)) = pending.pop() {
+        check_removed_links(registry, id, &directory, &old, &new, &[]).await?;
         let modules = if parent.command_helper().is_bundle_sync() {
             discover_in_commit(&new, &logical_directory).await?
         } else {
@@ -37,20 +38,15 @@ pub(super) async fn prepare_nested_checkout(
         let mut states = jj_lib::submodule::SubmoduleStates::load_managed(&registry.scope(id))?;
         let mut changed = false;
         for (path, descendant) in registry.placements(id)? {
-            let Some((actual, loaded)) = ManagedModuleWorkingCopy::checkout_state(
-                &registry.scope(descendant),
-            )
-            .map_err(|err| user_error_with_message("Failed to read nested module checkout", err))?
-            else {
+            let checkout = read_checkout(registry, Some(descendant))?;
+            let Some(actual) = checkout.pin().cloned() else {
                 continue;
             };
+            let loaded = checkout.loaded();
             let disk = if loaded {
                 jj_lib::submodule::child_path(&directory, &path)?
             } else if restore_cached
-                && !ManagedModuleWorkingCopy::unloaded_in_place(&registry.scope(descendant))
-                    .map_err(|err| {
-                        user_error_with_message("Failed to read nested module checkout", err)
-                    })?
+                && matches!(checkout, CheckoutState::Cached(_))
                 && old.tree().path_value(&path).await?.as_normal()
                     == Some(&TreeValue::GitSubmodule(actual.clone()))
             {
@@ -460,8 +456,11 @@ pub(in crate::commands::submodule) async fn prepare_checkout(
         if !sparse.matches(&old_path) {
             continue;
         }
-        let mut actual = ManagedModuleWorkingCopy::loaded_commit(&registry.scope(id))
-            .map_err(|err| user_error_with_message("Failed to read module checkout", err))?;
+        let retained = read_checkout(&registry, Some(id))?;
+        let mut actual = match &retained {
+            CheckoutState::Loaded(pin) => Some(pin.clone()),
+            _ => None,
+        };
         if actual.is_some()
             && !jj_lib::submodule::child_path(parent.workspace_root(), &old_path)?.is_dir()
         {
@@ -577,11 +576,9 @@ pub(in crate::commands::submodule) async fn prepare_checkout(
         if actual.is_none()
             && restore_cached
             && path == old_path
-            && !ManagedModuleWorkingCopy::unloaded_in_place(&registry.scope(id))
-                .map_err(|err| user_error_with_message("Failed to read module checkout", err))?
+            && !matches!(retained, CheckoutState::UnloadedInPlace(_))
         {
-            if let Some(saved) = ManagedModuleWorkingCopy::saved_commit(&registry.scope(id))
-                .map_err(|err| user_error_with_message("Failed to read cached module", err))?
+            if let Some(saved) = retained.pin().cloned()
                 && let Some(old) = old
                 && old.tree().path_value(&old_path).await?.as_normal()
                     == Some(&TreeValue::GitSubmodule(saved.clone()))
@@ -702,4 +699,76 @@ pub(in crate::commands::submodule) async fn prepare_checkout(
         }
     }
     Ok(checkout)
+}
+
+/// Check before publishing, including syncs that reconcile placements only
+/// after publication. Explicit removals have already validated their moves.
+pub(crate) async fn protect_gitlinks(
+    parent: &WorkspaceCommandHelper,
+    old: &jj_lib::commit::Commit,
+    new: &jj_lib::commit::Commit,
+    moves: &[(PathBuf, PathBuf)],
+) -> Result<(), CommandError> {
+    if old.tree().tree_ids_and_labels() == new.tree().tree_ids_and_labels()
+        || parent.workspace().repo_loader().owner_metadata().is_none()
+    {
+        return Ok(());
+    }
+    check_removed_links(
+        &registry(parent)?,
+        ROOT,
+        parent.workspace_root(),
+        old,
+        new,
+        moves,
+    )
+    .await
+}
+
+/// Use the actual tree diff. Neither declarations nor registered placements
+/// alone cover an uninitialized gitlink, including one without .gitmodules.
+async fn check_removed_links(
+    registry: &ManagedModules,
+    owner: Identity,
+    directory: &std::path::Path,
+    old: &jj_lib::commit::Commit,
+    new: &jj_lib::commit::Commit,
+    moves: &[(PathBuf, PathBuf)],
+) -> Result<(), CommandError> {
+    use futures::StreamExt as _;
+    use jj_lib::backend::TreeValue;
+    let mut diff = old
+        .tree()
+        .diff(&new.tree(), &jj_lib::matchers::EverythingMatcher);
+    let mut placements = None;
+    while let Some(entry) = diff.next().await {
+        let values = entry.values?;
+        if !matches!(values.before.as_normal(), Some(TreeValue::GitSubmodule(_)))
+            || matches!(values.after.as_normal(), Some(TreeValue::GitSubmodule(_)))
+            || moves
+                .iter()
+                .any(|(from, _)| from == std::path::Path::new(entry.path.as_internal_file_string()))
+        {
+            continue;
+        }
+        let bindings = match &placements {
+            Some(bindings) => bindings,
+            None => placements.insert(registry.placements(owner)?),
+        };
+        let id = bindings
+            .iter()
+            .find(|(path, _)| *path == entry.path)
+            .map(|(_, id)| *id);
+        if read_checkout(registry, id)?.loaded() {
+            continue;
+        }
+        let disk = jj_lib::submodule::child_path(directory, &entry.path)?;
+        if DirectoryState::read(&disk)? == DirectoryState::NonEmpty {
+            return Err(user_error(format!(
+                "Cannot remove gitlink at {} while its directory contains unmanaged files.",
+                disk.display()
+            )).hinted("Move the files to a safe location before switching revisions. Otherwise the parent may track them."));
+        }
+    }
+    Ok(())
 }

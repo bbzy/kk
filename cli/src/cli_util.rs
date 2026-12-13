@@ -1518,6 +1518,13 @@ impl CommandHelper {
                         #[cfg(feature = "git")]
                         let mut submodule_checkout = {
                             drop(locked_ws);
+                            crate::commands::submodule::protect_gitlinks(
+                                &workspace_command,
+                                &stale_wc_commit,
+                                &desired_wc_commit,
+                                &[],
+                            )
+                            .await?;
                             crate::commands::submodule::prepare_checkout(
                                 ui,
                                 &workspace_command,
@@ -2811,6 +2818,14 @@ impl WorkspaceCommandHelper {
             maybe_new_wc_commit
         };
 
+
+        #[cfg(feature = "git")]
+        if self.runner.may_update_working_copy
+            && !gitlinks_only
+            && let (Some(old), Some(new)) = (&maybe_old_wc_commit, &maybe_new_wc_commit)
+        {
+            crate::commands::submodule::protect_gitlinks(self, old, new, &owner_moves).await?;
+        }
 
         #[cfg(feature = "git")]
         let mut submodule_checkout = if self.runner.may_update_working_copy

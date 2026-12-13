@@ -48,7 +48,7 @@ pub(super) fn warn_unmanaged(
 
 pub(super) fn occupied(action: &str, path: &std::path::Path) -> CommandError {
     user_error(format!(
-        "Module destination is not empty: {}. Cannot {action} a submodule over unmanaged files.",
+        "Module destination is not empty: {}. Cannot {action} this submodule while unmanaged files are present.",
         path.display()
     ))
     .hinted("Move the existing files to a safe location before retrying.")

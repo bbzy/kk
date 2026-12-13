@@ -186,7 +186,7 @@ pub(in crate::commands::submodule) async fn add(
         return Err(user_error("Submodule destination is already tracked."));
     }
     let disk = jj_lib::submodule::child_path(parent.workspace_root(), &path)?;
-    if disk.exists() && std::fs::read_dir(&disk)?.next().is_some() {
+    if DirectoryState::read(&disk)? == DirectoryState::NonEmpty {
         if disk.join(".kk").is_dir() {
             return adopt_existing(parent, &path, &disk, &declarations, &args.url).await;
         }

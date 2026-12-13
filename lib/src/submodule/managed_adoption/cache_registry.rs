@@ -19,6 +19,7 @@ use jj_local_util::metadata::ROOT;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::submodule::managed::ManagedModules;
 use super::registration::Registration;
 use super::retirement::MetadataRetirement;
 
@@ -77,9 +78,7 @@ pub fn stage(
             if module.source == ROOT {
                 continue;
             }
-            let path = root
-                .join(".kk/managed-cache/unloaded")
-                .join(crate::hex_util::encode_hex(&module.source));
+            let path = root.join(ManagedModules::unloaded_path(module.source));
             match fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),

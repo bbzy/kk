@@ -16,6 +16,7 @@ use jj_local_util::metadata::ROOT;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::submodule::managed::ManagedModules;
 use super::registration::ModuleTransfer;
 use crate::submodule::managed_filesystem;
 use crate::submodule::managed_filesystem::DirectoryMove;
@@ -63,14 +64,12 @@ impl CacheMoves {
         if owner.ancestors().last() != Some(root) {
             return Err(invalid("Cache transfer requires one filesystem root"));
         }
-        let source_cache = source.join(".kk/managed-cache/unloaded");
-        let destination_cache = owner.join(".kk/managed-cache/unloaded");
         let mut pairs = Vec::new();
         for module in modules {
             if module.source == ROOT {
                 continue;
             }
-            let from = source_cache.join(crate::hex_util::encode_hex(&module.source));
+            let from = source.join(ManagedModules::unloaded_path(module.source));
             match fs::symlink_metadata(&from) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
@@ -79,15 +78,15 @@ impl CacheMoves {
                 }
                 Ok(_) => {}
             }
+            let to = owner.join(ManagedModules::unloaded_path(module.destination.id));
             create_cache_parent(owner)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt as _;
-                if fs::metadata(&from)?.dev() != fs::metadata(&destination_cache)?.dev() {
+                if fs::metadata(&from)?.dev() != fs::metadata(to.parent().unwrap())?.dev() {
                     return Err(invalid("Cache transfer cannot rename across filesystems"));
                 }
             }
-            let to = destination_cache.join(crate::hex_util::encode_hex(&module.destination.id));
             pairs.push((
                 from.strip_prefix(root)
                     .map_err(io::Error::other)?

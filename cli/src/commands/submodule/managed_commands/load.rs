@@ -161,6 +161,7 @@ async fn module_path(
         )
         .await?;
     let mut commit = root;
+    let mut physical = parent.workspace_root().to_owned();
     let mut id = ROOT;
     let mut prefix = RepoPathBuf::root();
     let mut entries = Vec::new();
@@ -214,6 +215,20 @@ async fn module_path(
                 "Module destination is bound to a different source",
             ));
         }
+        // Validate each destination before rewriting the owner pin. A cached
+        // ancestor's descendants live under its cache, not its empty placeholder.
+        let directory = jj_lib::submodule::child_path(&physical, &module.path)?;
+        let state = read_checkout(registry, Some(descriptor.id))?;
+        physical = match load_location(
+            parent.workspace_root(),
+            Some(descriptor.id),
+            &state,
+            &directory,
+            false,
+        )? {
+            LoadLocation::Cached(cache) => cache,
+            _ => directory,
+        };
         let store = if registry.git_store_path(descriptor.id)?.exists() {
             registry.load_store(descriptor.id, parent.settings())
         } else {

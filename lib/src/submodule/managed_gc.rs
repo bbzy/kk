@@ -150,9 +150,7 @@ pub async fn collect(
                 }
                 directories.insert(module.id, directory);
             }
-            let cache = root
-                .join(".kk/managed-cache/unloaded")
-                .join(crate::hex_util::encode_hex(&module.id));
+            let cache = root.join(ManagedModules::unloaded_path(module.id));
             match cache.symlink_metadata() {
                 Ok(_) => {
                     protected.insert(module.id);
