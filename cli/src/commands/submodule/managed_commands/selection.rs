@@ -11,17 +11,23 @@ struct UnloadNode {
     loaded: bool,
 }
 
+#[derive(Default)]
+pub(super) struct RetainedPaths {
+    pub loaded: Vec<(jj_lib::repo_path::RepoPathBuf, Identity)>,
+    pub inactive: Vec<(jj_lib::repo_path::RepoPathBuf, CheckoutState)>,
+}
+
 pub(super) async fn select_retained_paths(
     parent: &WorkspaceCommandHelper,
     registry: &ManagedModules,
     paths: &[String],
-) -> Result<Vec<(jj_lib::repo_path::RepoPathBuf, jj_lib::metadata::Identity)>, CommandError> {
+) -> Result<RetainedPaths, CommandError> {
     let requested = paths
         .iter()
         .map(|path| parent.parse_file_path(path))
         .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
     let mut found = std::collections::BTreeSet::new();
-    let mut selected = Vec::new();
+    let mut selected = RetainedPaths::default();
     let mut pending = vec![UnloadNode {
         parent: ROOT,
         prefix: jj_lib::repo_path::RepoPathBuf::root(),
@@ -52,7 +58,12 @@ pub(super) async fn select_retained_paths(
             if exact {
                 found.insert(path.clone());
             }
-            let Some(id) = placements.get(&module.path).copied() else {
+            let id = placements.get(&module.path).copied();
+            let checkout = read_checkout(registry, id)?;
+            if exact && node.loaded && !checkout.loaded() {
+                selected.inactive.push((path.clone(), checkout.clone()));
+            }
+            let Some(id) = id else {
                 continue;
             };
             let logical_parent = parent
@@ -76,11 +87,9 @@ pub(super) async fn select_retained_paths(
                     parent.format_file_path(&path)
                 )));
             }
-            let checkout = ManagedModuleWorkingCopy::checkout_state(&registry.scope(id))
-                .map_err(|err| user_error_with_message("Failed to read module checkout", err))?;
-            let loaded = node.loaded && checkout.as_ref().is_some_and(|(_, loaded)| *loaded);
+            let loaded = node.loaded && checkout.loaded();
             if exact && loaded {
-                selected.push((path.clone(), id));
+                selected.loaded.push((path.clone(), id));
             }
             if requested
                 .iter()
@@ -90,13 +99,13 @@ pub(super) async fn select_retained_paths(
                     let directory = jj_lib::submodule::child_path(parent.workspace_root(), &path)?;
                     ManagedModuleWorkingCopy::check_directory(&directory)?;
                 }
-                let Some((pin, _)) = checkout else {
+                let Some(pin) = checkout.pin() else {
                     continue;
                 };
                 let store = registry
                     .load_store(id, parent.settings())
                     .map_err(|err| user_error_with_message("Failed to open module objects", err))?;
-                let commit = store.get_commit_async(&pin).await?;
+                let commit = store.get_commit_async(pin).await?;
                 pending.push(UnloadNode {
                     parent: id,
                     prefix: path,
@@ -116,10 +125,11 @@ pub(super) async fn select_retained_paths(
     // Moving an ancestor already carries its descendants. Keep their loaded
     // flags relative to that ancestor, as with ordinary top-level unload.
     let selected_paths = selected
+        .loaded
         .iter()
         .map(|(path, _)| path.clone())
         .collect::<Vec<_>>();
-    selected.retain(|(path, _)| {
+    selected.loaded.retain(|(path, _)| {
         !selected_paths
             .iter()
             .any(|other| path != other && path.starts_with(other))

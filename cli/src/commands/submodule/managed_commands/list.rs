@@ -75,10 +75,22 @@ impl Listing<'_> {
                 let state = states.modules.get(module.path.as_internal_file_string());
                 let mut store = None;
                 let mut actual = None;
-                let mut saved = None;
-                let mut unloaded_in_place = false;
                 let mut source_matches = true;
                 let id = placements.get(&module.path).copied();
+                let checkout = read_checkout(self.registry, id)?;
+                if node.loaded && expected.is_some() {
+                    let path =
+                        jj_lib::repo_path::RepoPathBuf::from_internal_string(display.clone())
+                            .map_err(user_error)?;
+                    diagnostics::warn_unmanaged(
+                        self.ui,
+                        self.parent.workspace_root(),
+                        &path,
+                        &checkout,
+                    )?;
+                }
+                let unloaded_in_place = matches!(checkout, CheckoutState::UnloadedInPlace(_));
+                let saved = checkout.pin().cloned();
                 if let Some(id) = id {
                     let descriptor = self.registry.get(id)?;
                     source_matches = descriptor.name == module.name
@@ -95,12 +107,6 @@ impl Listing<'_> {
                                 user_error_with_message("Failed to open managed module", err)
                             })?,
                     );
-                    let scope = self.registry.scope(id);
-                    let checkout = ManagedModuleWorkingCopy::checkout(&scope).map_err(|err| {
-                        user_error_with_message("Failed to read managed module checkout", err)
-                    })?;
-                    unloaded_in_place = matches!(checkout, CheckoutState::UnloadedInPlace(_));
-                    saved = checkout.pin().cloned();
                     if node.loaded
                         && checkout.loaded()
                         && node

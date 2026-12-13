@@ -896,10 +896,7 @@ pub(in crate::commands::submodule) async fn restore_cached(
 
 fn check_destination(directory: &std::path::Path) -> Result<(), CommandError> {
     if DirectoryState::read(directory)? == DirectoryState::NonEmpty {
-        return Err(user_error(format!(
-            "Module destination is not empty: {}",
-            directory.display()
-        )));
+        return Err(diagnostics::occupied("load", directory));
     }
     Ok(())
 }

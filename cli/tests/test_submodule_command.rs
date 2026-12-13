@@ -8341,3 +8341,45 @@ fn test_unmanaged_directory_is_not_a_parent_file() {
     assert_eq!(std::fs::read(sibling.root().join("child/.local")).unwrap(), b"private\n");
     assert_managed_loaded(&env, "parent/child", true);
 }
+
+#[test]
+fn test_unmanaged_module_warnings_and_mixed_unload() {
+    let env = unmanaged_fixture();
+    let sibling = env.work_dir("sibling");
+    let path = sibling.root().join("child/.local");
+    let before = current(&env, "sibling");
+    let listed = sibling.run_jj(["submodule", "list"]).success();
+    assert!(listed.stdout.raw().starts_with("uninitialized child "));
+    assert_eq!(listed.stdout.raw().split_whitespace().count(), 6);
+    assert!(listed.stderr.raw().contains("child is uninitialized"), "{listed}");
+    let repeated = sibling.run_jj(["--quiet", "submodule", "unload", "child", "child"]).success();
+    assert_eq!(repeated.stderr.raw().matches("child is uninitialized").count(), 1);
+    assert_eq!(before, current(&env, "sibling"));
+    let url = env.env_root().join("child.git").display().to_string();
+    sibling.run_jj(["submodule", "add", &url, "other"]).success();
+    let result = sibling.run_jj(["submodule", "unload", "--all"]).success();
+    assert!(result.stderr.raw().contains("child is uninitialized"), "{result}");
+    assert_managed_unloaded(&env, "sibling/other");
+    assert_eq!(std::fs::read(&path).unwrap(), b"private\n");
+    std::fs::remove_file(path).unwrap();
+    let empty = sibling.run_jj(["submodule", "unload", "--all"]).success();
+    assert!(!empty.stderr.raw().contains("not empty"));
+}
+
+#[test]
+fn test_unmanaged_files_beside_cache_survive_repeated_unload() {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent.write_file("child/private", "cached");
+    parent.run_jj(["submodule", "unload", "child"]).success();
+    parent.write_file("child/new", "different");
+    for action in ["list", "unload"] {
+        let result = parent.run_jj(["submodule", action, "child"]).success();
+        assert!(result.stderr.raw().contains("child is already unloaded"), "{result}");
+    }
+    assert_eq!(std::fs::read(parent.root().join("child/new")).unwrap(), b"different");
+    std::fs::remove_file(parent.root().join("child/new")).unwrap();
+    parent.run_jj(["submodule", "load", "child"]).success();
+    assert_eq!(std::fs::read(parent.root().join("child/private")).unwrap(), b"cached");
+}

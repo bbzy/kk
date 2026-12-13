@@ -539,11 +539,7 @@ impl RemovalPlan {
     ) -> Result<(), CommandError> {
         let loaded = read_checkout(registry, id)?.loaded();
         if !loaded && DirectoryState::read(&disk)? == DirectoryState::NonEmpty {
-            return Err(user_error(if id.is_some() {
-                "Submodule directory contains unmanaged files"
-            } else {
-                "Submodule directory is not empty"
-            }));
+            return Err(diagnostics::occupied("remove", &disk));
         }
         let Some(id) = id else { return Ok(()) };
         let (checked, caches) =
