@@ -116,7 +116,8 @@ async fn adopt_existing(
     let mut transaction = parent.start_transaction().into_inner();
     transaction
         .repo_mut()
-        .rewrite_commit(&current).await
+        .rewrite_commit(&current)
+        .await
         .set_tree(tree.write_tree().await?)
         .write()
         .await?;
@@ -233,7 +234,9 @@ pub(in crate::commands::submodule) async fn add(
         return Err(user_error("Submodule has no native Git commit"));
     }
     let commit = store.get_commit_async(&pin).await?;
-    let cached = parent.workspace_root().join(ManagedModules::unloaded_path(id));
+    let cached = parent
+        .workspace_root()
+        .join(ManagedModules::unloaded_path(id));
     let (temporary, source) = if saved.is_some() && cached.is_dir() {
         ManagedModuleWorkingCopy::set_loaded(&scope, true)
             .map_err(|err| user_error_with_message("Failed to prepare cached module", err))?;

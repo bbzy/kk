@@ -257,7 +257,9 @@ async fn prepare_source_transition(
             "Replacement module is already loaded at another placement",
         ));
     }
-    let cached = parent.workspace_root().join(ManagedModules::unloaded_path(id));
+    let cached = parent
+        .workspace_root()
+        .join(ManagedModules::unloaded_path(id));
     let restored = if let Some((saved, _)) = &previous
         && cached.is_dir()
         && !ManagedModuleRemote::new(

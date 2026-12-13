@@ -84,7 +84,9 @@ async fn check_removable(
             return Err(user_error("Cyclic module placement"));
         }
         let scope = registry.scope(id);
-        let cached = parent.workspace_root().join(ManagedModules::unloaded_path(id));
+        let cached = parent
+            .workspace_root()
+            .join(ManagedModules::unloaded_path(id));
         let directory = directory
             .filter(|path| path.is_dir())
             .or_else(|| cached.is_dir().then(|| cached.clone()));
@@ -148,41 +150,24 @@ pub(in crate::commands::submodule) async fn remove(
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut declarations = jj_lib::submodule::ModulesFile::load(parent.workspace_root())?;
     let mut states = jj_lib::submodule::SubmoduleStates::load_managed(&registry.scope(ROOT))?;
-    let mut moves = Vec::new();
-    let mut cleanup = Vec::new();
-    let mut identities = Vec::new();
+    let mut plan = RemovalPlan::default();
     for module in &selected {
         let disk = jj_lib::submodule::child_path(parent.workspace_root(), &module.path)?;
-        if let Some(id) = placements.get(&module.path) {
-            let loaded = ManagedModuleWorkingCopy::loaded_commit(&registry.scope(*id))
-                .map_err(|err| user_error_with_message("Failed to read module checkout", err))?
-                .is_some();
-            if !loaded && disk.is_dir() && std::fs::read_dir(&disk)?.next().is_some() {
-                return Err(user_error("Submodule directory contains unmanaged files"));
-            }
-            let (checked, caches) =
-                check_removable(parent, &registry, *id, loaded.then(|| disk.clone())).await?;
-            identities.extend(checked);
-            cleanup.extend(caches);
-            if loaded && disk.is_dir() {
-                let destination = ManagedModules::unloaded_path(*id);
-                if parent.workspace_root().join(&destination).exists() {
-                    return Err(user_error(
-                        "Submodule already has a cached working directory",
-                    ));
-                }
-                std::fs::create_dir_all(
-                    parent.workspace_root().join(destination.parent().unwrap()),
-                )?;
-                cleanup.push(parent.workspace_root().join(&destination));
-                moves.push((
-                    PathBuf::from(module.path.as_internal_file_string()),
-                    destination,
-                ));
-            }
-        } else if disk.is_dir() && std::fs::read_dir(&disk)?.next().is_some() {
-            return Err(user_error("Submodule directory is not empty"));
-        }
+        plan.add(
+            parent,
+            &registry,
+            placements.get(&module.path).copied(),
+            disk,
+        )
+        .await?;
+    }
+    let RemovalPlan {
+        identities,
+        cleanup,
+        moves,
+    } = plan;
+    for (_, destination) in &moves {
+        std::fs::create_dir_all(parent.workspace_root().join(destination.parent().unwrap()))?;
     }
     for id in identities {
         ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)
@@ -411,45 +396,20 @@ async fn remove_nested(
             }
         }
     }
-    let mut identities = std::collections::HashSet::new();
-    let mut cleanup = std::collections::BTreeSet::new();
-    let mut moves = Vec::new();
+    let mut plan = RemovalPlan::default();
     for selection in &selected {
         let ancestor = &trees[&selection.parent];
         let directory = registry.working_directory(parent.workspace_root(), ancestor.id)?;
         let disk = jj_lib::submodule::child_path(&directory, &selection.module.path)?;
-        if let Some(id) = selection.id {
-            let loaded = ManagedModuleWorkingCopy::loaded_commit(&registry.scope(id))
-                .map_err(|err| user_error_with_message("Failed to read module checkout", err))?
-                .is_some();
-            if !loaded && disk.is_dir() && std::fs::read_dir(&disk)?.next().is_some() {
-                return Err(user_error("Submodule directory contains unmanaged files"));
-            }
-            let (checked, caches) =
-                check_removable(parent, &registry, id, loaded.then(|| disk.clone())).await?;
-            identities.extend(checked);
-            cleanup.extend(caches);
-            if loaded && disk.is_dir() {
-                let destination = ManagedModules::unloaded_path(id);
-                if parent.workspace_root().join(&destination).exists() {
-                    return Err(user_error(
-                        "Submodule already has a cached working directory",
-                    ));
-                }
-                std::fs::create_dir_all(
-                    parent.workspace_root().join(destination.parent().unwrap()),
-                )?;
-                cleanup.insert(parent.workspace_root().join(&destination));
-                moves.push((
-                    disk.strip_prefix(parent.workspace_root())
-                        .map_err(internal_path_error)?
-                        .to_owned(),
-                    destination,
-                ));
-            }
-        } else if disk.is_dir() && std::fs::read_dir(&disk)?.next().is_some() {
-            return Err(user_error("Submodule directory is not empty"));
-        }
+        plan.add(parent, &registry, selection.id, disk).await?;
+    }
+    let RemovalPlan {
+        identities,
+        cleanup,
+        moves,
+    } = plan;
+    for (_, destination) in &moves {
+        std::fs::create_dir_all(parent.workspace_root().join(destination.parent().unwrap()))?;
     }
     for id in identities {
         ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)
@@ -548,7 +508,8 @@ async fn remove_nested(
         tx.add_owner_module_target(id, pin);
     }
     tx.repo_mut()
-        .rewrite_commit(&root).await
+        .rewrite_commit(&root)
+        .await
         .set_tree(root_tree.unwrap())
         .write()
         .await?;
@@ -559,4 +520,52 @@ async fn remove_nested(
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct RemovalPlan {
+    identities: std::collections::HashSet<Identity>,
+    cleanup: std::collections::BTreeSet<PathBuf>,
+    moves: Vec<(PathBuf, PathBuf)>,
+}
+
+impl RemovalPlan {
+    async fn add(
+        &mut self,
+        parent: &WorkspaceCommandHelper,
+        registry: &ManagedModules,
+        id: Option<Identity>,
+        disk: PathBuf,
+    ) -> Result<(), CommandError> {
+        let loaded = read_checkout(registry, id)?.loaded();
+        if !loaded && DirectoryState::read(&disk)? == DirectoryState::NonEmpty {
+            return Err(user_error(if id.is_some() {
+                "Submodule directory contains unmanaged files"
+            } else {
+                "Submodule directory is not empty"
+            }));
+        }
+        let Some(id) = id else { return Ok(()) };
+        let (checked, caches) =
+            check_removable(parent, registry, id, loaded.then(|| disk.clone())).await?;
+        self.identities.extend(checked);
+        self.cleanup.extend(caches);
+        if loaded && disk.is_dir() {
+            let destination = ManagedModules::unloaded_path(id);
+            let cache = parent.workspace_root().join(&destination);
+            if cache.exists() {
+                return Err(user_error(
+                    "Submodule already has a cached working directory",
+                ));
+            }
+            self.cleanup.insert(cache);
+            self.moves.push((
+                disk.strip_prefix(parent.workspace_root())
+                    .map_err(internal_path_error)?
+                    .to_owned(),
+                destination,
+            ));
+        }
+        Ok(())
+    }
 }

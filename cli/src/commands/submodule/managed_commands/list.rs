@@ -101,8 +101,12 @@ impl Listing<'_> {
                     })?;
                     unloaded_in_place = matches!(checkout, CheckoutState::UnloadedInPlace(_));
                     saved = checkout.pin().cloned();
-                    if node.loaded && checkout.loaded()
-                        && node.directory.join(module.path.as_internal_file_string()).is_dir()
+                    if node.loaded
+                        && checkout.loaded()
+                        && node
+                            .directory
+                            .join(module.path.as_internal_file_string())
+                            .is_dir()
                     {
                         actual = saved.clone();
                     }

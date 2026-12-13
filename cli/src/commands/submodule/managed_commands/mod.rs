@@ -12,9 +12,10 @@ use jj_lib::metadata::ROOT;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::Repo as _;
 use jj_lib::submodule::managed::ManagedModules;
-use jj_lib::submodule::managed_state::CheckoutState;
 use jj_lib::submodule::managed_filesystem::ManagedFilesystem;
 use jj_lib::submodule::managed_remote::ManagedModuleRemote;
+use jj_lib::submodule::managed_state::CheckoutState;
+use jj_lib::submodule::managed_state::DirectoryState;
 use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
 
 use crate::cli_util::WorkspaceCommandHelper;
@@ -25,27 +26,27 @@ use crate::formatter::FormatterExt as _;
 use crate::ui::Ui;
 
 mod add;
-mod remove;
-mod load;
 mod checkout;
+mod diagnostics;
+mod list;
+mod load;
+mod remove;
 mod selection;
 mod unload;
-mod list;
-mod diagnostics;
 
 pub(super) use add::add;
-use remove::check_clean_module_files;
-pub(super) use remove::remove;
-pub(super) use load::load_revision;
+pub(super) use checkout::prepare_checkout;
+use checkout::prepare_nested_checkout;
+use diagnostics::report_skipped_checkouts;
+pub(super) use list::list;
 pub(super) use load::load;
+pub(super) use load::load_revision;
 pub(super) use load::load_selected;
 pub(super) use load::restore_cached;
-use checkout::prepare_nested_checkout;
-pub(super) use checkout::prepare_checkout;
+use remove::check_clean_module_files;
+pub(super) use remove::remove;
 use selection::select_retained_paths;
 pub(super) use unload::unload;
-pub(super) use list::list;
-use diagnostics::report_skipped_checkouts;
 
 #[derive(Default)]
 pub(super) struct ManagedCheckout {
@@ -268,4 +269,12 @@ async fn module_declarations(commit: &jj_lib::commit::Commit) -> Result<Vec<u8>,
         .read_to_end(&mut bytes)
         .await?;
     Ok(bytes)
+}
+
+fn read_checkout(
+    registry: &ManagedModules,
+    id: Option<Identity>,
+) -> Result<CheckoutState, CommandError> {
+    CheckoutState::read(registry, id)
+        .map_err(|err| user_error_with_message("Failed to read module checkout", err))
 }

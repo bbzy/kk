@@ -133,7 +133,6 @@ impl<'a> ModuleInspection<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object_id::ObjectId as _;
 
     #[test]
     fn occupancy_is_independent_of_checkout() -> io::Result<()> {

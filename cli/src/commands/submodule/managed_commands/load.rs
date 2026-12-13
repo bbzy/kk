@@ -92,18 +92,12 @@ pub(in crate::commands::submodule) async fn load_revision(
         ));
     }
     let directory = jj_lib::submodule::child_path(parent.workspace_root(), &module.path)?;
-    let checkout = ManagedModuleWorkingCopy::checkout_state(&registry.scope(id))
-        .map_err(|err| user_error_with_message("Failed to read module checkout", err))?;
-    let loaded = checkout.as_ref().is_some_and(|(_, loaded)| *loaded) && directory.is_dir();
-    let unloaded_in_place = ManagedModuleWorkingCopy::unloaded_in_place(&registry.scope(id))
-        .map_err(|err| user_error_with_message("Failed to read module checkout", err))?;
-    if loaded || unloaded_in_place {
+    let checkout = read_checkout(&registry, Some(id))?;
+    let loaded = checkout.loaded() && directory.is_dir();
+    if loaded || matches!(checkout, CheckoutState::UnloadedInPlace(_)) {
         ManagedModuleWorkingCopy::check_directory(&directory)?;
-    } else if directory.exists() && std::fs::read_dir(&directory)?.next().is_some() {
-        return Err(user_error(format!(
-            "Module destination is not empty: {}",
-            directory.display()
-        )));
+    } else {
+        check_destination(&directory)?;
     }
     let store = if registry.git_store_path(id)?.exists() {
         registry.load_store(id, parent.settings())
@@ -129,19 +123,13 @@ pub(in crate::commands::submodule) async fn load_revision(
     let target = remote
         .resolve_revision(revision, &mut crate::git_util::GitSubprocessUi::new(ui))
         .await?;
-    if loaded
-        && checkout
-            .as_ref()
-            .is_some_and(|(current, _)| current == &target)
-        && target == recorded
-        && !recursive
-    {
+    if loaded && checkout.pin() == Some(&target) && target == recorded && !recursive {
         return Ok(());
     }
 
     // A missing directory cannot participate in the parent's checkout planner.
     // Keep the root pin rewrite staged until load checkpoints all module files.
-    if !loaded && checkout.as_ref().is_some_and(|(_, loaded)| *loaded) {
+    if !loaded && checkout.loaded() {
         ManagedModuleWorkingCopy::set_loaded(&registry.scope(id), false)
             .map_err(|err| user_error_with_message("Failed to prepare missing module", err))?;
     }
@@ -435,22 +423,9 @@ async fn load_impl(
                 "Module destination is bound to a different source",
             ));
         }
-        let checkout = if let Some(existing) = &existing {
-            let scope = registry.scope(existing.id);
-            ManagedModuleWorkingCopy::checkout_state(&scope)
-                .map_err(|err| user_error_with_message("Failed to read module checkout", err))?
-        } else {
-            None
-        };
-        let unloaded_in_place = existing
-            .as_ref()
-            .map(|existing| {
-                ManagedModuleWorkingCopy::unloaded_in_place(&registry.scope(existing.id))
-            })
-            .transpose()
-            .map_err(|err| user_error_with_message("Failed to read module checkout", err))?
-            .unwrap_or_default();
-        let location = if let Some((current, true)) = &checkout
+        let existing_id = existing.as_ref().map(|module| module.id);
+        let checkout = read_checkout(&registry, existing_id)?;
+        if let CheckoutState::Loaded(current) = &checkout
             && disk.is_dir()
         {
             if placements.get(&module.path) != existing.as_ref().map(|module| &module.id) {
@@ -466,33 +441,14 @@ async fn load_impl(
             {
                 continue;
             }
-            ManagedModuleWorkingCopy::check_directory(&disk)?;
-            LoadLocation::Loaded
-        } else if unloaded_in_place && disk.is_dir() {
-            ManagedModuleWorkingCopy::check_directory(&disk)?;
-            LoadLocation::InPlace
-        } else if let Some(existing) = &existing
-            && checkout.is_some()
-        {
-            let source = parent.workspace_root().join(ManagedModules::unloaded_path(existing.id));
-            if source.is_dir() {
-                ManagedModuleWorkingCopy::check_directory(&source)?;
-                LoadLocation::Cached(source)
-            } else {
-                LoadLocation::Missing
-            }
-        } else {
-            LoadLocation::Missing
-        };
-        if !matches!(&location, LoadLocation::Loaded | LoadLocation::InPlace)
-            && disk.exists()
-            && std::fs::read_dir(&disk)?.next().is_some()
-        {
-            return Err(user_error(format!(
-                "Module destination is not empty: {}",
-                disk.display()
-            )));
         }
+        let location = load_location(
+            parent.workspace_root(),
+            existing_id,
+            &checkout,
+            &disk,
+            false,
+        )?;
         selected.push_back(LoadSelection {
             parent: ROOT,
             path: module.path.clone(),
@@ -501,9 +457,9 @@ async fn load_impl(
             existing,
             directory: disk,
             pin,
-            previous: checkout.map(|(pin, _)| pin),
+            previous: checkout.pin().cloned(),
             location,
-            unloaded_in_place,
+            unloaded_in_place: matches!(checkout, CheckoutState::UnloadedInPlace(_)),
         });
     }
     if selected.is_empty() {
@@ -721,63 +677,21 @@ async fn load_impl(
                         "Nested module destination is bound to a different source",
                     ));
                 }
-                let checkout = existing
-                    .as_ref()
-                    .map(|module| {
-                        ManagedModuleWorkingCopy::checkout_state(&registry.scope(module.id))
-                    })
-                    .transpose()
-                    .map_err(|err| {
-                        user_error_with_message("Failed to read nested module checkout", err)
-                    })?
-                    .flatten();
+                let existing_id = existing.as_ref().map(|module| module.id);
+                let checkout = read_checkout(&registry, existing_id)?;
                 let value = commit.tree().path_value(&nested.path).await?;
                 let Some(jj_lib::backend::TreeValue::GitSubmodule(nested_pin)) = value.as_normal()
                 else {
                     return Err(user_error("Missing nested submodule gitlink"));
                 };
                 let directory = jj_lib::submodule::child_path(physical, &nested.path)?;
-                let unloaded_in_place = existing
-                    .as_ref()
-                    .map(|existing| {
-                        ManagedModuleWorkingCopy::unloaded_in_place(&registry.scope(existing.id))
-                    })
-                    .transpose()
-                    .map_err(|err| {
-                        user_error_with_message("Failed to read nested module checkout", err)
-                    })?
-                    .unwrap_or_default();
-                let location = if !recreated
-                    && checkout.as_ref().is_some_and(|(_, loaded)| *loaded)
-                    && directory.is_dir()
-                {
-                    ManagedModuleWorkingCopy::check_directory(&directory)?;
-                    LoadLocation::Loaded
-                } else if !recreated && unloaded_in_place && directory.is_dir() {
-                    ManagedModuleWorkingCopy::check_directory(&directory)?;
-                    LoadLocation::InPlace
-                } else if let Some(existing) = &existing
-                    && checkout.is_some()
-                    && parent
-                        .workspace_root()
-                        .join(ManagedModules::unloaded_path(existing.id))
-                        .is_dir()
-                {
-                    let cached = parent.workspace_root().join(ManagedModules::unloaded_path(existing.id));
-                    ManagedModuleWorkingCopy::check_directory(&cached)?;
-                    LoadLocation::Cached(cached)
-                } else {
-                    LoadLocation::Missing
-                };
-                if !matches!(&location, LoadLocation::Loaded | LoadLocation::InPlace)
-                    && directory.exists()
-                    && std::fs::read_dir(&directory)?.next().is_some()
-                {
-                    return Err(user_error(format!(
-                        "Module destination is not empty: {}",
-                        directory.display()
-                    )));
-                }
+                let location = load_location(
+                    parent.workspace_root(),
+                    existing_id,
+                    &checkout,
+                    &directory,
+                    recreated,
+                )?;
                 selected.push_back(LoadSelection {
                     parent: id,
                     path,
@@ -786,9 +700,9 @@ async fn load_impl(
                     existing,
                     directory,
                     pin: nested_pin.clone(),
-                    previous: checkout.map(|(pin, _)| pin),
+                    previous: checkout.pin().cloned(),
                     location,
-                    unloaded_in_place,
+                    unloaded_in_place: matches!(checkout, CheckoutState::UnloadedInPlace(_)),
                 });
             }
         }
@@ -951,12 +865,7 @@ pub(in crate::commands::submodule) async fn restore_cached(
         }
         ManagedModuleWorkingCopy::check_directory(&parent.workspace_root().join(&source))?;
         let destination = jj_lib::submodule::child_path(parent.workspace_root(), &module.path)?;
-        if destination.exists() && std::fs::read_dir(&destination)?.next().is_some() {
-            return Err(user_error(format!(
-                "Module destination is not empty: {}",
-                destination.display()
-            )));
-        }
+        check_destination(&destination)?;
         selected.push((*id, source, module.path, saved, expected));
     }
     let mut moves = Vec::new();
@@ -983,4 +892,46 @@ pub(in crate::commands::submodule) async fn restore_cached(
         filesystem.publish()?;
     }
     Ok(true)
+}
+
+fn check_destination(directory: &std::path::Path) -> Result<(), CommandError> {
+    if DirectoryState::read(directory)? == DirectoryState::NonEmpty {
+        return Err(user_error(format!(
+            "Module destination is not empty: {}",
+            directory.display()
+        )));
+    }
+    Ok(())
+}
+
+/// A rebuilt ancestor has a fresh directory even if its children retain metadata.
+fn load_location(
+    root: &std::path::Path,
+    id: Option<Identity>,
+    checkout: &CheckoutState,
+    directory: &std::path::Path,
+    recreated: bool,
+) -> Result<LoadLocation, CommandError> {
+    if !recreated && directory.is_dir() {
+        let active = match checkout {
+            CheckoutState::Loaded(_) => Some(LoadLocation::Loaded),
+            CheckoutState::UnloadedInPlace(_) => Some(LoadLocation::InPlace),
+            _ => None,
+        };
+        if let Some(location) = active {
+            ManagedModuleWorkingCopy::check_directory(directory)?;
+            return Ok(location);
+        }
+    }
+    check_destination(directory)?;
+    if let Some(id) = id
+        && checkout.pin().is_some()
+    {
+        let cache = root.join(ManagedModules::unloaded_path(id));
+        if cache.is_dir() {
+            ManagedModuleWorkingCopy::check_directory(&cache)?;
+            return Ok(LoadLocation::Cached(cache));
+        }
+    }
+    Ok(LoadLocation::Missing)
 }
