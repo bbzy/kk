@@ -43,8 +43,7 @@ fn physical_path(registry: &ManagedModules, mut module: Identity) -> Result<Path
     while module != ROOT {
         ensure!(seen.insert(module), "cyclic managed module ancestry");
         if ManagedModuleWorkingCopy::loaded_commit(&registry.scope(module))?.is_none() {
-            base = PathBuf::from(".kk/managed-cache/unloaded")
-                .join(jj_lib::hex_util::encode_hex(&module));
+            base = ManagedModules::unloaded_path(module);
             break;
         }
         let parent = registry.get(module)?.parent;
@@ -172,8 +171,7 @@ pub(crate) async fn reconcile_managed(
                 let physical = physical_path(&registry, module)?;
                 match fs::symlink_metadata(workspace.workspace_root().join(&physical)) {
                     Ok(_) => {
-                        let cache = PathBuf::from(".kk/managed-cache/unloaded")
-                            .join(jj_lib::hex_util::encode_hex(&module));
+                        let cache = ManagedModules::unloaded_path(module);
                         fs::create_dir_all(
                             workspace.workspace_root().join(cache.parent().unwrap()),
                         )?;
@@ -269,8 +267,7 @@ pub(in crate::commands) async fn prune_managed(
             ensure!(seen.insert(module), "duplicate managed build placement");
             let logical = logical.join(path.as_internal_file_string());
             let physical = physical.join(path.as_internal_file_string());
-            let cache = PathBuf::from(".kk/managed-cache/unloaded")
-                .join(jj_lib::hex_util::encode_hex(&module));
+            let cache = ManagedModules::unloaded_path(module);
             let loaded =
                 ManagedModuleWorkingCopy::loaded_commit(&registry.scope(module))?.is_some();
             if selected.contains(&logical) {

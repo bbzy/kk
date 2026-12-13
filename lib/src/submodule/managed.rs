@@ -51,6 +51,11 @@ pub struct ManagedModules {
 }
 
 impl ManagedModules {
+    /// Workspace-relative directory for an unloaded module's retained files.
+    pub fn unloaded_path(id: Identity) -> PathBuf {
+        PathBuf::from(".kk/managed-cache/unloaded").join(crate::hex_util::encode_hex(&id))
+    }
+
     /// Attaches to existing ownership; filesystem creation is explicit elsewhere.
     pub fn new(repository: PathBuf, workspace: Identity, owner: Arc<MetadataSession>) -> Self {
         Self {
@@ -84,14 +89,9 @@ impl ManagedModules {
             let path = String::from_utf8(path).map_err(io::Error::other)?;
             let path = super::validate_path(&path).map_err(io::Error::other)?;
             let scope = self.scope(id);
-            let cached =
-                super::managed_working_copy::ManagedModuleWorkingCopy::checkout_state(&scope)
-                    .map_err(io::Error::other)?
-                    .is_some_and(|(_, loaded)| !loaded)
-                    && !super::managed_working_copy::ManagedModuleWorkingCopy::unloaded_in_place(
-                        &scope,
-                    )
-                    .map_err(io::Error::other)?;
+            let checkout = super::managed_working_copy::ManagedModuleWorkingCopy::checkout(&scope)
+                .map_err(io::Error::other)?;
+            let cached = checkout.is_some_and(|record| !record.loaded && !record.unloaded_in_place);
             ancestors.push((id, path, cached));
             id = module.parent;
         }
@@ -99,8 +99,7 @@ impl ManagedModules {
         for (id, path, cached) in ancestors.into_iter().rev() {
             if cached {
                 directory = root.to_owned();
-                let cache = PathBuf::from(".kk/managed-cache/unloaded")
-                    .join(crate::hex_util::encode_hex(&id));
+                let cache = Self::unloaded_path(id);
                 for part in cache.components() {
                     directory.push(part);
                     match directory.symlink_metadata() {

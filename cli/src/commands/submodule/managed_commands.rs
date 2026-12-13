@@ -245,10 +245,6 @@ fn report_skipped_checkouts(
     Ok(())
 }
 
-fn unloaded_path(id: jj_lib::metadata::Identity) -> PathBuf {
-    PathBuf::from(".kk/managed-cache/unloaded").join(jj_lib::hex_util::encode_hex(&id))
-}
-
 fn check_declaration(
     parent: &WorkspaceCommandHelper,
     registry: &ManagedModules,
@@ -502,7 +498,7 @@ pub(super) async fn add(
         return Err(user_error("Submodule has no native Git commit"));
     }
     let commit = store.get_commit_async(&pin).await?;
-    let cached = parent.workspace_root().join(unloaded_path(id));
+    let cached = parent.workspace_root().join(ManagedModules::unloaded_path(id));
     let (temporary, source) = if saved.is_some() && cached.is_dir() {
         ManagedModuleWorkingCopy::set_loaded(&scope, true)
             .map_err(|err| user_error_with_message("Failed to prepare cached module", err))?;
@@ -652,7 +648,7 @@ async fn check_removable(
             return Err(user_error("Cyclic module placement"));
         }
         let scope = registry.scope(id);
-        let cached = parent.workspace_root().join(unloaded_path(id));
+        let cached = parent.workspace_root().join(ManagedModules::unloaded_path(id));
         let directory = directory
             .filter(|path| path.is_dir())
             .or_else(|| cached.is_dir().then(|| cached.clone()));
@@ -733,7 +729,7 @@ pub(super) async fn remove(
             identities.extend(checked);
             cleanup.extend(caches);
             if loaded && disk.is_dir() {
-                let destination = unloaded_path(*id);
+                let destination = ManagedModules::unloaded_path(*id);
                 if parent.workspace_root().join(&destination).exists() {
                     return Err(user_error(
                         "Submodule already has a cached working directory",
@@ -998,7 +994,7 @@ async fn remove_nested(
             identities.extend(checked);
             cleanup.extend(caches);
             if loaded && disk.is_dir() {
-                let destination = unloaded_path(id);
+                let destination = ManagedModules::unloaded_path(id);
                 if parent.workspace_root().join(&destination).exists() {
                     return Err(user_error(
                         "Submodule already has a cached working directory",
@@ -1614,7 +1610,7 @@ async fn prepare_source_transition(
     if loaded {
         let disk = jj_lib::submodule::child_path(parent.workspace_root(), old_path)?;
         ManagedModuleWorkingCopy::check_directory(&disk)?;
-        let cached = unloaded_path(old_id);
+        let cached = ManagedModules::unloaded_path(old_id);
         std::fs::create_dir_all(parent.workspace_root().join(cached.parent().unwrap()))?;
         checkout
             .owner
@@ -1681,7 +1677,7 @@ async fn prepare_source_transition(
             "Replacement module is already loaded at another placement",
         ));
     }
-    let cached = parent.workspace_root().join(unloaded_path(id));
+    let cached = parent.workspace_root().join(ManagedModules::unloaded_path(id));
     let restored = if let Some((saved, _)) = &previous
         && cached.is_dir()
         && !ManagedModuleRemote::new(
@@ -2276,7 +2272,7 @@ async fn load_impl(
         } else if let Some(existing) = &existing
             && checkout.is_some()
         {
-            let source = parent.workspace_root().join(unloaded_path(existing.id));
+            let source = parent.workspace_root().join(ManagedModules::unloaded_path(existing.id));
             if source.is_dir() {
                 ManagedModuleWorkingCopy::check_directory(&source)?;
                 LoadLocation::Cached(source)
@@ -2562,10 +2558,10 @@ async fn load_impl(
                     && checkout.is_some()
                     && parent
                         .workspace_root()
-                        .join(unloaded_path(existing.id))
+                        .join(ManagedModules::unloaded_path(existing.id))
                         .is_dir()
                 {
-                    let cached = parent.workspace_root().join(unloaded_path(existing.id));
+                    let cached = parent.workspace_root().join(ManagedModules::unloaded_path(existing.id));
                     ManagedModuleWorkingCopy::check_directory(&cached)?;
                     LoadLocation::Cached(cached)
                 } else {
@@ -2820,7 +2816,7 @@ pub(super) async fn unload(
             )));
         }
         ManagedModuleWorkingCopy::check_directory(&disk)?;
-        let destination = unloaded_path(id);
+        let destination = ManagedModules::unloaded_path(id);
         std::fs::create_dir_all(parent.workspace_root().join(destination.parent().unwrap()))?;
         ManagedModuleWorkingCopy::set_loaded(&scope, false)
             .map_err(|err| user_error_with_message("Failed to prepare module unload", err))?;
@@ -2914,7 +2910,7 @@ pub(super) async fn restore_cached(
             ManagedModuleWorkingCopy::check_directory(&directory)?;
             continue;
         }
-        let source = unloaded_path(*id);
+        let source = ManagedModules::unloaded_path(*id);
         if !parent.workspace_root().join(&source).is_dir() {
             return Ok(false);
         }
@@ -3047,27 +3043,17 @@ impl Listing<'_> {
                             })?,
                     );
                     let scope = self.registry.scope(id);
-                    unloaded_in_place = ManagedModuleWorkingCopy::unloaded_in_place(&scope)
-                        .map_err(|err| {
-                            user_error_with_message("Failed to read managed module checkout", err)
-                        })?;
-                    saved = ManagedModuleWorkingCopy::saved_commit(&scope)
-                        .map_err(|err| {
-                            user_error_with_message("Failed to read managed module checkout", err)
-                        })?;
-                    if node.loaded
-                        && node
-                            .directory
-                            .join(module.path.as_internal_file_string())
-                            .is_dir()
-                    {
-                        actual = ManagedModuleWorkingCopy::loaded_commit(&scope)
-                            .map_err(|err| {
-                                user_error_with_message(
-                                    "Failed to read managed module checkout",
-                                    err,
-                                )
-                            })?;
+                    let checkout = ManagedModuleWorkingCopy::checkout(&scope).map_err(|err| {
+                        user_error_with_message("Failed to read managed module checkout", err)
+                    })?;
+                    if let Some(record) = checkout {
+                        unloaded_in_place = record.unloaded_in_place;
+                        if node.loaded && record.loaded
+                            && node.directory.join(module.path.as_internal_file_string()).is_dir()
+                        {
+                            actual = Some(record.pin.clone());
+                        }
+                        saved = Some(record.pin);
                     }
                 }
                 let expected_commit = if let (Some(store), Some(pin)) = (&store, &expected) {
@@ -3085,7 +3071,7 @@ impl Listing<'_> {
                         || self
                             .parent
                             .workspace_root()
-                            .join(unloaded_path(id))
+                            .join(ManagedModules::unloaded_path(id))
                             .is_dir()
                 });
                 let expected_hex = expected
