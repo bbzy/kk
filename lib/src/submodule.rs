@@ -58,6 +58,7 @@ pub mod managed_gc;
 pub mod managed_inputs;
 pub mod managed_remote;
 pub mod managed_shallow;
+pub mod managed_state;
 pub mod managed_update;
 pub mod managed_working_copy;
 mod state;

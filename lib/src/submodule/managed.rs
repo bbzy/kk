@@ -91,7 +91,7 @@ impl ManagedModules {
             let scope = self.scope(id);
             let checkout = super::managed_working_copy::ManagedModuleWorkingCopy::checkout(&scope)
                 .map_err(io::Error::other)?;
-            let cached = checkout.is_some_and(|record| !record.loaded && !record.unloaded_in_place);
+            let cached = matches!(checkout, super::managed_state::CheckoutState::Cached(_));
             ancestors.push((id, path, cached));
             id = module.parent;
         }

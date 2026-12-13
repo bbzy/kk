@@ -16,6 +16,7 @@ use thiserror::Error;
 
 use crate::backend::BackendError;
 use crate::backend::ChangeId;
+use super::managed_state::CheckoutState;
 use crate::backend::CommitId;
 use crate::commit::Commit;
 use crate::commit_builder::DetachedCommitBuilder;
@@ -73,17 +74,6 @@ struct ModuleCheckout {
     loaded: bool,
     #[serde(default)]
     unloaded_in_place: bool,
-}
-
-/// Lightweight checkout metadata without the cached tree or Git store.
-#[derive(Clone, Debug)]
-pub struct CheckoutRecord {
-    /// Last retained native commit.
-    pub pin: CommitId,
-    /// Active relative to the containing module.
-    pub loaded: bool,
-    /// Empty tracked baseline retained at the logical path.
-    pub unloaded_in_place: bool,
 }
 
 /// A Git object store and file-state cache, without a KK repo, index or operation.
@@ -284,19 +274,26 @@ impl ManagedModuleWorkingCopy {
     }
 
     /// Read all checkout fields in one metadata lookup.
-    pub fn checkout(scope: &MetadataScope) -> Result<Option<CheckoutRecord>, ManagedModuleError> {
-        Ok(read_checkout(scope)?.map(|record| CheckoutRecord {
-            pin: CommitId::new(record.commit),
-            loaded: record.loaded,
-            unloaded_in_place: record.unloaded_in_place,
-        }))
+    pub fn checkout(scope: &MetadataScope) -> Result<CheckoutState, ManagedModuleError> {
+        let Some(record) = read_checkout(scope)? else {
+            return Ok(CheckoutState::Uninitialized);
+        };
+        let pin = CommitId::new(record.commit);
+        Ok(if record.loaded {
+            CheckoutState::Loaded(pin)
+        } else if record.unloaded_in_place {
+            CheckoutState::UnloadedInPlace(pin)
+        } else {
+            CheckoutState::Cached(pin)
+        })
     }
 
     /// Reads the retained pin and load flag together, without file-state rows.
     pub fn checkout_state(
         scope: &MetadataScope,
     ) -> Result<Option<(CommitId, bool)>, ManagedModuleError> {
-        Ok(Self::checkout(scope)?.map(|checkout| (checkout.pin, checkout.loaded)))
+        let checkout = Self::checkout(scope)?;
+        Ok(checkout.pin().map(|pin| (pin.clone(), checkout.loaded())))
     }
 
     /// Reads the active pin without loading file-state rows or a native Git store.
@@ -317,7 +314,7 @@ impl ManagedModuleWorkingCopy {
 
     /// Whether the retained checkout has an empty baseline at its logical path.
     pub fn unloaded_in_place(scope: &MetadataScope) -> Result<bool, ManagedModuleError> {
-        Ok(Self::checkout(scope)?.is_some_and(|checkout| checkout.unloaded_in_place))
+        Ok(matches!(Self::checkout(scope)?, CheckoutState::UnloadedInPlace(_)))
     }
 
     /// Stages load/unload state without discarding the saved tree or Git pin.

@@ -12,6 +12,7 @@ use jj_lib::metadata::ROOT;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::Repo as _;
 use jj_lib::submodule::managed::ManagedModules;
+use jj_lib::submodule::managed_state::CheckoutState;
 use jj_lib::submodule::managed_filesystem::ManagedFilesystem;
 use jj_lib::submodule::managed_remote::ManagedModuleRemote;
 use jj_lib::submodule::managed_working_copy::ManagedModuleWorkingCopy;
@@ -3046,14 +3047,12 @@ impl Listing<'_> {
                     let checkout = ManagedModuleWorkingCopy::checkout(&scope).map_err(|err| {
                         user_error_with_message("Failed to read managed module checkout", err)
                     })?;
-                    if let Some(record) = checkout {
-                        unloaded_in_place = record.unloaded_in_place;
-                        if node.loaded && record.loaded
-                            && node.directory.join(module.path.as_internal_file_string()).is_dir()
-                        {
-                            actual = Some(record.pin.clone());
-                        }
-                        saved = Some(record.pin);
+                    unloaded_in_place = matches!(checkout, CheckoutState::UnloadedInPlace(_));
+                    saved = checkout.pin().cloned();
+                    if node.loaded && checkout.loaded()
+                        && node.directory.join(module.path.as_internal_file_string()).is_dir()
+                    {
+                        actual = saved.clone();
                     }
                 }
                 let expected_commit = if let (Some(store), Some(pin)) = (&store, &expected) {
