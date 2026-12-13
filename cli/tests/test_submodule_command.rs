@@ -8314,3 +8314,30 @@ fn test_watchman_snapshot_preflight_shares_across_batches_and_failed_passes() {
         "{warm}"
     );
 }
+
+fn unmanaged_fixture() -> TestEnvironment {
+    let (env, url, _) = fixture();
+    let parent = env.work_dir("parent");
+    parent.run_jj(["submodule", "add", &url, "child"]).success();
+    parent.run_jj(["workspace", "add", "-r", "@", "../sibling"]).success();
+    let sibling = env.work_dir("sibling");
+    sibling.write_file("child/.local", "private\n");
+    env
+}
+
+#[test]
+fn test_unmanaged_directory_is_not_a_parent_file() {
+    let env = unmanaged_fixture();
+    let sibling = env.work_dir("sibling");
+    let before = current(&env, "sibling");
+    sibling.run_jj(["status"]).success();
+    let files = sibling.run_jj(["file", "list", "child"]).success();
+    assert_eq!(files.stdout.raw(), "child\n");
+    for action in ["load", "remove"] {
+        let result = sibling.run_jj(["submodule", action, "child"]);
+        assert_eq!(result.status.code(), Some(1), "{result}");
+    }
+    assert_eq!(current(&env, "sibling"), before);
+    assert_eq!(std::fs::read(sibling.root().join("child/.local")).unwrap(), b"private\n");
+    assert_managed_loaded(&env, "parent/child", true);
+}
