@@ -102,6 +102,13 @@ contents can be repaired on a later run. The command does not fetch from
 upstream. It requires a compatible kk installation on the remote host.
 Repositories with submodules use owner-managed submodule storage.
 
+For an older shallow module pin with a single parent and no saved patch
+baseline, sync can reconstruct the baseline from a locally available parent
+snapshot. If that parent is absent, run `kk submodule load --revision <pin> <path>`
+on the source with the full recorded pin, then retry. This explicit load may
+fetch the parent snapshot from origin. It preserves the shallow boundary and
+stores only the comparison trees and their contents.
+
 On success, stdout contains one JSON record with the full `source_commit` and
 `remote_commit` IDs. Progress and warnings go to stderr. Build callers can
 hold their own workspace lock from synchronization through compilation.

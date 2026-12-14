@@ -252,9 +252,9 @@ impl Exports {
                 if id == *entry.store.root_commit_id() || entry.commits.contains_key(&id) {
                     continue;
                 }
-                let git = get_git_backend(&entry.store)
-                    .map_err(|err| invalid(err.to_string()))?
-                    .git_repo();
+                let backend =
+                    get_git_backend(&entry.store).map_err(|err| invalid(err.to_string()))?;
+                let git = backend.git_repo();
                 let raw = read_bundle_commit(&git, &id)?;
                 let object = git
                     .find_object(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
@@ -279,6 +279,11 @@ impl Exports {
                             crate::backend::TreeId::try_from_hex(tree).unwrap(),
                         ),
                     });
+                }
+                if raw.parents.len() == 1 && raw.parents != commit.parent_ids() {
+                    super::snapshot::repair_module_patch(backend, &id, None).map_err(|err| {
+                        invalid(format!("Submodule {}: {err}", entry.directory.display()))
+                    })?;
                 }
                 let baseline = patch::capture_from_store(&commit).await?;
                 for tree in baseline.roots() {

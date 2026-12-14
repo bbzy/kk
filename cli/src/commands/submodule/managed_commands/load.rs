@@ -123,6 +123,9 @@ pub(in crate::commands::submodule) async fn load_revision(
     let target = remote
         .resolve_revision(revision, &mut crate::git_util::GitSubprocessUi::new(ui))
         .await?;
+    if target == recorded {
+        remote.repair_patch(&target)?;
+    }
     if loaded && checkout.pin() == Some(&target) && target == recorded && !recursive {
         return Ok(());
     }
@@ -257,16 +260,20 @@ async fn module_path(
         } else {
             &recorded
         };
-        let resolved = ManagedModuleRemote::new(
+        let remote = ManagedModuleRemote::new(
             store.clone(),
             registry.repository_scope(descriptor.id),
             options,
-        )
-        .resolve_revision(
-            selected_revision,
-            &mut crate::git_util::GitSubprocessUi::new(ui),
-        )
-        .await?;
+        );
+        let resolved = remote
+            .resolve_revision(
+                selected_revision,
+                &mut crate::git_util::GitSubprocessUi::new(ui),
+            )
+            .await?;
+        if requested == path.as_ref() && &resolved == pin {
+            remote.repair_patch(&resolved)?;
+        }
         commit = store.get_commit_async(&resolved).await?;
         id = descriptor.id;
         prefix = path.clone();

@@ -170,6 +170,12 @@ impl ManagedModuleRemote {
             .find_map(|(candidate, value)| (candidate == key).then_some(value)))
     }
 
+    /// Recovers a missing linear patch baseline for an explicitly requested pin.
+    pub fn repair_patch(&self, pin: &CommitId) -> Result<(), SubmoduleError> {
+        crate::bundle::snapshot::repair_module_patch(self.backend()?, pin, Some(&self.context()?))
+            .map_err(error)
+    }
+
     /// Resolves a full Git ID or an origin branch/tag using the existing command's
     /// disambiguation rules. Missing unadvertised commits are fetched by exact ID.
     pub async fn resolve_revision(

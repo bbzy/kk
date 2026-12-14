@@ -384,15 +384,20 @@ impl GitBackend {
         git: &gix::Repository,
         id: &CommitId,
     ) -> BackendResult<Vec<gix::ObjectId>> {
-        let mut metadata = read_bundle_commit(git, id)?;
-        if let Some(bytes) = self.extra_metadata(id.as_bytes())? {
-            deserialize_extras(&mut metadata, &bytes);
-        }
-        metadata
+        self.snapshot_metadata(git, id)?
             .root_tree
             .iter()
             .map(|tree| validate_git_object_id(git, tree))
             .collect()
+    }
+
+    /// Reads snapshot metadata, including legacy tree overrides, without importing ancestry.
+    pub fn snapshot_metadata(&self, git: &gix::Repository, id: &CommitId) -> BackendResult<Commit> {
+        let mut metadata = read_bundle_commit(git, id)?;
+        if let Some(bytes) = self.extra_metadata(id.as_bytes())? {
+            deserialize_extras(&mut metadata, &bytes);
+        }
+        Ok(metadata)
     }
 
     /// Expires references to discarded history and verifies physical collection.

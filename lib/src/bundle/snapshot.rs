@@ -700,6 +700,120 @@ async fn stage_impl(
     Ok(())
 }
 
+fn fetch_quarantined(
+    ctx: &crate::git_subprocess::GitSubprocessContext,
+    hash: gix::hash::Kind,
+    remote: &crate::ref_name::RemoteName,
+    targets: &BTreeSet<gix::ObjectId>,
+    depth: u32,
+) -> Result<(tempfile::TempDir, gix::Repository)> {
+    use crate::git_subprocess::output;
+
+    let temporary = temporary_directory()?;
+    let staging = temporary.path().join("git");
+    initialize_pack_repository(&staging, hash)?;
+    // Keep Git's real configuration and SSH invocation while quarantining its
+    // object writes and shallow negotiation. No refs or FETCH_HEAD are written.
+    // A separate git-dir is required: changing only GIT_SHALLOW_FILE still
+    // lets Git's existing repository state participate in shallow negotiation.
+    ctx.quarantine_config(&staging)
+        .map_err(|err| invalid(err.to_string()))?;
+    let mut command = ctx.at_git_dir(staging.clone()).create_command();
+    // The flattened config already includes the source system, global and
+    // command scopes, including conditional includes resolved at the source.
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_COUNT", "0")
+        .env_remove("GIT_CONFIG_PARAMETERS");
+    command
+        .args([
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+        ])
+        .arg(format!("--depth={depth}"))
+        .args(["--", remote.as_str()])
+        .args(targets.iter().map(ToString::to_string));
+    output(command).map_err(|err| invalid(err.to_string()))?;
+    let staged = gix::open(&staging).map_err(|err| invalid(err.to_string()))?;
+    Ok((temporary, staged))
+}
+
+/// Repair a linear module boundary without admitting the parent into history.
+/// Only an explicit module revision request may contact the origin.
+pub(crate) fn repair_module_patch(
+    backend: &crate::git_backend::GitBackend,
+    pin: &CommitId,
+    fetch: Option<&crate::git_subprocess::GitSubprocessContext>,
+) -> Result<()> {
+    if backend.missing_parent_ids(pin)?.is_empty() || patch::saved(backend, pin)?.is_some() {
+        return Ok(());
+    }
+    let parents = backend.raw_parent_ids(pin)?;
+    let [parent] = parents.as_slice() else {
+        // A merge requires its original merge bases, not just parent snapshots.
+        return Ok(());
+    };
+    let live = backend.git_repo();
+    let oid = parse_oid(&parent.hex(), pin.as_bytes().len())?;
+    let quarantine = if verified_object(&live, oid)? {
+        None
+    } else {
+        let Some(ctx) = fetch else {
+            return Err(invalid(format!(
+                "Cannot preserve the original patch for {pin}. Run kk submodule load --revision \
+                 {pin} <path> to recover its parent snapshot."
+            )));
+        };
+        let fetched = fetch_quarantined(
+            ctx,
+            live.object_hash(),
+            crate::ref_name::RemoteName::new("origin"),
+            &BTreeSet::from([oid]),
+            1,
+        )?;
+        if !verified_object(&fetched.1, oid)? {
+            return Err(invalid(format!("Missing original module parent {parent}")));
+        }
+        Some(fetched)
+    };
+    let source = quarantine.as_ref().map_or(&live, |(_, git)| git);
+    let metadata = backend.snapshot_metadata(source, parent)?;
+    let labels = crate::conflict_labels::ConflictLabels::from_merge(metadata.conflict_labels);
+    let tree = TreeSnapshot {
+        trees: metadata.root_tree.iter().map(|id| id.hex()).collect(),
+        labels: labels.as_slice().to_vec(),
+    };
+    let baseline = PatchBaseline::new(tree, vec![metadata.root_tree.first().hex()]);
+    let objects = tree_objects(source, baseline.object_ids(pin.as_bytes().len())?)?;
+    for id in objects {
+        if quarantine.is_none() {
+            if !verified_object(&live, id)? {
+                return Err(invalid(format!("Missing module patch object {id}")));
+            }
+            continue;
+        }
+        use gix::objs::Write as _;
+        let object = source
+            .find_object(id)
+            .map_err(|err| invalid(err.to_string()))?;
+        let actual = live
+            .objects
+            .write_buf(object.kind, &object.data)
+            .map_err(|err| invalid(err.to_string()))?;
+        if actual != id {
+            return Err(invalid(format!("Corrupt module patch object {id}")));
+        }
+    }
+    baseline.save(backend, pin)?;
+    Ok(())
+}
+
 /// Stages an explicitly selected finite Git history without modifying live refs.
 /// The receiver must hold the exclusive maintenance lock and publish via the
 /// same recovery path as snapshot bundles.
@@ -752,38 +866,13 @@ pub async fn stage_fetch(
             "Finite fetch requires a target and a positive depth",
         ));
     }
-    let temporary = temporary_directory()?;
-    let staging = temporary.path().join("git");
-    initialize_pack_repository(&staging, backend.git_repo().object_hash())?;
-    // Keep Git's real configuration and SSH invocation while quarantining its
-    // object writes and shallow negotiation. No refs or FETCH_HEAD are written.
-    // A separate git-dir is required: changing only GIT_SHALLOW_FILE still
-    // lets Git's existing repository state participate in shallow negotiation.
-    ctx.quarantine_config(&staging)
-        .map_err(|err| invalid(err.to_string()))?;
-    let mut command = ctx.at_git_dir(staging.clone()).create_command();
-    // The flattened config already includes the source system, global and
-    // command scopes, including conditional includes resolved at the source.
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
-        .env("GIT_CONFIG_COUNT", "0")
-        .env_remove("GIT_CONFIG_PARAMETERS");
-    command
-        .args([
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "--no-recurse-submodules",
-        ])
-        .arg(format!("--depth={depth}"))
-        .args(["--", remote.as_str()])
-        .args(targets.iter().map(ToString::to_string));
-    output(command).map_err(|err| invalid(err.to_string()))?;
-    let staged = gix::open(&staging).map_err(|err| invalid(err.to_string()))?;
+    let (_temporary, staged) = fetch_quarantined(
+        &ctx,
+        backend.git_repo().object_hash(),
+        remote,
+        &targets,
+        depth,
+    )?;
     let mut selected = BTreeSet::new();
     let mut pending: std::collections::VecDeque<_> = targets.iter().map(|id| (*id, 0)).collect();
     let boundaries = staged

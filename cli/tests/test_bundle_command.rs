@@ -508,6 +508,130 @@ fn test_sync_current_uses_module_pin_from_either_cache(nested: bool) -> TestResu
     Ok(())
 }
 
+#[test_case::test_case(true; "parent available behind owner boundary")]
+#[test_case::test_case(false; "parent pruned")]
+fn test_sync_current_recovers_linear_module_baseline(local_parent: bool) -> TestResult {
+    use jj_lib::backend::CommitId;
+    use jj_lib::metadata::ROOT;
+    use jj_lib::submodule::managed::ManagedModules;
+    use testutils::git;
+
+    let env = sync_environment();
+    let upstream = env.env_root().join("module.git");
+    let url = upstream.to_str().unwrap();
+    let module = git::init_bare(&upstream);
+    let branch = "refs/heads/main";
+    let base = git::add_commit(&module, branch, "file", b"before", "base", &[]);
+    let tip = git::add_commit(&module, branch, "file", b"after", "tip", &[base.commit_id]);
+    git::set_symbolic_reference(&module, "HEAD", branch);
+    let pin = tip.commit_id.to_string();
+    let id = CommitId::from_bytes(tip.commit_id.as_bytes());
+    env.run_jj_in(".", ["init", "source"]).success();
+    let source = env.work_dir("source");
+    source.run_jj(["submodule", "add", url, "child"]).success();
+    let target = env.work_dir("target");
+    let destination = sync_destination(&target);
+    source.run_jj(["sync-current", &destination]).success();
+    let before = revision(&source, "@", "commit_id");
+    let store_for = |work: &TestWorkDir| -> TestResult<_> {
+        let path = work.root().join(".kk/repo");
+        let settings = testutils::user_settings();
+        let factories = jj_lib::default_backend_factories::default_backend_factories();
+        let loader = factories.load_repo(&settings, &path)?;
+        let registry = ManagedModules::new(path, ROOT, loader.owner_metadata().unwrap().clone());
+        let descriptor = registry.find(ROOT, "child", url)?.unwrap();
+        let store = registry.load_store(descriptor.id, &settings)?;
+        let owner = loader.owner_metadata().unwrap();
+        owner.begin()?;
+        jj_lib::git::get_git_backend(&store)?.history_state()?;
+        owner.abort();
+        Ok(store)
+    };
+
+    source.run_jj(["shallow"]).success();
+    let original = {
+        let store = store_for(&source)?;
+        let backend = jj_lib::git::get_git_backend(&store)?;
+        let native = backend.git_repo();
+        assert!(native.find_commit(base.commit_id).is_err());
+        let original = jj_lib::patch::saved(backend, &id)?.unwrap();
+        // Simulate an old boundary without the comparison data saved by current kk.
+        native
+            .find_reference(&format!("refs/jj/patch/{pin}"))?
+            .delete()?;
+        if local_parent {
+            let parent = module.find_commit(base.commit_id)?;
+            assert_eq!(
+                native.write_object(parent.decode()?)?.detach(),
+                base.commit_id
+            );
+            fs::remove_file(backend.git_repo_path().join("shallow"))?;
+        }
+        original
+    };
+    // Even with the pin checked out, the receiver can lack its comparison data.
+    {
+        let store = store_for(&target)?;
+        let native = jj_lib::git::get_git_backend(&store)?.git_repo();
+        native
+            .find_reference(&format!("refs/jj/patch/{pin}"))?
+            .delete()?;
+    }
+    if !local_parent {
+        let failed = source.run_jj(["sync-current", &destination]);
+        assert!(!failed.status.success());
+        assert!(
+            failed
+                .stderr
+                .raw()
+                .contains("Cannot preserve the original patch"),
+            "{failed}"
+        );
+        assert!(failed.stderr.raw().contains("kk submodule load --revision"));
+        let offline = env.env_root().join("offline");
+        fs::rename(&upstream, &offline)?;
+        let repair = ["submodule", "load", "--revision", &pin, "child"];
+        assert!(!source.run_jj(repair).status.success());
+        assert_eq!(revision(&source, "@", "commit_id"), before);
+        fs::rename(&offline, &upstream)?;
+        source.run_jj(repair).success();
+    }
+    drop(module);
+    fs::remove_dir_all(&upstream)?;
+    source.run_jj(["sync-current", &destination]).success();
+    assert_eq!(target.read_file("child/file"), "after");
+    assert_eq!(revision(&source, "@", "commit_id"), before);
+    assert_eq!(revision(&target, "@-", "commit_id"), before);
+    let repaired = store_for(&target)?;
+    assert_eq!(
+        jj_lib::patch::saved(jj_lib::git::get_git_backend(&repaired)?, &id)?.as_ref(),
+        Some(&original)
+    );
+    let store = store_for(&source)?;
+    let backend = jj_lib::git::get_git_backend(&store)?;
+    assert_eq!(
+        backend.missing_parent_ids(&id)?,
+        [CommitId::from_bytes(base.commit_id.as_bytes())]
+    );
+    let fresh = env.work_dir("fresh");
+    source
+        .run_jj(["sync-current", &sync_destination(&fresh)])
+        .success();
+    let received = store_for(&fresh)?;
+    let baseline = jj_lib::patch::saved(jj_lib::git::get_git_backend(&received)?, &id)?.unwrap();
+    assert_eq!(
+        baseline.copy_trees(20)?[0],
+        jj_lib::backend::TreeId::from_bytes(base.tree_id.as_bytes())
+    );
+    assert_eq!(baseline, original);
+    assert_eq!(Some(baseline), jj_lib::patch::saved(backend, &id)?);
+    assert_eq!(
+        backend.git_repo().find_commit(base.commit_id).is_ok(),
+        local_parent
+    );
+    Ok(())
+}
+
 #[test]
 fn test_sync_preserves_snapshots_with_unusable_declarations() -> TestResult {
     let env = sync_environment();
