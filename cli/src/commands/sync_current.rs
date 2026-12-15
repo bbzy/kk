@@ -197,7 +197,12 @@ impl CurrentCheckout {
             .await?;
         }
 
-        super::lfs::materialize_cached_lfs(workspace, cached, false).await?;
+        super::lfs::materialize_cached_lfs(
+            workspace,
+            cached,
+            super::lfs::CheckoutSelection::Sync,
+        )
+        .await?;
         for warning in self.warnings {
             writeln!(ui.warning_default(), "{warning}")?;
         }

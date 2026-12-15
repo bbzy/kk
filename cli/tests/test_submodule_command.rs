@@ -6971,6 +6971,19 @@ fn test_lfs_checkout_selects_a_nested_submodule_path() -> testutils::TestResult 
     assert_eq!(leaf.read_file("first.bin"), payload.as_slice());
     assert_eq!(leaf.read_file("second.bin"), pointer);
     assert_eq!(managed_commit(&env, "parent/child/nested").id(), pin.id());
+    leaf.write_file("first.bin", &pointer);
+    parent
+        .run_jj([
+            "lfs",
+            "checkout",
+            "child/nested/second.bin",
+            "child/nested/first.bin",
+            "child/nested/second.bin",
+        ])
+        .success();
+    assert_eq!(leaf.read_file("first.bin"), payload.as_slice());
+    assert_eq!(leaf.read_file("second.bin"), payload.as_slice());
+    assert_eq!(managed_commit(&env, "parent/child/nested").id(), pin.id());
     Ok(())
 }
 

@@ -193,56 +193,27 @@ async fn checkout_cached_lfs(
     } else {
         paths
     };
-    if !all_paths && workspace.workspace().repo_loader().owner_metadata().is_some() {
-        validate_checkout_paths(workspace, &paths).await?;
-    }
-    let restored = materialize_cached_lfs(workspace, paths, all_paths).await?;
+    let selection = if all_paths {
+        CheckoutSelection::All
+    } else {
+        CheckoutSelection::Explicit
+    };
+    let restored = materialize_cached_lfs(workspace, paths, selection).await?;
     writeln!(ui.status(), "Materialized {restored} LFS files.")?;
     Ok(())
 }
 
-/// Placements alone miss uninitialized gitlinks. Check only user-supplied
-/// paths; sync already selects its inputs from loaded module trees.
-async fn validate_checkout_paths(
-    workspace: &crate::cli_util::WorkspaceCommandHelper,
-    paths: &[RepoPathBuf],
-) -> Result<(), CommandError> {
-    use jj_lib::backend::TreeValue;
-
-    let registry = crate::commands::submodule::managed_registry(workspace)?;
-    let Some(root) = workspace.get_wc_commit().await? else {
-        return Ok(());
-    };
-    let mut trees = BTreeMap::from([(ROOT, root.tree())]);
-    for requested in paths {
-        let (module, path) = lfs_checkout_destination(Some(&registry), requested.clone())?;
-        if let std::collections::btree_map::Entry::Vacant(entry) = trees.entry(module) {
-            let pin = ManagedModuleWorkingCopy::loaded_commit(&registry.scope(module))
-                .map_err(user_error)?
-                .ok_or_else(|| user_error("Submodule is not loaded"))?;
-            let store = registry
-                .load_store(module, workspace.settings())
-                .map_err(user_error)?;
-            entry.insert(store.get_commit_async(&pin).await?.tree());
-        }
-        for prefix in path.ancestors().filter(|prefix| !prefix.is_root()) {
-            if matches!(
-                trees[&module].path_value(prefix).await?.as_normal(),
-                Some(TreeValue::GitSubmodule(_))
-            ) {
-                return Err(user_error(format!(
-                    "Submodule for {requested:?} is not loaded"
-                )));
-            }
-        }
-    }
-    Ok(())
+pub(super) enum CheckoutSelection {
+    All,
+    Explicit,
+    // Sync has already selected its paths from loaded module trees.
+    Sync,
 }
 
 pub(super) async fn materialize_cached_lfs(
     workspace: &mut crate::cli_util::WorkspaceCommandHelper,
     paths: Vec<RepoPathBuf>,
-    all_paths: bool,
+    selection: CheckoutSelection,
 ) -> Result<u64, CommandError> {
     if paths.is_empty() {
         return Ok(0);
@@ -260,11 +231,38 @@ pub(super) async fn materialize_cached_lfs(
         .map(|_| crate::commands::submodule::managed_registry(workspace))
         .transpose()?;
     let operation = workspace.repo().op_id().clone();
-    let (mut locked, _) = workspace.start_working_copy_mutation().await?;
+    let (mut locked, root_commit) = workspace.start_working_copy_mutation().await?;
+    let all_paths = matches!(selection, CheckoutSelection::All);
+    let mut destinations = CheckoutDestinations::default();
+    let mut trees = BTreeMap::from([(ROOT, root_commit.tree())]);
 
     let mut groups = BTreeMap::new();
-    for path in paths {
-        let (module, path) = lfs_checkout_destination(registry.as_ref(), path)?;
+    // Resolve and validate the whole request before touching the first file.
+    // The working-copy lock bounds the lifetime of these placement and pin caches.
+    for requested in paths {
+        let Some(registry) = &registry else {
+            groups.entry(ROOT).or_insert_with(Vec::new).push(requested);
+            continue;
+        };
+        let (module, path) = destinations.resolve(registry, &requested)?;
+        if matches!(selection, CheckoutSelection::Explicit) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = trees.entry(module) {
+                let store = registry.load_store(module, &settings).map_err(user_error)?;
+                let commit = store.get_commit_async(&destinations.pins[&module]).await?;
+                entry.insert(commit.tree());
+            }
+            // Placements alone miss uninitialized gitlinks.
+            for prefix in path.ancestors().filter(|prefix| !prefix.is_root()) {
+                if matches!(
+                    trees[&module].path_value(prefix).await?.as_normal(),
+                    Some(jj_lib::backend::TreeValue::GitSubmodule(_))
+                ) {
+                    return Err(user_error(format!(
+                        "Submodule for {requested:?} is not loaded"
+                    )));
+                }
+            }
+        }
         groups.entry(module).or_insert_with(Vec::new).push(path);
     }
 
@@ -286,8 +284,12 @@ pub(super) async fn materialize_cached_lfs(
         let tree_settings =
             jj_lib::local_working_copy::TreeStateSettings::try_from_user_settings(&settings)?;
         for (id, paths) in groups {
+            let store = match trees.remove(&id) {
+                Some(tree) => tree.store().clone(),
+                None => registry.load_store(id, &settings).map_err(user_error)?,
+            };
             let mut module = ManagedModuleWorkingCopy::load(
-                registry.load_store(id, &settings).map_err(user_error)?,
+                store,
                 registry.working_directory(&root, id)?,
                 root.join(".kk/managed-cache")
                     .join(jj_lib::hex_util::encode_hex(&id)),
@@ -314,28 +316,43 @@ pub(super) async fn materialize_cached_lfs(
     Ok(restored)
 }
 
-fn lfs_checkout_destination(
-    registry: Option<&ManagedModules>,
-    mut path: RepoPathBuf,
-) -> Result<(Identity, RepoPathBuf), CommandError> {
-    let mut module = ROOT;
-    if let Some(registry) = registry {
-        while let Some((prefix, child)) = registry
-            .placements(module)?
-            .into_iter()
-            .find(|(prefix, _)| path.starts_with(prefix))
-        {
-            if ManagedModuleWorkingCopy::loaded_commit(&registry.scope(child))
-                .map_err(user_error)?
-                .is_none()
-            {
-                return Err(user_error(format!("Submodule for {path:?} is not loaded")));
-            }
+#[derive(Default)]
+struct CheckoutDestinations {
+    placements: BTreeMap<Identity, BTreeMap<RepoPathBuf, Identity>>,
+    pins: BTreeMap<Identity, jj_lib::backend::CommitId>,
+}
 
+impl CheckoutDestinations {
+    fn resolve(
+        &mut self,
+        registry: &ManagedModules,
+        requested: &jj_lib::repo_path::RepoPath,
+    ) -> Result<(Identity, RepoPathBuf), CommandError> {
+        use std::collections::btree_map::Entry;
+        let mut module = ROOT;
+        let mut path = requested;
+        loop {
+            let children = match self.placements.entry(module) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    entry.insert(registry.placements(module)?.into_iter().collect())
+                }
+            };
+            let Some((prefix, child)) = path
+                .ancestors()
+                .filter_map(|prefix| children.get(prefix).map(|child| (prefix, *child)))
+                .last()
+            else {
+                return Ok((module, path.to_owned()));
+            };
+            if let Entry::Vacant(entry) = self.pins.entry(child) {
+                let pin = ManagedModuleWorkingCopy::loaded_commit(&registry.scope(child))
+                    .map_err(user_error)?
+                    .ok_or_else(|| user_error(format!("Submodule for {path:?} is not loaded")))?;
+                entry.insert(pin);
+            }
             module = child;
-            path = path.strip_prefix(&prefix).unwrap().to_owned();
+            path = path.strip_prefix(prefix).unwrap();
         }
     }
-
-    Ok((module, path))
 }
