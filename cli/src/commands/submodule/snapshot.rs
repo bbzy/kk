@@ -16,14 +16,14 @@ use jj_lib::fsmonitor::WatchmanConfig;
 use jj_lib::fsmonitor::watchman;
 use jj_lib::local_working_copy::LocalWorkingCopy;
 use jj_lib::object_id::ObjectId as _;
-use jj_local_working_copy::protos::local_working_copy::WatchmanClock;
-use jj_local_working_copy::protos::local_working_copy::watchman_clock::WatchmanClock as ClockValue;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::submodule;
 use jj_lib::submodule::Submodule;
 use jj_lib::submodule::SubmoduleStates;
 use jj_lib::workspace::Workspace;
+use jj_local_working_copy::protos::local_working_copy::WatchmanClock;
+use jj_local_working_copy::protos::local_working_copy::watchman_clock::WatchmanClock as ClockValue;
 use once_cell::unsync::OnceCell;
 
 use super::SubmoduleObservation;
@@ -40,12 +40,14 @@ pub(super) fn cache(parent: &WorkspaceCommandHelper) -> io::Result<DerivedData<V
 
 /// One query captured before any snapshot in an observation pass. A scope may
 /// use incremental paths only if its cache proves coverage of `previous_clock`.
-/// The common cursor is published only after the owning snapshot succeeds.
+/// The query cursor can be newer than that proof only across intervals with
+/// no visible changes. Publish both together after the owning snapshot succeeds.
 pub(crate) struct SharedQuery {
     root: PathBuf,
     canonical_root: PathBuf,
     config: WatchmanConfig,
     previous_clock: Option<String>,
+    previous_cursor: Option<String>,
     clock: String,
     result_clock: watchman::Clock,
     changed_paths: Option<BTreeSet<PathBuf>>,
@@ -74,15 +76,19 @@ impl SharedQuery {
         let key = jj_lib::content_hash::blake2b_hash(&root.as_os_str().as_encoded_bytes().to_vec())
             .to_vec();
         let record: Option<Vec<String>> = cache.get(&key);
-        let (previous_clock, parent_files, parent_clock) = match record.as_deref() {
-            Some([clock, files, state_clock]) => (
+        // Older records used the same clock for coverage and for the query.
+        // Readers which don't understand the fourth field will do a full scan.
+        let (previous_clock, parent_files, parent_clock, previous_cursor) = match record.as_deref()
+        {
+            Some([clock, files, state_clock, tail @ ..]) if tail.len() <= 1 => (
                 Some(clock.clone()),
                 Some(files.clone()),
                 Some(state_clock.clone()),
+                Some(tail.first().unwrap_or(clock).clone()),
             ),
-            _ => (None, None, None),
+            _ => (None, None, None, None),
         };
-        let since = previous_clock.as_ref().map(|clock| {
+        let since = previous_cursor.as_ref().map(|clock| {
             WatchmanClock {
                 watchman_clock: Some(ClockValue::StringClock(clock.clone())),
             }
@@ -109,6 +115,7 @@ impl SharedQuery {
             canonical_root,
             config,
             previous_clock,
+            previous_cursor,
             clock,
             result_clock: result.0,
             changed_paths: result.1.map(|paths| paths.into_iter().collect()),
@@ -167,8 +174,8 @@ impl SharedQuery {
     }
 
     pub(super) fn coverage_clock(&self) -> &str {
-        // An empty query extends the existing proof without invalidating it.
-        // Keep querying from that anchor until visible paths actually change.
+        // An empty interval extends the proof for every managed module. Keep
+        // their shared anchor stable and advance only the next query's cursor.
         if self.owner_managed && self.is_globally_empty() {
             return self.previous_clock.as_deref().unwrap_or(&self.clock);
         }
@@ -279,15 +286,16 @@ impl SharedQuery {
         }
         let clock = self.coverage_clock();
         if Some(clock) == self.previous_clock.as_deref()
+            && Some(&self.clock) == self.previous_cursor.as_ref()
             && Some(&files) == self.parent_files.as_ref()
             && Some(&state_clock) == self.parent_clock.as_ref()
         {
             return;
         }
-        if let Err(err) = self
-            .cache
-            .put(&self.key, vec![clock.to_owned(), files, state_clock])
-        {
+        if let Err(err) = self.cache.put(
+            &self.key,
+            vec![clock.to_owned(), files, state_clock, self.clock.clone()],
+        ) {
             tracing::debug!(?err, "Could not publish shared Watchman cursor");
         }
     }

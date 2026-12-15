@@ -4819,6 +4819,25 @@ fn test_watchman_snapshot_preflight_reuses_and_invalidates_leaf_results() {
         "{warm}"
     );
 
+    // A burst of private Git/KK events must not be queried repeatedly. The
+    // module proof stays usable, and the first real edit must still be seen.
+    let root = parent.root().canonicalize().unwrap();
+    let key = jj_lib::content_hash::blake2b_hash(&root.as_os_str().as_encoded_bytes().to_vec());
+    let cursor = || {
+        jj_lib::derived_data::DerivedDataStore::new(root.join(".kk/repo"))
+            .namespace::<Vec<String>>("submodule-snapshots", "watchman-shared-v2")
+            .unwrap()
+            .get(&key)
+            .unwrap()
+    };
+    let before = cursor();
+    parent.write_file(".kk/watchman-cursor-test", "metadata\n");
+    let idle = watchman_command(&parent, &["status"]).success();
+    assert!(idle.stderr.raw().contains(hit), "{idle}");
+    let after = cursor();
+    assert_eq!(before[0], after[0]);
+    assert_ne!(before[3], after[3]);
+
     child.write_file("file", "changed from the parent\n");
     let changed = watchman_command(&parent, &["status"]).success();
     assert!(!changed.stderr.raw().contains(hit), "{changed}");
