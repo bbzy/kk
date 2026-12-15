@@ -24,7 +24,6 @@ use jj_git_backend::git_backend::GitBackend;
 use crate::lfs::Cache;
 use crate::lfs::Pointer;
 use crate::lfs::WorkingCopyConversion;
-use jj_core::matchers::EverythingMatcher;
 use jj_core::matchers::IntersectionMatcher;
 use jj_core::matchers::Matcher;
 use jj_core::matchers::Visit;
@@ -256,23 +255,10 @@ enum Materialization {
 impl TreeState {
     /// Rechecks the selected paths, preserving pending entries outside the scope.
     /// Returns whether the derived state changed, even if no files were restored.
-    pub(super) async fn refresh_pending_lfs(
+    async fn refresh_pending_lfs(
         &mut self,
         matcher: &dyn Matcher,
     ) -> Result<bool, CheckoutError> {
-        let rebuild = self
-            .pending_lfs_checkout
-            .as_mut()
-            .is_some_and(|pending| !pending.decode());
-        if rebuild {
-            self.pending_lfs_checkout = None;
-        }
-        // Seed the complete pending set when older state has no LFS index.
-        let matcher = if self.pending_lfs_checkout.is_none() {
-            &EverythingMatcher as &dyn Matcher
-        } else {
-            matcher
-        };
         let sparse_matcher = self.sparse_matcher();
         let candidates = IntersectionMatcher::new(matcher, sparse_matcher.as_ref());
         let mut discovered = BTreeMap::new();
@@ -499,9 +485,25 @@ impl TreeState {
         matcher: &dyn Matcher,
         best_effort: bool,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
+        if self
+            .pending_lfs_checkout
+            .as_mut()
+            .is_some_and(|pending| !pending.decode())
+        {
+            self.pending_lfs_checkout = None;
+        }
+        // An absent index is not a reason to scan every unrelated directory.
+        // Keep a partial discovery local to this request. A later unrestricted
+        // checkout must still discover all the other pending pointers.
+        let partial = self.pending_lfs_checkout.is_none()
+            && !matches!(matcher.visit(RepoPath::root()), Visit::AllRecursively);
         let changed = self.refresh_pending_lfs(matcher).await?;
-        let (stats, materialized) = self.materialize_pending_lfs(matcher, best_effort).await?;
-        Ok((stats, changed || materialized))
+        let result = self.materialize_pending_lfs(matcher, best_effort).await;
+        if partial {
+            self.pending_lfs_checkout = None;
+        }
+        let (stats, materialized) = result?;
+        Ok((stats, materialized || (!partial && changed)))
     }
 }
 

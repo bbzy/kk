@@ -1572,6 +1572,8 @@ fn test_lfs_pending_state_bootstrap_and_recovery() -> TestResult {
     assert_eq!(stats.updated_files, 1);
     assert_eq!(fs::read(root.join("file.bin"))?, payload);
     assert_eq!(fs::read(root.join("other.bin"))?, encoded);
+    let partial = proto::TreeState::decode(crate::read_tree_state(&state_path)?.as_slice())?;
+    assert!(partial.pending_lfs_checkout.is_none());
     assert_tree_eq!(tree, workspace.snapshot()?);
     assert_eq!(fs::read(root.join("other.bin"))?, encoded);
     checkout_lfs(&mut workspace)?;
