@@ -420,6 +420,11 @@ impl State {
             // Expanded frames already parsed this object as a tree.
             if !expanded {
                 let header = git.find_header(current).map_err(io::Error::other)?;
+                if header.kind() != kind {
+                    return Err(io::Error::other(format!(
+                        "Unexpected Git object type for {current} during LFS discovery"
+                    )));
+                }
                 if header.kind() == gix::objs::Kind::Blob && header.size() >= POINTER_LIMIT {
                     self.dirty_nodes.insert(current, Node::default());
                     self.dirty_node_ids.insert(current, gix::objs::Kind::Blob);
@@ -670,6 +675,39 @@ impl State {
         // every referenced block before using any paths.
         self.stored_node(id, gix::objs::Kind::Tree)
             .map(|stored| stored.has_lfs)
+    }
+
+    // A single immutable subtree with a pointer proves that the tip contains
+    // LFS content. Bound this optional probe so a cold or ordinary tree still
+    // uses the regular history walk. A miss never establishes absence.
+    fn has_cached_lfs_subtree(&mut self, git: &gix::Repository, root: gix::ObjectId) -> bool {
+        let mut remaining = 64;
+        let mut trees = vec![root];
+        let mut next = 0;
+        while let Some(&id) = trees.get(next) {
+            next += 1;
+            match self.cached_tree_has_lfs(id) {
+                Some(true) => return true,
+                Some(false) => continue,
+                None => {}
+            }
+            if remaining == 0 {
+                continue;
+            }
+            let Ok(tree) = git.find_tree(id) else {
+                return false;
+            };
+            for entry in tree.iter().take(remaining) {
+                let Ok(entry) = entry else {
+                    return false;
+                };
+                remaining -= 1;
+                if entry.mode().is_tree() {
+                    trees.push(entry.id().detach());
+                }
+            }
+        }
+        false
     }
 
     fn tree_has_lfs(
@@ -1535,6 +1573,13 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
                 }
                 let object = git.find_commit(current).map_err(io::Error::other)?;
                 let commit = object.decode().map_err(io::Error::other)?;
+                if current == root
+                    && commit.parents().next().is_some()
+                    && state.has_cached_lfs_subtree(&git, commit.tree())
+                {
+                    state.dirty_history.insert(current, true);
+                    return Ok(true);
+                }
                 let first_parent = raw_parents.len();
                 raw_parents.extend(commit.parents());
                 pending.push(Work::Summarize {
@@ -1910,6 +1955,29 @@ mod tests {
         }
         let reordered = commit("cached parents", empty, &[sibling, ordinary, removed])?;
         assert!(discover(&backend, reordered.as_bytes())?);
+
+        let unseen = commit("unscanned parent", empty, &[base])?;
+        let wrap = |kind: gix::object::tree::EntryKind, oid| -> crate::tests::TestResult<_> {
+            Ok(git
+                .write_object(&gix::objs::Tree {
+                    entries: vec![gix::objs::tree::Entry {
+                        mode: kind.into(),
+                        filename: "nested".into(),
+                        oid,
+                    }],
+                })?
+                .detach())
+        };
+        let nested = wrap(gix::object::tree::EntryKind::Tree, pointed)?;
+        let tip_tree = wrap(gix::object::tree::EntryKind::Tree, nested)?;
+        let tip = commit("new tree, known pointer below", tip_tree, &[unseen])?;
+        assert!(discover(&backend, tip.as_bytes())?);
+        assert_eq!(get(&backend, tip.as_bytes()), Some(true));
+        assert_eq!(get(&backend, unseen.as_bytes()), None);
+        let link = wrap(gix::object::tree::EntryKind::Commit, tip)?;
+        let linked = commit("gitlink only", link, &[unseen])?;
+        assert!(!discover(&backend, linked.as_bytes())?);
+        assert_eq!(get(&backend, unseen.as_bytes()), Some(false));
         Ok(())
     }
 
