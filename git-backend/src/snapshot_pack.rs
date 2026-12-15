@@ -1,7 +1,7 @@
 // Copyright 2026 The kk Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Batches ordinary snapshot blobs into standard Git packs.
+//! Publishes protected Git packs for snapshots and history rewrites.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -129,7 +129,7 @@ impl<'a> Batch<'a> {
                 }
             });
             if blobs.len() >= MIN_BLOBS {
-                match publish(self.backend, self.state, &blobs) {
+                match publish(self.backend, self.state, blob_entries(&blobs)) {
                     Ok(()) => {
                         for (oid, bytes) in blobs {
                             crate::lfs_state::record_blob(self.backend, oid.as_bytes(), &bytes);
@@ -155,11 +155,15 @@ fn write_error(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Ba
 }
 
 #[tracing::instrument(skip_all, level = "trace")]
-fn publish(
+pub(crate) fn publish<'a>(
     backend: &GitBackend,
     state: &State,
-    blobs: &BTreeMap<ObjectId, Vec<u8>>,
+    objects: impl ExactSizeIterator<Item = (ObjectId, gix::objs::Kind, &'a [u8])>,
 ) -> io::Result<()> {
+    let count = objects.len();
+    if count == 0 {
+        return Ok(());
+    }
     let repo = backend.git_repo_path();
     let kind = backend.snapshot_blob_hash();
     let directory = repo.join("objects/pack");
@@ -169,9 +173,9 @@ fn publish(
     let mut file = BufWriter::new(File::create(&pack)?);
     let output = RefCell::default();
     for entry in output::bytes::FromEntriesIter::new(
-        compressed_entries(blobs, &output),
+        compressed_entries(objects, &output),
         &mut file,
-        blobs.len() as u32,
+        u32::try_from(count).map_err(io::Error::other)?,
         gix_pack::data::Version::V2,
         kind,
     ) {
@@ -189,7 +193,7 @@ fn publish(
         kind,
         Default::default(),
     )
-    .map_err(|err| io::Error::other(format!("Index snapshot pack: {err:?}")))?;
+    .map_err(|err| io::Error::other(format!("Index Git pack: {err:?}")))?;
     let pack = outcome.data_path.expect("pack output directory");
     let idx = outcome.index_path.expect("pack output directory");
     let pack_id = outcome.index.data_hash;
@@ -217,18 +221,27 @@ impl io::Write for CompressedOutput<'_> {
     }
 }
 
+fn blob_entries(
+    blobs: &BTreeMap<ObjectId, Vec<u8>>,
+) -> impl ExactSizeIterator<Item = (ObjectId, gix::objs::Kind, &[u8])> {
+    blobs
+        .iter()
+        .map(|(&id, bytes)| (id, gix::objs::Kind::Blob, bytes.as_slice()))
+}
+
 fn compressed_entries<'a>(
-    blobs: &'a BTreeMap<ObjectId, Vec<u8>>,
-    output: &'a RefCell<Vec<u8>>,
-) -> impl Iterator<Item = gix::Result<Vec<output::Entry>>> + 'a {
+    objects: impl Iterator<Item = (ObjectId, gix::objs::Kind, &'a [u8])>,
+    output: &RefCell<Vec<u8>>,
+) -> impl Iterator<Item = gix::Result<Vec<output::Entry>>> {
     use gix::error::{ResultExt as _, message};
 
     let mut compressor = gix_zlib::stream::deflate::Write::new(
         CompressedOutput(output),
         gix_zlib::Compression::BEST_SPEED,
     );
-    blobs.iter().map(move |(&id, bytes)| {
-        io::copy(&mut bytes.as_slice(), &mut compressor)
+    objects.map(move |(id, kind, mut bytes)| {
+        let decompressed_size = bytes.len();
+        io::copy(&mut bytes, &mut compressor)
             .or_raise(|| message("Failed to compress pack entry"))?;
         compressor
             .flush()
@@ -237,8 +250,8 @@ fn compressed_entries<'a>(
         compressor.reset();
         Ok(vec![output::Entry {
             id,
-            kind: output::entry::Kind::Base(gix::objs::Kind::Blob),
-            decompressed_size: bytes.len(),
+            kind: output::entry::Kind::Base(kind),
+            decompressed_size,
             compressed_data,
         }])
     })
@@ -327,7 +340,7 @@ mod tests {
             })
             .collect::<BTreeMap<_, _>>();
             let output = RefCell::default();
-            let entries = compressed_entries(&blobs, &output)
+            let entries = compressed_entries(blob_entries(&blobs), &output)
                 .collect::<gix::Result<Vec<_>>>()
                 .unwrap();
             assert_eq!(entries.len(), blobs.len());

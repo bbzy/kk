@@ -425,7 +425,24 @@ pub(crate) async fn cmd_rebase(
             abandoned_report = Some(report);
         }
     }
+    // Only the apply phase owns this command's store. Publish its objects
+    // before transaction finalization can check out or expose the new heads.
+    #[cfg(feature = "git")]
+    let store = tx.repo().store().clone();
+    #[cfg(feature = "git")]
+    let pack = if computed_move.num_candidates() >= 64 {
+        jj_lib::git::get_git_backend(&store)
+            .ok()
+            .map(|backend| backend.start_rewrite_pack())
+            .transpose()?
+    } else {
+        None
+    };
     let stats = computed_move.apply(tx.repo_mut(), &rebase_options).await?;
+    #[cfg(feature = "git")]
+    if let Some(pack) = pack {
+        pack.finish()?;
+    }
     tx.finish(ui, tx_description(&loc.target)).await?;
 
     if let Some(report) = abandoned_report

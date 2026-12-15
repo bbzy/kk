@@ -185,6 +185,8 @@ pub struct GitBackend {
     base_repo: gix::ThreadSafeRepository,
     repo: Mutex<gix::Repository>,
     snapshot_packs: crate::snapshot_pack::State,
+    // Accessed only while holding repo, including on cancellation.
+    rewrite: Mutex<Option<RewriteObjects>>,
     root_commit_id: CommitId,
     root_change_id: ChangeId,
     empty_tree_id: TreeId,
@@ -199,6 +201,50 @@ pub struct GitBackend {
     pub(crate) lfs_state: once_cell::sync::OnceCell<Mutex<crate::lfs_state::State>>,
     git_executable: PathBuf,
     write_change_id_header: bool,
+}
+
+#[derive(Default)]
+struct RewriteObjects {
+    heads: HashSet<CommitId>,
+    bytes: u64,
+}
+
+/// Scoped object memory for one large, command-private rewrite. The caller
+/// must finish before publishing metadata or invoking an external Git reader.
+#[must_use]
+pub struct RewritePack<'a> {
+    backend: &'a GitBackend,
+    active: bool,
+}
+
+impl RewritePack<'_> {
+    /// Install protected packs before making any of their roots visible.
+    pub fn finish(mut self) -> BackendResult<()> {
+        let mut repo = self.backend.lock_git_repo();
+        let pending = self.backend.rewrite.lock().unwrap().take().unwrap();
+        self.active = false;
+        let objects = repo.objects.take_object_memory().unwrap();
+        self.backend.publish_rewrite_objects(objects)?;
+        if !pending.heads.is_empty() {
+            repo.edit_references(pending.heads.iter().map(to_no_gc_ref_update))
+                .map_err(|err| BackendError::Other(Box::new(err)))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RewritePack<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let mut repo = self.backend.lock_git_repo();
+        if self.backend.rewrite.lock().unwrap().take().is_some() {
+            // Discard only uncommitted objects. Already published segments
+            // remain protected until the command's backend is dropped.
+            repo.objects.take_object_memory();
+        }
+    }
 }
 
 struct WorkerBlobReader {
@@ -463,6 +509,7 @@ impl GitBackend {
             base_repo,
             repo: Mutex::new(repo),
             snapshot_packs: crate::snapshot_pack::State::default(),
+            rewrite: Mutex::new(None),
             root_commit_id,
             root_change_id,
             empty_tree_id,
@@ -643,6 +690,52 @@ impl GitBackend {
         self.repo.lock().unwrap()
     }
 
+    /// Stage the CLI's rewrite on the same handle as tree and commit reads.
+    /// Do not share this backend with independent writers during the scope.
+    pub fn start_rewrite_pack(&self) -> BackendResult<RewritePack<'_>> {
+        let mut repo = self.lock_git_repo();
+        let mut rewrite = self.rewrite.lock().unwrap();
+        if rewrite.is_some() {
+            return Err(BackendError::Other(
+                "A rewrite pack is already active".into(),
+            ));
+        }
+        repo.objects.enable_object_memory();
+        *rewrite = Some(RewriteObjects::default());
+        Ok(RewritePack {
+            backend: self,
+            active: true,
+        })
+    }
+
+    fn publish_rewrite_objects(&self, objects: gix::odb::memory::Storage) -> BackendResult<()> {
+        let mut entries = objects
+            .iter()
+            .map(|(&id, (kind, data))| (id, *kind, data.as_slice()))
+            .collect_vec();
+        entries.sort_unstable_by_key(|entry| entry.0);
+        crate::snapshot_pack::publish(self, &self.snapshot_packs, entries.into_iter()).map_err(
+            |err| BackendError::WriteObject {
+                object_type: "pack",
+                source: err.into(),
+            },
+        )
+    }
+
+    fn checkpoint_rewrite(
+        &self,
+        repo: &gix::Repository,
+        pending: &mut RewriteObjects,
+        bytes: u64,
+    ) -> BackendResult<()> {
+        pending.bytes = pending.bytes.saturating_add(bytes);
+        if pending.bytes >= 16 * 1024 * 1024 || repo.objects.num_objects_in_memory() >= 4096 {
+            self.publish_rewrite_objects(repo.objects.reset_object_memory().unwrap())?;
+            pending.bytes = 0;
+        }
+        Ok(())
+    }
+
     /// Returns a new thread-local handle for the underlying Git repository.
     ///
     pub fn git_repo(&self) -> gix::Repository {
@@ -680,7 +773,7 @@ impl GitBackend {
 
     /// Returns a file blob's uncompressed size without reading its contents.
     pub fn file_size(&self, id: &FileId) -> BackendResult<u64> {
-        let repo = self.git_repo();
+        let repo = self.lock_git_repo();
         let oid = validate_git_object_id(&repo, id)?;
         let header = repo
             .try_find_header(oid)
@@ -1431,13 +1524,17 @@ impl GitBackend {
             .sorted_unstable()
             .collect();
         let locked_repo = self.lock_git_repo();
+        let tree = gix::objs::Tree { entries };
         let oid = locked_repo
-            .write_object(gix::objs::Tree { entries })
+            .write_object(&tree)
             .map_err(|err| BackendError::WriteObject {
                 object_type: "tree",
                 source: Box::new(err),
             })?;
         let oid = oid.detach();
+        if let Some(pending) = self.rewrite.lock().unwrap().as_mut() {
+            self.checkpoint_rewrite(&locked_repo, pending, tree.size())?;
+        }
         drop(locked_repo);
         crate::lfs_state::record_tree_at(self, oid, path, contents, base, changes, cache_scope);
         Ok(TreeId::from_bytes(oid.as_bytes()))
@@ -1492,6 +1589,9 @@ impl GitBackend {
                     source: err.into(),
                 })?;
             assert!(oid == write_oid);
+            if let Some(pending) = self.rewrite.lock().unwrap().as_mut() {
+                self.checkpoint_rewrite(&locked_repo, pending, bytes.len() as u64)?;
+            }
         }
         drop(locked_repo);
         crate::lfs_state::record_blob(self, oid.as_bytes(), bytes);
@@ -2282,7 +2382,7 @@ impl Backend for GitBackend {
     }
 
     fn tree_is_available(&self, id: &TreeId) -> bool {
-        let git = self.git_repo();
+        let git = self.lock_git_repo();
         git.find_header(gix::ObjectId::from_bytes_or_panic(id.as_bytes()))
             .is_ok_and(|header| header.kind() == gix::objs::Kind::Tree)
     }
@@ -2568,9 +2668,19 @@ impl Backend for GitBackend {
 
         // Everything up to this point had no permanent effect on the repo except
         // GC-able objects
-        locked_repo
-            .edit_reference(to_no_gc_ref_update(&id))
-            .map_err(|err| BackendError::Other(Box::new(err)))?;
+        if let Some(pending) = self.rewrite.lock().unwrap().as_mut() {
+            // The raw Git commit links every parent, including both sides of
+            // an empty merge. Retain all independent tips, not just the last.
+            for parent in &contents.parents {
+                pending.heads.remove(parent);
+            }
+            pending.heads.insert(id.clone());
+            self.checkpoint_rewrite(&locked_repo, pending, message.len() as u64 + 512)?;
+        } else {
+            locked_repo
+                .edit_reference(to_no_gc_ref_update(&id))
+                .map_err(|err| BackendError::Other(Box::new(err)))?;
+        }
 
         // Update the signature to match the one that was actually written to the object
         // store
@@ -2872,6 +2982,97 @@ mod tests {
 
     const GIT_USER: &str = "Someone";
     const GIT_EMAIL: &str = "someone@example.com";
+
+    #[test_case(gix::hash::Kind::Sha1; "sha1")]
+    #[test_case(gix::hash::Kind::Sha256; "sha256")]
+    fn rewrite_packs_keep_only_reachable_tips_and_support_readback(
+        hash: gix::hash::Kind,
+    ) -> TestResult {
+        let directory = new_temp_dir();
+        let backend = GitBackend::init_internal(&backend_settings(), directory.path(), hash)?;
+        let pack = backend.start_rewrite_pack()?;
+        assert!(backend.start_rewrite_pack().is_err());
+        let file = backend
+            .write_file(RepoPath::root(), &mut b"changed".as_slice())
+            .block_on()?;
+        assert_eq!(backend.file_size(&file)?, 7);
+        let tree = Tree::from_sorted_entries(vec![(
+            RepoPathComponent::new("file")?.to_owned(),
+            TreeValue::File {
+                id: file,
+                executable: false,
+                copy_id: jj_core::backend::CopyId::placeholder(),
+            },
+        )]);
+        let id = backend.write_tree(RepoPath::root(), &tree).block_on()?;
+        assert!(backend.tree_is_available(&id));
+        assert_eq!(backend.read_tree(RepoPath::root(), &id).block_on()?, tree);
+        let write = |parents: Vec<CommitId>, message: &str| -> TestResult<CommitId> {
+            let mut commit = backend.read_commit(backend.root_commit_id()).block_on()?;
+            commit.parents = parents;
+            commit.description = message.to_owned();
+            commit.root_tree = Merge::resolved(id.clone());
+            Ok(backend.write_commit(commit, None).block_on()?.0)
+        };
+        let first = write(vec![backend.root_commit_id().clone()], "first")?;
+        let left = write(vec![first.clone()], "left")?;
+        let right = write(vec![first.clone()], "right")?;
+        let merge = write(vec![left.clone(), right.clone()], "merge")?;
+        let side = write(vec![first.clone()], "side")?;
+        assert_eq!(
+            backend.read_commit(&merge).block_on()?.parents,
+            vec![left.clone(), right.clone()]
+        );
+        let git = backend.git_repo();
+        let protected = |id: &CommitId| -> TestResult<bool> {
+            Ok(git
+                .try_find_reference(format!("{NO_GC_REF_NAMESPACE}{id}").as_str())?
+                .is_some())
+        };
+        assert!(!protected(&merge)?);
+        pack.finish()?;
+        for commit in [&first, &left, &right] {
+            assert!(!protected(commit)?);
+        }
+        assert!(protected(&merge)? && protected(&side)?);
+        drop(backend);
+        let reopened = GitBackend::load(&backend_settings(), directory.path())?;
+        reopened
+            .gc(&[merge.clone(), side], SystemTime::now())
+            .block_on()?;
+        assert_eq!(
+            reopened.read_commit(&merge).block_on()?.parents,
+            vec![left, right]
+        );
+        assert_eq!(
+            reopened.read_commit(&first).block_on()?.description,
+            "first"
+        );
+        assert_eq!(reopened.read_tree(RepoPath::root(), &id).block_on()?, tree);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_a_rewrite_discards_staging_and_restores_writes() -> TestResult {
+        let directory = new_temp_dir();
+        let backend = GitBackend::init_internal(
+            &backend_settings(),
+            directory.path(),
+            gix::hash::Kind::Sha1,
+        )?;
+        let staged = {
+            let _pack = backend.start_rewrite_pack()?;
+            backend
+                .write_file(RepoPath::root(), &mut b"staged".as_slice())
+                .block_on()?
+        };
+        assert!(backend.file_size(&staged).is_err());
+        let saved = backend
+            .write_file(RepoPath::root(), &mut b"saved".as_slice())
+            .block_on()?;
+        assert_eq!(backend.file_size(&saved)?, 5);
+        Ok(())
+    }
 
     #[test]
     fn checkout_blob_reader_sees_pack_published_after_a_miss() -> TestResult {

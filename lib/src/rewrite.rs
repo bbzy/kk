@@ -508,6 +508,11 @@ pub struct ComputedMoveCommits {
 }
 
 impl ComputedMoveCommits {
+    /// Number of revisions being considered, including descendants.
+    pub fn num_candidates(&self) -> usize {
+        self.descendants.len()
+    }
+
     fn empty() -> Self {
         Self {
             target_commit_ids: IndexSet::new(),
