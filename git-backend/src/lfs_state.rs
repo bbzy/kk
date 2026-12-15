@@ -142,7 +142,9 @@ pub(crate) struct State {
     dirty_nodes: gix::hashtable::HashMap<gix::ObjectId, Node>,
     dirty_summaries: HashMap<gix::ObjectId, StoredNode>,
     dirty_node_ids: HashMap<gix::ObjectId, gix::objs::Kind>,
-    dirty_history: HashMap<gix::ObjectId, bool>,
+    // None means a newly written commit could not be classified. Its children
+    // can reuse that fact until flush, but only proven facts go to disk.
+    dirty_history: HashMap<gix::ObjectId, Option<bool>>,
     history_inputs: Vec<u8>,
     dirty_policies: HashMap<Vec<u8>, Vec<String>>,
     directory_index: Option<jj_core::lfs_directory::DirectoryIndex>,
@@ -740,7 +742,7 @@ impl State {
         self.dirty_history
             .get(&id)
             .copied()
-            .or_else(|| self.history.get(id.as_bytes()))
+            .unwrap_or_else(|| self.history.get(id.as_bytes()))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -781,7 +783,7 @@ impl State {
             &mut batch,
             self.dirty_history
                 .iter()
-                .map(|(id, value)| (id.as_bytes(), *value)),
+                .filter_map(|(id, value)| value.map(|value| (id.as_bytes(), value))),
         )?;
         self.policies.put_many_in(
             &mut batch,
@@ -1507,15 +1509,7 @@ fn parents(
 pub(crate) fn record_commit(backend: &GitBackend, id: &[u8], commit: &Commit) {
     let result = (|| -> io::Result<()> {
         let mut state = history_state(backend)?;
-        let mut values = Vec::new();
-        for tree in &commit.root_tree {
-            values.push(if tree == backend.empty_tree_id() {
-                Some(false)
-            } else {
-                state.cached_tree_has_lfs(gix::ObjectId::from_bytes_or_panic(tree.as_bytes()))
-            });
-        }
-        for parent in parents(
+        let visible = parents(
             backend,
             id,
             commit
@@ -1524,21 +1518,35 @@ pub(crate) fn record_commit(backend: &GitBackend, id: &[u8], commit: &Commit) {
                 .filter(|p| *p != backend.root_commit_id())
                 .map(|p| gix::ObjectId::from_bytes_or_panic(p.as_bytes())),
             || backend.git_repo().shallow_commits(),
-        )? {
-            values.push(state.history(parent));
+        )?;
+        let current = gix::ObjectId::from_bytes_or_panic(id);
+        let mut value = Some(false);
+        // A positive parent already proves presence, even if a later tree
+        // deletes its last pointer. Avoid opening the other summaries.
+        for parent in visible {
+            match state.history(parent) {
+                Some(true) => {
+                    state.dirty_history.insert(current, Some(true));
+                    return Ok(());
+                }
+                Some(false) => {}
+                None => value = None,
+            }
         }
-        let value = if values.contains(&Some(true)) {
-            Some(true)
-        } else if values.iter().all(|v| *v == Some(false)) {
-            Some(false)
-        } else {
-            None
-        };
-        if let Some(value) = value {
-            state
-                .dirty_history
-                .insert(gix::ObjectId::from_bytes_or_panic(id), value);
+        for tree in &commit.root_tree {
+            if tree == backend.empty_tree_id() {
+                continue;
+            }
+            match state.cached_tree_has_lfs(gix::ObjectId::from_bytes_or_panic(tree.as_bytes())) {
+                Some(true) => {
+                    value = Some(true);
+                    break;
+                }
+                Some(false) => {}
+                None => value = None,
+            }
         }
+        state.dirty_history.insert(current, value);
         Ok(())
     })();
     if let Err(err) = result {
@@ -1577,7 +1585,7 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
                     && commit.parents().next().is_some()
                     && state.has_cached_lfs_subtree(&git, commit.tree())
                 {
-                    state.dirty_history.insert(current, true);
+                    state.dirty_history.insert(current, Some(true));
                     return Ok(true);
                 }
                 let first_parent = raw_parents.len();
@@ -1616,7 +1624,7 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
                         )
                     })?;
                 }
-                state.dirty_history.insert(commit, value);
+                state.dirty_history.insert(commit, Some(value));
             }
         }
     }
@@ -2374,6 +2382,7 @@ mod tests {
         flush(&backend);
         let fresh = GitBackend::load(&settings(), &path)?;
         for (id, _, _) in &ids {
+            assert_eq!(get(&fresh, id.as_bytes()), None);
             assert!(discover(&fresh, id.as_bytes())?);
         }
         flush(&fresh);
