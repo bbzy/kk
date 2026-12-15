@@ -672,6 +672,20 @@ impl MetadataSession {
         Ok(generation)
     }
 
+    /// Let SQLite checkpoint on the final close after a bulk write. Reopening a
+    /// large retained WAL in each new CLI process rebuilds the WAL index. SQLite
+    /// defers cleanup if another connection is still using the database.
+    pub fn checkpoint_on_close_after_bulk_write(&self) -> Result<(), MetadataError> {
+        if self.store.writable {
+            self.store
+                .connection
+                .lock()
+                .unwrap()
+                .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
+        }
+        Ok(())
+    }
+
     /// Durably saves unpublished metadata and recovery intent BEFORE filesystem
     /// changes. No published heads or checkout state change. Other writers cannot
     /// publish until this preparation is recovered and committed. Repeated calls
@@ -2447,6 +2461,31 @@ mod tests {
         assert_eq!(
             snapshot.record(ROOT, ROOT, "durable", b"key")?,
             Some(b"committed".to_vec())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bulk_write_cleanup_respects_readers_and_reopens_durably() -> TestResult {
+        let (directory, store) = scoped_database();
+        let path = directory.path().join("metadata.db");
+        let reader = MetadataStore::load(&path, false)?;
+        let mut batch = store.batch()?;
+        batch.set_record(ROOT, ROOT, "bulk", b"key", Some(b"published".to_vec()));
+        let generation = batch.commit()?;
+        store.session()?.checkpoint_on_close_after_bulk_write()?;
+        drop(store);
+        assert_eq!(reader.snapshot()?.generation(), generation);
+        drop(reader);
+
+        let writer = MetadataStore::load(&path, true)?;
+        writer.session()?.checkpoint_on_close_after_bulk_write()?;
+        drop(writer);
+        assert!(!directory.path().join("metadata.db-wal").exists());
+        let reopened = MetadataStore::load(&path, false)?;
+        assert_eq!(
+            reopened.snapshot()?.record(ROOT, ROOT, "bulk", b"key")?,
+            Some(b"published".to_vec())
         );
         Ok(())
     }

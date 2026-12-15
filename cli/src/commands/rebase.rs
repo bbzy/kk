@@ -427,10 +427,11 @@ pub(crate) async fn cmd_rebase(
     }
     // Only the apply phase owns this command's store. Publish its objects
     // before transaction finalization can check out or expose the new heads.
+    const BULK_REBASE: usize = 64;
     #[cfg(feature = "git")]
     let store = tx.repo().store().clone();
     #[cfg(feature = "git")]
-    let pack = if computed_move.num_candidates() >= 64 {
+    let pack = if computed_move.num_candidates() >= BULK_REBASE {
         jj_lib::git::get_git_backend(&store)
             .ok()
             .map(|backend| backend.start_rewrite_pack())
@@ -444,6 +445,12 @@ pub(crate) async fn cmd_rebase(
         pack.finish()?;
     }
     tx.finish(ui, tx_description(&loc.target)).await?;
+    if stats.rebased_commits.len() >= BULK_REBASE
+        && let Some(owner) = workspace_command.repo().loader().owner_metadata()
+        && let Err(err) = owner.checkpoint_on_close_after_bulk_write()
+    {
+        tracing::debug!(%err, "Could not enable a final checkpoint after rebase");
+    }
 
     if let Some(report) = abandoned_report
         && let Some(mut formatter) = ui.status_formatter()
