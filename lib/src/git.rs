@@ -19,7 +19,10 @@
 //! Fetch imports real remote refs into the repository view. Push updates the
 //! selected remote directly; local Git branch and tag mirrors are unsupported.
 
+mod fetch_staging;
 mod initial_clone;
+
+pub use fetch_staging::FetchStaging;
 
 use std::borrow::Borrow;
 use std::borrow::Cow;
@@ -1743,6 +1746,16 @@ pub struct GitFetchImport {
 }
 
 impl GitFetchImport {
+    fn matches(&self, kind: GitRefKind, symbol: RemoteRefSymbol<'_>) -> bool {
+        self.refs
+            .iter()
+            .filter(|fetched| fetched.remote == symbol.remote)
+            .any(|fetched| match kind {
+                GitRefKind::Bookmark => fetched.bookmark_matcher.is_match(symbol.name.as_str()),
+                GitRefKind::Tag => fetched.tag_matcher.is_match(symbol.name.as_str()),
+            })
+    }
+
     /// Imports the selected refs, then clears the pending selections.
     pub async fn import_refs(
         &mut self,
@@ -1761,13 +1774,7 @@ impl GitFetchImport {
     ) -> Result<GitImportStats, GitImportError> {
         let git_repo = get_git_repo(mut_repo.store())?;
         let refs_to_import = diff_refs_to_import(mut_repo.view(), &git_repo, |kind, symbol| {
-            self.refs
-                .iter()
-                .filter(|fetched| fetched.remote == symbol.remote)
-                .any(|fetched| match kind {
-                    GitRefKind::Bookmark => fetched.bookmark_matcher.is_match(symbol.name.as_str()),
-                    GitRefKind::Tag => fetched.tag_matcher.is_match(symbol.name.as_str()),
-                })
+            self.matches(kind, symbol)
         })?;
         let stats = import_refs_inner(mut_repo, refs_to_import, options, preload_commits).await?;
         self.refs.clear();

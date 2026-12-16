@@ -963,6 +963,8 @@ fn test_shallow_lock_excludes_maintenance_but_allows_normal_commands() {
         .unwrap();
     lock.lock_shared().unwrap();
     work.run_jj(["--ignore-working-copy", "log"]).success();
+    work.run_jj(["fetch", "--branch", "master"]).success();
+    work.run_jj(["--ignore-working-copy", "fetch", "--branch", "master"]).success();
     let result = work.run_jj(["shallow"]);
     assert!(!result.status.success(), "{result}");
     assert!(!work.root().join(".kk/repo/shallow-journal").exists());
@@ -2817,4 +2819,337 @@ fn test_legacy_discarded_layout_upgrade_is_atomic_and_readonly_safe() {
     assert_eq!(state, b"{}");
     work.run_jj(["--ignore-working-copy", "log", "--no-graph", "-r", "@"])
         .success();
+}
+
+fn paused_fetch(env: &TestEnvironment, args: &[&str]) -> std::process::Child {
+    use std::process::Command;
+    use std::process::Stdio;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    let wrapper = crate::common::test_binary!("fake-git");
+    let environment = env.new_jj_cmd();
+    let mut command = Command::new(environment.get_program());
+    command.env_clear().current_dir(env.work_dir("repo").root());
+    for (name, value) in environment.get_envs() {
+        if let Some(value) = value {
+            command.env(name, value);
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = command
+        .env("KK_TEST_FETCH_GATE", env.env_root())
+        .arg(format!(
+            "--config=git.executable-path={}",
+            crate::common::to_toml_value(wrapper.to_str().unwrap())
+        ))
+        .arg("fetch")
+        .args(args)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !env.env_root().join("ready").exists() {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            drop(child.kill());
+            panic!(
+                "fetch never paused: {:?}",
+                child.wait_with_output().unwrap()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    child
+}
+
+#[test_case("ordinary")]
+#[test_case("ignored")]
+#[test_case("depth")]
+#[test_case("snapshot")]
+#[test_case("commit")]
+#[test_case("partial")]
+fn fetch_concurrency_preserves_rebase(mode: &str) {
+    let env = TestEnvironment::default();
+    let fixture = setup_format(&env, true);
+    let work = env.work_dir("repo");
+    if mode == "partial" {
+        work.run_jj(["shallow"]).success();
+    }
+    let new = git::add_commit(
+        &fixture.remote,
+        "refs/heads/topic",
+        "f",
+        b"remote",
+        "topic",
+        &[fixture.tip],
+    );
+    let id = new.commit_id.to_string();
+    let args = match mode {
+        "ignored" => vec![
+            "--ignore-working-copy",
+            "--remote",
+            "origin",
+            "--branch",
+            "topic",
+        ],
+        "depth" => vec!["--branch", "topic", "--depth", "1"],
+        "snapshot" => vec!["--branch", "topic", "--snapshot"],
+        "commit" => vec!["--commit", &id],
+        _ => vec!["--branch", "topic"],
+    };
+    work.run_jj(["describe", "-m", "local base"]).success();
+    work.run_jj(["new", "-m", "local"]).success();
+    let before = current(&work);
+    let mut child = paused_fetch(&env, &args);
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(work.root().join(".kk/repo/maintenance.lock"))
+        .unwrap();
+    if let Err(error) = lock.try_lock_shared() {
+        fs::write(env.env_root().join("resume"), []).unwrap();
+        child.wait().unwrap();
+        panic!("exclusive maintenance during transfer: {error}");
+    }
+    lock.unlock().unwrap();
+    if matches!(mode, "ordinary" | "ignored" | "partial") {
+        assert!(matches!(
+            lock.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+    } else {
+        lock.try_lock().unwrap();
+        lock.unlock().unwrap();
+    }
+    assert!(
+        git::open(work.git_dir())
+            .try_find_reference("refs/remotes/origin/topic")
+            .unwrap()
+            .is_none()
+    );
+    work.run_jj(["log", "-r", "@"]).success();
+    work.run_jj(["status"]).success();
+    work.run_jj(["rebase", "-r", "@", "-o", "master@origin"])
+        .success();
+    let rebased = current(&work);
+    assert_ne!(before, rebased);
+    work.write_file("unsaved", "keep");
+    fs::write(env.env_root().join("resume"), []).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(current(&work), rebased);
+    assert_eq!(target(&work, "@-"), fixture.tip.to_string());
+    assert_eq!(work.read_file("unsaved"), "keep");
+    if mode == "commit" {
+        assert_eq!(target(&work, &id), id);
+    } else {
+        assert_eq!(target(&work, "topic@origin"), id);
+    }
+}
+
+#[test_case(false, "same")]
+#[test_case(true, "same")]
+#[test_case(false, "other")]
+#[test_case(true, "other")]
+#[test_case(false, "url")]
+#[test_case(true, "url")]
+#[test_case(false, "failure")]
+#[test_case(true, "failure")]
+fn fetch_concurrency_checks_publication(finite: bool, concurrent: &str) {
+    let env = TestEnvironment::default();
+    let fixture = setup_format(&env, true);
+    let work = env.work_dir("repo");
+    let first = git::add_commit(
+        &fixture.remote,
+        "refs/heads/topic",
+        "f",
+        b"first",
+        "first",
+        &[fixture.tip],
+    );
+    let mut args = vec!["--branch", "topic"];
+    if finite {
+        args.push("--snapshot");
+    }
+    let child = paused_fetch(&env, &args);
+    let git = git::open(work.git_dir());
+    assert!(git.find_object(first.commit_id).is_err());
+    let before = current(&work);
+    let branch = if concurrent == "same" {
+        "topic"
+    } else {
+        "other"
+    };
+    let second = git::add_commit(
+        &fixture.remote,
+        "refs/heads/other",
+        "f",
+        b"second",
+        "second",
+        &[fixture.tip],
+    );
+    if concurrent == "same" {
+        set_ref(&fixture.remote, "refs/heads/topic", second.commit_id);
+    }
+    match concurrent {
+        "same" | "other" => {
+            work.run_jj(["fetch", "--branch", branch]).success();
+        }
+        "url" => {
+            work.run_jj(["remote", "set-url", "origin", "different"])
+                .success();
+        }
+        "failure" => {
+            fs::write(env.env_root().join("fail"), []).unwrap();
+        }
+        _ => unreachable!(),
+    }
+    fs::write(env.env_root().join("resume"), []).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.success(), concurrent == "other", "{error}");
+    if matches!(concurrent, "same" | "url") {
+        assert!(error.contains("changed during fetch"), "{error}");
+    }
+    if matches!(concurrent, "same" | "other") {
+        assert_eq!(
+            target(&work, &format!("{branch}@origin")),
+            second.commit_id.to_string()
+        );
+    }
+    if concurrent == "other" {
+        assert_eq!(target(&work, "topic@origin"), first.commit_id.to_string());
+    } else {
+        assert!(
+            git::open(work.git_dir())
+                .find_object(first.commit_id)
+                .is_err()
+        );
+    }
+    assert_eq!(current(&work), before);
+    assert!(!work.root().join(".kk/repo/bundle-import-journal").exists());
+    assert!(fs::read_dir(work.git_dir()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("fetch-")
+    }));
+    work.run_jj(["status"]).success();
+}
+
+#[test]
+fn explicit_unshallow_keeps_exclusive_maintenance_during_fetch() {
+    let env = TestEnvironment::default();
+    let _fixture = setup_format(&env, true);
+    let work = env.work_dir("repo");
+    work.run_jj(["shallow"]).success();
+    let child = paused_fetch(&env, &["--unshallow"]);
+    let lock = fs::File::open(work.root().join(".kk/repo/maintenance.lock")).unwrap();
+    assert!(matches!(
+        lock.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    fs::write(env.env_root().join("resume"), []).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    lock.try_lock_shared().unwrap();
+}
+
+#[cfg(unix)]
+#[test_case(false)]
+#[test_case(true)]
+fn interrupt_fetch_removes_private_download(finite: bool) {
+    use nix::sys::signal::Signal;
+    use nix::sys::signal::killpg;
+    use nix::unistd::Pid;
+
+    let env = TestEnvironment::default();
+    let fixture = setup_format(&env, true);
+    let work = env.work_dir("repo");
+    let new = git::add_commit(
+        &fixture.remote,
+        "refs/heads/topic",
+        "f",
+        b"topic",
+        "topic",
+        &[fixture.tip],
+    );
+    let mut args = vec!["--branch", "topic"];
+    if finite {
+        args.push("--depth=1");
+    }
+    let child = paused_fetch(&env, &args);
+    let path = PathBuf::from(fs::read_to_string(env.env_root().join("staging")).unwrap());
+    assert_ne!(path, work.git_dir());
+    assert!(path.join("config").exists());
+    killpg(
+        Pid::from_raw(child.id().try_into().unwrap()),
+        Signal::SIGINT,
+    )
+    .unwrap();
+    assert!(!child.wait_with_output().unwrap().status.success());
+
+    assert!(!path.exists(), "staging directory survived SIGINT");
+    let git = git::open(work.git_dir());
+    assert!(git.find_object(new.commit_id).is_err());
+    assert!(
+        git.try_find_reference("refs/remotes/origin/topic")
+            .unwrap()
+            .is_none()
+    );
+    work.run_jj(["fetch", "--branch", "topic"]).success();
+    assert_eq!(target(&work, "topic@origin"), new.commit_id.to_string());
+}
+
+#[test]
+fn fetch_restores_obstructing_branch_when_update_fails() {
+    let env = TestEnvironment::default();
+    let fixture = setup_format(&env, true);
+    let work = env.work_dir("repo");
+    let name = "refs/heads/topic";
+    set_ref(&fixture.remote, name, fixture.tip);
+    work.run_jj(["fetch", "--branch", "topic"]).success();
+    fixture
+        .remote
+        .find_reference(name)
+        .unwrap()
+        .delete()
+        .unwrap();
+    set_ref(&fixture.remote, "refs/heads/topic/sub", fixture.tip);
+
+    let child = paused_fetch(&env, &["--remote", "origin"]);
+    fs::write(env.env_root().join("reject-second-update"), []).unwrap();
+    fs::write(env.env_root().join("resume"), []).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("rejected update after pruning"),
+        "{stderr}"
+    );
+    let git = git::open(work.git_dir());
+    assert_eq!(
+        git.find_reference("refs/remotes/origin/topic")
+            .unwrap()
+            .id()
+            .detach(),
+        fixture.tip
+    );
+    assert_eq!(target(&work, "topic@origin"), fixture.tip.to_string());
+    work.run_jj(["fetch"]).success();
+    assert_eq!(target(&work, "topic/sub@origin"), fixture.tip.to_string());
 }

@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 use clap_complete::ArgValueCandidates;
 use itertools::Itertools as _;
+use jj_lib::bundle::snapshot;
 use jj_lib::config::ConfigGetResultExt as _;
 use jj_lib::default_index::DefaultIndexStore;
 use jj_lib::git;
@@ -39,6 +40,7 @@ use jj_lib::shallow;
 use jj_lib::shallow::RestoreBaseline;
 use jj_lib::str_util::StringExpression;
 
+use crate::cleanup_guard::CleanupGuard;
 use crate::cli_util::CommandHelper;
 use crate::cli_util::WorkspaceCommandHelper;
 use crate::cli_util::WorkspaceCommandTransaction;
@@ -186,6 +188,24 @@ impl UnshallowJournal {
     }
 }
 
+// The signal handler exits without unwinding. Give it ownership of the
+// temporary directory before copying Git configuration or starting Git.
+fn download_directory(parent: Option<&Path>) -> io::Result<(PathBuf, CleanupGuard)> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("fetch-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let directory = match parent {
+        Some(parent) => builder.tempdir_in(parent)?,
+        None => builder.tempdir()?,
+    };
+    let path = directory.path().to_owned();
+    Ok((path, CleanupGuard::new(move || drop(directory))))
+}
+
 #[tracing::instrument(skip_all)]
 pub async fn cmd_fetch(
     ui: &mut Ui,
@@ -322,6 +342,17 @@ pub async fn cmd_fetch(
         &import_options,
     )?;
 
+    // A normal transfer only reads existing objects. Keep shared maintenance
+    // against GC, but publish the snapshot and release the owner command lock.
+    let staging = if args.unshallow {
+        None
+    } else {
+        let (path, cleanup) = download_directory(Some(backend.git_repo_path()))?;
+        let staging = git_fetch.stage(path)?;
+        command.finish_workspace_read_preparation()?;
+        Some((staging, cleanup))
+    };
+
     let remote_names = matching_remotes
         .iter()
         .map(|name| name.as_symbol())
@@ -340,8 +371,8 @@ pub async fn cmd_fetch(
             });
         // Some servers omit newly requested tips from the pack when negotiating
         // full history. Fetch the same refs at the current depth before deepening.
-        let fetch_tips = matches!(depth, Some(GitFetchDepth::Unshallow))
-            && shallow_path.try_exists()?;
+        let fetch_tips =
+            matches!(depth, Some(GitFetchDepth::Unshallow)) && shallow_path.try_exists()?;
         let result = if fetch_tips {
             git_fetch.fetch(remote, ref_expr, &mut callback, None)
         } else {
@@ -377,9 +408,41 @@ pub async fn cmd_fetch(
     let partial_graph = backend
         .history_graph()?
         .is_some_and(|graph| !graph.missing.is_empty());
-    let import_stats = if old_boundaries.is_some() || partial_graph {
-        let mut pending_import = git_fetch.into_import();
-        drop(tx);
+    let mut pending_import = git_fetch.into_import();
+    drop(tx);
+    // Serialize only the local part of concurrent fetches, across workspaces.
+    // Always reload the operation and owner view after releasing the workspace:
+    // e.g. a rebase may have changed both the head and the checkout meanwhile.
+    let _publication = if let Some((staging, _cleanup)) = staging {
+        let repository = command.workspace_loader()?.repo_path();
+        // For complete histories, keep GC excluded continuously across reopen.
+        let retained = if partial_graph {
+            None
+        } else {
+            Some(command.retain_repository_locks()?)
+        };
+        command.finish_repository_phase()?;
+        let guard = jj_lib::lock::FileLock::lock(repository.join("fetch-publication.lock"))
+            .map_err(user_error)?;
+        if partial_graph {
+            command.lock_fetch_maintenance(repository)?;
+        } else {
+            command.lock_repository(repository)?;
+        }
+        drop(retained);
+        workspace_command = command.workspace_helper_no_snapshot(ui).await?;
+        let fresh = get_git_backend(workspace_command.repo().store())?;
+        if backend.history_graph()?.map(|graph| graph.generation)
+            != fresh.history_graph()?.map(|graph| graph.generation)
+        {
+            return Err(user_error("History changed during fetch. Retry the fetch."));
+        }
+        staging.publish(&fresh.git_repo(), &pending_import)?;
+        Some(guard)
+    } else {
+        None
+    };
+    if old_boundaries.is_some() || partial_graph {
         if args.unshallow && args.since.is_none() {
             shallow::reconnect_complete_boundaries(backend)?;
         }
@@ -416,13 +479,11 @@ pub async fn cmd_fetch(
                 "Some history remains shallow; the selected remotes did not provide all ancestors."
             )?;
         }
-        tx = workspace_command.start_transaction();
-        pending_import
-            .import_refs(tx.repo_mut(), &import_options)
-            .await?
-    } else {
-        git_fetch.import_refs().await?
-    };
+    }
+    tx = workspace_command.start_transaction();
+    let import_stats = pending_import
+        .import_refs(tx.repo_mut(), &import_options)
+        .await?;
     print_git_import_stats(ui, &tx, &import_stats)?;
 
     if let Some(bookmark_expr) = &common_bookmark_expr {
@@ -437,14 +498,9 @@ pub async fn cmd_fetch(
     // TODO: warn_if_tags_not_found()
     tx.finish(ui, format!("fetch from git remote(s) {remote_names}"))
         .await?;
+    command.publish_repository_metadata()?;
     if let Some((path, _)) = restoration {
-        // The journal also guards native boundary changes. Publish the owner's
-        // reconciled graph before removing its last recovery marker.
-        if let Some(owner) = workspace_command.repo().loader().owner_metadata()
-            && owner.has_pending_changes()
-        {
-            owner.commit().map_err(user_error)?;
-        }
+        // Only remove the recovery marker after publishing the reconciled graph.
         fs::remove_file(path)?;
     }
     Ok(())
@@ -463,23 +519,23 @@ async fn fetch_partial(
     let request = serde_json::to_value(args).map_err(user_error)?;
     let repository = command.workspace_loader()?.repo_path();
     command.lock_repository(repository)?;
-    let resume = jj_lib::bundle::snapshot::verify_import_request(repository, Some(&request))
-        .map_err(user_error)?;
-    let mut workspace = command.load_workspace()?;
-    if jj_lib::bundle::snapshot::recover_boundaries(workspace.repo_path(), workspace.repo_loader())
-        .map_err(user_error)?
-    {
-        workspace = command.load_workspace()?;
-        let repo = workspace.repo_loader().load_at_head(None).await?;
-        jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo)
-            .await
-            .map_err(user_error)?;
-        writeln!(ui.status(), "Resumed partial history publication.")?;
-        return Ok(());
-    }
-    if resume {
-        writeln!(ui.status(), "Resumed partial history publication.")?;
-        return Ok(());
+    if snapshot::verify_import_request(repository, Some(&request)).map_err(user_error)? {
+        command.finish_repository_phase()?;
+        command.lock_fetch_maintenance(repository)?;
+        if snapshot::verify_import_request(repository, Some(&request)).map_err(user_error)? {
+            let workspace = command.load_workspace_for_fetch_recovery()?;
+            if snapshot::recover_boundaries(repository, workspace.repo_loader())
+                .map_err(user_error)?
+            {
+                let workspace = command.load_workspace_for_fetch_recovery()?;
+                let repo = workspace.repo_loader().load_at_head(None).await?;
+                snapshot::publish(repository, &repo)
+                    .await
+                    .map_err(user_error)?;
+            }
+            writeln!(ui.status(), "Resumed partial history publication.")?;
+            return Ok(());
+        }
     }
     let helper = command.workspace_helper_no_snapshot(ui).await?;
     let expr = if let Some(remotes) = &args.remotes {
@@ -514,23 +570,29 @@ async fn fetch_partial(
         }
     };
     let options = GitSettings::from_settings(helper.settings())?.to_subprocess_options();
-    jj_lib::bundle::snapshot::stage_fetch(
-        helper.repo(),
-        remote,
-        branch.as_deref(),
-        &args.commits,
-        args.depth.unwrap_or(1),
-        options,
-        request,
-    )
-    .await
-    .map_err(user_error)?;
-    jj_lib::bundle::snapshot::recover_boundaries(workspace.repo_path(), workspace.repo_loader())
+    let (path, _cleanup) = download_directory(None)?;
+    let prepared = snapshot::prepare_fetch(helper.repo(), remote, branch.as_deref(), options, path)
         .map_err(user_error)?;
     drop(helper);
-    workspace = command.load_workspace()?;
+    command.finish_repository_phase()?;
+    let download = snapshot::download_fetch(prepared, &args.commits, args.depth.unwrap_or(1))
+        .map_err(user_error)?;
+
+    command.lock_fetch_maintenance(repository)?;
+    if snapshot::verify_import_request(repository, Some(&request)).map_err(user_error)? {
+        return Err(user_error(
+            "Interrupted history import. Retry the fetch to resume.",
+        ));
+    }
+    let helper = command.workspace_helper_no_snapshot(ui).await?;
+    snapshot::stage_fetch(helper.repo(), download, request)
+        .await
+        .map_err(user_error)?;
+    snapshot::recover_boundaries(repository, helper.repo().loader()).map_err(user_error)?;
+    drop(helper);
+    let workspace = command.load_workspace_for_fetch_recovery()?;
     let repo = workspace.repo_loader().load_at_head(None).await?;
-    let result = jj_lib::bundle::snapshot::publish(workspace.repo_path(), &repo)
+    let result = snapshot::publish(repository, &repo)
         .await
         .map_err(user_error)?;
     writeln!(ui.status(), "Fetched {} snapshots.", result.commits)?;

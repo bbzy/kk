@@ -83,6 +83,7 @@ pub enum GitSubprocessError {
 pub(crate) struct GitSubprocessContext {
     git_dir: PathBuf,
     options: GitSubprocessOptions,
+    quarantined: bool,
 }
 
 impl GitSubprocessContext {
@@ -90,6 +91,7 @@ impl GitSubprocessContext {
         Self {
             git_dir: git_dir.into(),
             options,
+            quarantined: false,
         }
     }
 
@@ -109,6 +111,21 @@ impl GitSubprocessContext {
         // root to Command::current_dir and then pass a relative path to the git
         // dir
         git_cmd.arg("--git-dir").arg(&self.git_dir);
+        if self.quarantined {
+            // The effective config already includes global and command scopes,
+            // with conditional includes evaluated at the original git-dir.
+            git_cmd
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .env("GIT_CONFIG_COUNT", "0")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_OBJECT_DIRECTORY")
+                .env_remove("GIT_SHALLOW_FILE");
+        }
         git_cmd
     }
 
@@ -150,10 +167,36 @@ impl GitSubprocessContext {
 
     /// Materializes the effective configuration in a quarantined Git directory.
     /// Includes are resolved at the source so relative paths keep their meaning.
-    pub(crate) fn quarantine_config(
-        &self,
-        git_dir: &std::path::Path,
-    ) -> Result<(), GitSubprocessError> {
+    pub(crate) fn quarantine(&self, git_dir: &std::path::Path) -> Result<Self, GitSubprocessError> {
+        // The flattened configuration may contain credentials. Restrict access
+        // before putting any effective configuration in the temporary git-dir.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(git_dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+        }
+        std::fs::write(git_dir.join("config"), self.effective_config()?)
+            .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+        let mut ctx = self.at_git_dir(git_dir.to_owned());
+        ctx.quarantined = true;
+        Ok(ctx)
+    }
+
+    /// Reject a stale download if the source configuration (including URL
+    /// rewrites and fetch refspecs) changed while Git was running.
+    pub(crate) fn check_config(&self, staging: &std::path::Path) -> Result<(), GitSubprocessError> {
+        let original = std::fs::read(staging.join("config"))
+            .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+        if self.effective_config()? != original {
+            return Err(GitSubprocessError::External(
+                "Git configuration changed during fetch. Retry the fetch.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn effective_config(&self) -> Result<Vec<u8>, GitSubprocessError> {
         let mut command = self.create_command();
         command.args(["config", "--null", "--list", "--includes"]);
         let bytes = output(command)?;
@@ -196,8 +239,7 @@ impl GitSubprocessContext {
             quoted(&mut config, value);
             config.push(b'\n');
         }
-        std::fs::write(git_dir.join("config"), config)
-            .map_err(|err| GitSubprocessError::External(err.to_string()))
+        Ok(config)
     }
 
     /// Delegate credential configuration, helpers and prompts to the same Git as fetch.
@@ -288,7 +330,19 @@ impl GitSubprocessContext {
         command.stdout(Stdio::piped());
         // attempt to prune stale refs with --prune
         // --no-write-fetch-head ensures our request is invisible to other parties
+        if self.quarantined {
+            // Keep even small transfers packed for atomic installation.
+            command.args([
+                "-c",
+                "fetch.unpackLimit=1",
+                "-c",
+                "fetch.writeCommitGraph=false",
+            ]);
+        }
         command.args(["fetch", "--porcelain", "--prune", "--no-write-fetch-head"]);
+        if self.quarantined {
+            command.arg("--no-auto-maintenance");
+        }
         if callback.needs_progress() {
             command.arg("--progress");
         }

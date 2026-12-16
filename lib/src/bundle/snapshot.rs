@@ -11,6 +11,7 @@ use std::io;
 use std::io::Read as _;
 use std::io::Seek as _;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::TryStreamExt as _;
@@ -700,35 +701,28 @@ async fn stage_impl(
     Ok(())
 }
 
-fn fetch_quarantined(
+fn prepare_quarantine(
     ctx: &crate::git_subprocess::GitSubprocessContext,
     hash: gix::hash::Kind,
+    staging: &Path,
+) -> Result<crate::git_subprocess::GitSubprocessContext> {
+    initialize_pack_repository(staging, hash)?;
+    // Keep the effective transport configuration, but isolate shallow negotiation
+    // and object writes from the live repository.
+    ctx.quarantine(staging)
+        .map_err(|err| invalid(err.to_string()))
+}
+
+fn fetch_quarantined(
+    staging: &Path,
+    ctx: &crate::git_subprocess::GitSubprocessContext,
     remote: &crate::ref_name::RemoteName,
     targets: &BTreeSet<gix::ObjectId>,
     depth: u32,
-) -> Result<(tempfile::TempDir, gix::Repository)> {
+) -> Result<gix::Repository> {
     use crate::git_subprocess::output;
 
-    let temporary = temporary_directory()?;
-    let staging = temporary.path().join("git");
-    initialize_pack_repository(&staging, hash)?;
-    // Keep Git's real configuration and SSH invocation while quarantining its
-    // object writes and shallow negotiation. No refs or FETCH_HEAD are written.
-    // A separate git-dir is required: changing only GIT_SHALLOW_FILE still
-    // lets Git's existing repository state participate in shallow negotiation.
-    ctx.quarantine_config(&staging)
-        .map_err(|err| invalid(err.to_string()))?;
-    let mut command = ctx.at_git_dir(staging.clone()).create_command();
-    // The flattened config already includes the source system, global and
-    // command scopes, including conditional includes resolved at the source.
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
-        .env("GIT_CONFIG_COUNT", "0")
-        .env_remove("GIT_CONFIG_PARAMETERS");
+    let mut command = ctx.create_command();
     command
         .args([
             "fetch",
@@ -740,8 +734,7 @@ fn fetch_quarantined(
         .args(["--", remote.as_str()])
         .args(targets.iter().map(ToString::to_string));
     output(command).map_err(|err| invalid(err.to_string()))?;
-    let staged = gix::open(&staging).map_err(|err| invalid(err.to_string()))?;
-    Ok((temporary, staged))
+    gix::open_opts(staging, gix::open::Options::isolated()).map_err(|err| invalid(err.to_string()))
 }
 
 /// Repair a linear module boundary without admitting the parent into history.
@@ -770,17 +763,20 @@ pub(crate) fn repair_module_patch(
                  {pin} <path> to recover its parent snapshot."
             )));
         };
+        let temporary = temporary_directory()?;
+        let staging = temporary.path().join("git");
+        let ctx = prepare_quarantine(ctx, live.object_hash(), &staging)?;
         let fetched = fetch_quarantined(
-            ctx,
-            live.object_hash(),
+            &staging,
+            &ctx,
             crate::ref_name::RemoteName::new("origin"),
             &BTreeSet::from([oid]),
             1,
         )?;
-        if !verified_object(&fetched.1, oid)? {
+        if !verified_object(&fetched, oid)? {
             return Err(invalid(format!("Missing original module parent {parent}")));
         }
-        Some(fetched)
+        Some((temporary, fetched))
     };
     let source = quarantine.as_ref().map_or(&live, |(_, git)| git);
     let metadata = backend.snapshot_metadata(source, parent)?;
@@ -814,24 +810,89 @@ pub(crate) fn repair_module_patch(
     Ok(())
 }
 
-/// Stages an explicitly selected finite Git history without modifying live refs.
-/// The receiver must hold the exclusive maintenance lock and publish via the
-/// same recovery path as snapshot bundles.
-pub async fn stage_fetch(
+/// All inputs needed for a finite transfer, detached from the live workspace.
+pub struct PreparedFetch {
+    staging: PathBuf,
+    source: crate::git_subprocess::GitSubprocessContext,
+    ctx: crate::git_subprocess::GitSubprocessContext,
+    hash_len: usize,
+    remote: crate::ref_name::RemoteNameBuf,
+    branch: Option<String>,
+    previous: Option<gix::ObjectId>,
+}
+
+/// A verified finite selection, still invisible to the repository.
+pub struct DownloadedFetch {
+    staged: gix::Repository,
+    source: crate::git_subprocess::GitSubprocessContext,
+    previous: Option<gix::ObjectId>,
+    remote_ref: Option<(String, String)>,
+    selected: BTreeSet<CommitId>,
+    objects: BTreeSet<gix::ObjectId>,
+    metadata: Vec<(CommitId, crate::backend::Commit)>,
+}
+
+fn branch_ref(remote: &crate::ref_name::RemoteName, branch: &str) -> String {
+    format!("refs/remotes/{}/{branch}", remote.as_str())
+}
+
+fn ref_target(git: &gix::Repository, name: &str) -> Result<Option<gix::ObjectId>> {
+    git.try_find_reference(name)
+        .map_err(|err| invalid(err.to_string()))?
+        .map(|reference| {
+            reference
+                .try_id()
+                .map(|id| id.detach())
+                .ok_or_else(|| invalid("Expected a direct remote reference"))
+        })
+        .transpose()
+}
+
+/// Snapshot transport settings and the destination under the repository lock.
+pub fn prepare_fetch(
     repo: &ReadonlyRepo,
     remote: &crate::ref_name::RemoteName,
     branch: Option<&str>,
-    commits: &[String],
-    depth: u32,
     options: GitSubprocessOptions,
-    request: serde_json::Value,
-) -> Result<()> {
-    use crate::git_subprocess::GitSubprocessContext;
-    use crate::git_subprocess::output;
-
+    staging: PathBuf,
+) -> Result<PreparedFetch> {
     crate::git::validate_remote_name(remote).map_err(|err| invalid(err.to_string()))?;
     let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
-    let ctx = GitSubprocessContext::from_git_backend(backend, options);
+    let source = crate::git_subprocess::GitSubprocessContext::from_git_backend(backend, options);
+    let git = backend.git_repo();
+    let previous = branch
+        .map(|name| ref_target(&git, &branch_ref(remote, name)))
+        .transpose()?
+        .flatten();
+    let ctx = prepare_quarantine(&source, git.object_hash(), &staging)?;
+    Ok(PreparedFetch {
+        staging,
+        source,
+        ctx,
+        hash_len: repo.store().commit_id_length(),
+        remote: remote.to_owned(),
+        branch: branch.map(str::to_owned),
+        previous,
+    })
+}
+
+/// Resolve the remote target and verify the snapshot closure without live locks.
+pub fn download_fetch(
+    prepared: PreparedFetch,
+    commits: &[String],
+    depth: u32,
+) -> Result<DownloadedFetch> {
+    use crate::git_subprocess::output;
+
+    let PreparedFetch {
+        staging,
+        source,
+        ctx,
+        hash_len,
+        remote,
+        branch,
+        previous,
+    } = prepared;
     let mut targets = BTreeSet::new();
     let mut remote_ref = None;
     if let Some(branch) = branch {
@@ -851,14 +912,11 @@ pub async fn stage_fetch(
             .filter_map(|line| line.split_once('\t'))
             .find_map(|(id, reference)| (reference == name).then_some(id))
             .ok_or_else(|| invalid(format!("Remote branch {branch} does not exist")))?;
-        targets.insert(parse_oid(oid, repo.store().commit_id_length())?);
-        remote_ref = Some((
-            format!("refs/remotes/{remote}/{branch}", remote = remote.as_str()),
-            oid.to_owned(),
-        ));
+        targets.insert(parse_oid(oid, hash_len)?);
+        remote_ref = Some((branch_ref(&remote, &branch), oid.to_owned()));
     } else {
         for hex in commits {
-            targets.insert(parse_oid(hex, repo.store().commit_id_length())?);
+            targets.insert(parse_oid(hex, hash_len)?);
         }
     }
     if targets.is_empty() || depth == 0 {
@@ -866,13 +924,7 @@ pub async fn stage_fetch(
             "Finite fetch requires a target and a positive depth",
         ));
     }
-    let (_temporary, staged) = fetch_quarantined(
-        &ctx,
-        backend.git_repo().object_hash(),
-        remote,
-        &targets,
-        depth,
-    )?;
+    let staged = fetch_quarantined(&staging, &ctx, &remote, &targets, depth)?;
     let mut selected = BTreeSet::new();
     let mut pending: std::collections::VecDeque<_> = targets.iter().map(|id| (*id, 0)).collect();
     let boundaries = staged
@@ -903,7 +955,7 @@ pub async fn stage_fetch(
         let mut roots = commit
             .root_tree
             .iter()
-            .map(|id| parse_oid(&id.hex(), repo.store().commit_id_length()))
+            .map(|id| parse_oid(&id.hex(), hash_len))
             .collect::<Result<Vec<_>>>()?;
         roots.push(
             raw.tree_id()
@@ -913,6 +965,44 @@ pub async fn stage_fetch(
         objects.extend(tree_objects(&staged, roots)?);
         objects.insert(oid);
         metadata.push((id, commit));
+    }
+    Ok(DownloadedFetch {
+        staged,
+        source,
+        previous,
+        remote_ref,
+        selected,
+        objects,
+        metadata,
+    })
+}
+
+/// Install a verified selection under exclusive maintenance, then use the
+/// existing journal and recovery path for boundary and index publication.
+pub async fn stage_fetch(
+    repo: &ReadonlyRepo,
+    download: DownloadedFetch,
+    request: serde_json::Value,
+) -> Result<()> {
+    let DownloadedFetch {
+        staged,
+        source,
+        previous,
+        remote_ref,
+        selected,
+        objects,
+        metadata,
+    } = download;
+    let backend = get_git_backend(repo.store()).map_err(|err| invalid(err.to_string()))?;
+    source
+        .check_config(staged.git_dir())
+        .map_err(|err| invalid(err.to_string()))?;
+    if let Some((name, _)) = &remote_ref
+        && ref_target(&backend.git_repo(), name)? != previous
+    {
+        return Err(invalid(
+            "Remote refs changed during fetch. Retry the fetch.",
+        ));
     }
     // Install only the verified selection and its snapshot closure. Incidental
     // downloaded commits never become local history or gain restoration rights.

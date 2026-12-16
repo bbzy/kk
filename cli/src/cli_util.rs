@@ -669,18 +669,20 @@ impl CommandHelper {
                 )
             })
             || self.data.matches.subcommand_name() == Some("sync-from-git")
-            || self
-                .data
-                .matches
-                .subcommand_matches("fetch")
-                .is_some_and(|matches| {
-                    matches.get_flag("snapshot")
-                        || matches.get_one::<u32>("depth").is_some()
-                        || matches.get_many::<String>("commits").is_some()
-                })
     }
 
-    // Hold the lock for the whole command, including snapshot and transaction
+    fn is_partial_fetch(&self) -> bool {
+        self.data
+            .matches
+            .subcommand_matches("fetch")
+            .is_some_and(|matches| {
+                matches.get_flag("snapshot")
+                    || matches.get_one::<u32>("depth").is_some()
+                    || matches.get_many::<String>("commits").is_some()
+            })
+    }
+
+    // Hold the lock through the current phase, including transaction
     // publication. Multiple workspaces in one command share the same lock.
     pub(crate) fn lock_repository(&self, path: &Path) -> Result<(), CommandError> {
         self.lock_repository_impl(path, false)
@@ -694,6 +696,22 @@ impl CommandHelper {
         &self,
         path: &Path,
         read_only: bool,
+    ) -> Result<(), CommandError> {
+        self.lock_repository_phase(path, read_only, false)
+    }
+
+    /// Enter a fresh phase for a fetch which may replace history boundaries
+    /// and invalidate indices. Never upgrade an in-use shared guard in place.
+    pub(crate) fn lock_fetch_maintenance(&self, path: &Path) -> Result<(), CommandError> {
+        debug_assert!(self.data.repository_locks.borrow().is_empty());
+        self.lock_repository_phase(path, false, true)
+    }
+
+    fn lock_repository_phase(
+        &self,
+        path: &Path,
+        read_only: bool,
+        fetch_maintenance: bool,
     ) -> Result<(), CommandError> {
         let path = dunce::canonicalize(path).map_err(|err| {
             user_error_with_message(format!("Cannot access repository {}", path.display()), err)
@@ -770,7 +788,8 @@ impl CommandHelper {
                 .is_some_and(|matches| matches.subcommand_name() == Some("gc"));
             let result = if shallow
                 || workspace_maintenance
-                || self.matches().subcommand_name() == Some("fetch")
+                || unshallow
+                || fetch_maintenance
                 || snapshot_import
                 || gc
                 || owner_migration
@@ -868,10 +887,14 @@ impl CommandHelper {
             ));
         }
         #[cfg(feature = "git")]
-        if new_phase && snapshot_import && self.matches().subcommand_name() != Some("fetch") {
+        if new_phase && snapshot_import {
             jj_lib::bundle::snapshot::verify_import_request(&path, None).map_err(user_error)?;
         }
-        if path.join("bundle-import-journal").exists() && !snapshot_import {
+        // Partial fetch checks the exact selection before entering recovery.
+        if path.join("bundle-import-journal").exists()
+            && !snapshot_import
+            && !self.is_partial_fetch()
+        {
             return Err(user_error(
                 "Interrupted snapshot import; retry bundle sync-to, bundle sync-from, bundle \
                  apply, or sync-from-git to resume",
@@ -1174,7 +1197,7 @@ impl CommandHelper {
         &self,
         ui: &Ui,
     ) -> Result<WorkspaceCommandHelper, CommandError> {
-        let workspace = self.load_workspace_impl(true)?;
+        let workspace = self.load_workspace_impl(true, false)?;
         self.workspace_helper_readonly_from(ui, workspace).await
     }
 
@@ -1302,15 +1325,24 @@ impl CommandHelper {
     /// Loads workspace for the current command.
     #[instrument(skip_all)]
     pub fn load_workspace(&self) -> Result<Workspace, CommandError> {
-        self.load_workspace_impl(false)
+        self.load_workspace_impl(false, self.is_snapshot_import_command())
     }
 
     /// Loads workspace storage without permitting repository metadata writes.
     pub(crate) fn load_workspace_readonly(&self) -> Result<Workspace, CommandError> {
-        self.load_workspace_impl(true)
+        self.load_workspace_impl(true, false)
     }
 
-    fn load_workspace_impl(&self, read_only: bool) -> Result<Workspace, CommandError> {
+    /// Only after acquiring exclusive maintenance and verifying the request.
+    pub(crate) fn load_workspace_for_fetch_recovery(&self) -> Result<Workspace, CommandError> {
+        self.load_workspace_impl(false, true)
+    }
+
+    fn load_workspace_impl(
+        &self,
+        read_only: bool,
+        allow_snapshot_recovery: bool,
+    ) -> Result<Workspace, CommandError> {
         let loader = self.workspace_loader()?;
         self.lock_repository_impl(loader.repo_path(), read_only)?;
         #[cfg(feature = "git")]
@@ -1332,7 +1364,7 @@ impl CommandHelper {
                 &self.data.working_copy_factories,
                 !args.get_flag("dry_run"),
             )
-        } else if self.is_snapshot_import_command() {
+        } else if allow_snapshot_recovery {
             loader.load_for_snapshot_import(
                 &self.data.settings,
                 &self.data.store_factories,

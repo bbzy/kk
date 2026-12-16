@@ -264,7 +264,7 @@ fn write_pack(
     Ok(())
 }
 
-fn initialize_pack_repository(path: &Path, hash: gix::hash::Kind) -> Result<()> {
+pub(crate) fn initialize_pack_repository(path: &Path, hash: gix::hash::Kind) -> Result<()> {
     gix::ThreadSafeRepository::init_opts(
         path,
         gix::create::Kind::Bare,
