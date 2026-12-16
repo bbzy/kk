@@ -20,10 +20,10 @@ use std::path::PathBuf;
 use blake2::Blake2b512;
 use blake2::Digest as _;
 
-use crate::backend::BackendError;
 use crate::backend::BackendResult;
 use crate::backend::CommitId;
 use crate::commit::Commit;
+use crate::commit::require_complete_parents;
 use crate::content_hash::ContentHash as _;
 use crate::derived_data::DerivedData;
 use crate::derived_data::DerivedDataStore;
@@ -118,11 +118,12 @@ impl CommitEmptyCache {
         if let Some(empty) = self.data.get(&key) {
             return Ok(Some(empty));
         }
+
         if let Some(commit_id) = self.missing_history.get(&key) {
-            return Err(BackendError::MissingParentHistory {
-                commit_id: CommitId::new(commit_id),
-            });
+            // The incomplete edge can be on an ancestor of the cached merge.
+            require_complete_parents(commit.store(), &CommitId::new(commit_id))?;
         }
+
         Ok(None)
     }
 

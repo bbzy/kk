@@ -214,7 +214,7 @@ impl Commit {
                 let result = is_backend_commit_empty(index, &self.store, &self.data).await;
                 match &result {
                     Ok(empty) => cache.put(self, *empty),
-                    Err(BackendError::MissingParentHistory { commit_id }) => {
+                    Err(BackendError::MissingParentHistory { commit_id, .. }) => {
                         cache.put_missing_history(self, commit_id);
                     }
                     Err(_) => {}
@@ -504,12 +504,16 @@ async fn find_recursive_merge_commits_inner(
     }
 }
 
-fn require_complete_parents(store: &Store, commit_id: &CommitId) -> BackendResult<()> {
-    if !store.backend().missing_parent_ids(commit_id)?.is_empty() {
+/// Checks parent availability by ID without loading the commit from the store.
+pub fn require_complete_parents(store: &Store, commit_id: &CommitId) -> BackendResult<()> {
+    let missing_parent_ids = store.backend().missing_parent_ids(commit_id)?;
+    if !missing_parent_ids.is_empty() {
         return Err(BackendError::MissingParentHistory {
             commit_id: commit_id.clone(),
+            missing_parent_ids,
         });
     }
+
     Ok(())
 }
 
@@ -574,11 +578,17 @@ fn check_parent_edges(
         let id = id.map_err(RevsetEvaluationError::into_backend_error)?;
         require_complete_parents(store, &id)?;
         if check_original_edges
-            && let Some(original) = store.backend().raw_parent_ids(&id)?
+            && let Some(mut original) = store.backend().raw_parent_ids(&id)?
             && !original.is_empty()
-            && original != store.get_commit(&id)?.parent_ids()
         {
-            return Err(BackendError::MissingParentHistory { commit_id: id });
+            let commit = store.get_commit(&id)?;
+            if original != commit.parent_ids() {
+                original.retain(|parent| !commit.parent_ids().contains(parent));
+                return Err(BackendError::MissingParentHistory {
+                    commit_id: id,
+                    missing_parent_ids: original,
+                });
+            }
         }
     }
     Ok(())

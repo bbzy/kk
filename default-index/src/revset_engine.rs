@@ -39,6 +39,7 @@ use jj_core::backend::CommitId;
 use jj_core::backend::MillisSinceEpoch;
 use jj_core::commit::Commit;
 use jj_core::commit::merge_commit_trees_no_resolve;
+use jj_core::commit::require_complete_parents;
 use jj_core::conflict_labels::ConflictLabels;
 use jj_core::conflicts::MaterializedTreeValue;
 use jj_core::conflicts::materialize_tree_value;
@@ -1878,9 +1879,7 @@ fn has_changed_paths(
     };
     if let Some(matched) = matched {
         // Older indexes may contain a comparison against projected parents.
-        if !store.backend().missing_parent_ids(&id)?.is_empty() {
-            return Err(BackendError::MissingParentHistory { commit_id: id });
-        }
+        require_complete_parents(store, &id)?;
         return Ok(matched);
     }
     let commit = store.get_commit(&id)?;

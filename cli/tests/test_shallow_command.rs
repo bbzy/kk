@@ -2331,7 +2331,14 @@ fn test_shallow_exact_diffs_use_available_merge_bases() {
     let index_before = work.run_jj(["debug", "index"]).success();
     let index_error = work.run_jj(["debug", "index-changed-paths"]);
     assert!(!index_error.status.success());
-    assert!(index_error.stderr.raw().contains("missing parent history"));
+    let message = index_error.stderr.raw();
+    assert!(
+        message.contains(&format!(
+            "Commit {} has missing parent history. Fetch missing parent {} first.",
+            fixture.tip, fixture.boundary
+        )),
+        "{message}"
+    );
     let index_after = work.run_jj(["debug", "index"]).success();
     assert_eq!(index_after.stdout.raw(), index_before.stdout.raw());
     assert_eq!(
@@ -2410,6 +2417,13 @@ fn test_shallow_search_skips_merges_with_unknown_bases() {
             .success();
     }
     let id = merge.commit_id.to_string();
+    let empty = ["log", "-G", "-r", &id, "-T", "empty"];
+    let first = work.run_jj(empty).success();
+    let message = first.stdout.raw();
+    let hint = format!("Fetch missing parent {} first.", fixture.discarded);
+    assert!(message.contains(&hint), "{message}");
+    assert_eq!(work.run_jj(empty).success().stdout.raw(), message);
+
     let files = r#"files(file:"file")"#;
     let lines = r#"diff_lines_added(substring:"resolved", file:"file")"#;
     for filter in [files, lines, "empty()"] {
@@ -2417,11 +2431,7 @@ fn test_shallow_search_skips_merges_with_unknown_bases() {
     }
     let exact = work.run_jj(["show", "-r", &id]);
     assert!(!exact.status.success());
-    assert!(exact.stderr.raw().contains("missing parent history"));
-    let cached = work
-        .run_jj(["log", "-G", "-r", &id, "-T", "empty"])
-        .success();
-    assert!(cached.stdout.raw().contains("missing parent history"));
+    assert!(exact.stderr.raw().contains(&hint));
     assert_eq!(
         work.run_jj(["log", "-G", "-r", &id, "-T", "empty_status"])
             .success()
@@ -2482,6 +2492,24 @@ fn test_partial_fetch_reconnects_merge_parents_independently() {
         target(&work, &format!("parents({})", m.commit_id)),
         "0".repeat(40)
     );
+    let operation = work.current_operation_id();
+    let merge_id = m.commit_id.to_string();
+    let show = ["--ignore-working-copy", "show", "-r", &merge_id];
+    let missing_both = work.run_jj(show);
+    assert!(!missing_both.status.success());
+    let message = missing_both.stderr.raw();
+    assert!(
+        message.contains(&format!(
+            "Commit {merge_id} has missing parent history. Fetch missing parents {}, {} first.",
+            p.commit_id, q.commit_id
+        )),
+        "{message}"
+    );
+    assert_eq!(work.current_operation_id(), operation);
+    assert_eq!(target(&work, "m@origin"), merge_id);
+    assert_eq!(current(&work), before);
+    assert_eq!(work.read_file("unsaved"), "preserved");
+
     work.run_jj(["fetch", "--commit", &q.commit_id.to_string()])
         .success();
     assert_eq!(
@@ -2504,9 +2532,16 @@ fn test_partial_fetch_reconnects_merge_parents_independently() {
         .map(|id| id.to_string())
         .collect::<Vec<_>>();
     assert_eq!(raw, vec![p.commit_id.to_string(), q.commit_id.to_string()]);
-    let incomplete = work.run_jj(["show", "-r", &m.commit_id.to_string()]);
+    let incomplete = work.run_jj(show);
     assert!(!incomplete.status.success());
-    assert!(incomplete.stderr.raw().contains("missing parent history"));
+    let message = incomplete.stderr.raw();
+    assert!(
+        message.contains(&format!(
+            "Commit {merge_id} has missing parent history. Fetch missing parent {} first.",
+            p.commit_id
+        )),
+        "{message}"
+    );
     let graph = work.run_jj(["log", "-r", &m.commit_id.to_string(), "-T", "commit_id"]);
     graph.success();
     work.run_jj(["util", "gc"]).success();

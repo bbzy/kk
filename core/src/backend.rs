@@ -27,6 +27,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use futures::AsyncRead;
 use futures::stream::BoxStream;
+use itertools::Itertools as _;
 use jiff::ZonedDateTime;
 use jiff::tz::Offset;
 use jiff::tz::TimeZone;
@@ -295,10 +296,15 @@ impl BackendLoadError {
 #[derive(Debug, Error)]
 pub enum BackendError {
     /// A missing parent edge prevents an exact comparison.
-    #[error("Commit {commit_id} has missing parent history; fetch the missing commits first")]
+    #[error(
+        "Commit {commit_id} has missing parent history. Fetch {parents} first.",
+        parents = format_missing_parents(missing_parent_ids)
+    )]
     MissingParentHistory {
         /// Commit at the incomplete edge.
         commit_id: CommitId,
+        /// Missing parents in the order recorded by the original commit.
+        missing_parent_ids: Vec<CommitId>,
     },
     /// The caller attempted to read an object by specifying an ID with an
     /// invalid hash length for this backend.
@@ -395,6 +401,14 @@ pub enum BackendError {
     /// supported by the particular backend.
     #[error("{0}")]
     Unsupported(String),
+}
+
+fn format_missing_parents(ids: &[CommitId]) -> String {
+    match ids {
+        [] => "the missing commits".to_owned(),
+        [id] => format!("missing parent {id}"),
+        ids => format!("missing parents {}", ids.iter().join(", ")),
+    }
 }
 
 /// A specialized [`Result`] type for commit backend errors.
