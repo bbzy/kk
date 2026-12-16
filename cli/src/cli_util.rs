@@ -2867,6 +2867,12 @@ impl WorkspaceCommandHelper {
                 if let Some(checkout) = &mut submodule_checkout {
                     crate::commands::submodule::unload_before_checkout(self, checkout).await?;
                 }
+                #[cfg(all(feature = "git", feature = "watchman"))]
+                let coverage = if checkout_requested && !self.snapshotted_submodules.is_empty() {
+                    crate::commands::submodule::snapshot::CheckoutCoverage::capture(self)
+                } else {
+                    None
+                };
                 checkout_stats = update_working_copy(
                     self.runner.user_repo.repo(),
                     &mut self.runner.workspace,
@@ -2886,6 +2892,15 @@ impl WorkspaceCommandHelper {
                 #[cfg(feature = "git")]
                 if let Some(checkout) = submodule_checkout {
                     crate::commands::submodule::finish_checkout(ui, self, checkout).await?;
+                }
+                #[cfg(all(feature = "git", feature = "watchman"))]
+                if let Some(coverage) = coverage
+                    && checkout_stats.updated_files > 0
+                    && checkout_stats.skipped_files == 0
+                    && checkout_stats.added_files == 0
+                    && checkout_stats.removed_files == 0
+                {
+                    let _ = coverage.publish(self).await;
                 }
             } else {
                 // It seems the workspace was deleted, so we shouldn't try to

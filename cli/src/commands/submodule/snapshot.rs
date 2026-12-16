@@ -62,6 +62,10 @@ pub(crate) struct SharedQuery {
     complete: std::sync::atomic::AtomicBool,
 }
 
+fn shared_key(root: &std::path::Path) -> Vec<u8> {
+    jj_lib::content_hash::blake2b_hash(&root.as_os_str().as_encoded_bytes().to_vec()).to_vec()
+}
+
 impl SharedQuery {
     pub(crate) async fn start(parent: &WorkspaceCommandHelper) -> Option<Arc<Self>> {
         let FsmonitorSettings::Watchman(config) =
@@ -76,8 +80,7 @@ impl SharedQuery {
             .ok()?;
         let root = parent.workspace_root().to_owned();
         let canonical_root = root.canonicalize().ok()?;
-        let key = jj_lib::content_hash::blake2b_hash(&root.as_os_str().as_encoded_bytes().to_vec())
-            .to_vec();
+        let key = shared_key(&root);
         let record: Option<Vec<String>> = cache.get(&key);
         let (previous_clock, parent_files, parent_clock, previous_cursor) = match record.as_deref()
         {
@@ -390,6 +393,16 @@ fn file_fingerprint(
     snapshot_ignores: Option<&jj_lib::gitignore::GitIgnoreFile>,
     configuration: &OnceCell<Option<[u8; 64]>>,
 ) -> Option<String> {
+    fingerprint(workspace, command, snapshot_ignores, configuration, true)
+}
+
+fn fingerprint(
+    workspace: &Workspace,
+    command: &CommandHelper,
+    snapshot_ignores: Option<&jj_lib::gitignore::GitIgnoreFile>,
+    configuration: &OnceCell<Option<[u8; 64]>>,
+    include_file_state: bool,
+) -> Option<String> {
     let configuration = configuration
         .get_or_init(|| configuration_fingerprint(workspace))
         .as_ref()?;
@@ -397,8 +410,12 @@ fn file_fingerprint(
     if workspace.repo_loader().owner_metadata().is_some() {
         let scope = workspace_owner_scope(workspace)?;
         inputs.push(scope.workspace_id().to_vec());
-        for kind in ["file-collection", "file-cache-token"] {
-            inputs.push(scope.record(kind, b"").ok()??);
+        inputs.push(scope.record("file-collection", b"").ok()??);
+        if include_file_state {
+            inputs.push(scope.record("file-cache-token", b"").ok()??);
+        } else {
+            let revision = scope.record_revision("module-status").ok()?;
+            inputs.push(revision.to_le_bytes().to_vec());
         }
     }
     // Includes external ignore contents, not just the path naming that file.
@@ -427,6 +444,9 @@ fn file_fingerprint(
         "working_copy/submodules.db",
         "working_copy/submodules.db-journal",
     ] {
+        if !include_file_state && name.starts_with("working_copy/tree_state.") {
+            continue;
+        }
         let path = metadata.join(name);
         if name == "repo" && path.is_dir() {
             // Owners may store an internal repository directory here; loaded
@@ -452,6 +472,71 @@ fn file_fingerprint(
     Some(jj_lib::hex_util::encode_hex(
         &jj_lib::content_hash::blake2b_hash(&inputs),
     ))
+}
+
+/// A controlled checkout can replace the owner's file rows without invalidating
+/// the observation of its unchanged modules. Never advance either Watchman
+/// clock here: the next query must include writes racing with the checkout.
+pub(crate) struct CheckoutCoverage {
+    cache: DerivedData<Vec<String>>,
+    key: Vec<u8>,
+    record: [String; 4],
+    inputs: String,
+}
+
+impl CheckoutCoverage {
+    pub(crate) fn capture(parent: &WorkspaceCommandHelper) -> Option<Self> {
+        let workspace = parent.workspace();
+        workspace.repo_loader().owner_metadata()?;
+        let FsmonitorSettings::Watchman(_) =
+            FsmonitorSettings::from_settings(parent.settings()).ok()?
+        else {
+            return None;
+        };
+        let cache = DerivedDataStore::new(parent.repo_path().to_owned())
+            .namespace::<Vec<String>>("submodule-snapshots", "watchman-shared-v3")
+            .ok()?;
+        let key = shared_key(parent.workspace_root());
+        let record: [String; 4] = cache.get(&key)?.try_into().ok()?;
+        let config = OnceCell::new();
+        let command = parent.command_helper();
+        let inputs = fingerprint(workspace, command, None, &config, false)?;
+        if file_fingerprint(workspace, command, None, &config)? != record[1] {
+            return None;
+        }
+        Some(Self {
+            cache,
+            key,
+            record,
+            inputs,
+        })
+    }
+
+    pub(crate) async fn publish(mut self, parent: &WorkspaceCommandHelper) -> Option<()> {
+        let workspace = parent.workspace();
+        let local = parent.working_copy().downcast_ref::<LocalWorkingCopy>()?;
+        let command = parent.command_helper();
+        let config = OnceCell::new();
+        let files = file_fingerprint(workspace, command, None, &config)?;
+        let WatchmanClock {
+            watchman_clock: Some(ClockValue::StringClock(clock)),
+        } = local.checkout_coverage_clock()?
+        else {
+            return None;
+        };
+        // As with a normal snapshot, require the published operation and a
+        // stable source. The working copy checks its own proof at the next
+        // snapshot, including whether every checkout entry preserved it.
+        metadata_fingerprint(workspace).await?;
+        if clock != self.record[2]
+            || fingerprint(workspace, command, None, &config, false)? != self.inputs
+            || file_fingerprint(workspace, command, None, &config)? != files
+        {
+            return None;
+        }
+        self.record[1] = files;
+        self.cache.put(&self.key, self.record.into()).ok()
+    }
 }
 
 async fn metadata_fingerprint(workspace: &Workspace) -> Option<String> {

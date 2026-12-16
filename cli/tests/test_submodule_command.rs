@@ -5100,6 +5100,145 @@ fn test_watchman_snapshot_preflight_reuses_and_invalidates_leaf_results() {
 #[test]
 #[cfg(feature = "watchman")]
 #[ignore = "requires an installed Watchman service"]
+fn test_watchman_parent_snapshot_ordinary_edits_do_not_copy_lfs_paths() -> testutils::TestResult {
+    let (env, url, _) = fixture();
+    env.add_config(
+        "fsmonitor.backend='watchman'\nfsmonitor.watchman.register-snapshot-trigger=false\n",
+    );
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    watchman_command(&parent, &["submodule", "add", &url, "child"]).success();
+    parent.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    parent.write_file("data.bin", "payload\n");
+    parent.write_file("ordinary", "original\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    // Changing .gitattributes invalidates the conversion settings. Finish
+    // that rescan before measuring edits with an unchanged policy.
+    parent.write_file("ordinary", "warm\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    let count = || -> rusqlite::Result<i64> {
+        let db = rusqlite::Connection::open(parent.root().join(".kk/repo/metadata.db"))?;
+        db.query_row(
+            "SELECT count(*) FROM metadata WHERE namespace=?1 AND context='v1'
+             AND instr(CAST(value AS TEXT), 'data.bin') > 0",
+            [format!("{}:lfs-path-policies", "0".repeat(32))],
+            |row| row.get(0),
+        )
+    };
+    let before = count()?;
+    for contents in ["first\n", "second\n", "third\n"] {
+        parent.write_file("ordinary", contents);
+        watchman_command(&parent, &["util", "snapshot"]).success();
+        let recorded = watchman_command(
+            &parent,
+            &["--ignore-working-copy", "file", "show", "-r", "@", "ordinary"],
+        )
+        .success();
+        assert_eq!(recorded.stdout.raw(), contents);
+    }
+    assert_eq!(count()?, before);
+    // Removing the rule still needs the prior pointer, even with an ordinary edit.
+    parent.write_file(".gitattributes", "");
+    parent.write_file("ordinary", "fourth\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    assert!(std::fs::read_to_string(parent.root().join(".kklfs"))?.contains("data.bin"));
+    assert_eq!(parent.read_file("data.bin"), "payload\n");
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_parent_snapshot_after_ordinary_restore() {
+    let (mut env, url, _) = fixture();
+    env.add_config(
+        "fsmonitor.backend='watchman'\nfsmonitor.watchman.register-snapshot-trigger=false\n",
+    );
+    env.add_env_var(
+        "KK_LOG",
+        "jj_local_working_copy::local_working_copy=debug,jj_cli::commands::submodule::managed_snapshot=debug",
+    );
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    watchman_command(&parent, &["submodule", "add", &url, "child"]).success();
+    parent.write_file("ordinary", "original\n");
+    parent.write_file("other", "untouched\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    let op = watchman_command(
+        &parent,
+        &[
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "-n1",
+            "--no-graph",
+            "-T",
+            "id",
+        ],
+    )
+    .success();
+    let restore = || {
+        watchman_command(&parent, &["op", "restore", op.stdout.raw().trim()]).success();
+    };
+    parent.write_file("ordinary", "first edit\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    restore();
+    assert_eq!(parent.read_file("ordinary"), "original\n");
+    parent.write_file("ordinary", "second edit\n");
+    parent.write_file("other", "concurrent edit\n");
+    let result = watchman_command(&parent, &["util", "snapshot"]).success();
+    let incremental = "Using Watchman paths for snapshot";
+    assert!(result.stderr.raw().contains(incremental), "{result}");
+    assert!(
+        result.stderr.raw().contains("Reusing managed module without opening Git"),
+        "{result}"
+    );
+    for (path, expected) in [("ordinary", "second edit\n"), ("other", "concurrent edit\n")] {
+        let recorded = watchman_command(
+            &parent,
+            &["--ignore-working-copy", "file", "show", "-r", "@", path],
+        )
+        .success();
+        assert_eq!(recorded.stdout.raw(), expected);
+    }
+    // A checkout that changes ignore rules cannot carry the ordinary-file proof.
+    parent.write_file(".gitignore", "hidden\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    parent.write_file("hidden", "now visible\n");
+    restore();
+    let rescan = watchman_command(&parent, &["util", "snapshot"]).success();
+    assert!(!rescan.stderr.raw().contains(incremental), "{rescan}");
+    let hidden = watchman_command(
+        &parent,
+        &["--ignore-working-copy", "file", "show", "-r", "@", "hidden"],
+    )
+    .success();
+    assert_eq!(hidden.stdout.raw(), "now visible\n");
+    // Parent and child notifications arriving after an ordinary checkout
+    // must both be consumed, despite retaining the old shared cursor.
+    restore();
+    parent.write_file("ordinary", "third edit\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    restore();
+    env.work_dir("parent/child").write_file("file", "child edit\n");
+    parent.write_file("other", "another edit\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    let other = watchman_command(
+        &parent,
+        &["--ignore-working-copy", "file", "show", "-r", "@", "other"],
+    )
+    .success();
+    assert_eq!(other.stdout.raw(), "another edit\n");
+    assert_module_file(
+        &managed_commit(&env, "parent/child"),
+        "file",
+        b"child edit\n",
+    );
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
 fn test_watchman_parent_pending_lfs_preserves_shared_coverage() -> testutils::TestResult {
     use sha2::Digest as _;
 

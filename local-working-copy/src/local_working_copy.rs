@@ -460,6 +460,12 @@ pub struct FileState {
 }
 
 impl FileState {
+    fn is_ordinary_file(&self) -> bool {
+        self.conversion_policy != 9
+            && matches!(self.file_type, FileType::Normal { .. })
+            && self.materialized_conflict_data.is_none()
+    }
+
     /// Check whether a file state appears clean compared to a previous file
     /// state, ignoring materialized conflict data.
     pub fn is_clean(&self, old_file_state: &Self) -> bool {
@@ -1558,6 +1564,8 @@ struct FsmonitorMatcher {
     matcher: Option<Box<dyn Matcher>>,
     #[cfg(feature = "git")]
     exact_path_count: Option<usize>,
+    #[cfg(feature = "git")]
+    ordinary_files_only: bool,
     verified_attributes: Option<VerifiedAttributeMatcher>,
     attribute_paths: HashSet<RepoPathBuf>,
     watchman_clock: Option<crate::protos::local_working_copy::WatchmanClock>,
@@ -2532,6 +2540,21 @@ impl TreeState {
         } else {
             None
         };
+        // A precise notification for existing ordinary files cannot remove an
+        // LFS rule. Avoid enumerating the old tree's pointers just to discard
+        // them again when writing the manifest. Check the actual updates below.
+        #[cfg(feature = "git")]
+        let ordinary_scan = has_lfs
+            && allow_narrowed_scan
+            && monitor.ordinary_files_only
+            && !policies_changed
+            && self.tree.tree_ids().is_resolved()
+            && submodule_updates.is_empty()
+            && force_tracking_matcher.visit(RepoPath::root()).is_nothing()
+            && !self
+                .file_states
+                .all()
+                .contains_path(crate::lfs_manifest::path());
         #[cfg(feature = "git")]
         let lfs = if has_lfs {
             Some(
@@ -2566,7 +2589,8 @@ impl TreeState {
                             })
                             .map(|(path, _)| path.to_owned())
                             .collect()
-                    }),
+                    })
+                    .or_else(|| ordinary_scan.then(BTreeSet::new)),
                     probed_matcher.is_some(),
                 )
                 .await
@@ -2759,6 +2783,19 @@ impl TreeState {
                 }
             }
             tree_builder.set_or_remove_merge(path, value).unwrap();
+        }
+        #[cfg(feature = "git")]
+        if ordinary_scan
+            && (!ordinary_file_updates
+                || touched_lfs
+                || !attributes
+                    .as_ref()
+                    .expect("LFS attributes loaded")
+                    .matches_tree(&self.tree)
+                    .await
+                    .unwrap_or(false))
+        {
+            return Ok(None);
         }
         is_dirty |= !deleted_files.is_empty();
         for file in &deleted_files {
@@ -3070,6 +3107,8 @@ impl TreeState {
         let mut attribute_paths = HashSet::new();
         #[cfg(feature = "git")]
         let mut exact_path_count = None;
+        #[cfg(feature = "git")]
+        let mut ordinary_files_only = false;
         let matcher: Option<Box<dyn Matcher>> = match changed_files {
             None => None,
             Some(changed_files) => {
@@ -3084,6 +3123,8 @@ impl TreeState {
                         matcher: None,
                         #[cfg(feature = "git")]
                         exact_path_count: None,
+                        #[cfg(feature = "git")]
+                        ordinary_files_only: false,
                         verified_attributes: None,
                         attribute_paths,
                         watchman_clock,
@@ -3145,6 +3186,18 @@ impl TreeState {
                 #[cfg(feature = "git")]
                 if rule_prefixes.is_empty() {
                     exact_path_count = Some(repo_paths.len());
+                    let states = self.file_states.all();
+                    ordinary_files_only = full_checkout
+                        && !repo_paths.is_empty()
+                        && repo_paths.iter().all(|path| {
+                            !has_snapshot_control_component(path)
+                                && path.split().is_some_and(|(_, name)| {
+                                    !name.as_internal_str().eq_ignore_ascii_case(".gitmodules")
+                                })
+                                && states.get(path).is_some_and(|state| {
+                                    state.conversion_policy != 0 && state.is_ordinary_file()
+                                })
+                        });
                 }
                 let files = FilesMatcher::new(repo_paths);
                 let matcher: Box<dyn Matcher> = if rule_prefixes.is_empty() {
@@ -3160,6 +3213,8 @@ impl TreeState {
             matcher,
             #[cfg(feature = "git")]
             exact_path_count,
+            #[cfg(feature = "git")]
+            ordinary_files_only,
             verified_attributes,
             attribute_paths,
             watchman_clock,
@@ -3181,7 +3236,7 @@ fn ordinary_checkout_path(
         MaterializedTreeValue::Absent | MaterializedTreeValue::File(_)
     ) && path.split().is_some_and(|(_, name)| {
         let name = name.as_internal_str();
-        ![".gitignore", ".gitattributes", ".kklfs", ".gitmodules"]
+        ![".gitignore", ".gitattributes", ".kklfs", ".gitmodules", ".lfsconfig"]
             .iter()
             .any(|control| name.eq_ignore_ascii_case(control))
     })
@@ -5328,11 +5383,11 @@ impl TreeState {
             if preserves_coverage {
                 preserves_coverage = ordinary_checkout_path(&path, &before, &after)
                     && !lfs_match.unwrap_or(false)
-                    && self.file_states.all().get(&path).is_none_or(|state| {
-                        state.conversion_policy != 9
-                            && matches!(state.file_type, FileType::Normal { .. })
-                            && state.materialized_conflict_data.is_none()
-                    });
+                    && self
+                        .file_states
+                        .all()
+                        .get(&path)
+                        .is_none_or(|state| state.is_ordinary_file());
             }
             process_diff_entry(path, before, after, lfs_match).await?;
         }
@@ -6231,7 +6286,12 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
                 .check_out_with_coverage(&new_tree, preserve_coverage)
                 .await?;
             #[cfg(feature = "watchman")]
-            if _preserves_coverage {
+            if _preserves_coverage
+                && ((stats.added_files == 0 && stats.removed_files == 0)
+                    || tree_state.owner_metadata.as_ref().is_some_and(|scope| {
+                        scope.records("module-status", b"").is_ok_and(|modules| modules.is_empty())
+                    }))
+            {
                 tree_state.snapshot_proof = proof;
             }
             self.tree_state_dirty = true;

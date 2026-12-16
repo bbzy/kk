@@ -165,14 +165,8 @@ impl TreeState {
         {
             return None;
         }
-        #[cfg(feature = "git")]
-        {
-            if !scope.records("module-status", b"").ok()?.is_empty()
-            {
-                return None;
-            }
-        }
-
+        // This proof only describes the owner's files. A shared query must
+        // independently validate module coverage and the owner's cursor.
         self.snapshot_proof
             .take()
             .or_else(|| {
@@ -200,6 +194,22 @@ impl TreeState {
 }
 
 impl LocalWorkingCopy {
+    /// Returns the clock carried by a checkout only if its new file-state
+    /// token has a reusable proof. Never infer coverage from the clock alone.
+    #[cfg(feature = "git")]
+    pub fn checkout_coverage_clock(
+        &self,
+    ) -> Option<crate::protos::local_working_copy::WatchmanClock> {
+        let state = self.tree_state.get()?;
+        let proof = state.snapshot_proof.as_ref()?;
+        let source = state_db::managed_source(self.owner_metadata.as_ref()?)?;
+        let saved = file_state_cache::snapshot_proof(&self.state_path, source)?;
+        if !proof.reusable || !saved.reusable || saved.inputs != proof.inputs {
+            return None;
+        }
+        state.watchman_clock.clone()
+    }
+
     pub(super) fn tree_metadata(&self) -> Result<&TreeMetadata, WorkingCopyStateError> {
         self.tree_metadata
             .get_or_try_init(|| TreeMetadata::read(self))
