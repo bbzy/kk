@@ -27,6 +27,7 @@ use thiserror::Error;
 const FORMAT: i64 = 2;
 const RECORD_BATCH: usize = 64;
 const OBJECT_PROJECTION_VALUE_LIMIT: usize = 64 * 1024;
+const WAL_CHECKPOINT_PAGES: i32 = 1000;
 
 /// A stable module or workspace identity, independent of paths and Git OIDs.
 pub type Identity = [u8; 16];
@@ -797,6 +798,28 @@ impl Drop for MetadataSession {
     fn drop(&mut self) {
         // Scope handles can outlive a CLI helper; none may retain provisional data.
         *self.state.lock().unwrap() = SessionState::Closed;
+
+        // A new CLI process can rebuild the WAL index even for frames already
+        // copied to the database. Check the live frame count once per owner,
+        // including clean commands after another writer left a long log.
+        // NOOP only observes the log. The file itself can be much larger
+        // after SQLite restarts the log and reuses its allocation.
+        if self.store.writable
+            && let Ok(connection) = self.store.connection.try_lock()
+            && let Ok(frames) =
+                connection.query_row("PRAGMA main.wal_checkpoint(NOOP)", [], |row| {
+                    row.get::<_, i32>(1)
+                })
+            && frames >= WAL_CHECKPOINT_PAGES
+        {
+            // SQLite only checkpoints on final close if no reader remains.
+            // Maintenance must not turn a committed operation into a failure.
+            if let Err(err) =
+                connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
+            {
+                tracing::debug!(%err, "Could not enable a final metadata checkpoint");
+            }
+        }
     }
 }
 
@@ -2398,10 +2421,10 @@ fn generation(connection: &Connection) -> Result<i64, MetadataError> {
 fn configure(connection: &Connection, writable: bool) -> Result<(), MetadataError> {
     // The same SQL shapes are used repeatedly across module/workspace scopes.
     connection.set_prepared_statement_cache_capacity(64);
-    // Keep committed WAL frames across CLI invocations. Checkpoints still run
-    // at SQLite's usual page threshold instead of at every last connection close.
+    // Retain small logs between commands. The session can opt back into
+    // SQLite's last-close checkpoint once the log reaches this same threshold.
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    connection.pragma_update(None, "wal_autocheckpoint", 1000)?;
+    connection.pragma_update(None, "wal_autocheckpoint", WAL_CHECKPOINT_PAGES)?;
     if writable {
         // Authoritative commits remain FULL; WAL allows optional cache readers
         // to share the database without holding a root write transaction open.
@@ -2451,6 +2474,7 @@ mod tests {
         let mut batch = store.batch()?;
         batch.set_record(ROOT, ROOT, "durable", b"key", Some(b"committed".to_vec()));
         let generation = batch.commit()?;
+        drop(store.session()?);
         drop(store);
 
         assert_eq!(std::fs::read(&path)?, initial_database);
@@ -2461,6 +2485,108 @@ mod tests {
         assert_eq!(
             snapshot.record(ROOT, ROOT, "durable", b"key")?,
             Some(b"committed".to_vec())
+        );
+        Ok(())
+    }
+
+    fn large_record(store: &MetadataStore) -> rusqlite::Result<Vec<u8>> {
+        let connection = store.connection.lock().unwrap();
+        let page_size: i32 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
+        Ok(vec![42; (page_size * WAL_CHECKPOINT_PAGES) as usize])
+    }
+
+    #[test]
+    fn large_wal_is_retired_when_the_last_writer_closes() -> TestResult {
+        let (directory, store) = scoped_database();
+        let path = directory.path().join("metadata.db");
+        let wal = directory.path().join("metadata.db-wal");
+        let owner = scoped_owner(&store);
+        let payload = large_record(&store)?;
+        owner
+            .scope(ROOT, ROOT)
+            .set_record("bulk", b"key", Some(payload.clone()))?;
+        let generation = owner.commit()?;
+        drop(owner);
+        assert!(wal.metadata()?.len() > payload.len() as u64);
+        drop(store);
+        assert!(!wal.exists());
+        let snapshot = MetadataStore::load(&path, false)?.snapshot()?;
+        assert_eq!(snapshot.generation(), generation);
+        assert_eq!(snapshot.record(ROOT, ROOT, "bulk", b"key")?, Some(payload));
+        Ok(())
+    }
+
+    #[test]
+    fn large_wal_waits_for_a_writable_owner_after_a_reader_leaves() -> TestResult {
+        let (directory, store) = scoped_database();
+        let path = directory.path().join("metadata.db");
+        let wal = directory.path().join("metadata.db-wal");
+        let reader = MetadataStore::load(&path, false)?;
+        let connection = reader.connection.lock().unwrap();
+        connection.execute_batch("BEGIN")?;
+        let initial = generation(&connection)?;
+        let owner = scoped_owner(&store);
+        owner
+            .scope(ROOT, ROOT)
+            .set_record("bulk", b"key", Some(large_record(&store)?))?;
+        let published = owner.commit()?;
+        drop(owner);
+        drop(store);
+        assert_eq!(generation(&connection)?, initial);
+        connection.execute_batch("COMMIT")?;
+        assert_eq!(generation(&connection)?, published);
+        drop(connection);
+        drop(reader);
+        assert!(wal.exists());
+
+        let readonly = MetadataStore::load(&path, false)?;
+        drop(readonly.session()?);
+        assert!(
+            readonly
+                .connection
+                .lock()
+                .unwrap()
+                .db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)?
+        );
+        drop(readonly);
+        assert!(wal.exists());
+
+        // Even a clean snapshot should retire a previous writer's long log.
+        let next = MetadataStore::load(&path, true)?;
+        drop(next.session()?);
+        drop(next);
+        assert!(!wal.exists());
+        let reopened = MetadataStore::load(&path, false)?;
+        assert_eq!(reopened.snapshot()?.generation(), published);
+        Ok(())
+    }
+
+    #[test]
+    fn large_wal_allocation_with_a_short_reused_log_is_retained() -> TestResult {
+        let (directory, store) = scoped_database();
+        let wal = directory.path().join("metadata.db-wal");
+        let owner = scoped_owner(&store);
+        let scope = owner.scope(ROOT, ROOT);
+        let payload = large_record(&store)?;
+        let size = payload.len() as u64;
+        scope.set_record("bulk", b"key", Some(payload))?;
+        owner.commit()?;
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("PRAGMA main.wal_checkpoint(RESTART)")?;
+        scope.set_record("small", b"key", Some(b"updated".to_vec()))?;
+        let published = owner.commit()?;
+        drop(owner);
+        drop(store);
+        assert!(wal.metadata()?.len() > size);
+        let snapshot =
+            MetadataStore::load(&directory.path().join("metadata.db"), false)?.snapshot()?;
+        assert_eq!(snapshot.generation(), published);
+        assert_eq!(
+            snapshot.record(ROOT, ROOT, "small", b"key")?,
+            Some(b"updated".to_vec())
         );
         Ok(())
     }
