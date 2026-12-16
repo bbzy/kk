@@ -656,16 +656,18 @@ impl State {
         }))
     }
 
-    fn cached_tree_has_lfs(&mut self, id: gix::ObjectId) -> Option<bool> {
-        if let Some(value) = self.directory_flags.get(&id) {
-            return Some(*value);
-        }
-        if let Some(node) = self
-            .dirty_nodes
+    fn memory_presence(&self, id: gix::ObjectId) -> Option<bool> {
+        self.directory_flags
             .get(&id)
-            .or_else(|| self.loaded_nodes.get(&id))
-        {
-            return Some(node.has_lfs);
+            .copied()
+            .or_else(|| self.dirty_nodes.get(&id).map(|node| node.has_lfs))
+            .or_else(|| self.loaded_nodes.get(&id).map(|node| node.has_lfs))
+            .or_else(|| self.dirty_summaries.get(&id).map(|node| node.has_lfs))
+    }
+
+    fn cached_tree_has_lfs(&mut self, id: gix::ObjectId) -> Option<bool> {
+        if let Some(value) = self.memory_presence(id) {
+            return Some(value);
         }
         if let Some((value, _)) =
             jj_core::lfs_directory::presence(self.data.lfs_cache().unwrap(), id.as_bytes())
@@ -1442,30 +1444,40 @@ pub(crate) fn record_tree(
             state.dirty_node_ids.insert(id, gix::objs::Kind::Tree);
             return Ok(());
         }
+        let mut complete = true;
         let mut has_lfs = false;
         let mut branches = Vec::new();
         let mut files = Node::default();
         for entry in tree.entries() {
-            let (id, regular, kind) = match entry.value() {
+            let (bytes, regular, kind) = match entry.value() {
                 TreeValue::File { id, .. } => (id.as_bytes(), true, gix::objs::Kind::Blob),
                 TreeValue::Tree(id) => (id.as_bytes(), true, gix::objs::Kind::Tree),
                 TreeValue::Symlink(id) => (id.as_bytes(), false, gix::objs::Kind::Blob),
                 TreeValue::GitSubmodule(_) => continue,
             };
-            let id = gix::ObjectId::from_bytes_or_panic(id);
-            if kind == gix::objs::Kind::Blob {
-                let child = state.node(backend, id, kind)?;
+            let child_id = gix::ObjectId::from_bytes_or_panic(bytes);
+            if complete && kind == gix::objs::Kind::Blob {
+                let child = state.node(backend, child_id, kind)?;
                 has_lfs |= child.has_lfs;
                 extend(&mut files, entry.name().as_internal_str(), &child, regular);
-            } else {
-                let Some(child) = state.summary(backend, id, kind)? else {
-                    return Ok(());
-                };
+            } else if complete && let Some(child) = state.summary(backend, child_id, kind)? {
                 has_lfs |= child.has_lfs;
                 if let Some(block) = child.candidates {
                     branches.push((entry.name().as_internal_str().to_owned(), block));
                 }
+            } else {
+                // An imported subtree leaves the candidate list incomplete. A
+                // known pointer anywhere still proves presence. Only consult
+                // memory for the remaining entries, in either directory order.
+                complete = false;
+                if has_lfs || state.memory_presence(child_id) == Some(true) {
+                    state.directory_flags.insert(id, true);
+                    return Ok(());
+                }
             }
+        }
+        if !complete {
+            return Ok(());
         }
         files.has_lfs = has_lfs;
         let leaf = branches.is_empty();
@@ -1560,7 +1572,6 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
         Visit(gix::ObjectId),
         Summarize {
             commit: gix::ObjectId,
-            tree: gix::ObjectId,
             first_parent: usize,
         },
     }
@@ -1581,18 +1592,26 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
                 }
                 let object = git.find_commit(current).map_err(io::Error::other)?;
                 let commit = object.decode().map_err(io::Error::other)?;
-                if current == root
+                // A pointer in this tree proves presence for all descendants
+                // on this path, even if the tip has since removed the pointer.
+                let known_pointer = current == root
                     && commit.parents().next().is_some()
-                    && state.has_cached_lfs_subtree(&git, commit.tree())
+                    && state.has_cached_lfs_subtree(&git, commit.tree());
+                if known_pointer
+                    || state.tree_has_lfs(
+                        backend,
+                        commit.tree(),
+                        &mut tree_reader,
+                        &mut ordinary_root,
+                    )?
                 {
                     state.dirty_history.insert(current, Some(true));
-                    return Ok(true);
+                    continue;
                 }
                 let first_parent = raw_parents.len();
                 raw_parents.extend(commit.parents());
                 pending.push(Work::Summarize {
                     commit: current,
-                    tree: commit.tree(),
                     first_parent,
                 });
                 let visible = parents(
@@ -1605,18 +1624,16 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
             }
             Work::Summarize {
                 commit,
-                tree,
                 first_parent,
             } => {
-                // Tree and parent IDs belong to the immutable commit. Native shallow
-                // boundaries can change while its parents are being visited.
+                // This tree was ordinary. Native shallow boundaries can change
+                // while its parents are being visited.
                 let raw = raw_parents.drain(first_parent..);
                 if state.history(commit).is_some() {
                     continue;
                 }
                 let visible = parents(backend, commit.as_bytes(), raw, || git.shallow_commits())?;
-                let mut value =
-                    state.tree_has_lfs(backend, tree, &mut tree_reader, &mut ordinary_root)?;
+                let mut value = false;
                 for parent in visible {
                     value |= state.history(parent).ok_or_else(|| {
                         io::Error::other(
@@ -1826,6 +1843,137 @@ mod tests {
             RepoPathComponent::new(name).unwrap().to_owned(),
             TreeValue::Tree(id),
         )])
+    }
+
+    // Bypass KK's object-write hooks, as happens for imported Git subtrees.
+    fn imported_file_tree(backend: &GitBackend, bytes: &[u8]) -> crate::tests::TestResult<TreeId> {
+        let git = backend.git_repo();
+        let tree = git.write_object(&gix::objs::Tree {
+            entries: vec![gix::objs::tree::Entry {
+                mode: gix::object::tree::EntryKind::Blob.into(),
+                filename: "file".into(),
+                oid: git.write_blob(bytes)?.detach(),
+            }],
+        })?;
+        Ok(TreeId::from_bytes(tree.as_bytes()))
+    }
+
+    fn write_revision(
+        backend: &GitBackend,
+        parents: &[&jj_core::backend::CommitId],
+        tree: &TreeId,
+    ) -> crate::tests::TestResult<jj_core::backend::CommitId> {
+        let mut commit = backend.read_commit(backend.root_commit_id()).block_on()?;
+        commit.parents = parents.iter().copied().cloned().collect();
+        commit.root_tree = jj_core::merge::Merge::resolved(tree.clone());
+        Ok(backend.write_commit(commit, None).block_on()?.0)
+    }
+
+    #[test_case::test_case(gix::hash::Kind::Sha1; "sha1")]
+    #[test_case::test_case(gix::hash::Kind::Sha256; "sha256")]
+    fn partial_tree_presence_survives_rewrite_without_truncating_candidates(
+        hash: gix::hash::Kind,
+    ) -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, hash)?;
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 7\n",
+            "3".repeat(64)
+        );
+        let file = backend
+            .write_file(RepoPath::root(), &mut pointer.as_bytes())
+            .block_on()?;
+        let assets = backend
+            .write_tree(RepoPath::root(), &tree(&[("asset", file)]))
+            .block_on()?;
+        let imported = imported_file_tree(&backend, b"")?;
+        let base = write_revision(&backend, &[backend.root_commit_id()], &imported)?;
+        assert_eq!(get(&backend, base.as_bytes()), None);
+        let mut cases = Vec::new();
+        for (known, other) in [("a", "z"), ("z", "a")] {
+            let mut entries = vec![
+                (
+                    RepoPathComponent::new(known)?.to_owned(),
+                    TreeValue::Tree(assets.clone()),
+                ),
+                (
+                    RepoPathComponent::new(other)?.to_owned(),
+                    TreeValue::Tree(imported.clone()),
+                ),
+            ];
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let partial = backend
+                .write_tree(RepoPath::root(), &Tree::from_sorted_entries(entries))
+                .block_on()?;
+            let root = backend
+                .write_tree(RepoPath::root(), &directory("nested", partial))
+                .block_on()?;
+            let pointed = write_revision(&backend, &[&base], &root)?;
+            assert_eq!(get(&backend, pointed.as_bytes()), Some(true));
+            let removed = write_revision(&backend, &[&pointed], &imported)?;
+            let merged = write_revision(&backend, &[&base, &removed], backend.empty_tree_id())?;
+            cases.push((known, other, root, pointed, removed, merged));
+        }
+        flush(&backend);
+        let fresh = GitBackend::load(&settings(), &path)?;
+        assert_eq!(get(&fresh, base.as_bytes()), None);
+        let oid = |id: &TreeId| gix::ObjectId::from_bytes_or_panic(id.as_bytes());
+        assert!(
+            shared(&fresh)?
+                .lock()
+                .unwrap()
+                .nodes
+                .get(imported.as_bytes())
+                .is_none()
+        );
+        for (known, other, root, pointed, removed, merged) in cases {
+            for id in [pointed, removed, merged] {
+                assert_eq!(get(&fresh, id.as_bytes()), Some(true));
+            }
+            let mut state = shared(&fresh)?.lock().unwrap();
+            assert!(state.nodes.get(root.as_bytes()).is_none());
+            let node = state.node(&fresh, oid(&root), gix::objs::Kind::Tree)?;
+            assert_eq!(node.candidates().len(), 2);
+            assert_eq!(
+                node.candidates()[&format!("nested/{known}/asset")],
+                pointer.as_bytes()
+            );
+            assert!(node.candidates()[&format!("nested/{other}/file")].is_empty());
+        }
+        Ok(())
+    }
+
+    #[test_case::test_case(gix::hash::Kind::Sha1; "sha1")]
+    #[test_case::test_case(gix::hash::Kind::Sha256; "sha256")]
+    fn cold_discovery_stops_at_pointer_before_older_history(
+        hash: gix::hash::Kind,
+    ) -> crate::tests::TestResult {
+        let temp = crate::tests::new_temp_dir();
+        let path = temp.path().join("store");
+        std::fs::create_dir(&path)?;
+        let backend = GitBackend::init_internal(&settings(), &path, hash)?;
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 7\n",
+            "4".repeat(64)
+        );
+        let ordinary = imported_file_tree(&backend, b"ordinary")?;
+        let older = write_revision(&backend, &[backend.root_commit_id()], &ordinary)?;
+        let tree = imported_file_tree(&backend, pointer.as_bytes())?;
+        let pointed = write_revision(&backend, &[&older], &tree)?;
+        let removed = write_revision(&backend, &[&pointed], backend.empty_tree_id())?;
+        flush(&backend);
+        let fresh = GitBackend::load(&settings(), &path)?;
+        assert_eq!(get(&fresh, removed.as_bytes()), None);
+        assert!(discover(&fresh, removed.as_bytes())?);
+        assert_eq!(get(&fresh, pointed.as_bytes()), Some(true));
+        assert_eq!(get(&fresh, older.as_bytes()), None);
+        flush(&fresh);
+        let reopened = GitBackend::load(&settings(), &path)?;
+        assert_eq!(get(&reopened, removed.as_bytes()), Some(true));
+        assert!(!discover(&reopened, older.as_bytes())?);
+        Ok(())
     }
 
     #[test]
