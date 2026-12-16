@@ -8,10 +8,11 @@ use tokio::sync::mpsc;
 use super::Query;
 use super::Revision;
 use super::stream::Batch;
-use crate::cli_util::WorkspaceCommandHelper;
+use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
 use crate::commands::log::LogArgs;
 use crate::commands::log::render_log;
+use crate::tui::repository::RepositorySnapshot;
 use crate::ui::Ui;
 
 pub(crate) struct Pages {
@@ -24,16 +25,27 @@ pub(crate) struct Pages {
 pub(crate) enum Event {
     Batch(Batch, bool),
     Warning(String),
+    Reload,
 }
 
 impl Pages {
     async fn publish(
         &mut self,
+        warnings: &crate::ui::OutputBuffer,
         rows: Vec<Revision>,
         has_more: bool,
         fill_page: bool,
     ) -> Result<(), CommandError> {
-        self.control.recv().await.ok_or_else(cancelled)?;
+        let diagnostics = warnings.take();
+        if !diagnostics.is_empty() {
+            self.output
+                .send(Event::Warning(
+                    String::from_utf8_lossy(&diagnostics).into_owned(),
+                ))
+                .await
+                .map_err(|_| cancelled())?;
+        }
+
         self.output
             .send(Event::Batch(Batch { rows, has_more }, fill_page))
             .await
@@ -46,12 +58,15 @@ fn cancelled() -> CommandError {
     io::Error::new(io::ErrorKind::Interrupted, "History query cancelled").into()
 }
 
-pub(crate) async fn render(
-    helper: &WorkspaceCommandHelper,
+pub(in crate::tui) async fn render(
+    command: &CommandHelper,
+    snapshot: &RepositorySnapshot,
+    mut guards: Vec<std::fs::File>,
     query: Query,
     mut pages: Pages,
     warnings: crate::ui::OutputBuffer,
 ) -> Result<String, CommandError> {
+    let helper = &snapshot.workspace;
     let bytes = crate::ui::OutputBuffer::default();
     let mut ui = Ui::for_tui(helper.settings().config(), bytes.clone(), warnings.clone())?;
     let change = helper.parse_commit_template(
@@ -75,22 +90,25 @@ pub(crate) async fn render(
         if pages.control.is_closed() {
             return Err(cancelled());
         }
-        let diagnostics = warnings.take();
-        if !diagnostics.is_empty() {
-            pages
-                .output
-                .send(Event::Warning(
-                    String::from_utf8_lossy(&diagnostics).into_owned(),
-                ))
-                .await
-                .map_err(|_| cancelled())?;
-        }
-        // Keep one node of lookahead so an exact page boundary has the correct has_more flag.
+        // One node of lookahead distinguishes an exact page boundary from EOF.
+        // Pause *before* computing the next batch. The UI may never request it.
         if page_rows == pages.size || (first_screen && lines >= pages.viewport) {
             let fill_page = page_rows < pages.size;
+            guards.clear();
             pages
-                .publish(std::mem::take(&mut rows), true, fill_page)
+                .publish(&warnings, std::mem::take(&mut rows), true, fill_page)
                 .await?;
+            pages.control.recv().await.ok_or_else(cancelled)?;
+            let Some(resumed) = snapshot.resume(command)? else {
+                pages
+                    .output
+                    .send(Event::Reload)
+                    .await
+                    .map_err(|_| cancelled())?;
+                return Err(cancelled());
+            };
+
+            guards = resumed;
             first_screen = false;
             if !fill_page {
                 page_rows = 0;
@@ -119,6 +137,7 @@ pub(crate) async fn render(
         Ok(())
     })
     .await?;
-    pages.publish(rows, false, false).await?;
-    Ok(String::from_utf8_lossy(&warnings.take()).into_owned())
+    drop(guards);
+    pages.publish(&warnings, rows, false, false).await?;
+    Ok(String::new())
 }

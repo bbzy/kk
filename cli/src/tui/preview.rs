@@ -1,18 +1,25 @@
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
+use std::sync::Weak;
+use std::time::Duration;
+use std::time::Instant;
 
-use jj_lib::op_store::OperationId;
+use jj_lib::repo::ReadonlyRepo;
+use jj_lib::settings::UserSettings;
 
 use super::command::CancellationToken;
+use super::repository::RepositorySnapshot;
 use crate::cli_util::CommandHelper;
 use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
-use crate::commands::{diff, evolog, operation, show};
+use crate::commands::diff;
+use crate::commands::evolog;
+use crate::commands::operation;
+use crate::commands::show;
 use crate::ui::Ui;
-use jj_lib::settings::UserSettings;
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Preview {
@@ -86,7 +93,7 @@ impl Preview {
 
 // Command settings and the repository are fixed for this worker's lifetime.
 struct RenderedPreview {
-    operation: OperationId,
+    repo: Weak<ReadonlyRepo>,
     preview: Preview,
     rendered_at: Instant,
     bytes: Vec<u8>,
@@ -95,7 +102,7 @@ struct RenderedPreview {
 #[derive(Default)]
 pub(super) struct PreviewCache {
     rendered: VecDeque<RenderedPreview>,
-    commands: HashMap<&'static str, (UserSettings, Option<WorkspaceCommandHelper>)>,
+    commands: HashMap<&'static str, (UserSettings, Option<RepositorySnapshot>)>,
 }
 
 impl PreviewCache {
@@ -104,26 +111,21 @@ impl PreviewCache {
     // Bound staleness of relative dates in user templates.
     const MAX_AGE: Duration = Duration::from_secs(60);
 
-    pub async fn lookup(&self, command: &CommandHelper, preview: &Preview) -> Option<Vec<u8>> {
+    pub fn lookup(&self, command: &CommandHelper, preview: &Preview) -> Option<Vec<u8>> {
         let entry = self.rendered.iter().rev().find(|entry| {
             entry.preview == *preview && entry.rendered_at.elapsed() < Self::MAX_AGE
         })?;
         let (_, helper) = self.commands.get(preview.command())?;
-        let workspace = helper.as_ref()?.workspace();
-        let loader = workspace.repo_loader();
-        let current = async {
-            command.lock_repository_impl(command.workspace_loader()?.repo_path(), true)?;
-            if command.is_at_head_operation() {
-                let heads = loader.op_heads_store().get_op_heads().await?;
-                Ok(heads.as_slice() == std::slice::from_ref(&entry.operation))
-            } else {
-                Ok(command
-                    .resolve_operation(&Ui::null(), loader, workspace.workspace_name())?
-                    .id()
-                    == &entry.operation)
-            }
+        let snapshot = helper.as_ref()?;
+        if !entry
+            .repo
+            .ptr_eq(&Arc::downgrade(snapshot.workspace.repo()))
+        {
+            return None;
         }
-        .await;
+        let current = command
+            .lock_repository_impl(command.workspace_loader().ok()?.repo_path(), true)
+            .and_then(|()| snapshot.is_current(command));
         let current = super::repository::finish(command, current).ok()?;
         current.then(|| entry.bytes.clone())
     }
@@ -158,7 +160,7 @@ impl PreviewCache {
             prepared.and_then(|()| Ok(command.retain_repository_locks()?)),
         )?;
         if !token.is_cancelled() {
-            let workspace = cache.as_ref().unwrap();
+            let workspace = &cache.as_ref().unwrap().workspace;
             preview.clone().render(&mut ui, workspace).await?;
             let bytes = output.take();
             if !command.is_working_copy_writable()
@@ -180,7 +182,7 @@ impl PreviewCache {
                     self.rendered.pop_front();
                 }
                 self.rendered.push_back(RenderedPreview {
-                    operation: workspace.repo().operation().id().clone(),
+                    repo: Arc::downgrade(workspace.repo()),
                     preview,
                     rendered_at: Instant::now(),
                     bytes: bytes.clone(),
@@ -196,23 +198,12 @@ async fn preview_workspace(
     command: &CommandHelper,
     ui: &Ui,
     settings: &jj_lib::settings::UserSettings,
-    cache: &mut Option<WorkspaceCommandHelper>,
+    cache: &mut Option<RepositorySnapshot>,
 ) -> Result<(), CommandError> {
     let loader = command.workspace_loader()?;
     command.lock_repository(loader.repo_path())?;
     let helper = match cache.take() {
-        Some(helper)
-            if command
-                .resolve_operation(
-                    ui,
-                    helper.workspace().repo_loader(),
-                    helper.workspace_name(),
-                )?
-                .id()
-                == helper.repo().operation().id() =>
-        {
-            helper
-        }
+        Some(snapshot) if snapshot.is_current(command)? => snapshot.workspace,
         _ => {
             let workspace = command.load_workspace_at(loader.workspace_root(), settings)?;
             let operation = command.resolve_operation(
@@ -222,10 +213,12 @@ async fn preview_workspace(
             )?;
             let repo = workspace.load_at(&operation).await?;
             let env = command.workspace_environment(ui, &workspace)?;
-            command.prepare_loaded_workspace(ui, workspace, repo, env, false).await?
+            command
+                .prepare_loaded_workspace(ui, workspace, repo, env, false)
+                .await?
         }
     };
     let (helper, _, _) = command.snapshot_loaded_workspace(ui, helper).await?;
-    *cache = Some(helper);
+    *cache = Some(RepositorySnapshot::capture(helper)?);
     Ok(())
 }

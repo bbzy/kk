@@ -176,6 +176,21 @@ impl DefaultIndexStore {
         Ok(())
     }
 
+    /// Capture the small operation-to-segment association across a read pause.
+    /// A read-only index built entirely in memory may have no on-disk link.
+    pub fn operation_link(&self, id: &OperationId) -> io::Result<Option<Vec<u8>>> {
+        let dir = self.op_links_dir();
+        for name in [format!("{}.v2", id.hex()), id.hex()] {
+            match fs::read(dir.join(name)) {
+                Ok(bytes) => return Ok(Some(bytes)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err),
+            }
+        }
+
+        Ok(None)
+    }
+
     /// Directory for mapping from operations to segments. (jj >= 0.33)
     fn op_links_dir(&self) -> PathBuf {
         self.dir.join("op_links")

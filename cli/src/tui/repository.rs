@@ -1,7 +1,9 @@
 use std::rc::Rc;
 
 use futures::future::LocalBoxFuture;
+use jj_lib::default_index::DefaultIndexStore;
 use jj_lib::object_id::ObjectId as _;
+use jj_lib::repo::Repo as _;
 use pollster::FutureExt as _;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -14,6 +16,7 @@ use crate::cli_util::CommandHelper;
 use crate::cli_util::RevisionArg;
 use crate::cli_util::WorkspaceCommandHelper;
 use crate::command_error::CommandError;
+use crate::command_error::user_error;
 use crate::ui::Ui;
 
 pub(super) enum Query {
@@ -92,7 +95,7 @@ pub(super) fn serve(command: &CommandHelper, mut requests: mpsc::UnboundedReceiv
             let (query, reply) = match request {
                 Request::CachedPreview(preview, reply) => {
                     if !reply.is_closed() {
-                        drop(reply.send(Ok(previews.lookup(command, &preview).await)));
+                        drop(reply.send(Ok(previews.lookup(command, &preview))));
                     }
                     continue;
                 }
@@ -130,11 +133,11 @@ pub(super) fn serve(command: &CommandHelper, mut requests: mpsc::UnboundedReceiv
                     let prepared = finish(command, prepared);
                     history = Some(Box::pin(async move {
                         let result = match prepared {
-                            Ok((helper, _maintenance_guards)) => {
-                                history::native::render(&helper, query, pages, warnings)
-                                    .await
-                                    .map(String::into_bytes)
-                            }
+                            Ok((snapshot, guards)) => history::native::render(
+                                command, &snapshot, guards, query, pages, warnings,
+                            )
+                            .await
+                            .map(String::into_bytes),
                             Err(error) => Err(error),
                         };
                         respond(reply, result);
@@ -153,7 +156,7 @@ pub(super) fn serve(command: &CommandHelper, mut requests: mpsc::UnboundedReceiv
                 }
                 Query::Description(revision) => {
                     let result = workspace(command, &ui, &mut cached, None)
-                        .and_then(|helper| description(&helper, &ui, &revision));
+                        .and_then(|helper| description(&helper.workspace, &ui, &revision));
                     respond(reply, finish(command, result));
                 }
             }
@@ -174,12 +177,88 @@ fn respond(reply: oneshot::Sender<Response>, result: Result<Vec<u8>, CommandErro
     drop(reply.send(result.map_err(|err| err.into_anyhow().to_string())));
 }
 
+/// Shared validation for cached previews and suspended history traversals.
+/// A maintenance operation can replace the index or history without moving @.
+pub(super) struct RepositorySnapshot {
+    pub workspace: WorkspaceCommandHelper,
+    index_link: Option<Vec<u8>>,
+}
+
+impl RepositorySnapshot {
+    pub fn capture(workspace: WorkspaceCommandHelper) -> Result<Self, CommandError> {
+        // Record the original history context while protected by maintenance.
+        let _ = workspace.repo().store().empty_cache();
+        Ok(Self {
+            index_link: Self::index_link(&workspace)?,
+            workspace,
+        })
+    }
+
+    fn index_link(helper: &WorkspaceCommandHelper) -> std::io::Result<Option<Vec<u8>>> {
+        let repo = helper.repo();
+        if let Some(index) = repo.index_store().downcast_ref::<DefaultIndexStore>() {
+            return index.operation_link(repo.op_id());
+        }
+
+        Ok(None)
+    }
+
+    fn is_reusable(&self) -> Result<bool, CommandError> {
+        let repo = self.workspace.repo();
+        if let Some(owner) = repo.loader().owner_metadata()
+            && owner.pending_preparation().map_err(user_error)?.is_some()
+        {
+            return Ok(false);
+        }
+
+        let store = repo.store();
+        Ok(self.index_link == Self::index_link(&self.workspace)?
+            && store
+                .empty_cache()
+                .is_none_or(|cache| cache.history_is_current(store)))
+    }
+
+    pub fn is_current(&self, command: &CommandHelper) -> Result<bool, CommandError> {
+        let repo = self.workspace.repo();
+        let current = if command.is_at_head_operation() {
+            let heads = repo.op_heads_store().get_op_heads().block_on()?;
+            heads.as_slice() == std::slice::from_ref(repo.op_id())
+        } else {
+            command
+                .resolve_operation(&Ui::null(), repo.loader(), self.workspace.workspace_name())?
+                .id()
+                == repo.op_id()
+        };
+        Ok(current && self.is_reusable()?)
+    }
+
+    /// Re-enter through the normal journal checks and refresh the owner read view.
+    /// Never leave the session's own locks live across a yield to the request loop.
+    pub fn resume(
+        &self,
+        command: &CommandHelper,
+    ) -> Result<Option<Vec<std::fs::File>>, CommandError> {
+        let result = (|| {
+            command.lock_repository_impl(self.workspace.repo_path(), true)?;
+            let repo = self.workspace.repo();
+            if !self.is_current(command)? {
+                return Ok(None);
+            }
+
+            repo.loader().load_operation(repo.op_id()).block_on()?;
+            Ok(Some(command.retain_repository_locks()?))
+        })();
+
+        finish(command, result)
+    }
+}
+
 fn workspace(
     command: &CommandHelper,
     ui: &Ui,
-    cached: &mut Option<Rc<WorkspaceCommandHelper>>,
+    cached: &mut Option<Rc<RepositorySnapshot>>,
     pinned: Option<&str>,
-) -> Result<Rc<WorkspaceCommandHelper>, CommandError> {
+) -> Result<Rc<RepositorySnapshot>, CommandError> {
     command.lock_repository_impl(command.workspace_loader()?.repo_path(), pinned.is_some())?;
     let resolve = |workspace: &jj_lib::workspace::Workspace| {
         if let Some(id) = pinned {
@@ -189,7 +268,8 @@ fn workspace(
         }
     };
     if let Some(helper) = cached.as_ref()
-        && resolve(helper.workspace())?.id() == helper.repo().operation().id()
+        && helper.is_reusable()?
+        && resolve(helper.workspace.workspace())?.id() == helper.workspace.repo().op_id()
     {
         return Ok(helper.clone());
     }
@@ -208,7 +288,10 @@ fn workspace(
         workspace.load_at(&operation).block_on()?
     };
     let env = command.workspace_environment(ui, &workspace)?;
-    let helper = Rc::new(command.prepare_loaded_workspace(ui, workspace, repo, env, false).block_on()?);
+    let workspace = command
+        .prepare_loaded_workspace(ui, workspace, repo, env, false)
+        .block_on()?;
+    let helper = Rc::new(RepositorySnapshot::capture(workspace)?);
     *cached = Some(helper.clone());
     Ok(helper)
 }

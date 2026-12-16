@@ -33,6 +33,7 @@ enum Message {
         batch: super::history::stream::Batch,
         fill_page: bool,
     },
+    HistoryReload(super::history::Ticket),
     HistoryDone {
         ticket: super::history::Ticket,
         result: Result<String, String>,
@@ -446,7 +447,6 @@ impl Session {
                         self.history_cancel.cancel_current();
                         app.revisions.start_stream(ticket);
                         let (control, receiver) = tokio::sync::mpsc::channel(1);
-                        control.try_send(()).unwrap();
                         self.history_control = Some((ticket.clone(), control));
                         let (output, mut batches) = tokio::sync::mpsc::channel(1);
                         let pages = super::history::native::Pages {
@@ -460,7 +460,7 @@ impl Session {
                         self.next_job = self.next_job.wrapping_add(1);
                         let id = self.next_job;
                         self.spawn_reserved(id, async move {
-                            let (result, ()) = tokio::join!(
+                            let (result, reload) = tokio::join!(
                                 client.read(super::repository::Query::History(query, pages)),
                                 async {
                                     while let Some(event) = batches.recv().await {
@@ -474,14 +474,20 @@ impl Session {
                                                     fill_page,
                                                 }
                                             }
+                                            Event::Reload => return true,
                                             Event::Warning(text) => {
                                                 Message::HistoryWarning { ticket, text }
                                             }
                                         };
                                         drop(sender.send(Completed { id, message }));
                                     }
+                                    false
                                 }
                             );
+                            if reload {
+                                return Message::HistoryReload(ticket);
+                            }
+
                             Message::HistoryDone {
                                 ticket,
                                 result: result
@@ -981,6 +987,11 @@ impl Session {
         match message {
             Message::HistoryBatch { .. } | Message::HistoryWarning { .. } => {
                 unreachable!("stream events are handled before job completion")
+            }
+            Message::HistoryReload(ticket) => {
+                if app.revisions.accepts(&ticket) {
+                    app.reload_history_page();
+                }
             }
             Message::HistoryDone { ticket, result } => {
                 if app.revisions.accepts(&ticket) {

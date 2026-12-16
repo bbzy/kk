@@ -926,6 +926,16 @@ impl App {
         self.refresh_with_minimum(snapshot, self.revisions.rows.len());
     }
 
+    pub(super) fn reload_history_page(&mut self) {
+        // Replace the entire visible prefix, including the requested next page.
+        let minimum = self
+            .revisions
+            .rows
+            .len()
+            .saturating_add(self.log_batch_size().unwrap_or(1));
+        self.request_history(minimum);
+    }
+
     fn refresh_with_minimum(&mut self, snapshot: bool, minimum_rows: usize) {
         self.workspace_jump = None;
         self.pending_search = None;
@@ -937,6 +947,13 @@ impl App {
         if self.oplog.is_some() {
             self.request_oplog();
         }
+        self.request_history(minimum_rows);
+        if snapshot {
+            self.snapshot();
+        }
+    }
+
+    fn request_history(&mut self, minimum_rows: usize) {
         if !self.log_template.is_empty() && !matches!(self.startup, Startup::ReadingOperation) {
             let mut request = backend::log(
                 &self.revisions.revset,
@@ -950,9 +967,6 @@ impl App {
             self.startup = Startup::Complete;
             let ticket = self.revisions.request_recorded_with_minimum(minimum_rows);
             self.read(Read::History(ticket), request);
-        }
-        if snapshot {
-            self.snapshot();
         }
     }
 

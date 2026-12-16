@@ -605,7 +605,8 @@ fn move_a_bookmark_to_an_unbookmarked_cursor_in_the_terminal() {
         start_terminal_with(&env, work.root(), &config, 24, &["-r", "@"]);
     wait_for(&mut master, "DESTINATION");
     master.write_all(b"b").unwrap();
-    wait_for(&mut master, "move 'topic' here");
+    // A differential repaint may reuse the 'e' already on screen in "delete".
+    wait_for(&mut master, "'topic' here");
     master.write_all(b"m\r").unwrap();
     let start = Instant::now();
     loop {
@@ -632,4 +633,67 @@ fn move_a_bookmark_to_an_unbookmarked_cursor_in_the_terminal() {
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(child);
+}
+
+#[test_case::test_case(false)]
+#[test_case::test_case(true)]
+fn idle_history_releases_maintenance_and_reloads_after_fetch(ignore_working_copy: bool) {
+    let env = TestEnvironment::default();
+    let remote = testutils::git::init_bare(env.env_root().join("remote"));
+    testutils::git::add_commit(&remote, "refs/heads/topic", "a", b"1", "FIRST_REMOTE", &[]);
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.run_jj(["remote", "add", "origin", remote.path().to_str().unwrap()])
+        .success();
+    work.run_jj(["describe", "-m", "NEXT_PAGE"]).success();
+    work.run_jj(["new", "-m", "OLD_PAGE"]).success();
+    env.add_config(r#"templates.log = 'description.first_line() ++ "\n"'"#);
+    let config = env.env_root().join("tui");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[askpass]\nenabled = false\n[revisions]\nlog_batch_size = 1\n",
+    )
+    .unwrap();
+    let mut args = vec!["-r", "::@ ~ root()"];
+    if ignore_working_copy {
+        args.push("--ignore-working-copy");
+    }
+    let (mut child, mut master, _slave, _original) =
+        start_terminal_with(&env, work.root(), &config, 18, &args);
+    wait_for(&mut master, "OLD_PAGE");
+    let maintenance = File::options()
+        .read(true)
+        .write(true)
+        .open(work.root().join(".kk/repo/maintenance.lock"))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while let Err(error) = maintenance.try_lock() {
+        assert!(
+            Instant::now() < deadline,
+            "idle history still holds maintenance: {error}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    maintenance.unlock().unwrap();
+
+    work.run_jj(["fetch", "--branch", "topic"]).success();
+    work.run_jj(["--ignore-working-copy", "fetch", "--branch", "topic"])
+        .success();
+    testutils::git::add_commit(
+        &remote,
+        "refs/heads/finite",
+        "b",
+        b"2",
+        "SECOND_REMOTE",
+        &[],
+    );
+    work.run_jj(["fetch", "--branch", "finite", "--depth", "1"])
+        .success();
+    work.run_jj(["describe", "-m", "FRESH_TIP"]).success();
+    master.write_all(b"j").unwrap();
+    wait_for(&mut master, "FRESH_TIP");
+    master.write_all(b"q").unwrap();
+    wait_for(&mut master, "\x1b[?1049l");
+    assert!(child.0.wait().unwrap().success());
 }
