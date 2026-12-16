@@ -2687,7 +2687,7 @@ impl WorkspaceCommandHelper {
         }
         #[cfg(all(feature = "git", feature = "watchman"))]
         if let Some(query) = &self.shared_watchman_query {
-            query.prepare(self);
+            query.prepare(self).await;
         }
         #[cfg(feature = "git")]
         let scope = crate::commands::submodule::owner_scope(self).map_err(|err| RunnerError::EventHandling(Box::new(CliEventHandlerError(err))))?;

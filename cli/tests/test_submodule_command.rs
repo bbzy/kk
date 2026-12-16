@@ -4790,6 +4790,124 @@ fn test_rejects_existing_git_and_unsafe_paths() {
 #[test]
 #[cfg(feature = "watchman")]
 #[ignore = "requires an installed Watchman service"]
+fn test_watchman_snapshot_settings_use_effective_scan_inputs() {
+    let (mut env, url, _) = fixture();
+    env.add_config(
+        "fsmonitor.backend='watchman'\nfsmonitor.watchman.register-snapshot-trigger=false\n\
+         snapshot.max-new-file-size='1MiB'\nsnapshot.auto-track='selected()'\n\
+         fileset-aliases.'selected()'='all()'\nworking-copy.exec-bit-change='auto'\n\
+         ui.conflict-marker-style='diff'\n",
+    );
+    env.add_env_var(
+        "KK_LOG",
+        "jj_cli::commands::submodule::managed_snapshot=debug,jj_local_working_copy::local_working_copy=debug",
+    );
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    watchman_command(&parent, &["submodule", "add", &url, "child"]).success();
+    let child = env.work_dir("parent/child");
+    let hit = "Reusing managed module without opening Git";
+    let owner_hit = "Reusing working-copy snapshot without loading file states";
+    watchman_command(&parent, &["status"]).success();
+    for config in [
+        "ui.color='never'",
+        "ui.color='auto'",
+        "snapshot.max-new-file-size=1048576",
+        "snapshot.auto-track='selected()'",
+    ] {
+        let output = watchman_command(&parent, &["--config", config, "status"]).success();
+        assert!(output.stderr.raw().contains(hit), "{config}: {output}");
+        assert!(output.stderr.raw().contains(owner_hit), "{config}: {output}");
+    }
+    for config in [
+        "snapshot.max-new-file-size=12345",
+        "working-copy.exec-bit-change='ignore'",
+        "ui.conflict-marker-style='git'",
+        "snapshot.auto-track='none()'",
+        "fileset-aliases.'selected()'='none()'",
+    ] {
+        let output = watchman_command(&parent, &["--config", config, "status"]).success();
+        assert!(!output.stderr.raw().contains(hit), "{config}: {output}");
+        assert!(!output.stderr.raw().contains(owner_hit), "{config}: {output}");
+        let reset = watchman_command(&parent, &["status"]).success();
+        assert!(!reset.stderr.raw().contains(hit), "{config}: {reset}");
+        let warm = watchman_command(&parent, &["status"]).success();
+        assert!(warm.stderr.raw().contains(hit), "{warm}");
+    }
+    child.write_file("later", "pending\n");
+    let pin = current(&env, "parent/child");
+    watchman_command(
+        &parent,
+        &["--config", "fileset-aliases.'selected()'='none()'", "status"],
+    )
+    .success();
+    assert_eq!(current(&env, "parent/child"), pin);
+    watchman_command(&parent, &["--config", "ui.color='never'", "status"]).success();
+    assert_module_file(&managed_commit(&env, "parent/child"), "later", b"pending\n");
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_snapshot_settings_keep_legacy_proof_separate() -> testutils::TestResult {
+    let (mut env, url, _) = fixture();
+    env.add_config(
+        "fsmonitor.backend='watchman'\nfsmonitor.watchman.register-snapshot-trigger=false\n",
+    );
+    env.add_env_var("KK_LOG", "jj_cli::commands::submodule::managed_snapshot=debug");
+    let parent = env.work_dir("parent");
+    parent.write_file(".watchmanconfig", "{}\n");
+    watchman_command(&parent, &["submodule", "add", &url, "child"]).success();
+    watchman_command(&parent, &["status"]).success();
+    let hit = "Reusing managed module without opening Git";
+    let warm = watchman_command(&parent, &["status"]).success();
+    assert!(warm.stderr.raw().contains(hit), "{warm}");
+
+    // Reproduce an older writer replacing the sole module record. Even an
+    // otherwise matching proof in the old slot cannot authorize a new hit.
+    let db = rusqlite::Connection::open(parent.root().join(".kk/repo/metadata.db"))?;
+    let read = || -> testutils::TestResult<serde_json::Value> {
+        let bytes: Vec<u8> = db.query_row(
+            "SELECT value FROM metadata_records WHERE kind='snapshot-proof'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(serde_json::from_slice(&bytes)?)
+    };
+    let legacy = read()?["watchman_v3"].take();
+    assert!(legacy["clock"].is_string());
+    assert_eq!(
+        db.execute(
+            "UPDATE metadata_records SET value=? WHERE kind='snapshot-proof'",
+            [serde_json::to_vec(&legacy)?],
+        )?,
+        1
+    );
+    let cold = watchman_command(&parent, &["status"]).success();
+    assert!(!cold.stderr.raw().contains(hit), "{cold}");
+    let mut both = read()?;
+    let updated = both.as_object_mut().unwrap().remove("watchman_v3").unwrap();
+    assert_eq!(updated["clock"], legacy["clock"]);
+    assert_eq!(both, legacy);
+    let warm = watchman_command(&parent, &["status"]).success();
+    assert!(warm.stderr.raw().contains(hit), "{warm}");
+
+    env.work_dir("parent/child")
+        .write_file("file", "new contents\n");
+    let changed = watchman_command(&parent, &["status"]).success();
+    assert!(!changed.stderr.raw().contains(hit), "{changed}");
+    assert_module_file(
+        &managed_commit(&env, "parent/child"),
+        "file",
+        b"new contents\n",
+    );
+    assert!(read()?.get("clock").is_none());
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
 fn test_watchman_snapshot_preflight_reuses_and_invalidates_leaf_results() {
     let (mut env, url, _) = fixture();
     env.add_env_var("KK_TIMESTAMP", "2001-02-03T04:05:06+07:00");
@@ -4825,7 +4943,7 @@ fn test_watchman_snapshot_preflight_reuses_and_invalidates_leaf_results() {
     let key = jj_lib::content_hash::blake2b_hash(&root.as_os_str().as_encoded_bytes().to_vec());
     let cursor = || {
         jj_lib::derived_data::DerivedDataStore::new(root.join(".kk/repo"))
-            .namespace::<Vec<String>>("submodule-snapshots", "watchman-shared-v2")
+            .namespace::<Vec<String>>("submodule-snapshots", "watchman-shared-v3")
             .unwrap()
             .get(&key)
             .unwrap()

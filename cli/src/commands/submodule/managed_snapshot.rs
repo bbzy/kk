@@ -54,7 +54,7 @@ struct Observer<'a> {
     #[cfg(feature = "watchman")]
     query: Option<std::sync::Arc<super::snapshot::SharedQuery>>,
     #[cfg(feature = "watchman")]
-    settings_fingerprint: Vec<u8>,
+    settings_fingerprint: Option<Vec<u8>>,
     #[cfg(feature = "watchman")]
     native_context: Option<jj_lib::submodule::managed_inputs::Context>,
     #[cfg(feature = "watchman")]
@@ -92,6 +92,37 @@ struct SnapshotProof {
     reusable_subtree: bool,
     #[serde(default)]
     native: Option<NativeSnapshot>,
+}
+
+// Both readers must lose their proofs together on checkout, unload or
+// recovery. Keep one metadata record and leave the legacy fields at the
+// top level for older readers, which ignore the new field. They still
+// validate their own settings, coverage, checkout and file-state token.
+#[cfg(feature = "watchman")]
+impl SnapshotProof {
+    fn read(bytes: &[u8]) -> Option<Self> {
+        #[derive(serde::Deserialize)]
+        struct Record {
+            watchman_v3: SnapshotProof,
+        }
+        Some(serde_json::from_slice::<Record>(bytes).ok()?.watchman_v3)
+    }
+
+    fn encode(&self, previous: Option<&[u8]>) -> serde_json::Result<Vec<u8>> {
+        #[derive(serde::Serialize)]
+        struct Record<'a> {
+            #[serde(flatten)]
+            legacy: Option<SnapshotProof>,
+            watchman_v3: &'a SnapshotProof,
+        }
+        let legacy = previous
+            .and_then(|bytes| serde_json::from_slice::<Self>(bytes).ok())
+            .filter(|old| old.clock == self.clock);
+        serde_json::to_vec(&Record {
+            legacy,
+            watchman_v3: self,
+        })
+    }
 }
 
 #[cfg(feature = "watchman")]
@@ -144,6 +175,12 @@ pub(super) async fn observe_all(
         )
         .await?;
     let syncing = parent.command_helper().is_bundle_sync();
+    let tree_settings = TreeStateSettings::try_from_user_settings(parent.settings())?;
+    #[cfg(feature = "watchman")]
+    let settings_fingerprint = parent.shared_watchman_query.as_ref().and_then(|_| {
+        let settings = super::snapshot::snapshot_settings(parent.settings(), &tree_settings)?;
+        Some(jj_lib::content_hash::blake2b_hash(&(settings, syncing)).to_vec())
+    });
     let observer = Observer {
         syncing,
         settings: parent.settings(),
@@ -154,7 +191,7 @@ pub(super) async fn observe_all(
             .map(Path::to_owned),
         registry,
         owner_change: current.change_id().clone(),
-        tree_settings: TreeStateSettings::try_from_user_settings(parent.settings())?,
+        tree_settings,
         tracking_matcher: parent.env().auto_tracking_matcher(ui)?,
         max_new_file_size: parent.env().max_new_file_size()?,
         cache: parent.workspace().metadata_dir().join("managed-cache"),
@@ -170,18 +207,7 @@ pub(super) async fn observe_all(
         #[cfg(feature = "watchman")]
         preloaded_records: std::sync::OnceLock::new(),
         #[cfg(feature = "watchman")]
-        settings_fingerprint: jj_lib::content_hash::blake2b_hash(&(
-            env!("KK_VERSION").to_owned(),
-            syncing,
-            parent
-                .settings()
-                .config()
-                .layers()
-                .iter()
-                .map(|layer| (layer.data.to_string(), format!("{:?}", layer.path)))
-                .collect::<Vec<_>>(),
-        ))
-        .to_vec(),
+        settings_fingerprint,
     };
     let placements: BTreeMap<_, _> = registry.placements(ROOT)?.into_iter().collect();
     let tasks = candidates
@@ -499,11 +525,8 @@ impl Observer<'_> {
             {
                 use jj_local_working_copy::protos::local_working_copy::WatchmanClock;
                 use jj_local_working_copy::protos::local_working_copy::watchman_clock::WatchmanClock as Clock;
-                let proof = scope
-                    .record("snapshot-proof", b"")
-                    .ok()
-                    .flatten()
-                    .and_then(|bytes| serde_json::from_slice::<SnapshotProof>(&bytes).ok());
+                let saved = scope.record("snapshot-proof", b"").ok().flatten();
+                let proof = saved.as_deref().and_then(SnapshotProof::read);
                 let covered = proof.as_ref().is_some_and(|proof| {
                     Some(proof.coverage.as_str()) == query.previous_clock()
                         && fingerprint.as_ref() == Some(&proof.files)
@@ -517,9 +540,6 @@ impl Observer<'_> {
                     {
                         ManagedModuleWorkingCopy::check_directory(&disk)?;
                         let mut proof = proof.expect("covered leaf proof");
-                        let previous = serde_json::to_vec(&proof).map_err(|error| {
-                            user_error_with_message("Failed to encode module snapshot proof", error)
-                        })?;
                         let ignores = base_ignores_for_workspace_with_home(
                             self.home.as_deref(),
                             &disk,
@@ -536,10 +556,10 @@ impl Observer<'_> {
                             )
                         });
                         proof.coverage = query.coverage_clock().to_owned();
-                        let encoded = serde_json::to_vec(&proof).map_err(|err| {
+                        let encoded = proof.encode(saved.as_deref()).map_err(|err| {
                             user_error_with_message("Failed to encode module snapshot proof", err)
                         })?;
-                        if previous != encoded {
+                        if saved.as_ref() != Some(&encoded) {
                             scope
                                 .set_record("snapshot-proof", b"", Some(encoded))
                                 .map_err(|err| {
@@ -557,7 +577,7 @@ impl Observer<'_> {
                     let previous = proof.filter(|_| covered).map(|proof| WatchmanClock {
                         watchman_clock: Some(Clock::StringClock(proof.clock)),
                     });
-                    shared_result = Some((previous, config.clone(), result));
+                    shared_result = Some((query, previous, config.clone(), result));
                 }
             }
             let cache = self.cache.join(jj_lib::hex_util::encode_hex(&id));
@@ -573,7 +593,10 @@ impl Observer<'_> {
                 user_error_with_message("Failed to load managed module file state", err)
             })?;
             #[cfg(feature = "watchman")]
-            if let Some((previous, config, result)) = shared_result {
+            if let Some((query, previous, config, mut result)) = shared_result {
+                if previous.is_none() {
+                    result.0 = query.rescan_clock(module.snapshot_coverage_clock());
+                }
                 module.prepare_shared_watchman_query(previous, config, result);
             }
             let options = SnapshotOptions {
@@ -621,7 +644,8 @@ impl Observer<'_> {
             {
                 use jj_local_working_copy::protos::local_working_copy::watchman_clock::WatchmanClock as Clock;
                 let proof = self.query.as_ref().and_then(|query| {
-                    let Clock::StringClock(clock) = module.snapshot_coverage_clock()?.watchman_clock?
+                    let Clock::StringClock(clock) =
+                        module.snapshot_coverage_clock()?.watchman_clock?
                     else {
                         return None;
                     };
@@ -654,15 +678,15 @@ impl Observer<'_> {
                         native,
                     })
                 });
+                let previous = scope.record("snapshot-proof", b"").map_err(|err| {
+                    user_error_with_message("Failed to read module snapshot proof", err)
+                })?;
                 let encoded = proof
-                    .map(|proof| serde_json::to_vec(&proof))
+                    .map(|proof| proof.encode(previous.as_deref()))
                     .transpose()
                     .map_err(|err| {
                         user_error_with_message("Failed to encode module snapshot proof", err)
                     })?;
-                let previous = scope.record("snapshot-proof", b"").map_err(|err| {
-                    user_error_with_message("Failed to read module snapshot proof", err)
-                })?;
                 if previous != encoded {
                     scope
                         .set_record("snapshot-proof", b"", encoded)
@@ -818,7 +842,7 @@ impl Observer<'_> {
         else {
             return Ok(None);
         };
-        let Some(mut proof) = serde_json::from_slice::<SnapshotProof>(encoded).ok() else {
+        let Some(mut proof) = SnapshotProof::read(encoded) else {
             return Ok(None);
         };
         let Some(native) = proof.native.as_ref() else {
@@ -827,7 +851,10 @@ impl Observer<'_> {
         if (!proof.reusable_leaf && !proof.reusable_subtree)
             || Some(proof.coverage.as_str()) != query.previous_clock()
             || native.change.len() != self.owner_change.as_bytes().len()
-            || self.state_fingerprint_values(disk, collection, token, checkout) != native.state
+            || self
+                .state_fingerprint_values(disk, collection, token, checkout)
+                .as_ref()
+                != Some(&native.state)
             || !native
                 .inputs
                 .matches(context, self.registry.git_store_path(id)?)
@@ -878,7 +905,7 @@ impl Observer<'_> {
         let change = ChangeId::from_bytes(&native.change);
         if proof.coverage != query.coverage_clock() {
             proof.coverage = query.coverage_clock().to_owned();
-            let bytes = serde_json::to_vec(&proof).map_err(|error| {
+            let bytes = proof.encode(Some(encoded)).map_err(|error| {
                 user_error_with_message("Failed to encode module snapshot proof", error)
             })?;
             scope
@@ -900,12 +927,12 @@ impl Observer<'_> {
         disk: &Path,
         scope: &jj_lib::metadata::MetadataScope,
     ) -> Option<String> {
-        Some(self.state_fingerprint_values(
+        self.state_fingerprint_values(
             disk,
             &scope.record("file-collection", b"").ok()??,
             &scope.record("file-cache-token", b"").ok()??,
             &scope.record("module-checkout", b"").ok()??,
-        ))
+        )
     }
 
     #[cfg(feature = "watchman")]
@@ -915,15 +942,17 @@ impl Observer<'_> {
         collection: &[u8],
         token: &[u8],
         checkout: &[u8],
-    ) -> String {
+    ) -> Option<String> {
         let inputs = vec![
-            self.settings_fingerprint.clone(),
+            self.settings_fingerprint.clone()?,
             disk.as_os_str().as_encoded_bytes().to_vec(),
             collection.to_vec(),
             token.to_vec(),
             checkout.to_vec(),
         ];
-        jj_lib::hex_util::encode_hex(&jj_lib::content_hash::blake2b_hash(&inputs))
+        Some(jj_lib::hex_util::encode_hex(
+            &jj_lib::content_hash::blake2b_hash(&inputs),
+        ))
     }
 
     #[cfg(feature = "watchman")]
@@ -942,7 +971,7 @@ impl Observer<'_> {
             return None;
         }
         let inputs = vec![
-            self.settings_fingerprint.clone(),
+            self.settings_fingerprint.clone()?,
             disk.as_os_str().as_encoded_bytes().to_vec(),
             backend.git_repo().config_snapshot().to_bstring().to_vec(),
             ignores.into_bytes(),

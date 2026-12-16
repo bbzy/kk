@@ -15,9 +15,11 @@ use jj_lib::fsmonitor::FsmonitorSettings;
 use jj_lib::fsmonitor::WatchmanConfig;
 use jj_lib::fsmonitor::watchman;
 use jj_lib::local_working_copy::LocalWorkingCopy;
+use jj_lib::local_working_copy::TreeStateSettings;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
+use jj_lib::settings::UserSettings;
 use jj_lib::submodule;
 use jj_lib::submodule::Submodule;
 use jj_lib::submodule::SubmoduleStates;
@@ -35,7 +37,7 @@ use crate::ui::Ui;
 
 pub(super) fn cache(parent: &WorkspaceCommandHelper) -> io::Result<DerivedData<Vec<String>>> {
     DerivedDataStore::new(parent.repo_path().to_owned())
-        .namespace("submodule-snapshots", "watchman-leaf-v4")
+        .namespace("submodule-snapshots", "watchman-leaf-v5")
 }
 
 /// One query captured before any snapshot in an observation pass. A scope may
@@ -68,24 +70,36 @@ impl SharedQuery {
             return None;
         };
         parent.working_copy().downcast_ref::<LocalWorkingCopy>()?;
-        let cache = DerivedDataStore::new(parent.repo_path().to_owned())
-            .namespace("submodule-snapshots", "watchman-shared-v2")
+        let store = DerivedDataStore::new(parent.repo_path().to_owned());
+        let cache = store
+            .namespace("submodule-snapshots", "watchman-shared-v3")
             .ok()?;
         let root = parent.workspace_root().to_owned();
         let canonical_root = root.canonicalize().ok()?;
         let key = jj_lib::content_hash::blake2b_hash(&root.as_os_str().as_encoded_bytes().to_vec())
             .to_vec();
         let record: Option<Vec<String>> = cache.get(&key);
-        // Older records used the same clock for coverage and for the query.
-        // Readers which don't understand the fourth field will do a full scan.
         let (previous_clock, parent_files, parent_clock, previous_cursor) = match record.as_deref()
         {
-            Some([clock, files, state_clock, tail @ ..]) if tail.len() <= 1 => (
+            Some([clock, files, state_clock, cursor]) => (
                 Some(clock.clone()),
                 Some(files.clone()),
                 Some(state_clock.clone()),
-                Some(tail.first().unwrap_or(clock).clone()),
+                Some(cursor.clone()),
             ),
+            // Keep the original reader's cursor intact. It can bound our
+            // query on migration, but never proves coverage for this reader.
+            None => {
+                let legacy = store
+                    .namespace::<Vec<String>>("submodule-snapshots", "watchman-shared-v2")
+                    .ok()
+                    .and_then(|cache| cache.get(&key));
+                let cursor = match legacy.as_deref() {
+                    Some([clock, _, _]) | Some([_, _, _, clock]) => Some(clock.clone()),
+                    _ => None,
+                };
+                (None, None, None, cursor)
+            }
             _ => (None, None, None, None),
         };
         let since = previous_cursor.as_ref().map(|clock| {
@@ -182,7 +196,22 @@ impl SharedQuery {
         &self.clock
     }
 
-    pub(crate) fn prepare(&self, parent: &WorkspaceCommandHelper) {
+    /// A missing proof still requires scanning all files. Across an empty
+    /// interval, keep the existing tree clock as a conservative lower bound
+    /// so a clean scan need not replace the other reader's file-state token.
+    /// Never do this on a fresh Watchman instance or a nonempty delta.
+    pub(super) fn rescan_clock(&self, previous: Option<WatchmanClock>) -> watchman::Clock {
+        if self.owner_managed
+            && self.is_globally_empty()
+            && let Some(clock) = previous
+            && matches!(clock.watchman_clock, Some(ClockValue::StringClock(_)))
+        {
+            return clock.into();
+        }
+        self.result_clock.clone()
+    }
+
+    pub(crate) async fn prepare(&self, parent: &WorkspaceCommandHelper) {
         if parent.workspace_root() != self.root {
             return;
         }
@@ -199,12 +228,13 @@ impl SharedQuery {
             let previous_clock = self.parent_clock.as_ref().map(|clock| WatchmanClock {
                 watchman_clock: Some(ClockValue::StringClock(clock.clone())),
             });
-            local.prepare_shared_watchman_query(
-                previous_clock,
-                self.config.clone(),
-                self.scope_result(&self.root, &self.config, covered)
-                    .unwrap(),
-            );
+            let mut result = self
+                .scope_result(&self.root, &self.config, covered)
+                .unwrap();
+            if !covered && self.owner_managed && self.is_globally_empty() {
+                result.0 = self.rescan_clock(local.snapshot_coverage_clock().await.ok().flatten());
+            }
+            local.prepare_shared_watchman_query(previous_clock, self.config.clone(), result);
             if covered
                 && file_fingerprint(
                     parent.workspace(),
@@ -301,20 +331,53 @@ impl SharedQuery {
     }
 }
 
+/// Bump the contract when scan semantics change incompatibly. Build IDs,
+/// presentation settings and the files that provided a value don't affect
+/// the scan. All three readers must use the same settings here.
+pub(super) fn snapshot_settings(
+    settings: &UserSettings,
+    tree: &TreeStateSettings,
+) -> Option<Vec<u8>> {
+    let mut aliases = Vec::new();
+    // As in load_aliases_map, later declarations can override earlier ones
+    // even if their parameter names differ. Preserve declaration order.
+    for layer in settings.config().layers() {
+        if let Some(table) = layer.look_up_table("fileset-aliases").ok()? {
+            aliases.extend(
+                table
+                    .iter()
+                    .map(|(name, value)| (name.to_owned(), value.to_string())),
+            );
+        }
+    }
+    // TreeStateSettings tolerates an invalid size during checkout. A cached
+    // snapshot must never bypass the error for an invalid tracking limit.
+    tree.max_new_file_size?;
+    let pattern = settings.get_string("snapshot.auto-track").ok()?;
+    let merge = settings.merge_options().ok()?;
+    Some(
+        jj_lib::content_hash::blake2b_hash(&(
+            "watchman-snapshot-v3".to_owned(),
+            format!("{tree:?}"),
+            (pattern, aliases),
+            format!("{merge:?}"),
+        ))
+        .to_vec(),
+    )
+}
+
 /// Configuration and backend snapshots are immutable for this loaded workspace.
 fn configuration_fingerprint(workspace: &Workspace) -> Option<[u8; 64]> {
+    let settings = workspace.settings();
+    let tree = TreeStateSettings::try_from_user_settings(settings).ok()?;
     let mut inputs = vec![
-        env!("KK_VERSION").as_bytes().to_vec(),
+        snapshot_settings(settings, &tree)?,
         workspace
             .workspace_root()
             .as_os_str()
             .as_encoded_bytes()
             .to_vec(),
     ];
-    for layer in workspace.settings().config().layers() {
-        inputs.push(layer.data.to_string().into_bytes());
-        inputs.push(format!("{:?}", layer.path).into_bytes());
-    }
     let backend = jj_lib::git::get_git_backend(workspace.repo_loader().store()).ok()?;
     inputs.push(backend.git_repo().config_snapshot().to_bstring().to_vec());
     Some(jj_lib::content_hash::blake2b_hash(&inputs).into())
