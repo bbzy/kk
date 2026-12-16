@@ -2540,6 +2540,10 @@ impl TreeState {
         } else {
             None
         };
+        let mut ordinary_file_updates = monitor.matcher.is_some()
+            && self.tree.tree_ids().is_resolved()
+            && !policies_changed
+            && submodule_updates.is_empty();
         // A precise notification for existing ordinary files cannot remove an
         // LFS rule. Avoid enumerating the old tree's pointers just to discard
         // them again when writing the manifest. Check the actual updates below.
@@ -2547,9 +2551,7 @@ impl TreeState {
         let ordinary_scan = has_lfs
             && allow_narrowed_scan
             && monitor.ordinary_files_only
-            && !policies_changed
-            && self.tree.tree_ids().is_resolved()
-            && submodule_updates.is_empty()
+            && ordinary_file_updates
             && force_tracking_matcher.visit(RepoPath::root()).is_nothing()
             && !self
                 .file_states
@@ -2744,10 +2746,6 @@ impl TreeState {
             }
         }
         let mut attribute_rules_unchanged = verified_attributes.is_some();
-        let mut ordinary_file_updates = monitor.matcher.is_some()
-            && self.tree.tree_ids().is_resolved()
-            && !policies_changed
-            && submodule_updates.is_empty();
         #[cfg_attr(not(feature = "git"), expect(unused_mut))]
         let mut deleted_files = trace_span!("process deleted tree entries")
             .in_scope(|| HashSet::from_iter(deleted_files_rx));
@@ -2797,6 +2795,7 @@ impl TreeState {
         {
             return Ok(None);
         }
+
         is_dirty |= !deleted_files.is_empty();
         for file in &deleted_files {
             tree_builder.set_or_remove(file.clone(), None);
@@ -3199,6 +3198,7 @@ impl TreeState {
                                 })
                         });
                 }
+
                 let files = FilesMatcher::new(repo_paths);
                 let matcher: Box<dyn Matcher> = if rule_prefixes.is_empty() {
                     Box::new(files)
@@ -5389,6 +5389,7 @@ impl TreeState {
                         .get(&path)
                         .is_none_or(|state| state.is_ordinary_file());
             }
+
             process_diff_entry(path, before, after, lfs_match).await?;
         }
 
@@ -6294,6 +6295,7 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
             {
                 tree_state.snapshot_proof = proof;
             }
+
             self.tree_state_dirty = true;
             stats
         } else {

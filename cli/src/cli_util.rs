@@ -2867,9 +2867,15 @@ impl WorkspaceCommandHelper {
                 if let Some(checkout) = &mut submodule_checkout {
                     crate::commands::submodule::unload_before_checkout(self, checkout).await?;
                 }
+
+                // A path restore can replace files without requesting a revision switch.
                 #[cfg(all(feature = "git", feature = "watchman"))]
-                let coverage = if checkout_requested && !self.snapshotted_submodules.is_empty() {
-                    crate::commands::submodule::snapshot::CheckoutCoverage::capture(self)
+                let coverage = if let Some(checkout) = &submodule_checkout
+                    && maybe_old_wc_commit
+                        .as_ref()
+                        .is_some_and(|old| old.tree_ids() != new_commit.tree_ids())
+                {
+                    crate::commands::submodule::snapshot::CheckoutCoverage::capture(self, checkout)
                 } else {
                     None
                 };
@@ -2893,6 +2899,7 @@ impl WorkspaceCommandHelper {
                 if let Some(checkout) = submodule_checkout {
                     crate::commands::submodule::finish_checkout(ui, self, checkout).await?;
                 }
+
                 #[cfg(all(feature = "git", feature = "watchman"))]
                 if let Some(coverage) = coverage
                     && checkout_stats.updated_files > 0

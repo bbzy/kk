@@ -165,6 +165,7 @@ impl TreeState {
         {
             return None;
         }
+
         // This proof only describes the owner's files. A shared query must
         // independently validate module coverage and the owner's cursor.
         self.snapshot_proof
@@ -207,6 +208,7 @@ impl LocalWorkingCopy {
         if !proof.reusable || !saved.reusable || saved.inputs != proof.inputs {
             return None;
         }
+
         state.watchman_clock.clone()
     }
 

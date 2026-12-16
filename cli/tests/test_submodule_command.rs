@@ -5097,59 +5097,8 @@ fn test_watchman_snapshot_preflight_reuses_and_invalidates_leaf_results() {
     );
 }
 
-#[test]
 #[cfg(feature = "watchman")]
-#[ignore = "requires an installed Watchman service"]
-fn test_watchman_parent_snapshot_ordinary_edits_do_not_copy_lfs_paths() -> testutils::TestResult {
-    let (env, url, _) = fixture();
-    env.add_config(
-        "fsmonitor.backend='watchman'\nfsmonitor.watchman.register-snapshot-trigger=false\n",
-    );
-    let parent = env.work_dir("parent");
-    parent.write_file(".watchmanconfig", "{}\n");
-    watchman_command(&parent, &["submodule", "add", &url, "child"]).success();
-    parent.write_file(".gitattributes", "*.bin filter=lfs -text\n");
-    parent.write_file("data.bin", "payload\n");
-    parent.write_file("ordinary", "original\n");
-    watchman_command(&parent, &["util", "snapshot"]).success();
-    // Changing .gitattributes invalidates the conversion settings. Finish
-    // that rescan before measuring edits with an unchanged policy.
-    parent.write_file("ordinary", "warm\n");
-    watchman_command(&parent, &["util", "snapshot"]).success();
-    let count = || -> rusqlite::Result<i64> {
-        let db = rusqlite::Connection::open(parent.root().join(".kk/repo/metadata.db"))?;
-        db.query_row(
-            "SELECT count(*) FROM metadata WHERE namespace=?1 AND context='v1'
-             AND instr(CAST(value AS TEXT), 'data.bin') > 0",
-            [format!("{}:lfs-path-policies", "0".repeat(32))],
-            |row| row.get(0),
-        )
-    };
-    let before = count()?;
-    for contents in ["first\n", "second\n", "third\n"] {
-        parent.write_file("ordinary", contents);
-        watchman_command(&parent, &["util", "snapshot"]).success();
-        let recorded = watchman_command(
-            &parent,
-            &["--ignore-working-copy", "file", "show", "-r", "@", "ordinary"],
-        )
-        .success();
-        assert_eq!(recorded.stdout.raw(), contents);
-    }
-    assert_eq!(count()?, before);
-    // Removing the rule still needs the prior pointer, even with an ordinary edit.
-    parent.write_file(".gitattributes", "");
-    parent.write_file("ordinary", "fourth\n");
-    watchman_command(&parent, &["util", "snapshot"]).success();
-    assert!(std::fs::read_to_string(parent.root().join(".kklfs"))?.contains("data.bin"));
-    assert_eq!(parent.read_file("data.bin"), "payload\n");
-    Ok(())
-}
-
-#[test]
-#[cfg(feature = "watchman")]
-#[ignore = "requires an installed Watchman service"]
-fn test_watchman_parent_snapshot_after_ordinary_restore() {
+fn watchman_parent_with_child() -> TestEnvironment {
     let (mut env, url, _) = fixture();
     env.add_config(
         "fsmonitor.backend='watchman'\nfsmonitor.watchman.register-snapshot-trigger=false\n",
@@ -5161,24 +5110,113 @@ fn test_watchman_parent_snapshot_after_ordinary_restore() {
     let parent = env.work_dir("parent");
     parent.write_file(".watchmanconfig", "{}\n");
     watchman_command(&parent, &["submodule", "add", &url, "child"]).success();
+    env
+}
+
+#[cfg(feature = "watchman")]
+fn assert_parent_snapshot_file(parent: &crate::common::TestWorkDir, path: &str, expected: &str) {
+    let recorded = watchman_command(
+        parent,
+        &["--ignore-working-copy", "file", "show", "-r", "@", path],
+    )
+    .success();
+    assert_eq!(recorded.stdout.raw(), expected);
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_parent_snapshot_ordinary_edits_do_not_copy_lfs_paths() -> testutils::TestResult {
+    let env = watchman_parent_with_child();
+    let parent = env.work_dir("parent");
+    parent.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    parent.write_file("data.bin", "payload\n");
+    parent.write_file("ordinary", "original\n");
+    parent.write_file("to-delete", "tracked\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    // Changing .gitattributes invalidates the conversion settings. Finish
+    // that rescan before measuring edits with an unchanged policy.
+    parent.write_file("ordinary", "warm\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    let count = || -> rusqlite::Result<i64> {
+        let db = rusqlite::Connection::open(parent.root().join(".kk/repo/metadata.db"))?;
+        db.query_row(
+            "SELECT count(*) FROM metadata WHERE namespace=?1 AND context='v1'
+             AND instr(CAST(value AS TEXT), 'data.bin') > 0",
+            [format!(
+                "{}:lfs-path-policies",
+                jj_lib::hex_util::encode_hex(&jj_lib::metadata::ROOT)
+            )],
+            |row| row.get(0),
+        )
+    };
+    let before = count()?;
+    for contents in ["first\n", "second\n", "third\n"] {
+        parent.write_file("ordinary", contents);
+        watchman_command(&parent, &["util", "snapshot"]).success();
+        assert_parent_snapshot_file(&parent, "ordinary", contents);
+    }
+
+    assert_eq!(count()?, before);
+
+    // The notification names a known ordinary file, but the scan finds a deletion.
+    std::fs::remove_file(parent.root().join("to-delete"))?;
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    let files = watchman_command(&parent, &["--ignore-working-copy", "file", "list"]).success();
+    assert!(!files.stdout.raw().lines().any(|line| line == "to-delete"));
+    assert!(count()? > before, "the fallback must exercise the policy cache");
+
+    // Removing the rule still needs the prior pointer, even with an ordinary edit.
+    parent.write_file(".gitattributes", "");
+    parent.write_file("ordinary", "fourth\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    assert!(std::fs::read_to_string(parent.root().join(".kklfs"))?.contains("data.bin"));
+    assert_eq!(parent.read_file("data.bin"), "payload\n");
+    Ok(())
+}
+
+#[cfg(feature = "watchman")]
+#[test_case(false; "loaded")]
+#[test_case(true; "unloaded")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_parent_snapshot_after_path_restore(unload: bool) {
+    let env = watchman_parent_with_child();
+    let parent = env.work_dir("parent");
+    if unload {
+        watchman_command(&parent, &["submodule", "unload", "child"]).success();
+    }
+
+    parent.write_file("ordinary", "original\n");
+    parent.write_file("other", "untouched\n");
+    watchman_command(&parent, &["new"]).success();
+    parent.write_file("ordinary", "first edit\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    watchman_command(&parent, &["restore", "ordinary"]).success();
+    assert_eq!(parent.read_file("ordinary"), "original\n");
+
+    parent.write_file("other", "after path restore\n");
+    let result = watchman_command(&parent, &["util", "snapshot"]).success();
+    assert!(
+        result.stderr.raw().contains("Using Watchman paths for snapshot"),
+        "{result}"
+    );
+    assert_parent_snapshot_file(&parent, "other", "after path restore\n");
+}
+
+#[test]
+#[cfg(feature = "watchman")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_parent_snapshot_after_ordinary_restore() {
+    let env = watchman_parent_with_child();
+    let parent = env.work_dir("parent");
+    // Restore must replace the rule file. A deletion alone would force a rescan.
+    parent.write_file(".gitignore", "");
     parent.write_file("ordinary", "original\n");
     parent.write_file("other", "untouched\n");
     watchman_command(&parent, &["util", "snapshot"]).success();
-    let op = watchman_command(
-        &parent,
-        &[
-            "--ignore-working-copy",
-            "op",
-            "log",
-            "-n1",
-            "--no-graph",
-            "-T",
-            "id",
-        ],
-    )
-    .success();
+    let op = parent.current_operation_id();
     let restore = || {
-        watchman_command(&parent, &["op", "restore", op.stdout.raw().trim()]).success();
+        watchman_command(&parent, &["op", "restore", &op]).success();
     };
     parent.write_file("ordinary", "first edit\n");
     watchman_command(&parent, &["util", "snapshot"]).success();
@@ -5193,14 +5231,9 @@ fn test_watchman_parent_snapshot_after_ordinary_restore() {
         result.stderr.raw().contains("Reusing managed module without opening Git"),
         "{result}"
     );
-    for (path, expected) in [("ordinary", "second edit\n"), ("other", "concurrent edit\n")] {
-        let recorded = watchman_command(
-            &parent,
-            &["--ignore-working-copy", "file", "show", "-r", "@", path],
-        )
-        .success();
-        assert_eq!(recorded.stdout.raw(), expected);
-    }
+    assert_parent_snapshot_file(&parent, "ordinary", "second edit\n");
+    assert_parent_snapshot_file(&parent, "other", "concurrent edit\n");
+
     // A checkout that changes ignore rules cannot carry the ordinary-file proof.
     parent.write_file(".gitignore", "hidden\n");
     watchman_command(&parent, &["util", "snapshot"]).success();
@@ -5208,12 +5241,8 @@ fn test_watchman_parent_snapshot_after_ordinary_restore() {
     restore();
     let rescan = watchman_command(&parent, &["util", "snapshot"]).success();
     assert!(!rescan.stderr.raw().contains(incremental), "{rescan}");
-    let hidden = watchman_command(
-        &parent,
-        &["--ignore-working-copy", "file", "show", "-r", "@", "hidden"],
-    )
-    .success();
-    assert_eq!(hidden.stdout.raw(), "now visible\n");
+    assert_parent_snapshot_file(&parent, "hidden", "now visible\n");
+
     // Parent and child notifications arriving after an ordinary checkout
     // must both be consumed, despite retaining the old shared cursor.
     restore();
@@ -5223,12 +5252,7 @@ fn test_watchman_parent_snapshot_after_ordinary_restore() {
     env.work_dir("parent/child").write_file("file", "child edit\n");
     parent.write_file("other", "another edit\n");
     watchman_command(&parent, &["util", "snapshot"]).success();
-    let other = watchman_command(
-        &parent,
-        &["--ignore-working-copy", "file", "show", "-r", "@", "other"],
-    )
-    .success();
-    assert_eq!(other.stdout.raw(), "another edit\n");
+    assert_parent_snapshot_file(&parent, "other", "another edit\n");
     assert_module_file(
         &managed_commit(&env, "parent/child"),
         "file",
