@@ -12,7 +12,6 @@ members = [
     "frontend",
     "gen-protos",
     "git-backend",
-    "kk-core",
     "lib",
     "lib/testutils",
     "local-util",

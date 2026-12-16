@@ -19,7 +19,7 @@ mod edit;
 mod list;
 mod object;
 mod search;
-pub(crate) mod show;
+mod show;
 mod track;
 mod untrack;
 

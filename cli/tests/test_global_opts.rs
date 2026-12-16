@@ -628,7 +628,7 @@ fn test_color_ui_messages() {
     test_env.add_config("ui.color = 'always'");
 
     // hint and error
-    let output = test_env.run_jj_in(".", ["-R."]);
+    let output = work_dir.run_jj(["-R."]);
     insta::assert_snapshot!(output, @r#"
     ------- stderr -------
     [1m[38;5;1mError: [39mThe TUI requires an interactive terminal[0m

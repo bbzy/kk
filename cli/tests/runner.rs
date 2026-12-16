@@ -34,7 +34,6 @@ mod test_diff_command;
 mod test_diffedit_command;
 mod test_duplicate_command;
 mod test_edit_command;
-mod test_embedded;
 mod test_evolog_command;
 mod test_file_annotate_command;
 mod test_file_chmod_command;

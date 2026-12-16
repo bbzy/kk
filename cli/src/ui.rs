@@ -413,17 +413,6 @@ impl Ui {
         }
     }
 
-    #[cfg(feature = "git")]
-    pub(crate) fn for_embedded(stdout: OutputBuffer) -> Self {
-        Self {
-            output: UiOutput::Buffered {
-                stdout,
-                stderr: OutputBuffer::default(),
-            },
-            ..Self::null()
-        }
-    }
-
     pub(crate) fn for_tui(
         config: &StackedConfig,
         stdout: OutputBuffer,

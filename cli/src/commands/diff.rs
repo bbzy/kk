@@ -114,23 +114,6 @@ pub(crate) struct DiffArgs {
 }
 
 impl DiffArgs {
-    #[cfg(feature = "git")]
-    pub(crate) fn change(revset: &str) -> Self {
-        Self {
-            revisions: Some(vec![revset.to_owned().into()]),
-            ..Self::default()
-        }
-    }
-
-    #[cfg(feature = "git")]
-    pub(crate) fn comparison(base: &str, target: &str) -> Self {
-        Self {
-            from: Some(base.to_owned().into()),
-            to: Some(target.to_owned().into()),
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn preview(revision: String, path: String) -> Self {
         Self {
             revisions: Some(vec![revision.into()]),
@@ -202,7 +185,8 @@ pub(crate) async fn render(
     .await?;
     Ok(())
 }
-pub(crate) async fn diff_trees(
+
+async fn diff_trees(
     ui: &Ui,
     workspace_command: &WorkspaceCommandHelper,
     args: &DiffArgs,
