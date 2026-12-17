@@ -1,0 +1,11 @@
+[package]
+name = "kk-xxl"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+sha2 = "=0.10.9"

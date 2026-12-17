@@ -1,0 +1,11 @@
+case	mode	stacks	snapshot_working_copy	visit_directory	snapshot_batch	reuse_native_subtree	query_changed_files	metadata::	sqlite	read_commit	write_commit	common_ancestors	merge_commit_trees	statx	cmd_lfs	list_files_cancellable	materialize_cached_lfs	validate_checkout_paths	lfs_checkout_destination	lfs_state::flush	publish_sorted	walCheckpoint	fsync
+S01	none	9	0	3	4	0	0	2	2	0	0	0	0	3	0	0	0	0	0	0	0	0	0
+S01	watchman	2	0	0	0	0	0	1	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+L01	none	14	0	0	0	0	0	1	1	0	0	0	0	6	13	0	0	0	0	0	0	0	0
+L01	watchman	13	0	0	0	0	0	0	1	0	0	0	0	4	13	0	0	0	0	0	0	0	0
+L06	none	42	0	0	0	0	0	16	31	1	0	0	0	1	42	0	0	0	12	0	0	1	1
+L06	watchman	22	0	0	0	0	0	13	16	0	0	0	0	1	22	0	0	0	12	0	0	0	0
+R03	none	144	3	0	2	0	0	26	71	18	38	0	11	5	0	0	0	0	0	35	35	3	3
+R03	watchman	62	0	0	0	0	0	11	18	7	22	0	5	0	0	0	0	0	0	6	6	4	2
+L10	none	12	3	0	2	0	0	2	5	0	2	0	1	0	0	0	0	0	0	2	2	3	2
+L10	watchman	7	0	0	0	0	0	1	2	0	3	0	0	1	0	0	0	0	0	1	1	1	0

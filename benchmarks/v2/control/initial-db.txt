@@ -1,0 +1,3 @@
+/data/tmp/kk-bench-v2/wc/.kk/repo/metadata.db-shm 65536 128 512
+/data/tmp/kk-bench-v2/wc/.kk/repo/metadata.db 613175296 1197616 512
+/data/tmp/kk-bench-v2/wc/.kk/repo/metadata.db-wal 107956392 210864 512

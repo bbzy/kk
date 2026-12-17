@@ -1,0 +1,2 @@
+200000 pointers, 160000 payloads, 40000 missing, 34359738368 logical bytes, 256 gitlinks
+tree 7d59c5cead1b3d3af331646d534cf9817e56d50b, 22 bookmarks restored

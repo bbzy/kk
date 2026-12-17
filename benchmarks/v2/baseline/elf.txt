@@ -1,0 +1,31 @@
+
+Displaying notes found in: .note.ABI-tag
+  Owner                Data size 	Description
+  GNU                  0x00000010	NT_GNU_ABI_TAG (ABI version tag)
+    OS: Linux, ABI: 3.2.0
+
+Displaying notes found in: .note.gnu.build-id
+  Owner                Data size 	Description
+  GNU                  0x00000014	NT_GNU_BUILD_ID (unique build ID bitstring)
+    Build ID: a85f48dbc9b2e25a365357da402583c9e12b3cf6
+
+Displaying notes found in: .gnu.build.attributes
+  Owner                Data size 	Description
+  GA$<version>3a1      0x00000010	OPEN
+    Applies to region from 0xff26c0 to 0xff26e6
+  GA$<version>3a1      0x00000010	OPEN
+    Applies to region from 0 (environ)
+  GA$<version>3a1      0x00000010	OPEN
+    Applies to region from 0x416f554 to 0x416f56a
+  GA$<version>3a1      0x00000010	OPEN
+    Applies to region from 0x416f570 to 0x416f578
+  GA$<version>3a1      0x00000010	OPEN
+    Applies to region from 0xff26f0 to 0xff27a9
+  GA$<version>3a1      0x00000010	OPEN
+    Applies to region from 0 (environ)
+  GA$<version>3a1      0x00000010	OPEN
+    Applies to region from 0 (environ)
+  GA$<version>3a1      0x00000010	OPEN
+    Applies to region from 0x416f56a to 0x416f56f
+  GA$<version>3a1      0x00000010	OPEN
+    Applies to region from 0x416f578 to 0x416f57d

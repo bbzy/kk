@@ -1,0 +1,11 @@
+  158400 initial-cache.txt
+  188568 control/cache-after.txt
+   30168 control/added-cache.txt
+  188568 candidate/cache-after.txt
+   30168 candidate/added-cache.txt
+  595872 total
+5d34ed29fc9b2ae0201297eefd5d51306f3513075de62c3f3b6b98b1ffa8e27e  initial-cache.txt
+f49cc30ba5b57b697bb78e8ffe37eff8a94e3fa3ecd5bf43824dcd4c0e7ca31b  control/cache-after.txt
+3367ba25f2a6ae6566c92d5e5f84fb1cd24f8e3631ce74f8f836c0ab70efebc3  control/added-cache.txt
+f49cc30ba5b57b697bb78e8ffe37eff8a94e3fa3ecd5bf43824dcd4c0e7ca31b  candidate/cache-after.txt
+3367ba25f2a6ae6566c92d5e5f84fb1cd24f8e3631ce74f8f836c0ab70efebc3  candidate/added-cache.txt

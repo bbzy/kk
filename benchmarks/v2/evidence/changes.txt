@@ -1,0 +1,17 @@
+nzksmwwrmxonprnpqkkquonkwusrrsly 99c6c0967e28bcb611c4ca11aba0a7da33f77bef snapshot: keep parent Watchman coverage after path restores with loaded or unloaded modules
+yqzymkktuttvspytrszkkqstkmlllwtr 31888479b60dc9041dbe51e89f28f8560ed27b2c snapshot: reuse tracked ordinary file state and retain parent Watchman coverage on safe checkouts
+ournormnzpwlrnzxrzktzyszsroxunpz 386f06b229f2e2370e10e6eebef6cba13fde9fb5 metadata: checkpoint long WALs on last close without disturbing readers
+lzusxrxzpqlzyzkykvukumtnouwnmokl 39512a5385c5709ea70d20b67901b49fa060e69d snapshot: reuse Watchman coverage across builds and equivalent settings
+pulvvqvttpxqsqooowwtqstmqvqsqltk f9a23947649c88f859339beab27499b88469d07a git-backend: preserve LFS presence in partial trees and stop discovery at pointers
+zomvlwzxotmtzonwpklnsxxzoqslkutv 954e2d5601b65155eeb73634ea3111b466dfb0f9 Let SQLite retire the rewrite log when the last metadata reader closes
+ryuunmlpzzokpxskusznwzvoxmzwsyzr 28dd28f83c806e91cc6b2bf8c2b39f51318b29dd Reuse unresolved parent classifications within a rewrite without storing negatives
+mzptywpmryqkqtunxxukvouppytkqpmq 9790db3bedf8d4c669ae356e1590dbaaa748f8af Stop LFS history discovery when a cached subtree proves presence at the tip
+xrqsvlwwxyyskkmnklpymwppokpulump fc747362234c133ad5e377731f28cf354b1b549f Advance the shared Watchman query after empty snapshots without rewriting module coverage
+pornlwzmktmovzootsmpoysywozskrpl 238716bfc0c85a229c3b9d03669e883455f07b3e Limit cold LFS checkout to requested files without publishing a partial index
+trnlzllmnksuzpmrukqyzlukykwvxmwq 88d6fe4c0eae6e7ffc37dfb9706a870461961a3e Publish rebase commits and trees in protected packs and retain only their heads
+qntvxmzmyzxoslzvxquyquwyxutxlsvx 380967042b9bde44eb49b9016f63f8fe3cc5c38f Resolve and validate LFS checkout destinations once under the workspace lock
+yntxzptnkzmorowvlmnunvmvnkyprosl 9c94ca3b388615eef076f0f578e3f8ebb16d0bab Defer imported LFS discovery and share immutable directory blocks across history
+nvlloqplzrnttqnuyvuwxmokxlkyroop f0e2cc07b070444b4ed02c7d2d2c1929c9c71225 embedded: remove kk-core and the in-process repository API
+lqnxlytszzvrpsrpyymyponwqmtvypmz cc1663092d0b6e267cb7a0cd3df8c0d8c9c0fe19 Stage Git fetches outside workspace locks and publish against fresh repository state
+tuurxpuuusuxmrwmpqzzwmsulywvwtxs a60ff3f54d828622b136ed012bd83d26a908a701 Release maintenance locks between TUI history pages and revalidate cached reads
+zmxsutozkvnvvzxynxzosppxkyrmplnr cdcb102aa9b6040c16d321ba3fe4c810aa3d3436 List missing parent commit IDs in incomplete history errors

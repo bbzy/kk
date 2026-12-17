@@ -1,0 +1,121 @@
+case	mode	i	message
+L03	none	0	Restored 0 cached files from canonical pointers.
+L03	none	1	Restored 0 cached files from canonical pointers.
+L03	none	2	Restored 0 cached files from canonical pointers.
+L03	none	3	Restored 0 cached files from canonical pointers.
+L03	none	4	Restored 0 cached files from canonical pointers.
+L03	none	5	Restored 0 cached files from canonical pointers.
+L03	none	6	Restored 0 cached files from canonical pointers.
+L03	none	7	Restored 0 cached files from canonical pointers.
+L03	none	8	Restored 0 cached files from canonical pointers.
+L03	none	9	Restored 0 cached files from canonical pointers.
+L03	none	10	Restored 0 cached files from canonical pointers.
+L03	none	11	Restored 0 cached files from canonical pointers.
+L03	watchman	0	Restored 0 cached files from canonical pointers.
+L03	watchman	1	Restored 0 cached files from canonical pointers.
+L03	watchman	2	Restored 0 cached files from canonical pointers.
+L03	watchman	3	Restored 0 cached files from canonical pointers.
+L03	watchman	4	Restored 0 cached files from canonical pointers.
+L03	watchman	5	Restored 0 cached files from canonical pointers.
+L03	watchman	6	Restored 0 cached files from canonical pointers.
+L03	watchman	7	Restored 0 cached files from canonical pointers.
+L03	watchman	8	Restored 0 cached files from canonical pointers.
+L03	watchman	9	Restored 0 cached files from canonical pointers.
+L03	watchman	10	Restored 0 cached files from canonical pointers.
+L03	watchman	11	Restored 0 cached files from canonical pointers.
+L04	none	0	Restored 0 cached files from canonical pointers.
+L04	none	1	Restored 0 cached files from canonical pointers.
+L04	none	2	Restored 0 cached files from canonical pointers.
+L04	none	3	Restored 0 cached files from canonical pointers.
+L04	none	4	Restored 0 cached files from canonical pointers.
+L04	none	5	Restored 0 cached files from canonical pointers.
+L04	none	6	Restored 0 cached files from canonical pointers.
+L04	none	7	Restored 0 cached files from canonical pointers.
+L04	none	8	Restored 0 cached files from canonical pointers.
+L04	none	9	Restored 0 cached files from canonical pointers.
+L04	none	10	Restored 0 cached files from canonical pointers.
+L04	none	11	Restored 0 cached files from canonical pointers.
+L04	watchman	0	Restored 0 cached files from canonical pointers.
+L04	watchman	1	Restored 0 cached files from canonical pointers.
+L04	watchman	2	Restored 0 cached files from canonical pointers.
+L04	watchman	3	Restored 0 cached files from canonical pointers.
+L04	watchman	4	Restored 0 cached files from canonical pointers.
+L04	watchman	5	Restored 0 cached files from canonical pointers.
+L04	watchman	6	Restored 0 cached files from canonical pointers.
+L04	watchman	7	Restored 0 cached files from canonical pointers.
+L04	watchman	8	Restored 0 cached files from canonical pointers.
+L04	watchman	9	Restored 0 cached files from canonical pointers.
+L04	watchman	10	Restored 0 cached files from canonical pointers.
+L04	watchman	11	Restored 0 cached files from canonical pointers.
+L05	none	0	Restored 1000 cached files from canonical pointers.
+L05	none	1	Restored 1000 cached files from canonical pointers.
+L05	none	2	Restored 1000 cached files from canonical pointers.
+L05	none	3	Restored 1000 cached files from canonical pointers.
+L05	none	4	Restored 1000 cached files from canonical pointers.
+L05	none	5	Restored 1000 cached files from canonical pointers.
+L05	none	6	Restored 1000 cached files from canonical pointers.
+L05	none	7	Restored 1000 cached files from canonical pointers.
+L05	none	8	Restored 1000 cached files from canonical pointers.
+L05	none	9	Restored 1000 cached files from canonical pointers.
+L05	none	10	Restored 1000 cached files from canonical pointers.
+L05	none	11	Restored 1000 cached files from canonical pointers.
+L05	watchman	0	Restored 1000 cached files from canonical pointers.
+L05	watchman	1	Restored 1000 cached files from canonical pointers.
+L05	watchman	2	Restored 1000 cached files from canonical pointers.
+L05	watchman	3	Restored 1000 cached files from canonical pointers.
+L05	watchman	4	Restored 1000 cached files from canonical pointers.
+L05	watchman	5	Restored 1000 cached files from canonical pointers.
+L05	watchman	6	Restored 1000 cached files from canonical pointers.
+L05	watchman	7	Restored 1000 cached files from canonical pointers.
+L05	watchman	8	Restored 1000 cached files from canonical pointers.
+L05	watchman	9	Restored 1000 cached files from canonical pointers.
+L05	watchman	10	Restored 1000 cached files from canonical pointers.
+L05	watchman	11	Restored 1000 cached files from canonical pointers.
+L06	none	0	Materialized 1000 LFS files.
+L06	none	1	Materialized 1000 LFS files.
+L06	none	2	Materialized 1000 LFS files.
+L06	none	3	Materialized 1000 LFS files.
+L06	none	4	Materialized 1000 LFS files.
+L06	none	5	Materialized 1000 LFS files.
+L06	none	6	Materialized 1000 LFS files.
+L06	none	7	Materialized 1000 LFS files.
+L06	none	8	Materialized 1000 LFS files.
+L06	none	9	Materialized 1000 LFS files.
+L06	none	10	Materialized 1000 LFS files.
+L06	none	11	Materialized 1000 LFS files.
+L06	watchman	0	Materialized 1000 LFS files.
+L06	watchman	1	Materialized 1000 LFS files.
+L06	watchman	2	Materialized 1000 LFS files.
+L06	watchman	3	Materialized 1000 LFS files.
+L06	watchman	4	Materialized 1000 LFS files.
+L06	watchman	5	Materialized 1000 LFS files.
+L06	watchman	6	Materialized 1000 LFS files.
+L06	watchman	7	Materialized 1000 LFS files.
+L06	watchman	8	Materialized 1000 LFS files.
+L06	watchman	9	Materialized 1000 LFS files.
+L06	watchman	10	Materialized 1000 LFS files.
+L06	watchman	11	Materialized 1000 LFS files.
+L08	none	0	Restored 0 cached files from canonical pointers.
+L08	none	1	Restored 0 cached files from canonical pointers.
+L08	none	2	Restored 0 cached files from canonical pointers.
+L08	none	3	Restored 0 cached files from canonical pointers.
+L08	none	4	Restored 0 cached files from canonical pointers.
+L08	none	5	Restored 0 cached files from canonical pointers.
+L08	none	6	Restored 0 cached files from canonical pointers.
+L08	none	7	Restored 0 cached files from canonical pointers.
+L08	none	8	Restored 0 cached files from canonical pointers.
+L08	none	9	Restored 0 cached files from canonical pointers.
+L08	none	10	Restored 0 cached files from canonical pointers.
+L08	none	11	Restored 0 cached files from canonical pointers.
+L08	watchman	0	Restored 0 cached files from canonical pointers.
+L08	watchman	1	Restored 0 cached files from canonical pointers.
+L08	watchman	2	Restored 0 cached files from canonical pointers.
+L08	watchman	3	Restored 0 cached files from canonical pointers.
+L08	watchman	4	Restored 0 cached files from canonical pointers.
+L08	watchman	5	Restored 0 cached files from canonical pointers.
+L08	watchman	6	Restored 0 cached files from canonical pointers.
+L08	watchman	7	Restored 0 cached files from canonical pointers.
+L08	watchman	8	Restored 0 cached files from canonical pointers.
+L08	watchman	9	Restored 0 cached files from canonical pointers.
+L08	watchman	10	Restored 0 cached files from canonical pointers.
+L08	watchman	11	Restored 0 cached files from canonical pointers.

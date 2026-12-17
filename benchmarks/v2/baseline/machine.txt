@@ -1,0 +1,16 @@
+pyanodons
+Linux 6.6.119-49.27.tl4.x86_64 x86_64
+32
+Architecture:                            x86_64
+CPU(s):                                  32
+Model name:                              AMD EPYC 7K62 48-Core Processor
+Thread(s) per core:                      2
+Core(s) per socket:                      16
+Socket(s):                               1
+Hypervisor vendor:                       KVM
+MemTotal:       65312424 kB
+TARGET FSTYPE SOURCE
+/data  ext4   /dev/vdb
+20261122.093329.0
+git version 2.43.7
+0.117.0

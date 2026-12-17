@@ -1,0 +1,2 @@
+The triggering condition was at timestamp=1797494526: opendir(/data/tmp/kk-bench-v2/wc/.kk/repo/store/git/objects/pack/.tmp8IawBv) -> The user limit on the total number of inotify watches was reached; increase the fs.inotify.max_user_watches sysctl
+1600000

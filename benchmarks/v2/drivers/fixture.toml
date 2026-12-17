@@ -1,0 +1,14 @@
+[user]
+name = "Benchmark"
+email = "kk@example.invalid"
+
+[fsmonitor]
+backend = "none"
+
+[fsmonitor.watchman]
+register-snapshot-trigger = false
+
+[ui]
+paginate = "never"
+color = "never"
+

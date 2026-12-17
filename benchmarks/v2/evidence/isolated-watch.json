@@ -1,0 +1,5 @@
+{
+    "version": "20261122.093329.0",
+    "watcher": "inotify",
+    "watch": "/data/tmp/kk-bench-v2/wc"
+}

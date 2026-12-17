@@ -1,0 +1,17 @@
+MainPID=3987447
+User=kkv2mon1217b
+DynamicUser=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+ActiveState=active
+a21ea68ab1c94979ced0ee13168867285cc61b02c8739df640b96b279fbcc6be  monitor-bin
+a21ea68ab1c94979ced0ee13168867285cc61b02c8739df640b96b279fbcc6be  /root/.local/bin/watchman
+{
+    "version": "20261122.093329.0",
+    "sockname": "/data/tmp/kk-bench-v2/daemon/sock",
+    "unix_domain": "/data/tmp/kk-bench-v2/daemon/sock"
+}
+{
+    "version": "20261122.093329.0",
+    "roots": []
+}

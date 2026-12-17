@@ -1,0 +1,4 @@
+root()..main	500000
+::main & merges()	200000
+::main & merges() & empty()	190000
+::main & conflicts()	0
