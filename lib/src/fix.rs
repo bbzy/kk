@@ -145,10 +145,16 @@ where
         files_to_fix: &'a HashSet<FileToFix>,
     ) -> Result<HashMap<&'a FileToFix, FileId>, FixError> {
         let (updates_tx, updates_rx) = channel();
+        let progress = store.progress().start(
+            "Running file fixers",
+            "files",
+            Some(files_to_fix.len() as u64),
+        );
         files_to_fix.into_par_iter().try_for_each_init(
             || updates_tx.clone(),
             |updates_tx, file_to_fix| -> Result<(), FixError> {
                 let result = (self.fix_fn)(store, file_to_fix)?;
+                progress.advance(1);
                 match result {
                     Some(new_file_id) => {
                         updates_tx.send((file_to_fix, new_file_id)).unwrap();
@@ -227,6 +233,11 @@ pub async fn fix_files(
 
     let mut unique_files_to_fix: HashSet<FileToFix> = HashSet::new();
     let mut commit_paths: HashMap<CommitId, HashSet<RepoPathBuf>> = HashMap::new();
+    let progress = repo_mut.store().progress().start(
+        "Selecting files to fix",
+        "commits",
+        Some(commits.len() as u64),
+    );
     for commit in commits.iter().rev() {
         let mut paths: HashSet<RepoPathBuf> = HashSet::new();
 
@@ -308,6 +319,7 @@ pub async fn fix_files(
             }
         }
         commit_paths.insert(commit.id().clone(), paths);
+        progress.advance(1);
     }
 
     tracing::debug!(
@@ -316,6 +328,7 @@ pub async fn fix_files(
         "invoking file fixer on these files:"
     );
 
+    drop(progress);
     // Fix all of the chosen inputs.
     let fixed_file_ids = file_fixer.fix_files(repo_mut.store().as_ref(), &unique_files_to_fix)?;
     tracing::debug!(?fixed_file_ids, "file fixer fixed these files:");

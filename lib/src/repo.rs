@@ -1269,6 +1269,7 @@ impl MutableRepo {
         options: &RewriteRefsOptions,
         callback: impl AsyncFnMut(CommitRewriter) -> BackendResult<()>,
     ) -> BackendResult<()> {
+        let _progress = self.store().progress().stage("Finding descendant commits");
         let descendants = self.find_descendants_for_rebase(roots, immutable).await?;
         self.transform_commits(descendants, new_parents_map, options, callback)
             .await
@@ -1289,6 +1290,11 @@ impl MutableRepo {
         let mut to_visit = self
             .order_commits_for_rebase(commits, new_parents_map)
             .await?;
+        let progress = self.store().progress().start(
+            "Rewriting history",
+            "commits",
+            Some(to_visit.len() as u64),
+        );
         while let Some(old_commit) = to_visit.pop() {
             let parent_ids = new_parents_map
                 .get(old_commit.id())
@@ -1296,6 +1302,7 @@ impl MutableRepo {
             let new_parent_ids = self.new_parents(parent_ids);
             let rewriter = CommitRewriter::new(self, old_commit, new_parent_ids);
             callback(rewriter).await?;
+            progress.advance(1);
         }
         self.update_rewritten_references(options).await?;
         // Since we didn't necessarily visit all descendants of rewritten commits (e.g.

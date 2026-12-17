@@ -164,6 +164,11 @@ pub async fn cmd_workspace_remove(
     #[cfg(feature = "watchman")]
     super::watchman::release_workspace_roots(ui, &paths_to_remove).await?;
 
+    let progress = ui.progress().start(
+        "Removing workspaces",
+        "directories",
+        Some(paths_to_remove.len() as u64),
+    );
     for path in &paths_to_remove {
         if let Err(err) = std::fs::remove_dir_all(path) {
             writeln!(
@@ -179,6 +184,7 @@ pub async fn cmd_workspace_remove(
                 path.display()
             )?;
         }
+        progress.advance(1);
     }
 
     Ok(())

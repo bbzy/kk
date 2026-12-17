@@ -402,6 +402,7 @@ pub(crate) async fn cmd_rebase(
     }
 
     let mut tx = workspace_command.start_transaction();
+    let planning = ui.progress().stage("Planning rebase");
     let mut computed_move = compute_move_commits(tx.repo(), &loc).await?;
     let mut abandoned_report = None;
     if !args.keep_divergent {
@@ -425,6 +426,7 @@ pub(crate) async fn cmd_rebase(
             abandoned_report = Some(report);
         }
     }
+    drop(planning);
     // Only the apply phase owns this command's store. Publish its objects
     // before transaction finalization can check out or expose the new heads.
     const BULK_REBASE: usize = 64;
@@ -442,6 +444,7 @@ pub(crate) async fn cmd_rebase(
     let stats = computed_move.apply(tx.repo_mut(), &rebase_options).await?;
     #[cfg(feature = "git")]
     if let Some(pack) = pack {
+        let _progress = ui.progress().stage("Packing rewritten commits");
         pack.finish()?;
     }
     tx.finish(ui, tx_description(&loc.target)).await?;

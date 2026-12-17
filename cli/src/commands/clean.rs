@@ -107,8 +107,12 @@ pub(crate) async fn cmd_clean(
     } else {
         "Removed"
     };
+    let progress = ui
+        .progress()
+        .start("Scanning ignored files", "matches", None);
     local
         .clean_ignored(&options, |path| {
+            progress.advance(1);
             writeln!(
                 ui.stdout(),
                 "{action} {:?}",

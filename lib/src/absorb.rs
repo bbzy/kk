@@ -131,7 +131,12 @@ pub async fn split_hunks_to_trees(
         Diff::new(left_tree.labels(), right_tree.labels()),
     );
     let mut annotated_file = false;
+    let progress = repo
+        .store()
+        .progress()
+        .start("Analyzing changes to absorb", "files", None);
     while let Some(entry) = diff_stream.next().await {
+        progress.advance(1);
         let left_path = entry.path.source();
         let right_path = entry.path.target();
         let values = entry.values?;

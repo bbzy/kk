@@ -61,8 +61,10 @@ pub(crate) async fn cmd_file_untrack(
     let mut tree_builder = MergedTreeBuilder::new(wc_commit.tree());
     let wc_tree = wc_commit.tree();
     let mut entries = wc_tree.entries_matching(matcher.as_ref());
+    let progress = ui.progress().start("Untracking files", "paths", None);
     while let Some((path, _value)) = entries.next().await {
         tree_builder.set_or_remove(path, None);
+        progress.advance(1);
     }
     let new_tree = tree_builder.write_tree().await?;
     #[cfg(feature = "git")]
@@ -109,6 +111,7 @@ Make sure they're ignored, then try again.",
             locked_ws.locked_wc().reset(&new_commit).await?;
         }
     }
+    drop(progress);
     let num_rebased = tx.repo_mut().rebase_descendants().await?;
     if num_rebased > 0 {
         writeln!(ui.status(), "Rebased {num_rebased} descendant commits.")?;

@@ -16,12 +16,22 @@ pub(in crate::commands::submodule) async fn unload(
         .owner_metadata()
         .unwrap()
         .clone();
+    let wait = parent
+        .settings()
+        .progress()
+        .stage("Waiting for submodule filesystem lock");
     let mut filesystem = ManagedFilesystem::lock(parent.workspace_root(), owner)?;
+    drop(wait);
     let selected = select_retained_paths(parent, &registry, paths).await?;
     for (path, state) in &selected.inactive {
         diagnostics::warn_unmanaged(ui, parent.workspace_root(), path, state)?;
     }
     let mut moves = Vec::new();
+    let progress = ui.progress().start(
+        "Preparing to unload submodules",
+        "submodules",
+        Some(selected.loaded.len() as u64),
+    );
     for (path, id) in &selected.loaded {
         let source = PathBuf::from(path.as_internal_file_string());
         let disk = jj_lib::submodule::child_path(parent.workspace_root(), path)?;
@@ -34,7 +44,9 @@ pub(in crate::commands::submodule) async fn unload(
         ManagedModuleWorkingCopy::check_directory(&disk)?;
         let destination = ManagedModules::unloaded_path(*id);
         moves.push((source, destination));
+        progress.advance(1);
     }
+    drop(progress);
     if moves.is_empty() {
         return Ok(());
     }

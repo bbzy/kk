@@ -21,7 +21,6 @@ use crate::cli_util::CommandHelper;
 use crate::command_error::CommandError;
 use crate::command_error::internal_error;
 use crate::command_error::user_error;
-use crate::progress::ProgressWriter;
 use crate::ui::Ui;
 
 /// Build changed-path index
@@ -48,12 +47,17 @@ pub async fn cmd_debug_index_changed_paths(
         )));
     };
     let index = {
-        let mut progress_writer = ProgressWriter::new(ui, "Indexing commits");
+        let mut indexing = None;
         default_index_store
             .build_changed_path_index_at_operation(repo.op_id(), repo.store(), args.limit, |p| {
-                if let Some(writer) = &mut progress_writer {
-                    writer.display(&format!("{}/{}", p.current, p.total)).ok();
-                }
+                let task = indexing.get_or_insert_with(|| {
+                    ui.progress().start(
+                        "Indexing changed paths",
+                        "commits",
+                        Some(u64::from(p.total)),
+                    )
+                });
+                task.set(u64::from(p.current));
             })
             .await
             .map_err(|err| match err {

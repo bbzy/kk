@@ -1185,7 +1185,11 @@ async fn recover(repo: &Path) -> Result<()> {
 /// recovered before inspection; incompatible or unreachable workspaces fail
 /// preflight without changing the repository.
 pub async fn migrate(settings: &UserSettings, selected: &Path) -> Result<MigrationSummary> {
+    let inspect = settings
+        .progress()
+        .stage("Inspecting repository for migration");
     let imported = plain_git::prepare(settings, selected).await?;
+    drop(inspect);
     let mut result = migrate_with_hook(settings, selected, |_| Ok(())).await?;
     if let Some(imported) = imported {
         imported.finish()?;
@@ -1296,6 +1300,9 @@ async fn migrate_with_hook(
     }
     recover(&repo).await?;
     let repo = workspace_repo(selected)?;
+    let inspection_phase = settings
+        .progress()
+        .stage("Checking workspaces for migration");
     let inspection = inspect_with_access(settings, &repo, selected, true).await?;
     let _locks = lock_paths(&repo, inspection.workspaces.values().cloned())?;
     let current = inspect(settings, &repo, selected).await?;
@@ -1310,6 +1317,7 @@ async fn migrate_with_hook(
         );
     }
     drop(current);
+    drop(inspection_phase);
 
     let changed = inspection.changed();
     let roots: Vec<_> = inspection.workspaces.into_values().collect();
@@ -1366,6 +1374,7 @@ async fn migrate_with_hook(
         metadata_roots: inspection.metadata_roots,
         pointers: inspection.pointers,
     };
+    let _progress = settings.progress().stage("Migrating repository metadata");
     write_journal(&repo, &journal)?;
     let result = async {
         apply(&repo, &journal, &mut hook).await?;

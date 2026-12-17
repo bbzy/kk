@@ -174,6 +174,11 @@ pub async fn collect(
         .collect::<Vec<_>>();
     backend.gc(&heads, now).await.map_err(io::Error::other)?;
     let mut retained = BTreeMap::from([(ROOT, RetainedObjects::scan(backend)?)]);
+    let progress = repo.store().progress().start(
+        "Collecting submodule objects",
+        "submodules",
+        Some(ordered.len() as u64),
+    );
     for (module, store, pins) in &mut ordered {
         let backend = get_git_backend(store).map_err(io::Error::other)?;
         let git = backend.git_repo();
@@ -196,8 +201,10 @@ pub async fn collect(
             .map_err(io::Error::other)?;
         let objects = RetainedObjects::scan(backend)?;
         retained.insert(module.id, objects);
+        progress.advance(1);
     }
 
+    drop(progress);
     // Configured storage can overlap between root and module stores. No payload
     // deletion is safe until every native store has been scanned successfully.
     let mut payloads_to_keep = RetainedObjects::default();

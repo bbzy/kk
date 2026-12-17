@@ -151,6 +151,11 @@ pub(in crate::commands::submodule) async fn remove(
     let mut declarations = jj_lib::submodule::ModulesFile::load(parent.workspace_root())?;
     let mut states = jj_lib::submodule::SubmoduleStates::load_managed(&registry.scope(ROOT))?;
     let mut plan = RemovalPlan::default();
+    let progress = ui.progress().start(
+        "Checking submodules for removal",
+        "submodules",
+        Some(selected.len() as u64),
+    );
     for module in &selected {
         let disk = jj_lib::submodule::child_path(parent.workspace_root(), &module.path)?;
         plan.add(
@@ -160,12 +165,14 @@ pub(in crate::commands::submodule) async fn remove(
             disk,
         )
         .await?;
+        progress.advance(1);
     }
     let RemovalPlan {
         identities,
         cleanup,
         moves,
     } = plan;
+    drop(progress);
     for (_, destination) in &moves {
         std::fs::create_dir_all(parent.workspace_root().join(destination.parent().unwrap()))?;
     }

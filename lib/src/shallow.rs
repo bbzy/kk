@@ -149,6 +149,11 @@ pub async fn preserve_patches(
         .then(|| crate::default_index::DefaultMutableIndex::for_store(store));
     let mut patches = Vec::new();
     let mut roots = Vec::new();
+    let progress = store.progress().start(
+        "Preserving boundary patches",
+        "commits",
+        Some(candidates.len() as u64),
+    );
     for id in candidates {
         let commit = store.get_commit_async(id).await?;
         let baseline = match index {
@@ -159,7 +164,9 @@ pub async fn preserve_patches(
         };
         roots.extend(baseline.object_ids(store.commit_id_length())?);
         patches.push((id, baseline));
+        progress.advance(1);
     }
+    drop(progress);
     crate::git_backend::tree_objects(&backend.git_repo(), roots)?;
     for (id, baseline) in patches {
         baseline.save(backend, id)?;
@@ -199,6 +206,10 @@ pub(crate) async fn collect_history_cancellable(
         pending.extend(backend.legacy_history_roots()?);
     }
     let mut history = BTreeMap::new();
+    let progress = repo
+        .store()
+        .progress()
+        .start("Scanning history", "commits", None);
     while let Some(id) = pending.pop() {
         check()?;
         if id == *repo.store().root_commit_id() || history.contains_key(&id) {
@@ -219,6 +230,7 @@ pub(crate) async fn collect_history_cancellable(
                 timestamp: commit.committer().timestamp.timestamp.0,
             },
         );
+        progress.advance(1);
     }
     Ok(history)
 }

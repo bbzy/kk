@@ -2279,6 +2279,7 @@ impl TreeState {
         &self,
         config: &WatchmanConfig,
     ) -> Result<(watchman::Clock, Option<Vec<PathBuf>>), TreeStateError> {
+        let _progress = self.store.progress().stage("Querying Watchman");
         snapshot_preflight::query_watchman(
             &self.working_copy_path,
             &self.state_path,
@@ -2343,7 +2344,20 @@ impl TreeState {
             self.next_snapshot_mtime = Some(self.managed_snapshot_boundary());
         }
         let was_validated = self.file_states.snapshot_validated;
-        let (is_dirty, stats) = self.snapshot_files(options).await?;
+        // Explicit track/untrack and managed modules can snapshot without a
+        // caller-supplied path callback. Use the same counter in that case.
+        let (is_dirty, stats) = if options.progress.is_none() && self.store.progress().is_enabled()
+        {
+            let scan = self.store.progress().start("Snapshotting", "files", None);
+            let on_path = |_: &RepoPath| scan.advance(1);
+            self.snapshot_files(&SnapshotOptions {
+                progress: Some(&on_path),
+                ..options.clone()
+            })
+            .await?
+        } else {
+            self.snapshot_files(options).await?
+        };
         #[cfg(feature = "git")]
         {
             // Read-only discovery can rebuild missing derived summaries even
@@ -4587,6 +4601,7 @@ impl TreeState {
             self.snapshot_proof = None;
         }
         let tree = self.tree.clone();
+        let _progress = self.store.progress().stage("Updating sparse checkout");
         let old_matcher = PrefixMatcher::new(&self.sparse_patterns);
         let new_matcher = PrefixMatcher::new(&sparse_patterns);
         let added_matcher = DifferenceMatcher::new(&new_matcher, &old_matcher);
@@ -4639,6 +4654,10 @@ impl TreeState {
         preserve_coverage: bool,
         groups: Vec<Vec<RepoPathBuf>>,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
+        let updates = self
+            .store
+            .progress()
+            .start("Updating working copy", "files", None);
         let state = &*self;
         let stop = AtomicBool::new(false);
         let cancelled = &stop;
@@ -4650,6 +4669,7 @@ impl TreeState {
             };
         let results = std::thread::scope(|scope| {
             let mut workers = Vec::new();
+            let updates = &updates;
             for paths in groups {
                 let worker = std::thread::Builder::new()
                     .spawn_scoped(scope, move || {
@@ -4663,6 +4683,7 @@ impl TreeState {
                                     &selection,
                                     preserve_coverage,
                                     Some(cancelled),
+                                    updates,
                                 )
                                 .block_on()
                         };
@@ -4877,6 +4898,10 @@ impl TreeState {
         matcher: &dyn Matcher,
         preserves_coverage: bool,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
+        let updates = self
+            .store
+            .progress()
+            .start("Updating working copy", "files", None);
         #[cfg(all(unix, feature = "git"))]
         if old_tree.tree_ids().as_resolved() == Some(self.store.empty_tree_id())
             && new_tree.tree_ids().is_resolved()
@@ -4891,7 +4916,14 @@ impl TreeState {
             return result;
         }
         let changes = self
-            .update_files(old_tree, new_tree, matcher, preserves_coverage, None)
+            .update_files(
+                old_tree,
+                new_tree,
+                matcher,
+                preserves_coverage,
+                None,
+                &updates,
+            )
             .await?;
         let mut stats = changes.stats;
         let coverage = changes.preserves_coverage;
@@ -4909,7 +4941,14 @@ impl TreeState {
         let retry = if !changes.deleted.is_empty() && !restore.is_empty() {
             let selection = FilesMatcher::new(restore);
             let retry = self
-                .update_files(&self.store.empty_merged_tree(), new_tree, &selection, false, None)
+                .update_files(
+                    &self.store.empty_merged_tree(),
+                    new_tree,
+                    &selection,
+                    false,
+                    None,
+                    &updates,
+                )
                 .await?;
             stats.skipped_files = stats.skipped_files - blocked_count + retry.stats.skipped_files;
             Some(retry)
@@ -4931,6 +4970,7 @@ impl TreeState {
         matcher: &dyn Matcher,
         mut preserves_coverage: bool,
         cancelled: Option<&AtomicBool>,
+        updates: &jj_core::progress::Task,
     ) -> Result<CheckoutChanges, CheckoutError> {
         // TODO: maybe it's better not include the skipped counts in the "intended"
         // counts
@@ -4977,6 +5017,7 @@ impl TreeState {
                                             after: MaterializedTreeValue,
                                             lfs_match: Option<bool>|
                -> Result<(), CheckoutError> {
+            updates.advance(1);
             let apply_eol_conversion = !lfs_match.unwrap_or(false);
             if after.is_absent() {
                 stats.removed_files += 1;
@@ -5722,12 +5763,14 @@ impl WorkingCopy for LocalWorkingCopy {
     }
 
     async fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
+        let waiting = self.store.progress().stage("Waiting for working copy lock");
         let lock_path = self.state_path.join("working_copy.lock");
         let lock = FileLock::lock(lock_path).map_err(|err| WorkingCopyStateError {
             message: "Failed to lock working copy".to_owned(),
             err: err.into(),
         })?;
 
+        drop(waiting);
         let wc = Self {
             store: self.store.clone(),
             working_copy_path: self.working_copy_path.clone(),

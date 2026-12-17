@@ -443,6 +443,10 @@ async fn process_commits(
     // domain=merges() would pick up almost nothing because merge revisions
     // are usually empty. Perhaps, we want to query `files(file_path,
     // within_sub_graph=domain)`, not `domain & files(file_path)`.
+    let progress = repo
+        .store()
+        .progress()
+        .start("Annotating file", "commits", None);
     let heads = RevsetExpression::commits(state.commit_source_map.keys().cloned().collect());
     let revset = heads
         .union(&domain.intersection(&heads.ancestors()).filtered(predicate))
@@ -478,6 +482,7 @@ async fn process_commits(
             break;
         };
         process_commit(&mut prefetcher, state, &commit_id, &edge_list).await?;
+        progress.advance(1);
         debug_assert_eq!(
             state.num_empty_sources,
             state

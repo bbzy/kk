@@ -1013,6 +1013,11 @@ pub async fn duplicate_commits(
 
     // Topological order ensures that any parents of the original commit are
     // either not in `target_commits` or were already duplicated.
+    let progress = mut_repo.store().progress().start(
+        "Duplicating commits",
+        "commits",
+        Some(target_commit_ids.len() as u64),
+    );
     for original_commit_id in target_commit_ids.iter().rev() {
         let original_commit = mut_repo
             .store()
@@ -1046,6 +1051,7 @@ pub async fn duplicate_commits(
             original_commit_id.clone(),
             new_commit_builder.write().await?,
         );
+        progress.advance(1);
     }
 
     // Replace the original commit IDs in `target_head_ids` with the duplicated
@@ -1115,6 +1121,11 @@ pub async fn duplicate_commits_onto_parents(
 
     // Topological order ensures that any parents of the original commit are
     // either not in `target_commits` or were already duplicated.
+    let progress = mut_repo.store().progress().start(
+        "Duplicating commits",
+        "commits",
+        Some(target_commits.len() as u64),
+    );
     for original_commit_id in target_commits.iter().rev() {
         let original_commit = mut_repo
             .store()
@@ -1143,6 +1154,7 @@ pub async fn duplicate_commits_onto_parents(
             original_commit_id.clone(),
             new_commit_builder.write().await?,
         );
+        progress.advance(1);
     }
 
     Ok(DuplicateCommitsStats {

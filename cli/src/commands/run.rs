@@ -896,6 +896,12 @@ pub async fn cmd_run(
     // Drive the producer (run_inner) and consumer (receive loop) concurrently
     // so that each subprocess's output is emitted as soon as it finishes rather
     // than after all subprocesses complete.
+    let passthrough = args.passthrough.then(|| ui.suspend_progress());
+    let progress = ui.progress().start(
+        "Running commands",
+        "commits",
+        Some(resolved_commits.len() as u64),
+    );
     futures::try_join!(
         async {
             run_inner(
@@ -915,6 +921,7 @@ pub async fn cmd_run(
         },
         async {
             while let Some(res) = receiver.recv().await {
+                progress.advance(1);
                 if res.skipped {
                     writeln!(
                         ui.status(),
@@ -963,6 +970,8 @@ pub async fn cmd_run(
         },
     )?;
 
+    drop(progress);
+    drop(passthrough);
     // The operation was a no-op, bail.
     if args.ignore_changes || rewritten_commits.is_empty() {
         tx.finish(ui, "run: nothing changed").await?;

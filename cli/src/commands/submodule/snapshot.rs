@@ -115,6 +115,10 @@ impl SharedQuery {
             }
             .into()
         });
+        let _progress = parent
+            .settings()
+            .progress()
+            .stage("Querying Watchman for submodules");
         let result = match watchman::query_changed_files(&root, &config, since).await {
             Ok(result) => result,
             Err(err) => {
@@ -1013,6 +1017,10 @@ pub(super) async fn observe_all(
             }
         }
         let (indices, requests): (Vec<_>, Vec<_>) = independent.into_iter().unzip();
+        let _progress = parent
+            .settings()
+            .progress()
+            .stage("Querying Watchman for submodules");
         for (index, result) in indices
             .into_iter()
             .zip(watchman::query_changed_files_many(requests).await)
@@ -1057,6 +1065,10 @@ pub(super) async fn snapshot_before_checkout(
         && files == record.files
         && let Some(metadata) = metadata_fingerprint(workspace).await
     {
+        let _progress = parent
+            .settings()
+            .progress()
+            .stage("Querying Watchman for submodules");
         let query = watchman::query_changed_files(
             workspace.workspace_root(),
             &config,

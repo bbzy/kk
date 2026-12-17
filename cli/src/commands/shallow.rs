@@ -149,6 +149,7 @@ async fn shallow_at_impl(
             "Shallow requires the current operation and all working-copy baselines",
         ));
     }
+    let _progress = ui.progress().stage("Analyzing shallow history");
     // Loading acquires the same repository lock held by other CLI commands.
     // Do not snapshot: maintenance never changes workspace files or revisions.
     let (settings, _) = command.settings_for_new_workspace(ui, root)?;
@@ -383,6 +384,7 @@ async fn shallow_at_impl(
         }
         locked_workspaces.push(locked);
     }
+    let _progress = ui.progress().stage("Applying shallow history");
     jj_lib::patch::verify_saved(backend, &journal.patch_commits)?;
     let mut state = backend.history_state()?.clone();
 

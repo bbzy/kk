@@ -257,6 +257,11 @@ pub(super) async fn observe_all(
         )?;
         Ok(())
     };
+    let progress = ui.progress().start(
+        "Snapshotting submodules",
+        "submodules",
+        Some(tasks.len() as u64),
+    );
     let results = if workers == 1 {
         let mut results = Vec::with_capacity(tasks.len());
         for task in &tasks {
@@ -265,10 +270,11 @@ pub(super) async fn observe_all(
                     .snapshot_module(task.id, task.disk.clone(), &report)
                     .await?,
             );
+            progress.advance(1);
         }
         results
     } else {
-        observer.snapshot_batch(&tasks, workers, &report)?
+        observer.snapshot_batch(&tasks, workers, &report, &progress)?
     };
     let mut observations = Vec::with_capacity(tasks.len());
     for (task, actual) in tasks.iter().zip(results) {
@@ -315,6 +321,7 @@ impl Observer<'_> {
         tasks: &[ModuleTask],
         workers: usize,
         emit: &Report<'_>,
+        progress: &jj_lib::progress::Task,
     ) -> Result<Vec<ModuleSnapshot>, CommandError> {
         #[cfg(feature = "watchman")]
         self.preloaded_records
@@ -351,6 +358,7 @@ impl Observer<'_> {
                             task.disk.clone(),
                             &report,
                         ));
+                        progress.advance(1);
                         // A receiver only disappears while the observation unwinds.
                         drop(sender.send(SnapshotMessage::Finished(result)));
                     }

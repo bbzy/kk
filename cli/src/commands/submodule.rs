@@ -54,7 +54,6 @@ use crate::command_error::user_error;
 use crate::formatter::FormatterExt as _;
 use crate::git_util::GitSubprocessUi;
 use crate::git_util::load_git_import_options;
-use crate::progress::ProgressWriter;
 use crate::ui::Ui;
 
 mod managed_commands;
@@ -141,6 +140,13 @@ pub(crate) async fn cmd_submodule(
     command: &CommandHelper,
     args: &SubmoduleCommand,
 ) -> Result<(), CommandError> {
+    let _progress = ui.progress().stage(match args {
+        SubmoduleCommand::Add(_) => "Adding submodule",
+        SubmoduleCommand::Load(_) => "Loading submodules",
+        SubmoduleCommand::Unload(_) => "Unloading submodules",
+        SubmoduleCommand::Remove(_) => "Removing submodules",
+        SubmoduleCommand::List(_) => "Inspecting submodules",
+    });
     let mut parent = command.workspace_helper(ui).await?;
     if owner_scope(&parent)?.is_some() {
         if let SubmoduleCommand::Add(args) = args {
@@ -285,19 +291,19 @@ pub(crate) async fn shallow_submodules(
 
         if !owner_pins.contains_key(owner.repo_path()) {
             writeln!(
-                ui.status(),
+                ui.progress_status(),
                 "Scanning submodule references in {}...",
                 owner.workspace_root().display()
             )?;
             let mut pins = submodule::PinCollector::default();
             let history = jj_lib::shallow::collect_history(owner.repo()).await?;
-            let mut progress = ProgressWriter::new(ui, "Scanning history:");
-            for (index, id) in history.keys().enumerate() {
-                if let Some(progress) = &mut progress {
-                    progress.display(&format!("{}/{} commits", index, history.len()))?;
-                }
+            let progress =
+                ui.progress()
+                    .start("Scanning history", "commits", Some(history.len() as u64));
+            for id in history.keys() {
                 pins.collect(&owner.repo().store().get_commit(id)?.tree())
                     .await?;
+                progress.advance(1);
             }
             drop(progress);
             writeln!(ui.status(), "Scanned {} commits.", history.len())?;

@@ -42,6 +42,7 @@ pub async fn cmd_util_gc(ui: &mut Ui, command: &CommandHelper) -> Result<(), Com
             "Cannot garbage collect from a non-head operation",
         ));
     }
+    let _progress = ui.progress().stage("Collecting unused objects");
     let workspace_command = command.workspace_helper(ui).await?;
 
     #[cfg(feature = "git")]
@@ -89,6 +90,9 @@ async fn collect_git(
     let mut lifecycle_locks = Vec::new();
     // Acquire every repository lock and validate layouts before collecting anything.
     let paths = submodule::stored_repositories(&root)?;
+    let scan = ui
+        .progress()
+        .stage("Checking repositories for garbage collection");
     for path in &paths {
         let lock = jj_lib::lock::FileLock::try_lock(
             path.parent()
@@ -119,8 +123,14 @@ async fn collect_git(
         ));
     }
 
+    drop(scan);
     let mut objects = BTreeMap::<PathBuf, RetainedObjects>::new();
     let mut payloads = 0;
+    let progress = ui.progress().start(
+        "Collecting unused objects",
+        "repositories",
+        Some(targets.len() as u64),
+    );
     for (path, repo, candidate) in &targets {
         if let Some(candidate) = candidate {
             submodule::gc::synchronize_pins(repo, &objects[candidate.owner()])?;
@@ -140,7 +150,9 @@ async fn collect_git(
             payloads += retained.collect_payloads(backend)?;
             objects.insert(path.clone(), retained);
         }
+        progress.advance(1);
     }
+    drop(progress);
 
     let mut protected = BTreeSet::new();
     let mut repositories = 0;

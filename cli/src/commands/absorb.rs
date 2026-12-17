@@ -172,6 +172,7 @@ pub(crate) async fn cmd_absorb(
         AbsorbSource::from_commit(repo, source_commit.clone()).await?
     };
 
+    let _progress = ui.progress().stage("Absorbing changes");
     let (tx, stats, forward) = if let Some(path) = forward_path {
         let plan = path.prepare(repo, &source, &matcher).await?;
         print_skipped_paths(ui, &workspace_command, &plan.skipped_paths)?;

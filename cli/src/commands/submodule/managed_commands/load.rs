@@ -499,6 +499,10 @@ async fn load_impl(
     let mut staged = Vec::new();
     let mut targets = Vec::new();
     let mut states = std::collections::HashMap::new();
+    let total = (!recursive).then_some(selected.len() as u64);
+    let progress = ui
+        .progress()
+        .start("Loading submodules", "submodules", total);
     while let Some(selection) = selected.pop_front() {
         let LoadSelection {
             parent: declaring_parent,
@@ -728,6 +732,7 @@ async fn load_impl(
                 });
             }
         }
+        progress.advance(1);
         if unchanged {
             continue;
         }
@@ -751,6 +756,7 @@ async fn load_impl(
         }
     }
     validate_selection(&found)?;
+    drop(progress);
     for (id, state) in states {
         state.save_managed(&registry.scope(id))?;
     }
@@ -846,7 +852,12 @@ pub(in crate::commands::submodule) async fn restore_cached(
         .owner_metadata()
         .unwrap()
         .clone();
+    let wait = parent
+        .settings()
+        .progress()
+        .stage("Waiting for submodule filesystem lock");
     let mut filesystem = ManagedFilesystem::lock(parent.workspace_root(), owner)?;
+    drop(wait);
     let placements = registry
         .placements(ROOT)?
         .into_iter()

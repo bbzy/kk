@@ -221,7 +221,12 @@ pub(crate) async fn reconcile_managed(
             }
             batch.push((parent, path, module));
         }
+        let wait = workspace
+            .settings()
+            .progress()
+            .stage("Waiting for submodule filesystem lock");
         let mut filesystem = ManagedFilesystem::lock(workspace.workspace_root(), owner.clone())?;
+        drop(wait);
         let mut states = BTreeMap::new();
         for (parent, path, module) in batch {
             if ManagedModuleWorkingCopy::checkout_state(&registry.scope(module))?.is_some() {
@@ -300,7 +305,12 @@ pub(in crate::commands) async fn prune_managed(
         .owner_metadata()
         .unwrap()
         .clone();
+    let wait = workspace
+        .settings()
+        .progress()
+        .stage("Waiting for submodule filesystem lock");
     let mut filesystem = ManagedFilesystem::lock(workspace.workspace_root(), owner.clone())?;
+    drop(wait);
     for module in unloaded {
         ManagedModuleWorkingCopy::set_loaded(&registry.scope(module), false)?;
     }

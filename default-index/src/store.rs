@@ -335,7 +335,11 @@ impl DefaultIndexStore {
         let mut parent_op = None;
         let mut maybe_parent_index = None;
         let mut ancestors = pin!(op_walk::walk_ancestors(slice::from_ref(operation)));
+        let scan = store
+            .progress()
+            .start("Scanning operations to index", "operations", None);
         while let Some(op) = ancestors.next().await {
+            scan.advance(1);
             let op = op?;
             match self.load_index_at_operation(op.id(), field_lengths) {
                 Ok(index) => {
@@ -417,6 +421,10 @@ impl DefaultIndexStore {
             |_| panic!("graph has cycle"),
         )
         .await?;
+        let progress =
+            store
+                .progress()
+                .start("Indexing history", "commits", Some(commits.len() as u64));
         for (CommitByCommitterTimestamp(commit), op_id) in commits.iter().rev() {
             mutable_index.add_commit(commit).await.map_err(|source| {
                 DefaultIndexStoreError::IndexCommits {
@@ -424,6 +432,7 @@ impl DefaultIndexStore {
                     source,
                 }
             })?;
+            progress.advance(1);
         }
 
         Ok(mutable_index)
