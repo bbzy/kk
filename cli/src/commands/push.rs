@@ -351,6 +351,7 @@ pub async fn cmd_push(
     if !args.delete.is_empty() {
         let settings = GitSettings::from_settings(tx.settings())?;
         for remote in &matching_remotes {
+            let _progress = ui.progress().stage("Querying remote branches");
             let updates = git::query_remote_branch_deletions(
                 tx.repo(),
                 settings.to_subprocess_options(),
@@ -716,6 +717,7 @@ pub async fn cmd_push(
         if plan.is_unchanged() {
             continue;
         }
+        let _push = ui.progress().stage("Pushing Git references");
         let push_stats = git::push_refs(
             tx.repo_mut(),
             git_settings.to_subprocess_options(),

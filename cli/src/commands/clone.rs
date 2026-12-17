@@ -390,12 +390,15 @@ async fn fetch_new_remote(
     let mut tx = workspace_command.start_transaction();
     let (default_branch, import_stats) = {
         let mut git_fetch = GitFetch::new(tx.repo_mut(), subprocess_options, &import_options)?;
+        let transfer = ui.progress().stage("Cloning Git repository");
         git_fetch.fetch_initial(
             remote_name,
             ref_expr,
             &mut GitSubprocessUi::new(ui),
             depth.map(git::GitFetchDepth::Depth),
         )?;
+        drop(transfer);
+        let _import = ui.progress().stage("Importing Git references");
         let import_stats = git_fetch.import_refs_for_clone().await?;
 
         let default_branch = git_fetch.get_default_branch(remote_name)?;

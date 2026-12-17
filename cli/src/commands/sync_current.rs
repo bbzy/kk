@@ -55,6 +55,7 @@ pub(crate) fn cmd_sync_current(
                 .get_wc_commit()
                 .await?
                 .ok_or_else(|| user_error("Source workspace has no current commit"))?;
+            let _progress = ui.progress().stage("Preparing current revision");
             let plan = SyncPlan::prepare_current(
                 workspace.repo().as_ref(),
                 &commit,
@@ -230,6 +231,11 @@ async fn collect_lfs(
         }
         Err(err) => return Err(err.into()),
     };
+    let progress = input.store().progress().start(
+        "Checking cached LFS objects",
+        "files",
+        Some(entries.len() as u64),
+    );
     for entry in entries {
         let path = entry
             .path
@@ -254,6 +260,7 @@ async fn collect_lfs(
                 path.as_internal_file_string(),
             ));
         }
+        progress.advance(1);
     }
     Ok(())
 }

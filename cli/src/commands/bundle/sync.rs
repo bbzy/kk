@@ -180,6 +180,7 @@ async fn bounded_io<T>(operation: impl Future<Output = io::Result<T>>) -> io::Re
 async fn copy_transfer(
     reader: &mut (impl AsyncRead + Unpin),
     writer: &mut (impl AsyncWrite + Unpin),
+    progress: jj_lib::progress::Task,
 ) -> io::Result<u64> {
     let mut total = 0;
     let mut buffer = vec![0; 64 * 1024];
@@ -190,6 +191,7 @@ async fn copy_transfer(
         }
         bounded_io(writer.write_all(&buffer[..size])).await?;
         total += size as u64;
+        progress.set(total);
     }
 }
 
@@ -418,6 +420,7 @@ async fn prepare_selection(
         cancel.check()?;
         Ok::<_, CommandError>(id)
     };
+    let _progress = ui.progress().stage("Preparing sync inventory");
     let selection = workspace
         .parse_revset(ui, revisions.unwrap_or(&RevisionArg::AT))?
         .resolve().await?;
@@ -552,6 +555,7 @@ async fn send_with_checkout(
             Checkout::Current(id) => Some(id.to_owned()),
         },
     };
+    let _ssh = ui.progress().stage("Waiting for SSH peer");
     let mut child = start_ssh(&host)?;
     let result: Result<_, CommandError> = async {
         let mut input = child.stdin.take().expect("piped SSH stdin");
@@ -628,12 +632,14 @@ pub(super) async fn pull(
         revisions: args.revisions.clone(),
         no_edit: args.no_edit,
     };
+    let _ssh = ui.progress().stage("Waiting for SSH peer");
     let mut child = start_ssh(&host)?;
     let result: Result<_, CommandError> = async {
         let mut input = child.stdout.take().expect("piped SSH stdout");
         let mut output = child.stdin.take().expect("piped SSH stdin");
         expect_hello(&mut input).await?;
         write_frame(&mut output, &request).await?;
+        let _progress = ui.progress().stage("Waiting for remote inventory");
         let (object_format, edit, modules) = match read_reply(&mut input)
             .await
             .map_err(|err| err.hinted("The remote kk must support bundle sync-from."))?
@@ -826,6 +832,7 @@ async fn send_transfer(
 ) -> Result<(usize, usize, Option<String>), CommandError> {
     cancel.check()?;
     let inventory = plan.inventory();
+    let negotiation = ui.progress().stage("Comparing sync inventories");
     write_list(output, &inventory.commits).await?;
     write_list(output, &inventory.objects).await?;
     write_list(output, &inventory.lfs).await?;
@@ -842,9 +849,10 @@ async fn send_transfer(
         lfs: read_list(&mut lists).await?,
         modules: read_module_missing(&mut lists, inventory.modules.len()).await?,
     };
+    drop(negotiation);
     let (expected_commits, expected_objects, expected_lfs) = missing.counts();
     writeln!(
-        ui.status(),
+        ui.progress_status(),
         "Receiver needs {} commits, {} Git objects and {} LFS objects.",
         expected_commits,
         expected_objects,
@@ -855,6 +863,7 @@ async fn send_transfer(
     let bytes = if missing.is_empty() {
         0
     } else {
+        let _progress = ui.progress().stage("Packing sync bundle");
         plan.pack_cancellable(repo, &missing, &file, options, cancel)
             .map_err(user_error)?;
         fs::metadata(&file)?.len()
@@ -865,10 +874,12 @@ async fn send_transfer(
     cancel.check()?;
     write_frame(output, &Transfer { bytes }).await?;
     if bytes != 0 {
-        writeln!(ui.status(), "Sending one bundle ({bytes} bytes).")?;
-        copy_transfer(&mut tokio::fs::File::open(&file).await?, output).await?;
+        writeln!(ui.progress_status(), "Sending one bundle ({bytes} bytes).")?;
+        let progress = ui.progress().start("Sending bundle", "bytes", Some(bytes));
+        copy_transfer(&mut tokio::fs::File::open(&file).await?, output, progress).await?;
         bounded_io(output.flush()).await?;
     }
+    let _progress = ui.progress().stage("Waiting for remote bundle import");
     let Reply::Done {
         commits,
         lfs,
@@ -1180,7 +1191,9 @@ async fn receive_transfer(
         write_list(output, &module.objects).await?;
         write_list(output, &module.lfs).await?;
     }
+    let waiting = ui.progress().stage("Waiting for remote bundle");
     let transfer: Transfer = read_frame(input).await?;
+    drop(waiting);
     if (transfer.bytes != 0) != expected_bundle {
         return Err(user_error(
             "Sync bundle does not match the negotiated transfer",
@@ -1200,13 +1213,19 @@ async fn receive_transfer(
             ));
         }
         let mut staged = tokio::fs::File::create(&file).await?;
-        if copy_transfer(&mut input.take(transfer.bytes), &mut staged).await? != transfer.bytes {
+        let progress = ui
+            .progress()
+            .start("Receiving bundle", "bytes", Some(transfer.bytes));
+        if copy_transfer(&mut input.take(transfer.bytes), &mut staged, progress).await?
+            != transfer.bytes
+        {
             return Err(user_error("Truncated sync bundle; no commits were applied"));
         }
         staged.flush().await?;
         staged.sync_all().await?;
     }
     cancel.check()?;
+    let _progress = ui.progress().stage("Verifying and importing sync bundle");
     // Reload after negotiation so concurrent receiver operations are not overwritten.
     let mut workspace = open_sync_workspace(ui, command, path, Some(&destination_identity)).await?;
     if edit.is_some() {

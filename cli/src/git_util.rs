@@ -143,8 +143,6 @@ impl<'a> GitSubprocessUi<'a> {
         message: &[u8],
         term: Option<GitSidebandLineTerminator>,
     ) -> io::Result<()> {
-        // TODO: maybe progress should be temporarily cleared if there are
-        // sideband lines to write.
         let mut scratch =
             Vec::with_capacity(prefix.len() + message.len() + self.erase_end.len() + 1);
         scratch.extend_from_slice(prefix);
@@ -158,14 +156,22 @@ impl<'a> GitSubprocessUi<'a> {
             scratch.extend_from_slice(self.erase_end);
         }
         // It's unlikely, but don't leave message without newline.
-        scratch.push(term.map_or(b'\n', |t| t.as_byte()));
+        scratch.push(if self.progress_output.is_some() {
+            term.map_or(b'\n', |t| t.as_byte())
+        } else {
+            b'\n'
+        });
         self.ui.status().write_all(&scratch)
     }
 }
 
 impl GitSubprocessCallback for GitSubprocessUi<'_> {
     fn needs_progress(&self) -> bool {
-        self.progress_output.is_some()
+        self.ui.progress().is_enabled()
+    }
+
+    fn transfer_progress(&self) -> jj_lib::progress::Progress {
+        self.ui.progress().clone()
     }
 
     fn progress(&mut self, progress: &GitProgress) -> io::Result<()> {
@@ -181,6 +187,9 @@ impl GitSubprocessCallback for GitSubprocessUi<'_> {
         message: &[u8],
         term: Option<GitSidebandLineTerminator>,
     ) -> io::Result<()> {
+        if message.starts_with(b"Fetching reference ") && !self.needs_progress() {
+            return Ok(());
+        }
         self.write_sideband(b"git: ", message, term)
     }
 

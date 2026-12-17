@@ -239,9 +239,14 @@ pub(super) async fn materialize_cached_lfs(
     let mut groups = BTreeMap::new();
     // Resolve and validate the whole request before touching the first file.
     // The working-copy lock bounds the lifetime of these placement and pin caches.
+    let progress =
+        settings
+            .progress()
+            .start("Resolving LFS paths", "paths", Some(paths.len() as u64));
     for requested in paths {
         let Some(registry) = &registry else {
             groups.entry(ROOT).or_insert_with(Vec::new).push(requested);
+            progress.advance(1);
             continue;
         };
         let (module, path) = destinations.resolve(registry, &requested)?;
@@ -264,8 +269,10 @@ pub(super) async fn materialize_cached_lfs(
             }
         }
         groups.entry(module).or_insert_with(Vec::new).push(path);
+        progress.advance(1);
     }
 
+    drop(progress);
     let mut restored = 0;
     if let Some(paths) = groups.remove(&ROOT) {
         let local = locked

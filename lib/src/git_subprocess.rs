@@ -27,6 +27,8 @@ use bstr::BStr;
 use bstr::ByteSlice as _;
 use itertools::Itertools as _;
 use jj_core::merge::Diff;
+use jj_core::progress::Progress;
+use jj_core::progress::Task;
 use jj_core::ref_name::GitRefNameBuf;
 use jj_core::ref_name::RefNameBuf;
 use jj_core::ref_name::RemoteName;
@@ -966,6 +968,11 @@ pub trait GitSubprocessCallback {
     /// Whether to request progress information.
     fn needs_progress(&self) -> bool;
 
+    /// Optional observer for individual Git transfer phases and LFS output.
+    fn transfer_progress(&self) -> Progress {
+        Progress::default()
+    }
+
     /// Progress of local and remote operations.
     fn progress(&mut self, progress: &GitProgress) -> io::Result<()>;
 
@@ -1025,14 +1032,34 @@ fn wait_with_output(child: Child) -> Result<Output, GitSubprocessError> {
 ///
 /// The returned `stderr` content does not include sideband messages.
 pub(crate) fn wait_with_progress(
-    mut child: Child,
+    child: Child,
     callback: &mut dyn GitSubprocessCallback,
 ) -> Result<Output, GitSubprocessError> {
-    let (stdout, stderr) = thread::scope(|s| -> io::Result<_> {
+    wait_with_streams(child, callback, None)
+}
+
+/// LFS meters are written to stdout, unlike Git's porcelain and stderr.
+pub(crate) fn wait_with_lfs_progress(
+    child: Child,
+    callback: &mut dyn GitSubprocessCallback,
+) -> Result<Output, GitSubprocessError> {
+    let progress = callback.transfer_progress();
+    wait_with_streams(child, callback, Some(progress))
+}
+
+fn wait_with_streams(
+    mut child: Child,
+    callback: &mut dyn GitSubprocessCallback,
+    lfs: Option<Progress>,
+) -> Result<Output, GitSubprocessError> {
+    let streams = thread::scope(|s| -> io::Result<_> {
         drop(child.stdin.take());
         let mut child_stdout = child.stdout.take().expect("stdout should be piped");
         let mut child_stderr = child.stderr.take().expect("stderr should be piped");
         let thread = s.spawn(move || -> io::Result<_> {
+            if let Some(progress) = lfs {
+                return read_transfer_output(child_stdout, progress);
+            }
             let mut buf = Vec::new();
             child_stdout.read_to_end(&mut buf)?;
             Ok(buf)
@@ -1041,8 +1068,9 @@ pub(crate) fn wait_with_progress(
         let stdout = thread.join().expect("reader thread wouldn't panic")?;
         Ok((stdout, stderr))
     })
-    .map_err(GitSubprocessError::Wait)?;
+    .map_err(GitSubprocessError::Wait);
     let status = child.wait().map_err(GitSubprocessError::Wait)?;
+    let (stdout, stderr) = streams?;
     Ok(Output {
         status,
         stdout,
@@ -1083,6 +1111,116 @@ impl GitProgress {
     }
 }
 
+/// Current rate and byte count are already calculated by the transport.
+/// Keep them as displayed (the protocol uses human-readable units).
+struct Meter {
+    observer: Progress,
+    current: Option<(&'static str, u64)>,
+    task: Task,
+}
+
+impl Meter {
+    fn new(observer: Progress) -> Self {
+        Self {
+            observer,
+            current: None,
+            task: Task::default(),
+        }
+    }
+
+    fn consume(&mut self, line: &[u8]) -> bool {
+        let line = line.strip_prefix(b"remote: ").unwrap_or(line).trim();
+        // Side effects of requesting Git progress on a pipe. Suppress only
+        // the transport's statistics, preserving messages from remote hooks.
+        if line.starts_with(b"Delta compression using up to ")
+            || (line.starts_with(b"Total ")
+                && line.contains_str(b" (delta ")
+                && line.contains_str(b", reused "))
+        {
+            return true;
+        }
+        let Some((prefix, body)) = line.split_once_str(":") else {
+            return false;
+        };
+        let name = match prefix {
+            b"Downloading LFS objects" => "Downloading LFS objects",
+            b"Uploading LFS objects" => "Uploading LFS objects",
+            b"Receiving objects" => "Receiving objects",
+            b"Writing objects" => "Writing objects",
+            b"Enumerating objects" => "Enumerating objects",
+            b"Counting objects" => "Counting objects",
+            b"Compressing objects" => "Compressing objects",
+            b"Resolving deltas" => "Resolving deltas",
+            _ => return false,
+        };
+        let Some((done, total)) = read_progress_line(body) else {
+            // Git doesn't know the final number while enumerating objects.
+            return matches!(prefix, b"Enumerating objects" | b"Counting objects")
+                && body
+                    .trim()
+                    .strip_suffix(b", done.")
+                    .unwrap_or(body.trim())
+                    .to_str()
+                    .is_ok_and(|s| s.parse::<u64>().is_ok());
+        };
+        if self.current != Some((name, total)) {
+            self.current = Some((name, total));
+            self.task = self.observer.start(name, "objects", Some(total));
+        }
+        if let Some((_, tail)) = body.split_once_str(")") {
+            let detail = tail.trim().strip_prefix(b", ").unwrap_or_default();
+            let detail = detail.strip_suffix(b", done.").unwrap_or(detail);
+            if detail != b"done." {
+                self.task.detail(&String::from_utf8_lossy(detail));
+            }
+        }
+        self.task.set(done);
+        true
+    }
+}
+
+/// Read a meter stream while the process is running. Only retain diagnostics.
+fn read_transfer_output(src: impl Read, progress: Progress) -> io::Result<Vec<u8>> {
+    let mut reader = BufReader::new(src);
+    let mut data = Vec::new();
+    let mut meter = Meter::new(progress);
+    loop {
+        let start = data.len();
+        read_until_cr_or_lf(&mut reader, &mut data)?;
+        if data.len() == start {
+            return Ok(data);
+        }
+        if meter.consume(&data[start..]) {
+            data.truncate(start);
+        }
+    }
+}
+
+/// Finite snapshot fetches have no porcelain output, but need to preserve
+/// stderr diagnostics on failure, including messages without a Git prefix.
+pub(crate) fn fetch_with_progress(
+    mut command: Command,
+    progress: &Progress,
+) -> Result<(), GitSubprocessError> {
+    if !progress.is_enabled() {
+        return output(command).map(drop);
+    }
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| GitSubprocessError::External(err.to_string()))?;
+    let result = read_transfer_output(child.stderr.take().unwrap(), progress.clone());
+    let status = child.wait().map_err(GitSubprocessError::Wait)?;
+    let diagnostics = result.map_err(GitSubprocessError::Wait)?;
+    if !status.success() {
+        return Err(GitSubprocessError::External(
+            diagnostics.to_str_lossy().into_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn read_to_end_with_progress<R: Read>(
     src: R,
     callback: &mut dyn GitSubprocessCallback,
@@ -1090,6 +1228,7 @@ fn read_to_end_with_progress<R: Read>(
     let mut reader = BufReader::new(src);
     let mut data = Vec::new();
     let mut progress = GitProgress::default();
+    let mut meter = Meter::new(callback.transfer_progress());
 
     loop {
         // progress sent through sideband channel may be terminated by \r
@@ -1108,8 +1247,9 @@ fn read_to_end_with_progress<R: Read>(
 
         // io::Error coming from callback shouldn't be propagated as an error of
         // "read" operation. The error is suppressed for now.
-        // TODO: maybe intercept "push" progress? (see builtin/pack-objects.c)
-        if update_progress(line, &mut progress.objects, b"Receiving objects:")
+        if meter.observer.is_enabled() && meter.consume(line) {
+            data.truncate(start);
+        } else if update_progress(line, &mut progress.objects, b"Receiving objects:")
             || update_progress(line, &mut progress.deltas, b"Resolving deltas:")
             || update_progress(
                 line,
@@ -1567,6 +1707,45 @@ Done";
             ]
         );
         assert!(parse_ref_pushes(SAMPLE_OK_STDERR).is_err());
+    }
+
+    #[test]
+    fn progress_stream_keeps_diagnostics_and_handles_both_transports() {
+        use jj_core::progress::Event;
+        let phases = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = phases.clone();
+        let progress = Progress::new(move |event| {
+            if let Event::Finish(phase) = event {
+                seen.lock().unwrap().push((
+                    phase.name.to_string(),
+                    phase.position(),
+                    phase.total,
+                    phase.detail(),
+                ));
+            }
+        });
+        let sample = b"remote: Counting objects:  50% (1/2)\r\
+            remote: Counting objects: 100% (2/2), done.\n\
+            Uploading LFS objects:  20% (1/5), 64 KB | 8 KB/s\r\
+            Downloading LFS objects: malformed\n\
+            failed transfer without newline";
+        let diagnostics = read_transfer_output(&sample[..], progress).unwrap();
+        assert_eq!(
+            diagnostics,
+            b"Downloading LFS objects: malformed\nfailed transfer without newline"
+        );
+        assert_eq!(
+            *phases.lock().unwrap(),
+            [
+                ("Counting objects".to_owned(), 2, Some(2), String::new()),
+                (
+                    "Uploading LFS objects".to_owned(),
+                    1,
+                    Some(5),
+                    "64 KB | 8 KB/s".to_owned()
+                ),
+            ]
+        );
     }
 
     #[test]

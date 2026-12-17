@@ -272,6 +272,11 @@ pub async fn missing_in_workspace_cancellable(
     let contains = visible.containing_fn();
     let mut result = Missing::default();
     let mut objects = BTreeSet::new();
+    let progress = repo.store().progress().start(
+        "Comparing sync inventories",
+        "entries",
+        Some((inventory.objects.len() + inventory.commits.len() + inventory.lfs.len()) as u64),
+    );
     for hex in &inventory.objects {
         cancel.check()?;
         let oid = parse_oid(hex, repo.store().commit_id_length())?;
@@ -281,6 +286,7 @@ pub async fn missing_in_workspace_cancellable(
         if !snapshot::verified_object(&git, oid)? {
             result.objects.push(hex.clone());
         }
+        progress.advance(1);
     }
     let absent: BTreeSet<_> = result.objects.iter().collect();
     let mut seen = BTreeSet::new();
@@ -318,6 +324,7 @@ pub async fn missing_in_workspace_cancellable(
                 result.commits.push(hex.clone());
             }
         }
+        progress.advance(1);
     }
     if !seen.is_subset(&objects) {
         return Err(invalid("Sync inventory omits selected commit objects"));
@@ -335,7 +342,9 @@ pub async fn missing_in_workspace_cancellable(
         {
             result.lfs.push(object.oid.clone());
         }
+        progress.advance(1);
     }
+    drop(progress);
     result.modules = super::modules::missing(repo, &inventory.modules, workspace, cancel).await?;
     Ok(result)
 }
@@ -372,6 +381,11 @@ impl SyncPlan {
         let git = backend.git_repo();
         let mut records = Vec::new();
         let mut roots = Vec::new();
+        let progress = repo.store().progress().start(
+            "Preparing sync inventory",
+            "commits",
+            Some(commits.len() as u64),
+        );
         for commit in commits {
             cancel.check()?;
             // Read raw parents: the source backend hides them at shallow boundaries.
@@ -419,7 +433,9 @@ impl SyncPlan {
                 tree,
                 patch: Some(baseline),
             });
+            progress.advance(1);
         }
+        drop(progress);
         let manifest = Manifest {
             object_format: git.object_hash().to_string(),
             commits: records,
@@ -427,6 +443,7 @@ impl SyncPlan {
             modules: Vec::new(),
         };
         manifest.validate(repo.store().commit_id_length())?;
+        let _progress = repo.store().progress().stage("Scanning sync objects");
         let mut objects = tree_objects_cancellable(&git, roots, cancel)?;
         for record in &manifest.commits {
             cancel.check()?;

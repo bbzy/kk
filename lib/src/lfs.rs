@@ -30,7 +30,7 @@ use crate::git::GitSubprocessCallback;
 use crate::git::GitSubprocessOptions;
 use crate::git::get_git_backend;
 use crate::git_subprocess::GitSubprocessContext;
-use crate::git_subprocess::wait_with_progress;
+use crate::git_subprocess::wait_with_lfs_progress;
 use crate::matchers::EverythingMatcher;
 use std::collections::BTreeSet;
 use crate::matchers::FilesMatcher;
@@ -95,9 +95,11 @@ pub(crate) async fn list_files_cancellable(
         .await?
         .expect("Git backend was checked above");
     let mut entries = Vec::new();
+    let scan = store.progress().start("Scanning LFS files", "paths", None);
     let mut tree_entries = tree.entries_matching(&EverythingMatcher);
     let mut matches = lfs.directory_matcher();
     while let Some((path, value)) = tree_entries.next().await {
+        scan.advance(1);
         check()?;
         let value = value.map_err(io::Error::other)?;
         if !matches(&path)? {
@@ -157,7 +159,8 @@ pub fn has_push_objects(repo: &dyn Repo, commit: &Commit) -> io::Result<bool> {
     if let Some(value) = state::get(backend, commit.id().as_bytes()) {
         return Ok(value);
     }
-    let value = state::discover(backend, commit.id().as_bytes())?;
+    let value =
+        state::discover_with_progress(backend, commit.id().as_bytes(), repo.store().progress())?;
     state::flush(backend);
     Ok(value)
 }
@@ -206,6 +209,10 @@ pub async fn transfer(
                 WorkingCopyConversion::new(repo.store(), root, &tree, AttributeSource::Revision)
                     .await?
                     .expect("Git backend was checked above");
+            let scan = repo
+                .store()
+                .progress()
+                .start("Scanning LFS files", "paths", None);
             let mut manifest = MergedTreeBuilder::new(repo.store().empty_merged_tree());
             let mut count = 0;
             let mut unmatched: BTreeSet<&RepoPath> = paths.iter().map(AsRef::as_ref).collect();
@@ -217,6 +224,7 @@ pub async fn transfer(
             };
             let mut tree_entries = tree.entries_matching(matcher);
             while let Some((path, value)) = tree_entries.next().await {
+                scan.advance(1);
                 let value = value.map_err(io::Error::other)?;
                 let Some(value @ TreeValue::File { .. }) = value.as_normal() else {
                     continue;
@@ -287,6 +295,10 @@ pub async fn transfer(
     }
 
     fs::write(context_directory.path().join(".lfsconfig"), lfs_config)?;
+    let _transfer = repo.store().progress().stage(match operation {
+        Transfer::Fetch(_) => "Downloading LFS objects",
+        Transfer::Push(..) => "Uploading LFS objects",
+    });
     let context = GitSubprocessContext::from_git_backend(backend, options);
     let context = if let Transfer::Push(_, _, before) = operation {
         push_context::prepare(
@@ -335,6 +347,9 @@ pub async fn transfer(
     command
         .current_dir(context_directory.path())
         .stdout(Stdio::piped());
+    if callback.needs_progress() {
+        command.env("GIT_LFS_FORCE_PROGRESS", "1");
+    }
     let mut child = context.spawn_cmd(command).map_err(io::Error::other)?;
     if let Transfer::Push(_, reference, before) = operation {
         let before = before
@@ -352,7 +367,7 @@ pub async fn transfer(
             return Err(err);
         }
     }
-    let output = wait_with_progress(child, callback).map_err(io::Error::other)?;
+    let output = wait_with_lfs_progress(child, callback).map_err(io::Error::other)?;
     if !output.status.success() {
         let diagnostic = if output.stderr.is_empty() {
             &output.stdout

@@ -305,7 +305,13 @@ impl TreeState {
                 }
                 paths
             };
-            for (path, known_bytes) in paths {
+            let progress = self.store.progress().start(
+                "Checking LFS pointers",
+                "files",
+                Some(paths.len() as u64),
+            );
+            for (index, (path, known_bytes)) in paths.into_iter().enumerate() {
+                progress.set(index as u64);
                 if !lfs.matches(&path).map_err(|err| CheckoutError::Other {
                     message: "Failed to match LFS attributes".to_owned(),
                     err: err.into(),
@@ -377,14 +383,21 @@ impl TreeState {
         let pending = self.pending_lfs_checkout.as_ref().unwrap();
         let mut finished = Vec::new();
         let mut states = Vec::new();
+        let progress = self.store.progress().start(
+            "Materializing LFS files",
+            "files",
+            Some(pending.files.len() as u64),
+        );
         for (path, file) in &pending.files {
             if !matcher.matches(path) {
+                progress.advance(1);
                 continue;
             }
             let PendingLfsFile { bytes, pointer } = file;
             if !sparse_matcher.matches(path) {
                 finished.push(path.clone());
                 stats.skipped_files += 1;
+                progress.advance(1);
                 continue;
             }
 
@@ -469,7 +482,9 @@ impl TreeState {
                 }
                 Materialization::Pending => stats.skipped_files += 1,
             }
+            progress.advance(1);
         }
+        drop(progress);
         let changed = !finished.is_empty();
         let pending = self.pending_lfs_checkout.as_mut().unwrap();
         for path in finished {
@@ -497,6 +512,7 @@ impl TreeState {
         // checkout must still discover all the other pending pointers.
         let partial = self.pending_lfs_checkout.is_none()
             && !matches!(matcher.visit(RepoPath::root()), Visit::AllRecursively);
+        let _progress = self.store.progress().stage("Finding LFS pointers");
         let changed = self.refresh_pending_lfs(matcher).await?;
         let result = self.materialize_pending_lfs(matcher, best_effort).await;
         if partial {

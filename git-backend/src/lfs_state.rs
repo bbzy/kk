@@ -1568,6 +1568,16 @@ pub(crate) fn record_commit(backend: &GitBackend, id: &[u8], commit: &Commit) {
 
 /// Computes missing history summaries without rebuilding an upload manifest.
 pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
+    discover_with_progress(backend, id, &jj_core::progress::Progress::default())
+}
+
+/// Reports only visits that miss the history cache.
+pub fn discover_with_progress(
+    backend: &GitBackend,
+    id: &[u8],
+    progress: &jj_core::progress::Progress,
+) -> io::Result<bool> {
+    let scan = progress.start("Checking LFS history", "commits", None);
     enum Work {
         Visit(gix::ObjectId),
         Summarize {
@@ -1592,6 +1602,7 @@ pub fn discover(backend: &GitBackend, id: &[u8]) -> io::Result<bool> {
                 }
                 let object = git.find_commit(current).map_err(io::Error::other)?;
                 let commit = object.decode().map_err(io::Error::other)?;
+                scan.advance(1);
                 // A pointer in this tree proves presence for all descendants
                 // on this path, even if the tip has since removed the pointer.
                 let known_pointer = current == root

@@ -719,9 +719,9 @@ fn fetch_quarantined(
     remote: &crate::ref_name::RemoteName,
     targets: &BTreeSet<gix::ObjectId>,
     depth: u32,
+    progress: &jj_core::progress::Progress,
 ) -> Result<gix::Repository> {
-    use crate::git_subprocess::output;
-
+    let _transfer = progress.stage("Fetching snapshot objects");
     let mut command = ctx.create_command();
     command
         .args([
@@ -730,10 +730,15 @@ fn fetch_quarantined(
             "--no-write-fetch-head",
             "--no-recurse-submodules",
         ])
-        .arg(format!("--depth={depth}"))
+        .arg(format!("--depth={depth}"));
+    if progress.is_enabled() {
+        command.arg("--progress");
+    }
+    command
         .args(["--", remote.as_str()])
         .args(targets.iter().map(ToString::to_string));
-    output(command).map_err(|err| invalid(err.to_string()))?;
+    crate::git_subprocess::fetch_with_progress(command, progress)
+        .map_err(|err| invalid(err.to_string()))?;
     gix::open_opts(staging, gix::open::Options::isolated()).map_err(|err| invalid(err.to_string()))
 }
 
@@ -742,7 +747,10 @@ fn fetch_quarantined(
 pub(crate) fn repair_module_patch(
     backend: &crate::git_backend::GitBackend,
     pin: &CommitId,
-    fetch: Option<&crate::git_subprocess::GitSubprocessContext>,
+    fetch: Option<(
+        &crate::git_subprocess::GitSubprocessContext,
+        &jj_core::progress::Progress,
+    )>,
 ) -> Result<()> {
     if backend.missing_parent_ids(pin)?.is_empty() || patch::saved(backend, pin)?.is_some() {
         return Ok(());
@@ -757,7 +765,7 @@ pub(crate) fn repair_module_patch(
     let quarantine = if verified_object(&live, oid)? {
         None
     } else {
-        let Some(ctx) = fetch else {
+        let Some((ctx, progress)) = fetch else {
             return Err(invalid(format!(
                 "Cannot preserve the original patch for {pin}. Run kk submodule load --revision \
                  {pin} <path> to recover its parent snapshot."
@@ -772,6 +780,7 @@ pub(crate) fn repair_module_patch(
             crate::ref_name::RemoteName::new("origin"),
             &BTreeSet::from([oid]),
             1,
+            progress,
         )?;
         if !verified_object(&fetched, oid)? {
             return Err(invalid(format!("Missing original module parent {parent}")));
@@ -812,6 +821,7 @@ pub(crate) fn repair_module_patch(
 
 /// All inputs needed for a finite transfer, detached from the live workspace.
 pub struct PreparedFetch {
+    progress: jj_core::progress::Progress,
     staging: PathBuf,
     source: crate::git_subprocess::GitSubprocessContext,
     ctx: crate::git_subprocess::GitSubprocessContext,
@@ -866,6 +876,7 @@ pub fn prepare_fetch(
         .flatten();
     let ctx = prepare_quarantine(&source, git.object_hash(), &staging)?;
     Ok(PreparedFetch {
+        progress: repo.store().progress().clone(),
         staging,
         source,
         ctx,
@@ -885,6 +896,7 @@ pub fn download_fetch(
     use crate::git_subprocess::output;
 
     let PreparedFetch {
+        progress,
         staging,
         source,
         ctx,
@@ -904,6 +916,7 @@ pub fn download_fetch(
             remote.as_str(),
             &format!("refs/heads/{branch}"),
         ]);
+        let _lookup = progress.stage("Resolving remote snapshot");
         let listing = output(command).map_err(|err| invalid(err.to_string()))?;
         let name = format!("refs/heads/{branch}");
         let text = std::str::from_utf8(&listing).map_err(|err| invalid(err.to_string()))?;
@@ -924,7 +937,8 @@ pub fn download_fetch(
             "Finite fetch requires a target and a positive depth",
         ));
     }
-    let staged = fetch_quarantined(&staging, &ctx, &remote, &targets, depth)?;
+    let staged = fetch_quarantined(&staging, &ctx, &remote, &targets, depth, &progress)?;
+    let verify = progress.start("Verifying snapshots", "commits", None);
     let mut selected = BTreeSet::new();
     let mut pending: std::collections::VecDeque<_> = targets.iter().map(|id| (*id, 0)).collect();
     let boundaries = staged
@@ -936,6 +950,7 @@ pub fn download_fetch(
         if !selected.insert(CommitId::from_bytes(oid.as_bytes())) {
             continue;
         }
+        verify.advance(1);
         let raw = staged
             .find_commit(oid)
             .map_err(|err| invalid(err.to_string()))?;

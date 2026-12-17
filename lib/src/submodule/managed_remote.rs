@@ -64,10 +64,16 @@ impl ManagedModuleRemote {
         &self,
         callback: &mut dyn git::GitSubprocessCallback,
     ) -> Result<Option<CommitId>, SubmoduleError> {
+        let waiting = self
+            .store
+            .progress()
+            .stage("Waiting for submodule fetch lock");
         let _fetch = jj_local_util::lock::FileLock::lock(
             self.backend()?.git_repo_path().join("kk-fetch.lock"),
         )
         .map_err(error)?;
+        drop(waiting);
+        let _fetching = self.store.progress().stage("Fetching submodule");
         let context = self.context()?;
         let references = [
             git::RefSpec::forced("refs/heads/*", "refs/remotes/origin/*"),
@@ -172,8 +178,16 @@ impl ManagedModuleRemote {
 
     /// Recovers a missing linear patch baseline for an explicitly requested pin.
     pub fn repair_patch(&self, pin: &CommitId) -> Result<(), SubmoduleError> {
-        crate::bundle::snapshot::repair_module_patch(self.backend()?, pin, Some(&self.context()?))
-            .map_err(error)
+        let _repair = self
+            .store
+            .progress()
+            .stage("Repairing submodule parent patch");
+        crate::bundle::snapshot::repair_module_patch(
+            self.backend()?,
+            pin,
+            Some((&self.context()?, self.store.progress())),
+        )
+        .map_err(error)
     }
 
     /// Resolves a full Git ID or an origin branch/tag using the existing command's
@@ -198,10 +212,16 @@ impl ManagedModuleRemote {
                 Err(BackendError::ObjectNotFound { .. }) => {}
                 Err(err) => return Err(error(err)),
             }
+            let waiting = self
+                .store
+                .progress()
+                .stage("Waiting for submodule fetch lock");
             let _fetch = jj_local_util::lock::FileLock::lock(
                 self.backend()?.git_repo_path().join("kk-fetch.lock"),
             )
             .map_err(error)?;
+            drop(waiting);
+            let _fetching = self.store.progress().stage("Fetching submodule");
             let reference =
                 git::RefSpec::forced(id.hex(), format!("refs/jj/submodules/{}", id.hex()));
             match self

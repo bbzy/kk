@@ -357,7 +357,10 @@ pub async fn cmd_fetch(
         .iter()
         .map(|name| name.as_symbol())
         .join(", ");
-    writeln!(ui.progress_status(), "Fetching from Git remotes: {remote_names}")?;
+    writeln!(
+        ui.progress_status(),
+        "Fetching from Git remotes: {remote_names}"
+    )?;
 
     for (remote, ref_expr) in &remote_ref_exprs {
         let mut callback = GitSubprocessUi::new(ui);
@@ -373,6 +376,7 @@ pub async fn cmd_fetch(
         // full history. Fetch the same refs at the current depth before deepening.
         let fetch_tips =
             matches!(depth, Some(GitFetchDepth::Unshallow)) && shallow_path.try_exists()?;
+        let _fetch = ui.progress().stage("Fetching Git objects");
         let result = if fetch_tips {
             git_fetch.fetch(remote, ref_expr, &mut callback, None)
         } else {
@@ -422,6 +426,7 @@ pub async fn cmd_fetch(
             Some(command.retain_repository_locks()?)
         };
         command.finish_repository_phase()?;
+        let waiting = ui.progress().stage("Waiting for fetch publication lock");
         let guard = jj_lib::lock::FileLock::lock(repository.join("fetch-publication.lock"))
             .map_err(user_error)?;
         if partial_graph {
@@ -429,6 +434,8 @@ pub async fn cmd_fetch(
         } else {
             command.lock_repository(repository)?;
         }
+        drop(waiting);
+        let _publish = ui.progress().stage("Publishing fetched references");
         drop(retained);
         workspace_command = command.workspace_helper_no_snapshot(ui).await?;
         let fresh = get_git_backend(workspace_command.repo().store())?;
@@ -443,6 +450,9 @@ pub async fn cmd_fetch(
         None
     };
     if old_boundaries.is_some() || partial_graph {
+        let _restore = ui
+            .progress()
+            .stage("Restoring history and rebuilding indexes");
         if args.unshallow && args.since.is_none() {
             shallow::reconnect_complete_boundaries(backend)?;
         }
@@ -481,6 +491,7 @@ pub async fn cmd_fetch(
         }
     }
     tx = workspace_command.start_transaction();
+    let _import = ui.progress().stage("Importing Git references");
     let import_stats = pending_import
         .import_refs(tx.repo_mut(), &import_options)
         .await?;
@@ -523,6 +534,7 @@ async fn fetch_partial(
         command.finish_repository_phase()?;
         command.lock_fetch_maintenance(repository)?;
         if snapshot::verify_import_request(repository, Some(&request)).map_err(user_error)? {
+            let _progress = ui.progress().stage("Resuming snapshot publication");
             let workspace = command.load_workspace_for_fetch_recovery()?;
             if snapshot::recover_boundaries(repository, workspace.repo_loader())
                 .map_err(user_error)?
@@ -585,6 +597,7 @@ async fn fetch_partial(
         ));
     }
     let helper = command.workspace_helper_no_snapshot(ui).await?;
+    let _stage = ui.progress().stage("Staging snapshots");
     snapshot::stage_fetch(helper.repo(), download, request)
         .await
         .map_err(user_error)?;
@@ -592,6 +605,7 @@ async fn fetch_partial(
     drop(helper);
     let workspace = command.load_workspace_for_fetch_recovery()?;
     let repo = workspace.repo_loader().load_at_head(None).await?;
+    let _publish = ui.progress().stage("Publishing snapshots");
     let result = snapshot::publish(repository, &repo)
         .await
         .map_err(user_error)?;

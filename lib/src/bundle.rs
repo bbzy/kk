@@ -548,6 +548,10 @@ pub async fn pack(
         modules: Vec::new(),
     };
     let mut roots = BTreeSet::new();
+    let progress =
+        repo.store()
+            .progress()
+            .start("Preparing bundle", "commits", Some(commits.len() as u64));
     for commit in commits {
         let raw = read_bundle_commit(&git_repo, commit.id())?;
         if raw.parents != commit.parent_ids() {
@@ -570,7 +574,9 @@ pub async fn pack(
                 .map(|id| gix::ObjectId::from_bytes_or_panic(id.as_bytes())),
         );
         manifest.commits.push(record);
+        progress.advance(1);
     }
+    drop(progress);
     manifest.validate(repo.store().commit_id_length(), 1)?;
     for snapshot in manifest.trees() {
         for id in &snapshot.trees {
@@ -1095,6 +1101,9 @@ async fn apply_inner(
     }
     let mut mapped = BTreeMap::new();
     let mut conflicts = Vec::new();
+    let progress = store
+        .progress()
+        .start("Applying bundle", "commits", Some(commits.len() as u64));
     if restore {
         if !commits.is_empty() {
             backend.import_bundle_metadata(&commits)?;
@@ -1114,6 +1123,7 @@ async fn apply_inner(
                 conflicts.push(id.clone());
             }
             mapped.insert(id.clone(), commit);
+            progress.advance(1);
         }
     } else {
         for ((id, original), record) in commits.iter().zip(&manifest.commits) {
@@ -1152,6 +1162,7 @@ async fn apply_inner(
                 conflicts.push(commit.id().clone());
             }
             mapped.insert(id.clone(), commit);
+            progress.advance(1);
         }
     }
     if restore && let Some(graph) = backend.history_graph()? {
