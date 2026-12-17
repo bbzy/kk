@@ -547,13 +547,138 @@ fn test_redundant_lfs_commands_are_removed() {
     }
 }
 
+fn read_http_request(stream: &mut std::net::TcpStream) -> std::io::Result<(String, Vec<u8>)> {
+    use std::io::BufRead as _;
+    use std::io::Read as _;
+    use std::time::Duration;
+
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut request = String::new();
+    reader.read_line(&mut request)?;
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse::<usize>().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    Ok((request, body))
+}
+
+#[test]
+#[ignore = "requires git-lfs and a local HTTP listener"]
+fn test_lfs_fetch_reports_real_transfer() -> TestResult {
+    use std::io::Write as _;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    let url = format!("http://{address}/lfs");
+    work.run_jj(["remote", "add", "origin", &url]).success();
+    let payload = "x".repeat(128 * 1024);
+    work.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    work.write_file("asset.bin", &payload);
+    work.run_jj(["status"]).success();
+    let encoded = work.run_jj(["file", "show", "asset.bin"]).success();
+    let oid = Pointer::parse(encoded.stdout.raw().as_bytes())
+        .unwrap()
+        .oid
+        .to_string();
+    fs::remove_file(work.git_dir().join(format!(
+        "lfs/objects/{}/{}/{oid}",
+        &oid[..2],
+        &oid[2..4]
+    )))?;
+    work.write_file("asset.bin", encoded.stdout.raw());
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(work.git_dir().join("config"))?;
+    writeln!(
+        config,
+        "\n[lfs]\nurl = {url}\n[lfs \"transfer\"]\nmaxretries = 0"
+    )?;
+    let op = work.current_operation_id();
+
+    let (output, server) = std::thread::scope(|scope| {
+        let server = scope.spawn(|| -> std::io::Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+                let (request, _) = read_http_request(&mut stream)?;
+                if request.starts_with("POST /lfs/objects/batch ") {
+                    let response = serde_json::json!({"objects": [{
+                        "oid": oid, "size": payload.len(),
+                        "actions": {"download": {"href": format!("{url}/asset")}}
+                    }]})
+                    .to_string();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: \
+                         application/vnd.git-lfs+json\r\nContent-Length: {}\r\nConnection: \
+                         close\r\n\r\n{response}",
+                        response.len()
+                    )?;
+                } else if request.starts_with("GET /lfs/asset ") {
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    )?;
+                    let (first, last) = payload.as_bytes().split_at(payload.len() / 2);
+                    stream.write_all(first)?;
+                    // Keep one object in flight across several real meter updates.
+                    std::thread::sleep(Duration::from_millis(1800));
+                    stream.write_all(last)?;
+                    return Ok(());
+                } else {
+                    return Err(std::io::Error::other(request));
+                }
+            }
+            Err(std::io::ErrorKind::TimedOut.into())
+        });
+        let output = work.run_jj(["lfs", "fetch"]);
+        (output, server.join().unwrap())
+    });
+    server.unwrap_or_else(|err| panic!("{err}: {}", output.stderr.raw()));
+    let output = output.success();
+    let stderr = output.stderr.raw();
+    assert!(
+        stderr.lines().any(
+            |line| line.starts_with("[progress] Downloading LFS objects")
+                && line.contains("0/1 objects")
+        ),
+        "{stderr}"
+    );
+    assert!(output.stdout.raw().is_empty());
+    assert_eq!(work.read_file("asset.bin"), payload);
+    assert_eq!(work.current_operation_id(), op);
+    Ok(())
+}
+
 #[test_case::test_case("false"; "unlocked_incremental")]
 #[test_case::test_case("true"; "locked_ordinary_file")]
 #[test_case::test_case(""; "unknown_locking")]
 #[ignore = "requires git-lfs and a local HTTP listener"]
 fn test_push_allows_missing_local_content_already_on_http_remote(locks: &str) -> TestResult {
-    use std::io::BufRead as _;
-    use std::io::Read as _;
     use std::io::Write as _;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
@@ -644,22 +769,7 @@ fn test_push_allows_missing_local_content_already_on_http_remote(locks: &str) ->
                     }
                     Err(err) => return Err(err),
                 };
-                stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-                let mut reader = std::io::BufReader::new(&mut stream);
-                let mut request = String::new();
-                reader.read_line(&mut request)?;
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line)? == 0 || line == "\r\n" {
-                        break;
-                    }
-                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = value.trim().parse::<usize>().unwrap();
-                    }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body)?;
+                let (request, body) = read_http_request(&mut stream)?;
                 if request.contains("/locks/") {
                     lock_requests += 1;
                 }

@@ -2868,6 +2868,44 @@ fn paused_fetch(env: &TestEnvironment, args: &[&str]) -> std::process::Child {
     child
 }
 
+#[test_case(true)]
+#[test_case(false)]
+fn fetch_progress_before_publication(snapshot: bool) {
+    let env = TestEnvironment::default();
+    let fixture = setup_format(&env, true);
+    let work = env.work_dir("repo");
+    git::add_commit(
+        &fixture.remote,
+        "refs/heads/topic",
+        "f",
+        b"remote",
+        "topic",
+        &[fixture.tip],
+    );
+    let mut args = vec!["--branch", "topic"];
+    if snapshot {
+        args.push("--snapshot");
+    }
+    fs::write(env.env_root().join("meter"), []).unwrap();
+    let child = paused_fetch(&env, &args);
+    std::thread::sleep(std::time::Duration::from_millis(750));
+    assert!(
+        git::open(work.git_dir())
+            .try_find_reference("refs/remotes/origin/topic")
+            .unwrap()
+            .is_none()
+    );
+    fs::write(env.env_root().join("resume"), []).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("50% 2/4 objects 2 KiB | 1 KiB/s"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(['\r', '\x1b']));
+}
+
 #[test_case("ordinary")]
 #[test_case("ignored")]
 #[test_case("depth")]

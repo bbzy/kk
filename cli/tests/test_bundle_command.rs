@@ -260,6 +260,32 @@ pub(super) fn configure_sync_transport(env: &mut TestEnvironment) {
     );
 }
 
+#[test]
+fn progress_while_receiving_bundle_preserves_protocol() {
+    let mut env = sync_environment();
+    env.add_env_var("KK_TEST_SYNC_PAUSE", "1");
+    env.run_jj_in(".", ["init", "source"]).success();
+    env.run_jj_in(".", ["init", "target"]).success();
+    let source = env.work_dir("source");
+    let target = env.work_dir("target");
+    source.write_file("file", "content");
+    source.run_jj(["status"]).success();
+    let dest = sync_destination(&source);
+    let out = target.run_jj(["bundle", "sync-from", &dest]).success();
+    let stderr = out.stderr.raw();
+    assert!(
+        stderr.contains("Receiving bundle") && stderr.contains("/s"),
+        "{out}"
+    );
+    assert!(!stderr.contains("Sending one bundle"), "{out}");
+    assert!(!stderr.contains(['\r', '\x1b']));
+    assert_eq!(target.read_file("file"), "content");
+    assert_eq!(
+        revision(&target, "@", "commit_id"),
+        revision(&source, "@", "commit_id")
+    );
+}
+
 fn sync_destination(work: &TestWorkDir) -> String {
     format!("test-host:{}", work.root().display())
 }

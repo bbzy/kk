@@ -119,6 +119,9 @@ fn main() -> std::io::Result<()> {
             let mut capture = std::io::BufWriter::new(capture);
             let truncate = std::env::var_os("KK_TEST_SYNC_TRUNCATE").is_some();
             let length = if truncate { bytes / 2 } else { bytes };
+            if length > 0 && std::env::var_os("KK_TEST_SYNC_PAUSE").is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(750));
+            }
             let mut remaining = length;
             let mut buffer = [0; 65536];
             while remaining != 0 {
