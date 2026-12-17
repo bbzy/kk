@@ -473,7 +473,7 @@ impl TreeState {
                         &metadata,
                     )
                     .map_err(|err| checkout_error_for_mtime_out_of_range(err, &disk_path))?;
-                    state.conversion_policy = 9;
+                    state.conversion_policy = FileState::LFS_POLICY;
                     states.push((path.clone(), state));
                     finished.push(path.clone());
                     stats.updated_files += 1;

@@ -327,22 +327,19 @@ impl Observer<'_> {
         self.preloaded_records
             .get_or_init(|| self.preload_native_records(tasks));
 
-        // Snapshot uses blocking Rayon scopes internally. Separate OS workers
-        // leave that pool available; rendezvous channels bound diagnostic memory.
+        // Snapshot uses blocking Rayon scopes internally. Each worker may
+        // queue one message so a slow sibling doesn't stall every worker.
+        // Keep diagnostics bounded and consume them in declaration order.
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|threads| {
             let mut handles = Vec::with_capacity(workers);
-            let mut receivers = Vec::with_capacity(tasks.len());
-            let mut lanes = (0..workers).map(|_| Vec::new()).collect::<Vec<_>>();
-            for (index, task) in tasks.iter().enumerate() {
-                let (sender, receiver) = std::sync::mpsc::sync_channel(0);
+            let mut receivers = Vec::with_capacity(workers);
+            for index in 0..workers {
+                let (sender, receiver) = std::sync::mpsc::sync_channel(1);
                 receivers.push(receiver);
-                lanes[index % workers].push((task, sender));
-            }
-            for lane in lanes {
                 let cancelled = &cancelled;
                 handles.push(threads.spawn(move || {
-                    for (task, sender) in lane {
+                    for task in tasks.iter().skip(index).step_by(workers) {
                         if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                             break;
                         }
@@ -359,14 +356,16 @@ impl Observer<'_> {
                             &report,
                         ));
                         progress.advance(1);
-                        // A receiver only disappears while the observation unwinds.
-                        drop(sender.send(SnapshotMessage::Finished(result)));
+                        let failed = result.is_err();
+                        if sender.send(SnapshotMessage::Finished(result)).is_err() || failed {
+                            break;
+                        }
                     }
                 }));
             }
             let mut error = None;
             let mut results = Vec::with_capacity(tasks.len());
-            for receiver in receivers {
+            for receiver in receivers.iter().cycle().take(tasks.len()) {
                 loop {
                     match receiver.recv() {
                         Ok(SnapshotMessage::Report(disk, stats)) => {

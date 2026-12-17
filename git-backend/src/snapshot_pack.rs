@@ -35,7 +35,7 @@ fn pack_path(repo: &Path, id: ObjectId, extension: &str) -> PathBuf {
         .join(format!("pack-{id}.{extension}"))
 }
 
-/// Buffers only ordinary blobs for one attempt at scanning a working copy.
+/// Buffers Git blobs, including cleaned LFS pointers, for one snapshot attempt.
 pub struct Batch<'a> {
     backend: &'a GitBackend,
     state: &'a State,

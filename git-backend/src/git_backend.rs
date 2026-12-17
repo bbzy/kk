@@ -1544,7 +1544,7 @@ impl GitBackend {
         self.base_repo.objects.object_hash()
     }
 
-    /// Collects ordinary blobs for one attempt at scanning a working copy.
+    /// Collects file blobs for one attempt at scanning a working copy.
     pub fn snapshot_blob_batch(&self) -> crate::snapshot_pack::Batch<'_> {
         crate::snapshot_pack::Batch::new(self, &self.snapshot_packs)
     }

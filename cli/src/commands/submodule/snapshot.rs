@@ -423,8 +423,18 @@ fn fingerprint(
         if include_file_state {
             inputs.push(scope.record("file-cache-token", b"").ok()??);
         } else {
-            let revision = scope.record_revision("module-status").ok()?;
-            inputs.push(revision.to_le_bytes().to_vec());
+            // A new pin updates module-status even when the parent's scan
+            // boundaries are identical. Keep checking placement identity,
+            // source and loaded status. The module's own proof covers its pin.
+            for collection in ["placements", "module-paths"] {
+                inputs.push(scope.record_revision(collection).ok()?.to_le_bytes().to_vec());
+            }
+            let states = SubmoduleStates::load_managed(&scope).ok()?;
+            for (path, state) in &states.modules {
+                inputs.push(path.as_bytes().to_vec());
+                inputs.push(state.url.as_bytes().to_vec());
+                inputs.push(vec![u8::from(state.checkout.is_some())]);
+            }
         }
     }
 
@@ -485,9 +495,9 @@ fn fingerprint(
     ))
 }
 
-/// A controlled checkout can replace the owner's file rows without invalidating
-/// the observation of its unchanged modules. Never advance either Watchman
-/// clock here: the next query must include writes racing with the checkout.
+/// A controlled checkout can replace the owner's file rows without changing
+/// its scan boundaries. Never advance either Watchman clock here. The next
+/// query must include writes racing with the checkout.
 pub(crate) struct CheckoutCoverage {
     cache: DerivedData<Vec<String>>,
     key: Vec<u8>,
@@ -501,7 +511,10 @@ impl CheckoutCoverage {
         checkout: &super::SubmoduleCheckout,
     ) -> Option<Self> {
         // The parent still shares a Watchman query when every child is unloaded.
-        if checkout.states.modules.is_empty() {
+        if checkout.states.modules.is_empty()
+            || !checkout.unload.is_empty()
+            || checkout.owner.as_ref().is_some_and(|owner| !owner.moves.is_empty())
+        {
             return None;
         }
 

@@ -227,6 +227,53 @@ fn test_lfs_checkout_keeps_corrupt_pointer_and_restores_available_objects() -> T
 }
 
 #[test]
+fn test_snapshot_batches_lfs_pointers_without_packing_payloads() -> TestResult {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let work = env.work_dir("repo");
+    work.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    for i in 0..80 {
+        work.write_file(format!("{i}.bin"), format!("payload {i}\n"));
+    }
+    work.write_file("duplicate.bin", "payload 0\n");
+    let missing = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 123\n",
+        "a".repeat(64)
+    );
+    work.write_file("missing.bin", &missing);
+    work.run_jj(["util", "snapshot"]).success();
+
+    let list = work.run_jj(["lfs", "list"]).success();
+    assert_eq!(list.stdout.raw().lines().count(), 82);
+    assert_eq!(list.stdout.raw().matches(" present ").count(), 81);
+    assert!(list.stdout.raw().contains(" missing missing.bin\n"));
+    let show = |path: &str| {
+        work.run_jj(["--ignore-working-copy", "file", "show", "-r", "@", path])
+            .success()
+            .stdout
+            .raw()
+            .to_owned()
+    };
+    assert_eq!(show("missing.bin"), missing);
+    let pointer = show("0.bin");
+    assert_eq!(show("duplicate.bin"), pointer);
+    assert!(Pointer::parse(pointer.as_bytes()).is_some());
+    let git = gix::open(work.git_dir())?;
+    let hash =
+        |bytes: &[u8]| gix::objs::compute_hash(git.object_hash(), gix::objs::Kind::Blob, bytes);
+    assert!(!git.has_object(hash(b"payload 0\n")?));
+    let oid = hash(pointer.as_bytes())?;
+    assert!(git.has_object(oid));
+    let id = oid.to_string();
+    let loose = work.git_dir().join("objects").join(&id[..2]).join(&id[2..]);
+    assert!(!loose.exists(), "snapshot should pack the pointer");
+    work.write_file("0.bin", &pointer);
+    work.run_jj(["lfs", "checkout", "0.bin"]).success();
+    assert_eq!(work.read_file("0.bin"), "payload 0\n");
+    Ok(())
+}
+
+#[test]
 fn test_lfs_list_reads_all_recorded_files_without_snapshotting() -> TestResult {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();

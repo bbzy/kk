@@ -5123,6 +5123,19 @@ fn assert_parent_snapshot_file(parent: &crate::common::TestWorkDir, path: &str, 
     assert_eq!(recorded.stdout.raw(), expected);
 }
 
+#[cfg(feature = "watchman")]
+fn assert_parent_snapshot_pointer(parent: &crate::common::TestWorkDir, path: &str, contents: &str) {
+    use sha2::Digest as _;
+
+    let oid = format!("{:x}", sha2::Sha256::digest(contents));
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
+        contents.len()
+    );
+    assert_parent_snapshot_file(parent, path, &pointer);
+    assert_eq!(parent.read_file(path), contents);
+}
+
 #[test]
 #[cfg(feature = "watchman")]
 #[ignore = "requires an installed Watchman service"]
@@ -5130,7 +5143,9 @@ fn test_watchman_parent_snapshot_ordinary_edits_do_not_copy_lfs_paths() -> testu
     let env = watchman_parent_with_child();
     let parent = env.work_dir("parent");
     parent.write_file(".gitattributes", "*.bin filter=lfs -text\n");
-    parent.write_file("data.bin", "payload\n");
+    parent.create_dir("assets");
+    parent.write_file("assets/data.bin", "payload\n");
+    parent.write_file("assets/untouched.bin", "other payload\n");
     parent.write_file("ordinary", "original\n");
     parent.write_file("to-delete", "tracked\n");
     watchman_command(&parent, &["util", "snapshot"]).success();
@@ -5159,6 +5174,18 @@ fn test_watchman_parent_snapshot_ordinary_edits_do_not_copy_lfs_paths() -> testu
 
     assert_eq!(count()?, before);
 
+    // Keep an unrelated pointer in the same directory. Replacing a tracked
+    // payload must not copy the tree's full set of LFS paths to a new key.
+    for contents in ["changed payload\n", "another payload\n", "payload\n"] {
+        // Recreating the file also notifies its parent directory.
+        std::fs::remove_file(parent.root().join("assets/data.bin"))?;
+        parent.write_file("assets/data.bin", contents);
+        watchman_command(&parent, &["util", "snapshot"]).success();
+        assert_parent_snapshot_pointer(&parent, "assets/data.bin", contents);
+        assert!(!parent.root().join(".kklfs").exists());
+    }
+    assert_eq!(count()?, before);
+
     // The notification names a known ordinary file, but the scan finds a deletion.
     std::fs::remove_file(parent.root().join("to-delete"))?;
     watchman_command(&parent, &["util", "snapshot"]).success();
@@ -5170,8 +5197,10 @@ fn test_watchman_parent_snapshot_ordinary_edits_do_not_copy_lfs_paths() -> testu
     parent.write_file(".gitattributes", "");
     parent.write_file("ordinary", "fourth\n");
     watchman_command(&parent, &["util", "snapshot"]).success();
-    assert!(std::fs::read_to_string(parent.root().join(".kklfs"))?.contains("data.bin"));
-    assert_eq!(parent.read_file("data.bin"), "payload\n");
+    let manifest = std::fs::read_to_string(parent.root().join(".kklfs"))?;
+    assert!(manifest.contains("assets/data.bin"));
+    assert!(manifest.contains("assets/untouched.bin"));
+    assert_eq!(parent.read_file("assets/data.bin"), "payload\n");
     Ok(())
 }
 
@@ -5257,6 +5286,74 @@ fn test_watchman_parent_snapshot_after_ordinary_restore() {
         &managed_commit(&env, "parent/child"),
         "file",
         b"child edit\n",
+    );
+}
+
+#[cfg(feature = "watchman")]
+#[test_case(false; "operation")]
+#[test_case(true; "path")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_parent_snapshot_after_module_restore(by_path: bool) {
+    let env = watchman_parent_with_child();
+    let parent = env.work_dir("parent");
+    let child = env.work_dir("parent/child");
+    parent.write_file("ordinary", "original\n");
+    watchman_command(&parent, &["new"]).success();
+    let op = parent.current_operation_id();
+    child.write_file("file", "first child edit\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    if by_path {
+        watchman_command(&parent, &["restore", "child"]).success();
+    } else {
+        watchman_command(&parent, &["op", "restore", &op]).success();
+    }
+    assert_eq!(child.read_file("file"), "original\n");
+
+    child.write_file("file", "second child edit\n");
+    parent.write_file("ordinary", "concurrent parent edit\n");
+    let result = watchman_command(&parent, &["util", "snapshot"]).success();
+    assert_parent_snapshot_file(&parent, "ordinary", "concurrent parent edit\n");
+    assert_module_file(
+        &managed_commit(&env, "parent/child"),
+        "file",
+        b"second child edit\n",
+    );
+    assert!(
+        result.stderr.raw().contains("Using Watchman paths for snapshot"),
+        "{result}"
+    );
+}
+
+#[cfg(feature = "watchman")]
+#[test_case(false; "operation")]
+#[test_case(true; "path")]
+#[ignore = "requires an installed Watchman service"]
+fn test_watchman_parent_snapshot_after_lfs_restore(by_path: bool) {
+    let env = watchman_parent_with_child();
+    let parent = env.work_dir("parent");
+    parent.write_file(".gitattributes", "*.bin filter=lfs -text\n");
+    parent.write_file("asset.bin", "original\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    watchman_command(&parent, &["new"]).success();
+    let op = parent.current_operation_id();
+    parent.write_file("asset.bin", "first edit\n");
+    watchman_command(&parent, &["util", "snapshot"]).success();
+    if by_path {
+        watchman_command(&parent, &["restore", "asset.bin"]).success();
+    } else {
+        watchman_command(&parent, &["op", "restore", &op]).success();
+    }
+    assert_eq!(parent.read_file("asset.bin"), "original\n");
+
+    let contents = "edited after restoring the original\n";
+    parent.write_file("asset.bin", contents);
+    parent.write_file("other", "new file\n");
+    let result = watchman_command(&parent, &["util", "snapshot"]).success();
+    assert_parent_snapshot_file(&parent, "other", "new file\n");
+    assert_parent_snapshot_pointer(&parent, "asset.bin", contents);
+    assert!(
+        result.stderr.raw().contains("Using Watchman paths for snapshot"),
+        "{result}"
     );
 }
 
