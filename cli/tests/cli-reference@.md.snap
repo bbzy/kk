@@ -277,6 +277,7 @@ To get started, see the tutorial at [`kk help -k tutorial`][tutorial].
    For example, `kk file list` will still list files, but it won't tell you if the working copy was snapshotted or if descendants were rebased.
 
    Warnings and errors will still be printed.
+* `--no-progress` — Hide progress updates and keep result summaries
 * `--no-pager` — Disable the pager
 * `--config <NAME=VALUE>` — Additional configuration options (can be repeated)
 

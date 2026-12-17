@@ -430,10 +430,11 @@ impl RepoLoader {
         } else {
             Box::new(backend)
         };
-        let store = Store::new(
+        let store = Store::new_with_progress(
             backend,
             signer_from_settings(settings)?,
             settings.merge_options().map_err(BackendLoadError::new)?,
+            settings.progress().clone(),
         );
         let root_data = RootOperationData {
             root_commit_id: store.root_commit_id().clone(),

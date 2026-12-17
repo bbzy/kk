@@ -357,7 +357,7 @@ pub async fn cmd_fetch(
         .iter()
         .map(|name| name.as_symbol())
         .join(", ");
-    writeln!(ui.status(), "Fetching from Git remotes: {remote_names}")?;
+    writeln!(ui.progress_status(), "Fetching from Git remotes: {remote_names}")?;
 
     for (remote, ref_expr) in &remote_ref_exprs {
         let mut callback = GitSubprocessUi::new(ui);

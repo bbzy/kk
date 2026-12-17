@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::io::Write as _;
-use std::time::Duration;
-use std::time::Instant;
 
 use futures::TryStreamExt as _;
 use jj_lib::git_sync;
@@ -38,8 +36,8 @@ struct Feedback<'a> {
     direction: &'static str,
     branch_kind: &'static str,
     stats: SyncStats,
-    last_phase: Option<&'static str>,
-    last_update: Instant,
+    last_phase: Option<(&'static str, Option<usize>)>,
+    task: jj_lib::progress::Task,
 }
 
 impl<'a> Feedback<'a> {
@@ -50,34 +48,33 @@ impl<'a> Feedback<'a> {
             branch_kind,
             stats: SyncStats::default(),
             last_phase: None,
-            last_update: Instant::now(),
+            task: Default::default(),
         }
     }
 
     fn line(&self, message: std::fmt::Arguments<'_>) -> Result<(), String> {
-        let mut output = self.ui.status();
+        let mut output = self.ui.progress_status();
         writeln!(output, "{message}")
             .and_then(|_| output.flush())
             .map_err(|err| err.to_string())
     }
 
-    fn tick(&mut self, phase: &'static str, complete: bool) -> bool {
-        if complete
-            || self.last_phase != Some(phase)
-            || self.last_update.elapsed() >= Duration::from_secs(1)
-        {
-            self.last_phase = Some(phase);
-            self.last_update = Instant::now();
-            true
-        } else {
-            false
+    fn count(&mut self, phase: &'static str, done: usize, total: Option<usize>) {
+        if self.last_phase != Some((phase, total)) {
+            self.last_phase = Some((phase, total));
+            self.task = self
+                .ui
+                .progress()
+                .start(phase, "items", total.map(|n| n as u64));
         }
+        self.task.set(done as u64);
     }
 
     fn report(&mut self, event: ProgressEvent) -> Result<(), String> {
         match event {
             ProgressEvent::Stage(message) => {
                 self.last_phase = None;
+                self.task = self.ui.progress().stage(message);
                 self.line(format_args!("{message}..."))?;
             }
             ProgressEvent::Progress {
@@ -85,13 +82,7 @@ impl<'a> Feedback<'a> {
                 completed,
                 total,
             } => {
-                if self.tick(phase, total == Some(completed)) {
-                    if let Some(total) = total {
-                        self.line(format_args!("  {phase}: {completed}/{total}."))?;
-                    } else {
-                        self.line(format_args!("  {phase}: {completed} processed."))?;
-                    }
-                }
+                self.count(phase, completed, total);
             }
             ProgressEvent::Selected {
                 commits,
@@ -114,12 +105,7 @@ impl<'a> Feedback<'a> {
                     self.stats.copied += copied;
                     self.stats.reused += reused;
                 }
-                if self.tick("Copying Git objects", processed == total) {
-                    self.line(format_args!(
-                        "  Copying Git objects: {processed}/{total}, {copied} copied, {reused} \
-                         reused."
-                    ))?;
-                }
+                self.count("Copying Git objects", processed, Some(total));
             }
             ProgressEvent::References {
                 created,
@@ -135,13 +121,17 @@ impl<'a> Feedback<'a> {
                 ))?;
             }
             ProgressEvent::Waiting(resource) => {
-                if self.tick("waiting", false) {
+                if self.last_phase != Some(("waiting", None)) {
+                    self.last_phase = Some(("waiting", None));
+                    self.task = self.ui.progress().stage(format!("Waiting for {resource}"));
                     self.line(format_args!("Waiting for {resource}..."))?;
                 }
             }
             ProgressEvent::Retry(reason) => {
                 self.stats.retries += 1;
-                if self.tick("retry", false) {
+                if self.last_phase != Some(("retry", None)) {
+                    self.last_phase = Some(("retry", None));
+                    self.task = self.ui.progress().stage("Retrying synchronization");
                     self.line(format_args!(
                         "Retrying synchronization (attempt {}): {reason}.",
                         self.stats.retries + 1
@@ -152,9 +142,11 @@ impl<'a> Feedback<'a> {
         Ok(())
     }
 
-    fn finish(&self) -> Result<(), CommandError> {
+    fn finish(self) -> Result<(), CommandError> {
+        drop(self.task);
         let stats = &self.stats;
-        self.line(format_args!(
+        writeln!(
+            self.ui.status(),
             "Finished {}: {} commits selected; {} objects copied, {} reused; refs: {} created, {} \
              updated, {} deleted; {} retries.",
             self.direction,
@@ -165,8 +157,8 @@ impl<'a> Feedback<'a> {
             stats.updated,
             stats.deleted,
             stats.retries
-        ))
-        .map_err(user_error)
+        )?;
+        Ok(())
     }
 }
 
@@ -358,7 +350,8 @@ async fn export_git(
     let initial_head = if initialize {
         let parents = helper
             .parse_revset(ui, &RevisionArg::from("@-".to_owned()))?
-            .evaluate_to_commit_ids().await?
+            .evaluate_to_commit_ids()
+            .await?
             .try_collect::<Vec<_>>()
             .await?;
         if parents.len() != 1 || parents[0] == *repo.store().root_commit_id() {
@@ -386,7 +379,8 @@ async fn export_git(
         ids.extend(
             helper
                 .parse_revset(ui, revision)?
-                .evaluate_to_commit_ids().await?
+                .evaluate_to_commit_ids()
+                .await?
                 .try_collect::<Vec<_>>()
                 .await?,
         );
@@ -507,7 +501,7 @@ pub async fn from_git(
                 "References changed; re-reading source and destination",
             ))
             .map_err(user_error)?;
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 

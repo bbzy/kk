@@ -101,7 +101,7 @@ impl Display for CommandOutput {
             status,
         } = self;
         write!(f, "{stdout}")?;
-        if !stderr.is_empty() {
+        if !stderr.normalized().is_empty() {
             writeln!(f, "------- stderr -------")?;
             write!(f, "{stderr}")?;
         }
@@ -196,7 +196,7 @@ impl Debug for CommandOutputString {
 
 impl Display for CommandOutputString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.is_empty() {
+        if self.normalized.is_empty() {
             return Ok(());
         }
         // Append "[EOF]" marker to test line ending

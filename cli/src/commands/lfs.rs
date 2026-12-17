@@ -126,7 +126,7 @@ pub async fn cmd_lfs(
         .map(|path| workspace_command.parse_file_path(path))
         .collect::<Result<Vec<_>, _>>()?;
     writeln!(
-        ui.status(),
+        ui.progress_status(),
         "Fetching LFS objects for the recorded current revision."
     )?;
     let options = GitSubprocessOptions::from_settings(workspace_command.settings())?;

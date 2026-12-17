@@ -670,7 +670,20 @@ impl TestWorkDir<'_> {
         let output = configure(cmd.current_dir(&self.root)).output().unwrap();
         CommandOutput {
             stdout: env.normalize_output(String::from_utf8(output.stdout).unwrap()),
-            stderr: env.normalize_output(String::from_utf8(output.stderr).unwrap()),
+            // Timing depends on host load. Keep the original stderr for progress
+            // assertions, including those made before the process finishes.
+            stderr: env
+                .normalize_output(String::from_utf8(output.stderr).unwrap())
+                .normalize_with(|text| {
+                    if !text.contains("[progress] ") {
+                        return text;
+                    }
+                    text.split_inclusive('\n')
+                        .filter(|line| {
+                            !(line.starts_with("[progress] ") && line.contains(", elapsed "))
+                        })
+                        .collect()
+                }),
             status: output.status,
         }
     }

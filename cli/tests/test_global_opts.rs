@@ -711,6 +711,32 @@ fn test_color_ui_messages() {
 }
 
 #[test]
+fn test_no_progress_overrides_config() {
+    let env = TestEnvironment::default();
+    for args in [
+        [
+            "--no-progress",
+            "--config=ui.progress-indicator=true",
+            "config",
+            "get",
+            "ui.progress-indicator",
+        ],
+        [
+            "config",
+            "get",
+            "ui.progress-indicator",
+            "--config=ui.progress-indicator=true",
+            "--no-progress",
+        ],
+    ] {
+        assert_eq!(
+            env.run_jj_in(".", args).success().stdout.raw().trim(),
+            "false"
+        );
+    }
+}
+
+#[test]
 fn test_quiet() {
     let test_env = TestEnvironment::default();
     test_env.run_jj_in(".", ["init", "repo"]).success();
@@ -735,7 +761,7 @@ fn test_repeated_args() {
     // `--no-pager` is parsed by the early args parser, `--ignore-working-copy`
     // is not. The repetition is accepted wherever the occurrences sit relative
     // to the subcommand.
-    for flag in ["--no-pager", "--ignore-working-copy"] {
+    for flag in ["--no-pager", "--no-progress", "--ignore-working-copy"] {
         work_dir.run_jj([flag, flag, "status"]).success();
         work_dir.run_jj([flag, "status", flag]).success();
         work_dir.run_jj(["status", flag, flag]).success();
@@ -1351,6 +1377,7 @@ fn test_help() {
           --color <WHEN>                 When to colorize output [possible values: always, never, debug,
                                          auto]
           --quiet                        Silence non-primary command output
+          --no-progress                  Hide progress updates and keep result summaries
           --no-pager                     Disable the pager
           --config <NAME=VALUE>          Additional configuration options (can be repeated)
           --config-file <PATH>           Additional configuration files (can be repeated)

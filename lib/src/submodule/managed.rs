@@ -294,10 +294,11 @@ impl ManagedModules {
             )
         });
         backend.use_owner_lfs_cache(cache)?;
-        Ok(Store::new(
+        Ok(Store::new_with_progress(
             Box::new(backend),
             crate::signing_factory::signer_from_settings(settings)?,
             settings.merge_options()?,
+            settings.progress().clone(),
         ))
     }
 
@@ -332,7 +333,12 @@ impl ManagedModules {
             hash,
             self.owner.scope(id, ROOT),
         )?;
-        let store = Store::new(Box::new(backend), signer, merge_options);
+        let store = Store::new_with_progress(
+            Box::new(backend),
+            signer,
+            merge_options,
+            settings.progress().clone(),
+        );
         let remote = super::managed_remote::ManagedModuleRemote::new(
             store,
             self.repository_scope(id),

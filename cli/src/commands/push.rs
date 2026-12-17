@@ -676,7 +676,7 @@ pub async fn cmd_push(
                     continue;
                 }
                 writeln!(
-                    ui.status(),
+                    ui.progress_status(),
                     "Uploading large-file contents to {}.",
                     remote.as_symbol()
                 )?;

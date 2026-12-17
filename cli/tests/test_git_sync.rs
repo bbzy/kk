@@ -503,6 +503,12 @@ fn synchronization_reports_phases_and_keeps_stdout_machine_readable() {
     dir.run_jj(["bookmark", "create", "feature", "-r", "@-"])
         .success();
     let exported = dir.run_jj(["sync-to-git", "--bookmarks"]).success();
+    let summaries = dir
+        .run_jj(["sync-to-git", "--bookmarks", "--no-progress"])
+        .success();
+    assert_eq!(summaries.stdout.raw(), exported.stdout.raw());
+    assert!(!summaries.stderr.raw().contains("Starting kk -> Git"));
+    assert!(summaries.stderr.raw().contains("Finished kk -> Git"));
     for phase in [
         "Starting kk -> Git",
         "Resolving kk revisions",

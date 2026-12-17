@@ -89,6 +89,11 @@
                     ],
                     "default": "auto"
                 },
+                "progress-indicator": {
+                    "type": "boolean",
+                    "description": "Show progress on stderr during long operations",
+                    "default": true
+                },
                 "paginate": {
                     "type": "string",
                     "description": "Whether or not to use a pager",

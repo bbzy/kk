@@ -159,6 +159,19 @@ for the full list. For directory-based switching without env vars, use
 
 ## UI settings
 
+### Progress reporting
+
+Long operations report progress on stderr. A terminal shows one updating line.
+When stderr is redirected, kk writes plain text lines beginning with `[progress]`
+when the phase changes and every 10 seconds while work continues. Brief operations
+can finish before the first update. Progress never goes to stdout.
+
+Use `--no-progress` to hide progress for one command while keeping its result
+summary. The option works before or after the subcommand and takes precedence
+over command-line configuration. To turn off progress by default, set
+`ui.progress-indicator = false` in your configuration. The `--quiet` option also
+hides status summaries. Warnings and errors remain visible.
+
 ### Colorizing output
 
 Possible values are `always`, `never`, `debug` and `auto` (default: `auto`).

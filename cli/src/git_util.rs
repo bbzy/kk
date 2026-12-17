@@ -63,6 +63,7 @@ use crate::config::RawConfig;
 use crate::config::existing_repo_config_file;
 use crate::formatter::Formatter;
 use crate::formatter::FormatterExt as _;
+use crate::progress::draw_progress;
 use crate::revset_util::parse_remote_auto_track_bookmarks_map;
 use crate::ui::ProgressOutput;
 use crate::ui::Ui;
@@ -371,23 +372,6 @@ impl Progress {
         write!(output, "{}", self.buffer)?;
         output.flush()?;
         Ok(())
-    }
-}
-
-fn draw_progress(progress: f32, buffer: &mut String, width: usize) {
-    const CHARS: [char; 9] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
-    const RESOLUTION: usize = CHARS.len() - 1;
-    let ticks = (width as f32 * progress.clamp(0.0, 1.0) * RESOLUTION as f32).round() as usize;
-    let whole = ticks / RESOLUTION;
-    for _ in 0..whole {
-        buffer.push(CHARS[CHARS.len() - 1]);
-    }
-    if whole < width {
-        let fraction = ticks % RESOLUTION;
-        buffer.push(CHARS[fraction]);
-    }
-    for _ in (whole + 1)..width {
-        buffer.push(CHARS[0]);
     }
 }
 

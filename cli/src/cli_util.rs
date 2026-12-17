@@ -733,7 +733,11 @@ impl CommandHelper {
                 Err(std::fs::TryLockError::WouldBlock)
                     if self.data.matches.subcommand_name() == Some("sync-from-git") =>
                 {
-                    if !self.data.settings.get::<bool>("ui.quiet")? {
+                    let _wait = self
+                        .settings()
+                        .progress()
+                        .stage("Waiting for repository maintenance lock");
+                    if self.settings().progress().is_enabled() {
                         eprintln!(
                             "Waiting for repository maintenance lock: {}",
                             path.display()
@@ -854,6 +858,10 @@ impl CommandHelper {
         {
             return Ok(());
         }
+        let _progress = self
+            .settings()
+            .progress()
+            .stage("Waiting for owner workspace lock");
         let path = state.join("owner-command.lock");
         let lock_error = |err| user_error_with_message("Cannot lock owner workspace", err);
         *guard = Some(
@@ -5758,10 +5766,19 @@ impl<'a> CliRunner<'a> {
             warn_if_args_mismatch(ui, &self.app, &config, &string_args)?;
         }
 
+        // Only the initiator owns the display. A sync endpoint speaks the
+        // framed protocol, and the TUI manages its own terminal.
+        let endpoint = matches
+            .subcommand_matches("bundle")
+            .is_some_and(|args| args.subcommand_name() == Some("sync-receive"));
+        if tui_options.is_none() && !endpoint {
+            ui.start_progress();
+        }
         let settings = UserSettings::from_config_and_home_dir(
             config,
             config_env.home_dir().map(ToOwned::to_owned),
-        )?;
+        )?
+        .with_progress(ui.progress().clone());
         // Built-in TUI commands operate from the selected workspace root, just
         // like the command runner. Preserve the invocation directory for the UI.
         let cwd = if tui_options.is_some() {

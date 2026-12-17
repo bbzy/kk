@@ -447,10 +447,11 @@ impl StoreFactories {
             return RepoLoader::load_managed(settings, repo_path, self);
         }
         let merge_options = settings.merge_options().map_err(BackendLoadError::new)?;
-        let store = Store::new(
+        let store = Store::new_with_progress(
             self.load_backend_by_type(settings, &repo_path.join("store"), &backend_type)?,
             signer_from_settings(settings)?,
             merge_options,
+            settings.progress().clone(),
         );
         let workspace_store =
             Arc::from(self.load_workspace_store(settings, &repo_path.join("workspace_store"))?);
@@ -523,7 +524,8 @@ impl StoreInitializers<'_> {
         let backend_path = store_path.join("type");
         fs::write(&backend_path, backend.name()).context(&backend_path)?;
         let merge_options = settings.merge_options().map_err(BackendInitError::new)?;
-        let store = Store::new(backend, signer, merge_options);
+        let store =
+            Store::new_with_progress(backend, signer, merge_options, settings.progress().clone());
 
         let workspace_store_path = repo_path.join("workspace_store");
         fs::create_dir(&workspace_store_path).context(&workspace_store_path)?;

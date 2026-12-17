@@ -59,6 +59,7 @@ const EXPANDED_TREE_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(2048).unwra
 /// Wraps the low-level backend and makes it return more convenient types. Also
 /// adds caching.
 pub struct Store {
+    progress: crate::progress::Progress,
     backend: Box<dyn Backend>,
     signer: Signer,
     // Concurrent cache misses for the same object share a single backend read.
@@ -102,7 +103,18 @@ impl Store {
         signer: Signer,
         merge_options: MergeOptions,
     ) -> Arc<Self> {
+        Self::new_with_progress(backend, signer, merge_options, Default::default())
+    }
+
+    /// Creates a store reporting work to the current invocation.
+    pub fn new_with_progress(
+        backend: Box<dyn Backend>,
+        signer: Signer,
+        merge_options: MergeOptions,
+        progress: crate::progress::Progress,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            progress,
             backend,
             signer,
             commit_cache: CachedLoader::new(COMMIT_CACHE_CAPACITY),
@@ -113,6 +125,11 @@ impl Store {
             extension_caches: Mutex::new(HashMap::new()),
             empty_cache: OnceLock::new(),
         })
+    }
+
+    /// Progress observer inherited by work on this store.
+    pub fn progress(&self) -> &crate::progress::Progress {
+        &self.progress
     }
 
     /// The underlying backend.

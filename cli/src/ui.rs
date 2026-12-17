@@ -275,6 +275,7 @@ impl Write for UiStderr<'_> {
 }
 
 pub struct Ui {
+    progress: crate::progress::Manager,
     quiet: bool,
     pager: PagerConfig,
     progress_indicator: bool,
@@ -405,6 +406,7 @@ impl PagerConfig {
 impl Ui {
     pub fn null() -> Self {
         Self {
+            progress: Default::default(),
             quiet: true,
             pager: PagerConfig::Disabled,
             progress_indicator: false,
@@ -450,6 +452,7 @@ impl Ui {
     pub fn with_config(config: &StackedConfig) -> Result<Self, CommandError> {
         let formatter_factory = prepare_formatter_factory(config, &io::stdout())?;
         Ok(Self {
+            progress: Default::default(),
             quiet: config.get("ui.quiet")?,
             formatter_factory,
             pager: PagerConfig::from_config(config)?,
@@ -506,6 +509,7 @@ impl Ui {
             }
         };
         if let Some(output) = new_output {
+            self.progress.stop();
             self.output = output;
         }
     }
@@ -524,7 +528,10 @@ impl Ui {
     /// Locked stdout stream.
     pub fn stdout(&self) -> UiStdout<'_> {
         match &self.output {
-            UiOutput::Terminal { stdout, .. } => UiStdout::Terminal(stdout.lock()),
+            UiOutput::Terminal { stdout, .. } => {
+                self.progress.clear();
+                UiStdout::Terminal(stdout.lock())
+            }
             UiOutput::Paged { child_stdin, .. } => UiStdout::Paged(child_stdin),
             UiOutput::BuiltinPaged { out_wr, .. } => UiStdout::Builtin(out_wr),
             UiOutput::Buffered { stdout, .. } => UiStdout::Buffered(stdout.clone()),
@@ -561,7 +568,11 @@ impl Ui {
     /// Locked stderr stream.
     pub fn stderr(&self) -> UiStderr<'_> {
         match &self.output {
-            UiOutput::Terminal { stderr, .. } => UiStderr::Terminal(stderr.lock()),
+            UiOutput::Terminal { stderr, .. } => {
+                let lock = stderr.lock();
+                self.progress.clear();
+                UiStderr::Terminal(lock)
+            }
             UiOutput::Paged { child_stdin, .. } => UiStderr::Paged(child_stdin),
             UiOutput::BuiltinPaged { err_wr, .. } => UiStderr::Builtin(err_wr),
             UiOutput::Buffered { stderr, .. } => UiStderr::Buffered(stderr.clone()),
@@ -584,6 +595,23 @@ impl Ui {
         }
     }
 
+    pub(crate) fn start_progress(&mut self) {
+        if !self.quiet
+            && self.progress_indicator
+            && let UiOutput::Terminal { stderr, .. } = &self.output
+        {
+            self.progress = crate::progress::Manager::start(stderr.is_terminal());
+        }
+    }
+
+    pub(crate) fn progress(&self) -> &jj_lib::progress::Progress {
+        &self.progress.reporter
+    }
+
+    pub(crate) fn suspend_progress(&self) -> crate::progress::Suspension {
+        self.progress.suspend()
+    }
+
     /// Whether continuous feedback should be displayed for long-running
     /// operations
     pub fn use_progress_indicator(&self) -> bool {
@@ -600,6 +628,15 @@ impl Ui {
     pub fn progress_output(&self) -> Option<ProgressOutput<std::io::Stderr>> {
         self.use_progress_indicator()
             .then(ProgressOutput::for_stderr)
+    }
+
+    /// An existing one-shot phase announcement, separate from final results.
+    pub(crate) fn progress_status(&self) -> Box<dyn Write + '_> {
+        if self.progress().is_enabled() {
+            self.status()
+        } else {
+            Box::new(io::sink())
+        }
     }
 
     /// Writer to print an update that's not part of the command's main output.
@@ -690,6 +727,7 @@ impl Ui {
                 "Cannot prompt for input since the output is not connected to a terminal",
             ));
         }
+        let _suspended = self.suspend_progress();
         write!(self.stderr(), "{prompt}: ")?;
         self.stderr().flush()?;
         let mut buf = String::new();
@@ -802,6 +840,7 @@ impl Ui {
                 "Cannot prompt for input since the output is not connected to a terminal",
             ));
         }
+        let _suspended = self.suspend_progress();
         rpassword::prompt_password(format!("{prompt}: "))
     }
 

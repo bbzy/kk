@@ -372,7 +372,7 @@ async fn fetch_new_remote(
     depth: Option<NonZeroU32>,
 ) -> Result<(Option<RefNameBuf>, bool), CommandError> {
     writeln!(
-        ui.status(),
+        ui.progress_status(),
         r#"Fetching into new repo in "{}""#,
         workspace_command.workspace_root().display()
     )?;

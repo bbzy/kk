@@ -239,6 +239,7 @@ fn test_bookmark_names() {
     --debug	Enable debug logging
     --color	When to colorize output
     --quiet	Silence non-primary command output
+    --no-progress	Hide progress updates and keep result summaries
     --no-pager	Disable the pager
     --config	Additional configuration options (can be repeated)
     --config-file	Additional configuration files (can be repeated)
@@ -739,6 +740,7 @@ fn test_command_completion_short_name() {
     --debug	Enable debug logging
     --color	When to colorize output
     --quiet	Silence non-primary command output
+    --no-progress	Hide progress updates and keep result summaries
     --no-pager	Disable the pager
     --config	Additional configuration options (can be repeated)
     --config-file	Additional configuration files (can be repeated)

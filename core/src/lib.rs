@@ -63,6 +63,7 @@ pub mod op_heads_store;
 pub mod op_store;
 pub mod op_walk;
 pub mod operation;
+pub mod progress;
 pub mod ref_name;
 pub mod refs;
 pub mod repo_path;

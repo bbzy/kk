@@ -44,6 +44,7 @@ use crate::fmt_util::binary_prefix;
 /// User settings, backed by the stacked config.
 #[derive(Debug, Clone)]
 pub struct UserSettings {
+    progress: jj_core::progress::Progress,
     config: Arc<StackedConfig>,
     data: Arc<UserSettingsData>,
     rng: Arc<JJRng>,
@@ -192,6 +193,7 @@ impl UserSettings {
             home_dir,
         };
         Ok(Self {
+            progress: Default::default(),
             config: Arc::new(config),
             data: Arc::new(data),
             rng,
@@ -203,7 +205,21 @@ impl UserSettings {
     /// This ensures that no duplicated change IDs are generated within the
     /// current process. New `debug.randomness-seed` value is ignored.
     pub fn with_new_config(&self, config: StackedConfig) -> Result<Self, ConfigGetError> {
-        Self::from_inner(config, self.data.home_dir.clone(), self.rng.clone())
+        Ok(
+            Self::from_inner(config, self.data.home_dir.clone(), self.rng.clone())?
+                .with_progress(self.progress.clone()),
+        )
+    }
+
+    /// Associates an invocation-local observer, independent of stored configuration.
+    pub fn with_progress(mut self, progress: jj_core::progress::Progress) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// Observer used when opening repositories for this invocation.
+    pub fn progress(&self) -> &jj_core::progress::Progress {
+        &self.progress
     }
 
     /// Returns the shared random number generator.

@@ -164,6 +164,10 @@ pub struct EarlyArgs {
     // Option<bool>.
     pub quiet: Option<bool>,
 
+    /// Hide progress updates and keep result summaries
+    #[arg(long, global = true, action = ArgAction::SetTrue)]
+    pub no_progress: Option<bool>,
+
     /// Disable the pager
     #[arg(long, global = true, action = ArgAction::SetTrue)]
     // Parsing with ignore_errors will crash if this is bool, so use
@@ -377,6 +381,9 @@ pub(crate) fn parse_early_args(
     }
     if args.quiet.unwrap_or_default() {
         layer.set_value("ui.quiet", true).unwrap();
+    }
+    if args.no_progress.unwrap_or_default() {
+        layer.set_value("ui.progress-indicator", false).unwrap();
     }
     if args.no_pager.unwrap_or_default() {
         layer.set_value("ui.paginate", "never").unwrap();

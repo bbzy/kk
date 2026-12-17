@@ -94,6 +94,7 @@ pub mod op_walk;
 pub use jj_core::operation;
 #[expect(missing_docs)]
 pub mod protos;
+pub use jj_core::progress;
 pub use jj_core::ref_name;
 pub use jj_core::refs;
 pub mod patch;
